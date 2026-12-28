@@ -60,10 +60,10 @@ fn main() -> i64 with io {
 "#;
     let test_zl = r#"use std.math
 
-fn main() -> i64 {
+@test
+fn test_math_basics() {
     assert math.gcd(48, 18) == 6
     assert math.isqrt(144) == 12
-    0
 }
 "#;
 

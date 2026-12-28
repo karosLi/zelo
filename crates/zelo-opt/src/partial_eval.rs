@@ -314,6 +314,7 @@ fn specialize_fn(
         requires: Vec::new(),
         ensures: Vec::new(),
         specialize: false,
+        is_test: false,
         body,
         span: template.span,
     }

@@ -613,3 +613,203 @@ fn gpu_fp16_neural_accel_and_shared_tile_stencil() {
     }
     let _ = fs::remove_file(&bin);
 }
+
+#[test]
+fn multi_file_modules_fmt_and_zelo_test_runner() {
+    let zelo_bin = env!("CARGO_BIN_EXE_zelo");
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+
+    // 1. Repo-level `zelo fmt --check examples tests` & `zelo test`
+    let fmt_repo = Command::new(zelo_bin)
+        .args(["fmt", "--check", "examples", "tests"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(
+        fmt_repo.status.success(),
+        "repo `zelo fmt --check` failed:\n{}\n{}",
+        String::from_utf8_lossy(&fmt_repo.stdout),
+        String::from_utf8_lossy(&fmt_repo.stderr)
+    );
+
+    let test_repo = Command::new(zelo_bin)
+        .args(["test", "--json"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(
+        test_repo.status.success(),
+        "repo `zelo test` failed:\n{}\n{}",
+        String::from_utf8_lossy(&test_repo.stdout),
+        String::from_utf8_lossy(&test_repo.stderr)
+    );
+    let repo_json = String::from_utf8_lossy(&test_repo.stdout);
+    assert!(
+        repo_json.contains("\"passed\":3,\"failed\":0") && repo_json.contains("\"backend\":\"direct-arm64\""),
+        "expected 3 direct-arm64 tests passing, got: {}",
+        repo_json
+    );
+
+    // 2. Temp multi-file project: relative `use ./sub/ops as ops`, messy formatting, passing + failing `@test`
+    let tmp = std::env::temp_dir().join(format!("zelo_v05_mod_test_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(tmp.join("sub")).unwrap();
+
+    fs::write(
+        tmp.join("sub/ops.zl"),
+        "fn triple(x: i64) -> i64 {\n    x * 3\n}\n\nfn linear(x: i64, b: i64) -> i64 {\n    triple(x) + b\n}\n",
+    )
+    .unwrap();
+
+    // Deliberately messy indentation to verify `zelo fmt` + idempotency
+    let messy_main = r#"use ./sub/ops as ops
+
+fn main() -> i64 with io {
+let ans = ops.linear(14, 5)
+println_str(f"mod={ans}")
+0
+}
+"#;
+    fs::write(tmp.join("main.zl"), messy_main).unwrap();
+
+    // `zelo run --jit` resolves local module and runs in Direct ARM64 MAP_JIT (zero LLVM!)
+    let jit_out = Command::new(zelo_bin)
+        .args(["run", "--jit", tmp.join("main.zl").to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        jit_out.status.success(),
+        "multi-file `zelo run --jit` failed: {}",
+        String::from_utf8_lossy(&jit_out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&jit_out.stdout).trim(), "mod=47");
+
+    // `zelo fmt --check` detects unformatted file, `zelo fmt` fixes it, second `--check` passes
+    let chk1 = Command::new(zelo_bin)
+        .args(["fmt", "--check", tmp.to_str().unwrap()])
+        .status()
+        .unwrap();
+    assert!(!chk1.success(), "expected `zelo fmt --check` to flag messy indentation");
+
+    let do_fmt = Command::new(zelo_bin)
+        .args(["fmt", tmp.to_str().unwrap()])
+        .status()
+        .unwrap();
+    assert!(do_fmt.success(), "`zelo fmt` failed");
+
+    let chk2 = Command::new(zelo_bin)
+        .args(["fmt", "--check", tmp.to_str().unwrap()])
+        .status()
+        .unwrap();
+    assert!(chk2.success(), "expected `zelo fmt --check` to pass after formatting (idempotency)");
+
+    // Mixed passing & failing `@test` file
+    fs::write(
+        tmp.join("suite.zl"),
+        r#"use ./sub/ops as ops
+
+@test
+fn pass_one() {
+    assert(ops.triple(7) == 21)
+}
+
+@test
+fn pass_two() {
+    assert(ops.linear(10, 2) == 32)
+}
+
+@test
+fn fail_intentional() {
+    assert(ops.triple(2) == 999)
+}
+"#,
+    )
+    .unwrap();
+
+    let runner_out = Command::new(zelo_bin)
+        .args(["test", tmp.join("suite.zl").to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(!runner_out.status.success(), "expected non-zero exit when a @test fails");
+    let suite_json = String::from_utf8_lossy(&runner_out.stdout);
+    assert!(
+        suite_json.contains("\"passed\":2,\"failed\":1,\"total\":3"),
+        "expected 2 passed, 1 failed in suite JSON, got: {}",
+        suite_json
+    );
+
+    // Filter to only passing tests -> exit 0
+    let filt_out = Command::new(zelo_bin)
+        .args(["test", tmp.join("suite.zl").to_str().unwrap(), "--filter", "pass_", "--json"])
+        .output()
+        .unwrap();
+    assert!(filt_out.status.success(), "expected filtered passing tests to succeed");
+    assert!(
+        String::from_utf8_lossy(&filt_out.stdout).contains("\"passed\":2,\"failed\":0"),
+        "expected 2 filtered tests passed"
+    );
+
+    // `zelo new` scaffold + `zelo test` works out-of-the-box
+    let app_dir = tmp.join("fresh_app");
+    let st_new = Command::new(zelo_bin)
+        .args(["new", app_dir.to_str().unwrap()])
+        .status()
+        .unwrap();
+    assert!(st_new.success(), "`zelo new` failed");
+    let app_test = Command::new(zelo_bin)
+        .args(["test", "--json"])
+        .current_dir(&app_dir)
+        .output()
+        .unwrap();
+    assert!(
+        app_test.status.success(),
+        "`zelo test` in scaffolded project failed: {}",
+        String::from_utf8_lossy(&app_test.stderr)
+    );
+    assert!(String::from_utf8_lossy(&app_test.stdout).contains("\"passed\":1,\"failed\":0"));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn metal4_transformer_block_end_to_end() {
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest_dir.parent().unwrap().parent().unwrap();
+    let zelo_bin = env!("CARGO_BIN_EXE_zelo");
+
+    let ex_path = root.join("examples/transformer_metal4.zl");
+    let bin = std::env::temp_dir().join(format!("zelo_test_tf_m4_{}", std::process::id()));
+    let st = Command::new(zelo_bin)
+        .args(["build", "--release", ex_path.to_str().unwrap(), "-o", bin.to_str().unwrap()])
+        .current_dir(root)
+        .status()
+        .unwrap();
+    assert!(st.success(), "building examples/transformer_metal4.zl failed");
+
+    let out1 = Command::new(&bin).arg("64").output().unwrap();
+    assert!(out1.status.success(), "transformer_metal4 seq=64 run 1 failed");
+    let s1 = String::from_utf8_lossy(&out1.stdout).trim().to_string();
+
+    let out2 = Command::new(&bin).arg("64").output().unwrap();
+    assert!(out2.status.success(), "transformer_metal4 seq=64 run 2 failed");
+    let s2 = String::from_utf8_lossy(&out2.stdout).trim().to_string();
+
+    assert!(
+        s1.contains("transformer_metal4 seq=64 d=512 ff=1536 heads=8:"),
+        "unexpected output header: `{}`",
+        s1
+    );
+    assert!(!s1.contains("nan") && !s1.contains("inf"), "non-finite output: `{}`", s1);
+    let norm1 = s1.split("l2_norm_sq=").nth(1).unwrap_or("");
+    let norm2 = s2.split("l2_norm_sq=").nth(1).unwrap_or("");
+    let v1: f64 = norm1.parse().expect("parse l2_norm_sq");
+    assert!(v1 > 1000.0 && v1 < 1_000_000.0, "unexpected l2_norm_sq={}", v1);
+    assert_eq!(norm1, norm2, "Metal 4 Transformer output must be deterministic across runs");
+
+    let _ = fs::remove_file(&bin);
+}

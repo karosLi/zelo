@@ -128,6 +128,7 @@ pub struct HirFn {
     pub requires: Vec<HirExpr>,
     pub ensures: Vec<HirExpr>,
     pub specialize: bool,
+    pub is_test: bool,
     pub body: HirBlock,
     pub span: Span,
 }
@@ -394,6 +395,9 @@ pub fn lower_and_monomorphize(prog: &Program) -> Result<HirProgram, Vec<Diagnost
     // Resolve `use std.<mod>` imports and splice embedded stdlib declarations cleanly
     let mut merged = prog.clone();
     let mut module_aliases: HashMap<String, String> = HashMap::new(); // alias -> prefix e.g. "std_math"
+    for (alias, prefix) in &prog.resolved_modules {
+        module_aliases.insert(alias.clone(), prefix.clone());
+    }
     let mut loaded_std: HashSet<String> = HashSet::new();
     let mut import_errors = Vec::new();
 
@@ -624,6 +628,7 @@ impl<'a> Lowerer<'a> {
                 requires,
                 ensures,
                 specialize: decl.specialize,
+                is_test: decl.is_test,
                 body,
                 span: decl.span,
             });
@@ -1780,8 +1785,8 @@ fn builtin_return_type(name: &str, _args: &[(ParamMode, HirExpr)]) -> Option<Ty>
         | "json_bench" | "churn_bench" | "str_len" | "json_count_keys"
         | "gpu_local_r" | "gpu_local_c" | "gpu_group_r" | "gpu_group_c" => Ty::I64,
         "str_eq" | "json_validate" => Ty::Bool,
-        "sqrt" | "abs_f64" | "min_f64" | "max_f64" | "fma" | "sin" | "cos" => Ty::F64,
-        "sqrt_f32" | "fma_f32" => Ty::F32,
+        "sqrt" | "abs_f64" | "min_f64" | "max_f64" | "fma" | "sin" | "cos" | "exp" => Ty::F64,
+        "sqrt_f32" | "fma_f32" | "exp_f32" => Ty::F32,
         _ => return None,
     })
 }

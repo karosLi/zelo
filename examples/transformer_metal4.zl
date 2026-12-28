@@ -1,0 +1,251 @@
+// examples/transformer_metal4.zl
+// Complete Qwen/Llama-style Transformer Prefill Block written in 100% pure Zelo on Apple Silicon Metal 4!
+// Pipeline (all zero-copy Unified Memory on GPU):
+//   1. Pre-Attention RMSNorm (`Vec<f32>` -> `Vec<f16>`)
+//   2. Q / K / V FP16xFP16->FP32 projections via Metal 4 Neural Accelerator (`gpu_matmul_f16`)
+//   3. Rotary Positional Embeddings (RoPE, `cos`/`sin` 2D head rotation in-place on GPU)
+//   4. Numerically-stable Causal Multi-Head Self-Attention (online Flash-style 2-pass Softmax)
+//   5. Output FP16 projection + residual stream addition
+//   6. Pre-FFN RMSNorm + SwiGLU MLP (`SiLU(x W_gate) * (x W_up)` -> `W_down` via 3x `gpu_matmul_f16`) + residual
+
+fn rms_norm_to_f16(mut dst: Vec<f16>, src: Vec<f32>, gamma: Vec<f32>, seq_len: i64, d_model: i64) {
+    gpu for row in 0..seq_len {
+        let base = row * d_model
+        var sq: f32 = 0.0
+        for c in 0..d_model {
+            let v = src[base + c]
+            sq = sq + v * v
+        }
+        let inv_rms = 1.0 / sqrt_f32(sq / (d_model as f32) + 0.00001)
+        for c in 0..d_model {
+            dst[base + c] = (src[base + c] * inv_rms * gamma[c]) as f16
+        }
+    }
+}
+
+fn apply_rope(mut q: Vec<f32>, mut k: Vec<f32>, seq_len: i64, d_model: i64, head_dim: i64) {
+    let half_d = d_model / 2
+    let half_hd = head_dim / 2
+    gpu for (pos, pair) in 0..seq_len, 0..half_d {
+        let head = pair / half_hd
+        let local_p = pair - head * half_hd
+        let base = pos * d_model + head * head_dim + local_p * 2
+        // RoPE angular frequency per head-pair dimension
+        let freq = 1.0 / (1.0 + (local_p as f32) * 0.25)
+        let theta = ((pos as f32) * freq) as f64
+        let c_val = cos(theta) as f32
+        let s_val = sin(theta) as f32
+
+        let q0 = q[base]
+        let q1 = q[base + 1]
+        q[base] = q0 * c_val - q1 * s_val
+        q[base + 1] = q0 * s_val + q1 * c_val
+
+        let k0 = k[base]
+        let k1 = k[base + 1]
+        k[base] = k0 * c_val - k1 * s_val
+        k[base + 1] = k0 * s_val + k1 * c_val
+    }
+}
+
+fn causal_mha_to_f16(
+    mut out_f16: Vec<f16>,
+    mut scores: Vec<f32>,
+    q: Vec<f32>,
+    k: Vec<f32>,
+    v: Vec<f32>,
+    seq_len: i64,
+    n_heads: i64,
+    head_dim: i64,
+) {
+    let d_model = n_heads * head_dim
+    let hs = n_heads * seq_len
+    let scale = 1.0 / sqrt_f32(head_dim as f32)
+
+    // Stage 1: Scaled QK^T causal scores across (n_heads * seq_len) x seq_len GPU threads
+    gpu for (hq, k_pos) in 0..hs, 0..seq_len {
+        let head = hq / seq_len
+        let q_pos = hq - head * seq_len
+        if k_pos <= q_pos {
+            let q_base = q_pos * d_model + head * head_dim
+            let k_base = k_pos * d_model + head * head_dim
+            var dot: f32 = 0.0
+            for d in 0..head_dim {
+                dot = dot + q[q_base + d] * k[k_base + d]
+            }
+            scores[hq * seq_len + k_pos] = dot * scale
+        } else {
+            scores[hq * seq_len + k_pos] = -1000000.0
+        }
+    }
+
+    // Stage 2: Numerically-stable row-wise causal Softmax on GPU
+    gpu for hq in 0..hs {
+        let head = hq / seq_len
+        let q_pos = hq - head * seq_len
+        let row_base = hq * seq_len
+        var max_v: f32 = -1000000.0
+        for k_pos in 0..=q_pos {
+            let s = scores[row_base + k_pos]
+            if s > max_v {
+                max_v = s
+            }
+        }
+        var denom: f32 = 0.0
+        for k_pos in 0..=q_pos {
+            let e = exp_f32(scores[row_base + k_pos] - max_v)
+            scores[row_base + k_pos] = e
+            denom = denom + e
+        }
+        let inv = 1.0 / denom
+        for k_pos in 0..=q_pos {
+            scores[row_base + k_pos] = scores[row_base + k_pos] * inv
+        }
+    }
+
+    // Stage 3: Weighted V aggregation directly to FP16 across (n_heads * seq_len) x head_dim threads
+    gpu for (hq, d) in 0..hs, 0..head_dim {
+        let head = hq / seq_len
+        let q_pos = hq - head * seq_len
+        let row_base = hq * seq_len
+        let h_off = head * head_dim + d
+        var acc: f32 = 0.0
+        for k_pos in 0..=q_pos {
+            acc = acc + scores[row_base + k_pos] * v[k_pos * d_model + h_off]
+        }
+        out_f16[q_pos * d_model + h_off] = acc as f16
+    }
+}
+
+fn swiglu_to_f16(mut dst: Vec<f16>, gate: Vec<f32>, up: Vec<f32>, total: i64) {
+    gpu for i in 0..total {
+        let g = gate[i]
+        let silu = g / (1.0 + exp_f32(-g))
+        dst[i] = (silu * up[i]) as f16
+    }
+}
+
+fn residual_add(mut x: Vec<f32>, delta: Vec<f32>, total: i64) {
+    gpu for i in 0..total {
+        x[i] = x[i] + delta[i]
+    }
+}
+
+fn main() -> i64 with io, env, clock {
+    let seq_len: i64 = if arg_count() > 1 { arg_i64(1) } else { 256 }
+    let d_model: i64 = 512
+    let n_heads: i64 = 8
+    let head_dim: i64 = 64
+    let d_ff: i64 = 1536
+
+    let sd = seq_len * d_model
+    let dd = d_model * d_model
+    let dff = d_model * d_ff
+    let sff = seq_len * d_ff
+
+    // Activations (zero-copy Unified Memory)
+    var x = Vec<f32>::zeroed(sd)
+    var x_norm = Vec<f16>::zeroed(sd)
+    var q = Vec<f32>::zeroed(sd)
+    var k = Vec<f32>::zeroed(sd)
+    var v = Vec<f32>::zeroed(sd)
+    var scores = Vec<f32>::zeroed(n_heads * seq_len * seq_len)
+    var attn_f16 = Vec<f16>::zeroed(sd)
+    var proj = Vec<f32>::zeroed(sd)
+    var gate = Vec<f32>::zeroed(sff)
+    var up = Vec<f32>::zeroed(sff)
+    var ffn_mid = Vec<f16>::zeroed(sff)
+    var down = Vec<f32>::zeroed(sd)
+
+    // Transformer layer weights (FP16 weights for Metal 4 Neural Accelerator!)
+    var gamma1 = Vec<f32>::zeroed(d_model)
+    var gamma2 = Vec<f32>::zeroed(d_model)
+    var wq = Vec<f16>::zeroed(dd)
+    var wk = Vec<f16>::zeroed(dd)
+    var wv = Vec<f16>::zeroed(dd)
+    var wo = Vec<f16>::zeroed(dd)
+    var w_gate = Vec<f16>::zeroed(dff)
+    var w_up = Vec<f16>::zeroed(dff)
+    var w_down = Vec<f16>::zeroed(dff)
+
+    // Deterministic full-rank Xavier initialization via GPU SplitMix64
+    gpu for i in 0..d_model {
+        gamma1[i] = 1.0
+        gamma2[i] = 1.0
+    }
+    gpu for (r, c) in 0..seq_len, 0..d_model {
+        let h = ((splitmix64(r * 65537 + c * 131 + 1) & 1023) as f32 - 511.5) * 0.002
+        x[r * d_model + c] = h
+    }
+    gpu for (r, c) in 0..d_model, 0..d_model {
+        let idx = r * d_model + c
+        wq[idx] = (((splitmix64(idx * 7 + 11) & 1023) as f32 - 511.5) * 0.00012) as f16
+        wk[idx] = (((splitmix64(idx * 7 + 23) & 1023) as f32 - 511.5) * 0.00012) as f16
+        wv[idx] = (((splitmix64(idx * 7 + 37) & 1023) as f32 - 511.5) * 0.00012) as f16
+        wo[idx] = (((splitmix64(idx * 7 + 53) & 1023) as f32 - 511.5) * 0.00012) as f16
+    }
+    gpu for (r, c) in 0..d_model, 0..d_ff {
+        let idx = r * d_ff + c
+        w_gate[idx] = (((splitmix64(idx * 11 + 71) & 1023) as f32 - 511.5) * 0.00010) as f16
+        w_up[idx] = (((splitmix64(idx * 11 + 89) & 1023) as f32 - 511.5) * 0.00010) as f16
+    }
+    gpu for (r, c) in 0..d_ff, 0..d_model {
+        let idx = r * d_model + c
+        w_down[idx] = (((splitmix64(idx * 13 + 107) & 1023) as f32 - 511.5) * 0.00008) as f16
+    }
+
+    // Warmup 1 full Transformer block to warm GPU P-state & MTLBinaryArchive
+    rms_norm_to_f16(mut x_norm, x, gamma1, seq_len, d_model)
+    gpu_matmul_f16(q, x_norm, wq, seq_len, d_model, d_model)
+    gpu_matmul_f16(k, x_norm, wk, seq_len, d_model, d_model)
+    gpu_matmul_f16(v, x_norm, wv, seq_len, d_model, d_model)
+    apply_rope(mut q, mut k, seq_len, d_model, head_dim)
+    causal_mha_to_f16(mut attn_f16, mut scores, q, k, v, seq_len, n_heads, head_dim)
+    gpu_matmul_f16(proj, attn_f16, wo, seq_len, d_model, d_model)
+    residual_add(mut x, proj, sd)
+    rms_norm_to_f16(mut x_norm, x, gamma2, seq_len, d_model)
+    gpu_matmul_f16(gate, x_norm, w_gate, seq_len, d_ff, d_model)
+    gpu_matmul_f16(up, x_norm, w_up, seq_len, d_ff, d_model)
+    swiglu_to_f16(mut ffn_mid, gate, up, sff)
+    gpu_matmul_f16(down, ffn_mid, w_down, seq_len, d_model, d_ff)
+    residual_add(mut x, down, sd)
+    gpu_sync()
+
+    // Reset input `x` and benchmark 5 steady-state pipelined Transformer blocks!
+    gpu for (r, c) in 0..seq_len, 0..d_model {
+        let h = ((splitmix64(r * 65537 + c * 131 + 1) & 1023) as f32 - 511.5) * 0.002
+        x[r * d_model + c] = h
+    }
+    gpu_sync()
+
+    let t0 = clock_ns()
+    for layer in 0..5 {
+        rms_norm_to_f16(mut x_norm, x, gamma1, seq_len, d_model)
+        gpu_matmul_f16(q, x_norm, wq, seq_len, d_model, d_model)
+        gpu_matmul_f16(k, x_norm, wk, seq_len, d_model, d_model)
+        gpu_matmul_f16(v, x_norm, wv, seq_len, d_model, d_model)
+        apply_rope(mut q, mut k, seq_len, d_model, head_dim)
+        causal_mha_to_f16(mut attn_f16, mut scores, q, k, v, seq_len, n_heads, head_dim)
+        gpu_matmul_f16(proj, attn_f16, wo, seq_len, d_model, d_model)
+        residual_add(mut x, proj, sd)
+        rms_norm_to_f16(mut x_norm, x, gamma2, seq_len, d_model)
+        gpu_matmul_f16(gate, x_norm, w_gate, seq_len, d_ff, d_model)
+        gpu_matmul_f16(up, x_norm, w_up, seq_len, d_ff, d_model)
+        swiglu_to_f16(mut ffn_mid, gate, up, sff)
+        gpu_matmul_f16(down, ffn_mid, w_down, seq_len, d_model, d_ff)
+        residual_add(mut x, down, sd)
+    }
+    gpu_sync()
+    let per_layer_us = (clock_ns() - t0) / 5000
+
+    let l2_sum = gpu reduce(+, 0.0) i in 0..sd {
+        x[i] * x[i]
+    }
+    let tok_per_sec = if per_layer_us > 0 {
+        (seq_len * 1000000) / per_layer_us
+    } else {
+        0
+    }
+    println_str(f"transformer_metal4 seq={seq_len} d={d_model} ff={d_ff} heads={n_heads}: {per_layer_us} us/layer ({tok_per_sec} tok/s/layer), l2_norm_sq={l2_sum}")
+    0
+}

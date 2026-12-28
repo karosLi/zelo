@@ -627,6 +627,7 @@ impl MslCtx {
                     "abs_f64" => format!("fabs({})", a.join(", ")),
                     "sin" => format!("sin({})", a.join(", ")),
                     "cos" => format!("cos({})", a.join(", ")),
+                    "exp" | "exp_f32" => format!("exp({})", a.join(", ")),
                     "min_f64" => format!("fmin({})", a.join(", ")),
                     "max_f64" => format!("fmax({})", a.join(", ")),
                     other => format!("zl_fn_{}({})", other, a.join(", ")),

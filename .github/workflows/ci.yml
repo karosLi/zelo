@@ -27,11 +27,13 @@ jobs:
           if system_profiler SPDisplaysDataType 2>/dev/null | grep -qi "Metal"; then
             cargo test --release --workspace
           else
-            cargo test --release --workspace -- --skip gpu_2d_grid_octagon_proof_and_simdgroup_gemm --skip gpu_fp16_neural_accel_and_shared_tile_stencil
+            cargo test --release --workspace -- --skip gpu_2d_grid_octagon_proof_and_simdgroup_gemm --skip gpu_fp16_neural_accel_and_shared_tile_stencil --skip metal4_transformer_block_end_to_end
           fi
-      - name: Smoke-test zero-LLVM Direct ARM64 CLI & MAP_JIT
+      - name: Smoke-test zero-LLVM Direct ARM64 CLI, MAP_JIT, zelo test & zelo fmt
         run: |
           ./target/release/zelo --version
+          ./target/release/zelo fmt --check examples tests
+          ./target/release/zelo test
           ./target/release/zelo proofs examples/octagon_generics.zl
           ./target/release/zelo run --jit examples/direct_enum_str_match.zl
           ./target/release/zelo run --jit examples/direct_vec_struct_neon.zl

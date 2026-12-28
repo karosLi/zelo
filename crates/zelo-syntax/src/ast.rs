@@ -142,6 +142,7 @@ pub struct FnDecl {
     pub requires: Vec<Expr>,
     pub ensures: Vec<Expr>,
     pub specialize: bool,
+    pub is_test: bool,
     pub body: Block,
     pub span: Span,
 }
@@ -156,6 +157,7 @@ pub enum ExecSpace {
 #[derive(Debug, Clone)]
 pub struct ImportDecl {
     pub path: Vec<String>,
+    pub local_path: Option<String>,
     pub alias: Option<String>,
     pub span: Span,
 }
@@ -163,6 +165,7 @@ pub struct ImportDecl {
 #[derive(Debug, Clone)]
 pub struct Program {
     pub imports: Vec<ImportDecl>,
+    pub resolved_modules: Vec<(String, String)>,
     pub consts: Vec<ConstDecl>,
     pub structs: Vec<StructDecl>,
     pub enums: Vec<EnumDecl>,

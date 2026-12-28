@@ -1,0 +1,48 @@
+// tests/smoke.zl
+// Native `zelo test` smoke suite (runs via sub-millisecond Direct ARM64 Mach-O, zero LLVM).
+
+use ./math_helpers as mh
+
+enum Outcome<T> {
+    Ok(T),
+    Err(i64),
+}
+
+fn unwrap_or(o: Outcome<i64>, fallback: i64) -> i64 {
+    match o {
+        Outcome::Ok(v) => v,
+        Outcome::Err(_) => fallback,
+    }
+}
+
+@test
+fn test_local_module_import_and_struct() {
+    let a = Vec2 { x: 3, y: 4 }
+    let b = Vec2 { x: 2, y: -1 }
+    assert(mh.dot2(a, b) == 2)
+    assert(mh.norm2_sq(a) == 25)
+}
+
+@test
+fn test_vec_and_octagon_contract() {
+    var xs = Vec<i64>::with_capacity(8)
+    xs.push(-10)
+    xs.push(5)
+    xs.push(12)
+    xs.push(100)
+    assert(xs.len() == 4)
+    assert(mh.clamp_sum(xs, 0, 20) == 37)
+}
+
+@test
+fn test_enum_match_and_fstring_slice() {
+    let v1 = unwrap_or(Outcome<i64>::Ok(42), -1)
+    let v2 = unwrap_or(Outcome<i64>::Err(7), -1)
+    assert(v1 == 42)
+    assert(v2 == -1)
+
+    let msg = f"Zelo:{v1}:{v2}"
+    assert(msg == "Zelo:42:-1")
+    assert(msg[0..4] == "Zelo")
+    assert(msg.len() == 10)
+}

@@ -109,10 +109,13 @@ impl Parser {
 
         while !self.at(&TokenKind::Eof) {
             let mut specialize = false;
+            let mut is_test = false;
             while self.eat(&TokenKind::At) {
                 if let Ok((attr, _)) = self.expect_ident("attribute") {
                     if attr == "specialize" {
                         specialize = true;
+                    } else if attr == "test" {
+                        is_test = true;
                     }
                 }
             }
@@ -155,7 +158,7 @@ impl Parser {
                     }
                 }
                 TokenKind::Fn => {
-                    if let Ok(f) = self.parse_fn(specialize) {
+                    if let Ok(f) = self.parse_fn(specialize, is_test) {
                         functions.push(f);
                     } else {
                         self.sync_top();
@@ -174,6 +177,7 @@ impl Parser {
 
         Program {
             imports,
+            resolved_modules: Vec::new(),
             consts,
             structs,
             enums,
@@ -184,6 +188,66 @@ impl Parser {
 
     fn parse_use(&mut self) -> Result<ImportDecl, ()> {
         let start = self.bump().span;
+        // Support relative module paths: `use ./utils`, `use ./sub/math as m`, `use "../lib/ops" as o`
+        if let TokenKind::Str(s) = self.peek().kind.clone() {
+            let sp = self.bump().span;
+            let mut end = sp;
+            let alias = if self.eat(&TokenKind::As) {
+                let (a, asp) = self.expect_ident("import alias")?;
+                end = asp;
+                Some(a)
+            } else {
+                None
+            };
+            self.eat(&TokenKind::Semi);
+            return Ok(ImportDecl {
+                path: Vec::new(),
+                local_path: Some(s),
+                alias,
+                span: start.merge(end),
+            });
+        }
+        if self.at(&TokenKind::Dot) || self.at(&TokenKind::DotDot) {
+            let mut rel = String::new();
+            loop {
+                if self.eat(&TokenKind::DotDot) {
+                    rel.push_str("..");
+                } else if self.eat(&TokenKind::Dot) {
+                    rel.push('.');
+                } else {
+                    break;
+                }
+                if self.eat(&TokenKind::Slash) {
+                    rel.push('/');
+                } else {
+                    break;
+                }
+            }
+            let (first, fsp) = self.expect_ident("module path segment")?;
+            rel.push_str(&first);
+            let mut end = fsp;
+            while self.eat(&TokenKind::Slash) {
+                rel.push('/');
+                let (seg, ssp) = self.expect_ident("module path segment")?;
+                rel.push_str(&seg);
+                end = ssp;
+            }
+            let alias = if self.eat(&TokenKind::As) {
+                let (a, asp) = self.expect_ident("import alias")?;
+                end = asp;
+                Some(a)
+            } else {
+                None
+            };
+            self.eat(&TokenKind::Semi);
+            return Ok(ImportDecl {
+                path: Vec::new(),
+                local_path: Some(rel),
+                alias,
+                span: start.merge(end),
+            });
+        }
+
         let (first, mut end) = self.expect_ident("module path")?;
         let mut path = vec![first];
         while self.eat(&TokenKind::Dot) || self.eat(&TokenKind::ColonColon) {
@@ -201,6 +265,7 @@ impl Parser {
         self.eat(&TokenKind::Semi);
         Ok(ImportDecl {
             path,
+            local_path: None,
             alias,
             span: start.merge(end),
         })
@@ -329,7 +394,7 @@ impl Parser {
         })
     }
 
-    fn parse_fn(&mut self, specialize: bool) -> Result<FnDecl, ()> {
+    fn parse_fn(&mut self, specialize: bool, is_test: bool) -> Result<FnDecl, ()> {
         let start = self.bump().span;
         let (name, _) = self.expect_ident("function name")?;
         let type_params = self.parse_type_params()?;
@@ -436,6 +501,7 @@ impl Parser {
             requires,
             ensures,
             specialize,
+            is_test,
             body,
             span,
         })

@@ -1,5 +1,7 @@
+mod fmt;
 mod lsp;
 mod pkg;
+mod test_runner;
 
 use std::env;
 use std::fs;
@@ -14,10 +16,10 @@ use zelo_codegen_native::{
 };
 use zelo_opt::optimize_program;
 use zelo_opt::pure_eval::eval_pure_closed;
-use zelo_syntax::{lower_and_monomorphize, parse_program, Diagnostic, IncrementalCache};
+use zelo_syntax::{load_program_from_file, lower_and_monomorphize, Diagnostic, IncrementalCache};
 use zelo_verify::verify_program;
 
-const VERSION: &str = "zelo 0.4.0 (direct-arm64-enum-str-vec-neon, arm64-jit, metal4-fp16-neural-accel-shared-tiles, llvm-22-inproc, octagon-dbm, egraph-pe, lsp, pkg, stdlib)";
+const VERSION: &str = "zelo 0.5.0 (direct-arm64-enum-str-vec-neon, arm64-jit, metal4-fp16-neural-accel-shared-tiles, llvm-22-inproc, octagon-dbm, egraph-pe, modules, test, fmt, lsp, pkg, stdlib)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BuildMode {
@@ -52,6 +54,8 @@ fn main() {
         "build" => cmd_build(rest),
         "bench-compile" => cmd_bench_compile(rest),
         "run" => cmd_run(rest),
+        "test" => test_runner::cmd_test(rest, &find_runtime_c(), &cache_dir_path()),
+        "fmt" => fmt::cmd_fmt(rest),
         "emit-ir" => cmd_emit_ir(rest),
         "lsp" => lsp::run_lsp_stdio(),
         "new" => pkg::cmd_new(rest),
@@ -74,6 +78,8 @@ Usage:\n  \
   zelo proofs <file.zl> [--json]\n  \
   zelo build <file.zl> [--dev | --release | --supercompile] [--target macos-arm64|linux-x64|wasm32] [-o <out>]\n  \
   zelo run <file.zl> [--jit | --dev | --release] [-- <args...>]\n  \
+  zelo test [path] [--filter <substr>] [--release] [--json]\n  \
+  zelo fmt [path...] [--check]\n  \
   zelo emit-ir <file.zl> [-o <out.ll>]\n  \
   zelo new <project_name>\n  \
   zelo pkg <init|add|lock|list|std> [args...]\n  \
@@ -149,20 +155,14 @@ fn cmd_check(args: &[String]) -> i32 {
         return 2;
     };
     let t0 = Instant::now();
-    let src = match fs::read_to_string(&path) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("zelo: failed to read `{}`: {}", path, e);
-            return 1;
-        }
-    };
-    let ast = match parse_program(&src) {
+    let ast = match load_program_from_file(Path::new(&path)) {
         Ok(p) => p,
         Err(diags) => {
             print_diagnostics(&diags, json);
             return 1;
         }
     };
+    let src = fs::read_to_string(&path).unwrap_or_default();
 
     let inc_note = if incremental {
         let cpath = cache_dir_path().join(format!(
@@ -240,14 +240,7 @@ fn cmd_proofs(args: &[String]) -> i32 {
         eprintln!("zelo proofs: missing input file");
         return 2;
     };
-    let src = match fs::read_to_string(&path) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("zelo: {}", e);
-            return 1;
-        }
-    };
-    let ast = match parse_program(&src) {
+    let ast = match load_program_from_file(Path::new(&path)) {
         Ok(p) => p,
         Err(d) => {
             print_diagnostics(&d, json);
@@ -309,14 +302,7 @@ fn cmd_emit_ir(args: &[String]) -> i32 {
         eprintln!("zelo emit-ir: missing input file");
         return 2;
     };
-    let src = match fs::read_to_string(&path) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("zelo: {}", e);
-            return 1;
-        }
-    };
-    let ast = match parse_program(&src) {
+    let ast = match load_program_from_file(Path::new(&path)) {
         Ok(p) => p,
         Err(d) => {
             print_diagnostics(&d, false);
@@ -362,14 +348,7 @@ fn cmd_bench_compile(args: &[String]) -> i32 {
     let t0 = Instant::now();
     let mut total_instrs = 0usize;
     for (idx, path) in args.iter().enumerate() {
-        let src = match fs::read_to_string(path) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("zelo: {}", e);
-                return 1;
-            }
-        };
-        let ast = match parse_program(&src) {
+        let ast = match load_program_from_file(Path::new(path)) {
             Ok(p) => p,
             Err(d) => {
                 print_diagnostics(&d, false);
@@ -479,14 +458,7 @@ fn cmd_build(args: &[String]) -> i32 {
     });
 
     let t0 = Instant::now();
-    let src = match fs::read_to_string(&path) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("zelo: {}", e);
-            return 1;
-        }
-    };
-    let ast = match parse_program(&src) {
+    let ast = match load_program_from_file(Path::new(&path)) {
         Ok(p) => p,
         Err(d) => {
             print_diagnostics(&d, false);
@@ -680,14 +652,7 @@ fn cmd_run(args: &[String]) -> i32 {
         return 2;
     };
 
-    let src = match fs::read_to_string(&path) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("zelo: {}", e);
-            return 1;
-        }
-    };
-    let ast = match parse_program(&src) {
+    let ast = match load_program_from_file(Path::new(&path)) {
         Ok(p) => p,
         Err(d) => {
             print_diagnostics(&d, false);

@@ -241,6 +241,8 @@ declare double @llvm.fma.f64(double, double, double)
 declare float @llvm.fma.f32(float, float, float)
 declare double @llvm.sin.f64(double)
 declare double @llvm.cos.f64(double)
+declare double @llvm.exp.f64(double)
+declare float @llvm.exp.f32(float)
 declare double @llvm.minnum.f64(double, double)
 declare double @llvm.maxnum.f64(double, double)
 
@@ -2354,6 +2356,18 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let a = self.emit_expr(&args[0].1);
                 let r = self.fresh_tmp();
                 let _ = writeln!(self.body, "  {} = call double @llvm.cos.f64(double {})", r, a);
+                return r;
+            }
+            "exp" => {
+                let a = self.emit_expr(&args[0].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call double @llvm.exp.f64(double {})", r, a);
+                return r;
+            }
+            "exp_f32" => {
+                let a = self.emit_expr(&args[0].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call float @llvm.exp.f32(float {})", r, a);
                 return r;
             }
             "min_f64" => {

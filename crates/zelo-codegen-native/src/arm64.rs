@@ -2413,7 +2413,7 @@ impl<'a> FnCodegen<'a> {
             }
             "crc32c_bench" | "sha256_bench" | "base64_bench" | "sort_bench" | "map_bench"
             | "heap_bench" | "json_bench" | "churn_bench" | "clock_ns" | "arg_count"
-            | "arg_i64" | "println_f64" | "print_f64" | "sin" | "cos"
+            | "arg_i64" | "println_f64" | "print_f64" | "sin" | "cos" | "exp" | "exp_f32"
             | "json_validate" | "json_count_keys" | "gpu_matmul_f32" | "gpu_matmul_f16"
             | "gpu_sync" | "gpu_barrier" => {
                 return Err(format!("builtin `{}` requires C/SIMD/Metal runtime (LLVM backend)", callee));

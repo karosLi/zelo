@@ -1,0 +1,146 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Zelo",
+  "scopeName": "source.zelo",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#attributes" },
+    { "include": "#fstrings" },
+    { "include": "#strings" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#builtins" },
+    { "include": "#numbers" },
+    { "include": "#functions" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.zelo",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.block.zelo",
+          "begin": "/\\*",
+          "end": "\\*/"
+        }
+      ]
+    },
+    "attributes": {
+      "patterns": [
+        {
+          "name": "entity.other.attribute-name.zelo",
+          "match": "@(?:specialize|test)\\b"
+        }
+      ]
+    },
+    "fstrings": {
+      "patterns": [
+        {
+          "name": "string.interpolated.zelo",
+          "begin": "f\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.zelo",
+              "match": "\\\\.|\\{\\{|\\}\\}"
+            },
+            {
+              "name": "meta.embedded.expression.zelo",
+              "begin": "\\{",
+              "end": "\\}",
+              "patterns": [
+                { "include": "$self" }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.zelo",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.zelo",
+              "match": "\\\\."
+            }
+          ]
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.zelo",
+          "match": "\\b(?:if|else|while|for|in|match|return|become|break|continue|assert|par|gpu|reduce|requires|ensures|with)\\b"
+        },
+        {
+          "name": "keyword.declaration.zelo",
+          "match": "\\b(?:fn|let|var|const|struct|enum|table|shared|use|pub|as|mut|take|ref|of)\\b"
+        },
+        {
+          "name": "constant.language.boolean.zelo",
+          "match": "\\b(?:true|false)\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "storage.type.primitive.zelo",
+          "match": "\\b(?:i64|i32|u64|u32|u8|f64|f32|f16|bool|str|void|Vec)\\b"
+        },
+        {
+          "name": "entity.name.type.zelo",
+          "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
+        }
+      ]
+    },
+    "builtins": {
+      "patterns": [
+        {
+          "name": "support.function.builtin.zelo",
+          "match": "\\b(?:gpu_matmul_f16|gpu_matmul_f32|gpu_sync|gpu_barrier|gpu_local_r|gpu_local_c|gpu_group_r|gpu_group_c|println_i64|print_i64|println_f64|print_f64|println_str|print_str|println|print|clock_ns|arg_count|arg_i64|splitmix64|sqrt|sqrt_f32|fma|fma_f32|exp|exp_f32|sin|cos|abs_f64|min_f64|max_f64|str_len|str_eq)\\b"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex.zelo",
+          "match": "\\b0[xX][0-9a-fA-F_]+\\b"
+        },
+        {
+          "name": "constant.numeric.float.zelo",
+          "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*(?:[eE][+-]?[0-9_]+)?\\b"
+        },
+        {
+          "name": "constant.numeric.integer.zelo",
+          "match": "\\b[0-9][0-9_]*\\b"
+        }
+      ]
+    },
+    "functions": {
+      "patterns": [
+        {
+          "name": "entity.name.function.zelo",
+          "match": "\\b([a-z_][a-zA-Z0-9_]*)\\s*(?=\\()"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.zelo",
+          "match": "=>|->|::|\\.\\.=|\\.\\.|==|!=|<=|>=|&&|\\|\\||<<|>>|\\+=|-=|\\*=|/=|[=+\\-*/%&|^~!<>]"
+        }
+      ]
+    }
+  }
+}
