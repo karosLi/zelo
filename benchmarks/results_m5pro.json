@@ -1,0 +1,211 @@
+{
+  "host": {
+    "cpu": "Apple M5 Pro",
+    "cores": 15
+  },
+  "compile_latency": {
+    "grace_dev_ms": 48.19,
+    "grace_release_ms": 41.82,
+    "zelo_dev_cli_ms": 3.59,
+    "zelo_dev_per_file_ms": 0.242,
+    "zelo_dev_generics_vec_per_file_ms": 0.559,
+    "zelo_dev_enum_str_per_file_ms": 0.391,
+    "zelo_jit_ms": 3.4,
+    "zelo_supercompile_ms": 16.87,
+    "speedup_cli_vs_grace_dev": 13.43,
+    "speedup_true_vs_grace_dev": 199.1,
+    "speedup_generics_vec_vs_grace_dev": 86.2,
+    "speedup_enum_str_vs_grace_dev": 123.2
+  },
+  "user_compute": {
+    "workloads": [
+      {
+        "name": "particles_1m_50steps",
+        "desc": "1M particles x 50 kinematics steps + energy (SoA table + NEON + 15-core vs scalar Vec)",
+        "grace_ms": 184.48,
+        "zelo_ms": 25.43,
+        "speedup": 7.25,
+        "checksum": "665514722400"
+      },
+      {
+        "name": "open_filter_50m",
+        "desc": "50M runtime-input samples through configurable filter (@specialize + FMA + 15-core NEON)",
+        "grace_ms": 33.35,
+        "zelo_ms": 4.71,
+        "speedup": 7.08,
+        "checksum": "61855892"
+      },
+      {
+        "name": "physics_f64_50m",
+        "desc": "50M IEEE-754 f64 orbital/damping evaluations (E-graph FMA + NEON + 15-core work-stealing)",
+        "grace_ms": 196.44,
+        "zelo_ms": 9.46,
+        "speedup": 20.78,
+        "checksum": "109503961"
+      },
+      {
+        "name": "montecarlo_50m",
+        "desc": "50M SplitMix64 Monte-Carlo samples (inline PRNG + 15-core par reduce vs Grace std.rand)",
+        "grace_ms": 54.57,
+        "zelo_ms": 6.65,
+        "speedup": 8.21,
+        "checksum": "39271848"
+      },
+      {
+        "name": "columnar_etl_10m",
+        "desc": "10M-row Columnar ETL analytics (SoA table + 15-core NEON par for/reduce vs Grace Vec)",
+        "grace_ms": 36.38,
+        "zelo_ms": 16.08,
+        "speedup": 2.26,
+        "checksum": "24889613867"
+      },
+      {
+        "name": "crc32c_100m",
+        "desc": "100 MB Hardware ARMv8 CRC-32C (multi-core GF(2) combine vs Grace 0.2.11 4-way crc32cx)",
+        "grace_ms": 13.19,
+        "zelo_ms": 10.64,
+        "speedup": 1.24,
+        "checksum": "2380675165"
+      }
+    ],
+    "geomean_speedup": 5.39,
+    "wins": 6,
+    "total": 6
+  },
+  "metal_gpu": {
+    "workloads": [
+      {
+        "name": "gpu_physics_400m",
+        "desc": "400M orbital physics evaluations (8 substeps = 3.2B FP ops; Metal 4 GPU vs Grace -O3)",
+        "grace_ms": 1513.03,
+        "zelo_gpu_ms": 56.27,
+        "speedup": 26.89,
+        "checksum": "876034009"
+      },
+      {
+        "name": "gpu_montecarlo_400m",
+        "desc": "400M 64-bit SplitMix64 Monte-Carlo samples (Metal 4 native `long` -> 100% BIT-EXACT)",
+        "grace_ms": 433.63,
+        "zelo_gpu_ms": 58.54,
+        "speedup": 7.41,
+        "checksum": "314159013"
+      },
+      {
+        "name": "gpu_soa_particles_4m_50s",
+        "desc": "4M particles x 50 pipelined zero-copy Metal 4 steps + GPU tree reduce (100% BIT-EXACT i64)",
+        "grace_ms": 653.57,
+        "zelo_gpu_ms": 125.57,
+        "speedup": 5.2,
+        "checksum": "2662242742656"
+      },
+      {
+        "name": "gpu_2d_stencil_2048",
+        "desc": "2048x2048 2D 5-point Gaussian stencil x 20 passes (2D `gpu for (r,c)` 16x16 tiles, 100% BIT-EXACT i64)",
+        "grace_ms": 115.06,
+        "zelo_gpu_ms": 53.41,
+        "speedup": 2.15,
+        "checksum": "137397021502"
+      },
+      {
+        "name": "gpu_gemm_1024_e2e",
+        "desc": "1024x1024 GEMM (2.15 GFLOPs, Apple Silicon `simdgroup_float8x8` + `MTLBinaryArchive` vs Grace i-k-j -O3, 100% BIT-EXACT)",
+        "grace_ms": 590.74,
+        "zelo_gpu_ms": 45.36,
+        "speedup": 13.02,
+        "checksum": "13153337344"
+      }
+    ],
+    "end_to_end_geomean_speedup": 7.81,
+    "steady_state_physics_100mx32": {
+      "grace_ms": 2695.81,
+      "zelo_gpu_kernel_ms": 12.09,
+      "speedup": 223.0,
+      "checksum": "219454785"
+    },
+    "steady_state_f32_gemm": {
+      "1024": {
+        "grace_ms": 566.7,
+        "zelo_gpu_kernel_ms": 2.65,
+        "speedup": 213.7,
+        "tflops": 0.81,
+        "checksum": "13153337344"
+      },
+      "2048": {
+        "grace_ms": 4615.59,
+        "zelo_gpu_kernel_ms": 3.5,
+        "speedup": 1319.1,
+        "tflops": 4.91,
+        "checksum": "105226698752"
+      }
+    },
+    "steady_state_f16_neural_accel_gemm": {
+      "1024": {
+        "grace_ms": 566.7,
+        "zelo_gpu_f16_kernel_ms": 0.628,
+        "speedup": 902.4,
+        "tflops": 3.42,
+        "checksum": "13153337344"
+      },
+      "2048": {
+        "grace_ms": 4615.59,
+        "zelo_gpu_f16_kernel_ms": 2.889,
+        "speedup": 1597.6,
+        "tflops": 5.95,
+        "checksum": "105226698752"
+      }
+    },
+    "steady_state_shared_tile_stencil_2048": {
+      "grace_ms": 115.06,
+      "zelo_gpu_shared_ms": 44.203,
+      "speedup": 2.6,
+      "checksum": "137397021502"
+    }
+  },
+  "verification_depth": [
+    {
+      "case": "simple_loop",
+      "desc": "for i in 0..a.len() { a[i] }",
+      "grace_elided": 1,
+      "zelo_elided": 1,
+      "total_sites": 1,
+      "zelo_us": 20
+    },
+    {
+      "case": "binary_search_mid",
+      "desc": "while lo < hi { mid = lo + (hi - lo)/2; arr[mid] }",
+      "grace_elided": 0,
+      "zelo_elided": 1,
+      "total_sites": 1,
+      "zelo_us": 111
+    },
+    {
+      "case": "sliding_window_4",
+      "desc": "for i in 0..(n - 3) { a[i] + a[i+1] + a[i+2] + a[i+3] }",
+      "grace_elided": 0,
+      "zelo_elided": 4,
+      "total_sites": 4,
+      "zelo_us": 25
+    },
+    {
+      "case": "two_pointer",
+      "desc": "requires 0 <= i < j < a.len() => a[i] + a[j]",
+      "grace_elided": 0,
+      "zelo_elided": 2,
+      "total_sites": 2,
+      "zelo_us": 18
+    },
+    {
+      "case": "matrix_2d_stride",
+      "desc": "0 <= r < rows && 0 <= c < cols && len >= rows*cols => g[r*cols+c]",
+      "grace_elided": 0,
+      "zelo_elided": 1,
+      "total_sites": 1,
+      "zelo_us": 37
+    }
+  ],
+  "binary_sizes": {
+    "linux_x64_elf_bytes": 150,
+    "macos_arm64_macho_bytes": 16640,
+    "wasm32_bytes": 61
+  }
+}

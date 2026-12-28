@@ -1,0 +1,21 @@
+# Rust / Cargo build outputs
+/target
+**/*.rs.bk
+
+# Zelo compiler & Metal caches
+.zelo-cache/
+zelo-metal-cache/
+*.metallib
+*.binarch
+*.o
+*.ll
+
+# Editors & OS metadata
+.DS_Store
+.vscode/.ropeproject
+editors/vscode/node_modules/
+editors/vscode/*.vsix
+
+# Temp binaries / benchmark scratch
+/tmp_*
+*.out

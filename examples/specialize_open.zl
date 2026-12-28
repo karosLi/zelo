@@ -1,0 +1,33 @@
+// Example 3: Open-Program `@specialize` Partial Evaluation + E-Graph Optimization
+// Specializes a configurable polynomial/affine filter on known compile-time coefficients
+// while keeping the input sample stream completely dynamic at runtime!
+
+@specialize
+fn eval_filter(x: f64, degree: i64, c0: f64, c1: f64, c2: f64, c3: f64, use_clamp: bool) -> f64 {
+    var acc: f64 = c0
+    for k in 1..=degree {
+        if k == 1 {
+            acc = acc + c1 * x
+        } else if k == 2 {
+            acc = acc + c2 * x * x
+        } else if k == 3 {
+            acc = acc + c3 * x * x * x
+        }
+    }
+    if use_clamp {
+        if acc < -1000.0 { return -1000.0 }
+        if acc > 1000.0 { return 1000.0 }
+    }
+    acc
+}
+
+fn main() -> i64 with io {
+    let n: i64 = 10_000_000
+    let total = par reduce(+, 0.0) i in 0..n {
+        let x = ((i % 1024) as f64) * 0.001
+        // `@specialize` unrolls `degree=3`, eliminates `use_clamp=false`, and E-graph fuses FMAs!
+        eval_filter(x, 3, 1.5, -0.75, 0.25, 0.125, false)
+    }
+    println_i64(total as i64)
+    0
+}

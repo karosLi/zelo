@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  macos-arm64:
+    name: macOS Apple Silicon (Direct ARM64 + LLVM + Verify)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+      - name: Build release workspace (zero external Cargo deps)
+        run: cargo build --release --workspace
+      - name: Run unit & integration tests
+        run: |
+          # GitHub virtualized macOS runners do not expose a physical Metal GPU device;
+          # run full Metal 4 GPU suites whenever a Metal device is present, and skip only
+          # physical-GPU tests on headless CI VMs.
+          if system_profiler SPDisplaysDataType 2>/dev/null | grep -qi "Metal"; then
+            cargo test --release --workspace
+          else
+            cargo test --release --workspace -- --skip gpu_2d_grid_octagon_proof_and_simdgroup_gemm --skip gpu_fp16_neural_accel_and_shared_tile_stencil
+          fi
+      - name: Smoke-test zero-LLVM Direct ARM64 CLI & MAP_JIT
+        run: |
+          ./target/release/zelo --version
+          ./target/release/zelo proofs examples/octagon_generics.zl
+          ./target/release/zelo run --jit examples/direct_enum_str_match.zl
+          ./target/release/zelo run --jit examples/direct_vec_struct_neon.zl
+
+  linux-x64:
+    name: Linux x86-64 (Frontend, Octagon DBM, E-Graph, ELF/Wasm)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+      - name: Check workspace & run cross-platform tests
+        run: |
+          cargo check --workspace
+          cargo test --release --lib --workspace
+          cargo test --release --test integration_tests -- \
+            octagon_proves_binary_search_and_rejects_broken_invariant \
+            octagon_proves_sliding_window_two_pointer_2d_and_guarded_div \
+            rejects_oob_div0_capabilities_ownership_and_aliasing \
+            function_level_incremental_early_cutoff \
+            embedded_stdlib_and_gpu_effect_purity_firewall \
+            lsp_protocol_and_pkg_manager_end_to_end

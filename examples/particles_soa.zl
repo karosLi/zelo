@@ -1,0 +1,50 @@
+// Example 1: First-Class `table` (64B-aligned SoA) + 15-Core NEON `par for` & `par reduce`
+// + Octagon/DBM zero-bounds-check proof elision.
+
+table Particles {
+    x: f64,
+    y: f64,
+    z: f64,
+    vx: f64,
+    vy: f64,
+    vz: f64,
+    mass: f64,
+}
+
+fn main() -> i64 with io {
+    let n: i64 = 1_000_000
+    var p = Particles::zeroed(n)
+
+    // Initialize 1,000,000 particles in parallel across all cores
+    par for i in 0..n {
+        let fi = i as f64
+        p.x[i] = fi * 0.001
+        p.y[i] = fi * 0.002
+        p.z[i] = fi * 0.003
+        p.vx[i] = 0.5
+        p.vy[i] = -0.25
+        p.vz[i] = 0.125
+        p.mass[i] = 1.0 + (fi * 0.000001)
+    }
+
+    let dt: f64 = 0.016
+    let damping: f64 = 0.9999
+    for step in 0..50 {
+        par for i in 0..n {
+            p.vx[i] = p.vx[i] * damping + 0.001
+            p.vy[i] = p.vy[i] * damping - 0.002
+            p.vz[i] = p.vz[i] * damping + 0.0005
+            p.x[i] = p.x[i] + p.vx[i] * dt
+            p.y[i] = p.y[i] + p.vy[i] * dt
+            p.z[i] = p.z[i] + p.vz[i] * dt
+        }
+    }
+
+    let total_energy = par reduce(+, 0.0) i in 0..n {
+        let speed2 = p.vx[i] * p.vx[i] + p.vy[i] * p.vy[i] + p.vz[i] * p.vz[i]
+        0.5 * p.mass[i] * speed2 + (p.x[i] + p.y[i] + p.z[i]) * 0.000001
+    }
+
+    println_i64(total_energy as i64)
+    0
+}

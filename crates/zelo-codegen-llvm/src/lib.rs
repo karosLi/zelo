@@ -1,0 +1,328 @@
+pub mod ir_gen;
+pub mod llvm_api;
+pub mod msl_gen;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use zelo_syntax::ast::ExecSpace;
+use zelo_syntax::hir::*;
+use zelo_verify::ProofReport;
+
+pub use ir_gen::emit_llvm_ir;
+
+pub fn program_uses_gpu(prog: &HirProgram) -> bool {
+    prog.functions.iter().any(|f| block_uses_gpu(&f.body))
+}
+
+fn block_uses_gpu(blk: &HirBlock) -> bool {
+    for s in &blk.stmts {
+        match s {
+            HirStmt::ForRange { exec: ExecSpace::Gpu, .. } | HirStmt::GpuFor2D { .. } => return true,
+            HirStmt::ForRange { body, .. } | HirStmt::While { body, .. } => {
+                if block_uses_gpu(body) {
+                    return true;
+                }
+            }
+            HirStmt::If { then_block, else_block, .. } => {
+                if block_uses_gpu(then_block) || else_block.as_ref().is_some_and(block_uses_gpu) {
+                    return true;
+                }
+            }
+            HirStmt::Let { value, .. } | HirStmt::Assign { value, .. } | HirStmt::Expr(value) => {
+                if expr_uses_gpu(value) {
+                    return true;
+                }
+            }
+            HirStmt::Return { value: Some(v), .. } => {
+                if expr_uses_gpu(v) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    blk.tail_expr.as_ref().is_some_and(|e| expr_uses_gpu(e))
+}
+
+fn expr_uses_gpu(e: &HirExpr) -> bool {
+    match &e.kind {
+        HirExprKind::ParReduce { exec: ExecSpace::Gpu, .. } => true,
+        HirExprKind::Call { callee, args } => {
+            callee == "gpu_matmul_f32"
+                || callee == "gpu_matmul_f16"
+                || callee == "gpu_sync"
+                || args.iter().any(|(_, a)| expr_uses_gpu(a))
+        }
+        HirExprKind::Binary { lhs, rhs, .. } => expr_uses_gpu(lhs) || expr_uses_gpu(rhs),
+        HirExprKind::Unary { operand, .. } | HirExprKind::Cast { expr: operand, .. } => expr_uses_gpu(operand),
+        HirExprKind::IfExpr { cond, then_block, else_block } => {
+            expr_uses_gpu(cond) || block_uses_gpu(then_block) || block_uses_gpu(else_block)
+        }
+        _ => false,
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LlvmBuildStats {
+    pub ir_gen_us: u64,
+    pub llvm_opt_emit_us: u64,
+    pub link_us: u64,
+    pub used_in_process_llvm: bool,
+}
+
+/// Compiles a Zelo `HirProgram` through the In-Process LLVM 22 C-API (`libLLVM.dylib`)
+/// with `default<O3>` + `-mcpu=native` + `noalias align 64` SoA vectorization + multicore runtime.
+pub fn build_release_llvm(
+    prog: &HirProgram,
+    proofs: &ProofReport,
+    out_path: &Path,
+    runtime_c_path: &Path,
+    cache_dir: &Path,
+    opt_level: &str,
+) -> Result<LlvmBuildStats, String> {
+    let uses_gpu = program_uses_gpu(prog);
+    fs::create_dir_all(cache_dir).map_err(|e| e.to_string())?;
+    let t0 = std::time::Instant::now();
+    let initial = ir_gen::emit_llvm_ir_with_metal(prog, proofs, None);
+    let ir_text = if uses_gpu && !initial.combined_msl.is_empty() {
+        if let Ok(metallib_bytes) = compile_aot_metallib(&initial.combined_msl, cache_dir) {
+            ir_gen::emit_llvm_ir_with_metal(prog, proofs, Some(&metallib_bytes)).ir
+        } else {
+            initial.ir
+        }
+    } else {
+        initial.ir
+    };
+    let ir_gen_us = t0.elapsed().as_micros() as u64;
+
+    let rt_obj = ensure_runtime_obj(runtime_c_path, cache_dir)?;
+    let metal_obj = if uses_gpu {
+        let metal_m = runtime_c_path
+            .parent()
+            .unwrap_or_else(|| Path::new("runtime"))
+            .join("zelo_metal.m");
+        Some(ensure_metal_obj(&metal_m, cache_dir)?)
+    } else {
+        None
+    };
+
+    let obj_path = cache_dir.join(format!(
+        "zelo_mod_{}.o",
+        std::process::id()
+    ));
+
+    let t1 = std::time::Instant::now();
+    let used_in_process = match llvm_api::compile_ir_in_process(&ir_text, &obj_path, opt_level) {
+        Ok(()) => true,
+        Err(_e) => {
+            // Clean fallback to Homebrew clang if libLLVM.dylib is absent on another host
+            let ll_path = cache_dir.join(format!("zelo_mod_{}.ll", std::process::id()));
+            fs::write(&ll_path, &ir_text).map_err(|e| e.to_string())?;
+            let status = Command::new("clang")
+                .args(["-c", "-O3", "-mcpu=native", "-Wno-override-module"])
+                .arg(&ll_path)
+                .arg("-o")
+                .arg(&obj_path)
+                .status()
+                .map_err(|e| format!("failed to invoke clang fallback: {}", e))?;
+            let _ = fs::remove_file(&ll_path);
+            if !status.success() {
+                return Err("clang LLVM IR compilation failed".into());
+            }
+            false
+        }
+    };
+    let llvm_opt_emit_us = t1.elapsed().as_micros() as u64;
+
+    let t2 = std::time::Instant::now();
+    link_native_binary(&obj_path, &rt_obj, metal_obj.as_deref(), out_path)?;
+    let _ = fs::remove_file(&obj_path);
+    let link_us = t2.elapsed().as_micros() as u64;
+
+    Ok(LlvmBuildStats {
+        ir_gen_us,
+        llvm_opt_emit_us,
+        link_us,
+        used_in_process_llvm: used_in_process,
+    })
+}
+
+fn ensure_runtime_obj(runtime_c_path: &Path, cache_dir: &Path) -> Result<PathBuf, String> {
+    let rt_src = fs::read(runtime_c_path)
+        .map_err(|e| format!("failed to read runtime `{}`: {}", runtime_c_path.display(), e))?;
+    let hash = zelo_syntax::cache::fnv1a_64(&rt_src);
+    let obj_path = cache_dir.join(format!("zelo_rt_{:016x}.o", hash));
+    if obj_path.exists() {
+        return Ok(obj_path);
+    }
+
+    let cc = if Path::new("/opt/homebrew/opt/llvm/bin/clang").exists() {
+        "/opt/homebrew/opt/llvm/bin/clang"
+    } else {
+        "clang"
+    };
+    let mut cmd = Command::new(cc);
+    cmd.args(["-c", "-O3", "-fno-math-errno"]);
+    #[cfg(target_arch = "aarch64")]
+    {
+        cmd.arg("-mcpu=native");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(sdk) = get_macos_sdk_path() {
+            cmd.arg("-isysroot").arg(sdk);
+        }
+    }
+    let status = cmd
+        .arg(runtime_c_path)
+        .arg("-o")
+        .arg(&obj_path)
+        .status()
+        .map_err(|e| format!("failed to compile runtime `{}`: {}", cc, e))?;
+    if !status.success() {
+        return Err("failed to compile runtime/zelo_rt.c".into());
+    }
+    Ok(obj_path)
+}
+
+fn compile_aot_metallib(msl_src: &str, cache_dir: &Path) -> Result<Vec<u8>, String> {
+    let hash = zelo_syntax::cache::fnv1a_64(msl_src.as_bytes());
+    let lib_path = cache_dir.join(format!("zl_shader_{:016x}.metallib", hash));
+    if lib_path.exists() {
+        return fs::read(&lib_path).map_err(|e| e.to_string());
+    }
+    let msl_path = cache_dir.join(format!("zl_shader_{:016x}.metal", hash));
+    let air_path = cache_dir.join(format!("zl_shader_{:016x}.air", hash));
+    fs::write(&msl_path, msl_src).map_err(|e| e.to_string())?;
+
+    let st1 = Command::new("xcrun")
+        .args(["-sdk", "macosx", "metal", "-O3", "-ffast-math", "-c"])
+        .arg(&msl_path)
+        .arg("-o")
+        .arg(&air_path)
+        .status()
+        .map_err(|e| format!("xcrun metal failed: {}", e))?;
+    if !st1.success() {
+        return Err("xcrun metal AOT compilation failed".into());
+    }
+    let st2 = Command::new("xcrun")
+        .args(["-sdk", "macosx", "metallib"])
+        .arg(&air_path)
+        .arg("-o")
+        .arg(&lib_path)
+        .status()
+        .map_err(|e| format!("xcrun metallib failed: {}", e))?;
+    let _ = fs::remove_file(&msl_path);
+    let _ = fs::remove_file(&air_path);
+    if !st2.success() {
+        return Err("xcrun metallib archive failed".into());
+    }
+    fs::read(&lib_path).map_err(|e| e.to_string())
+}
+
+fn ensure_metal_obj(metal_m_path: &Path, cache_dir: &Path) -> Result<PathBuf, String> {
+    let src = fs::read(metal_m_path)
+        .map_err(|e| format!("failed to read Metal runtime `{}`: {}", metal_m_path.display(), e))?;
+    let hash = zelo_syntax::cache::fnv1a_64(&src);
+    let obj_path = cache_dir.join(format!("zelo_metal_{:016x}.o", hash));
+    if obj_path.exists() {
+        return Ok(obj_path);
+    }
+    let status = Command::new("/usr/bin/clang")
+        .args(["-c", "-O3", "-fobjc-arc", "-arch", "arm64"])
+        .arg(metal_m_path)
+        .arg("-o")
+        .arg(&obj_path)
+        .status()
+        .map_err(|e| format!("failed to compile runtime/zelo_metal.m: {}", e))?;
+    if !status.success() {
+        return Err("failed to compile runtime/zelo_metal.m".into());
+    }
+    Ok(obj_path)
+}
+
+fn link_native_binary(
+    obj_path: &Path,
+    rt_obj: &Path,
+    metal_obj: Option<&Path>,
+    out_path: &Path,
+) -> Result<(), String> {
+    if let Some(parent) = out_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = fs::create_dir_all(parent);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let sdk = get_macos_sdk_path()?;
+        let os_ver = get_macos_major_version();
+        let mut cmd = Command::new("/usr/bin/ld");
+        cmd.args(["-arch", "arm64", "-platform_version", "macos", &os_ver, &os_ver])
+            .arg("-syslibroot")
+            .arg(&sdk)
+            .arg("-dead_strip")
+            .arg("-o")
+            .arg(out_path)
+            .arg(obj_path)
+            .arg(rt_obj);
+        if let Some(mobj) = metal_obj {
+            cmd.arg(mobj)
+                .args(["-framework", "Metal", "-framework", "Foundation", "-lobjc"]);
+        }
+        let status = cmd
+            .args(["-lSystem", "-lm"])
+            .status()
+            .map_err(|e| format!("failed to invoke /usr/bin/ld: {}", e))?;
+        if !status.success() {
+            return Err("/usr/bin/ld link failed".into());
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = metal_obj;
+        let status = Command::new("cc")
+            .arg(obj_path)
+            .arg(rt_obj)
+            .args(["-O3", "-lpthread", "-lm", "-o"])
+            .arg(out_path)
+            .status()
+            .map_err(|e| e.to_string())?;
+        if !status.success() {
+            return Err("native link failed".into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn get_macos_major_version() -> String {
+    if let Ok(out) = Command::new("sw_vers").arg("-productVersion").output() {
+        let s = String::from_utf8_lossy(&out.stdout);
+        if let Some(major) = s.trim().split('.').next() {
+            if major.chars().all(|c| c.is_ascii_digit()) && !major.is_empty() {
+                return format!("{}.0.0", major);
+            }
+        }
+    }
+    "15.0.0".to_string()
+}
+
+#[cfg(target_os = "macos")]
+fn get_macos_sdk_path() -> Result<String, String> {
+    let default_xcode = "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk";
+    if Path::new(default_xcode).exists() {
+        return Ok(default_xcode.to_string());
+    }
+    let clt = "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk";
+    if Path::new(clt).exists() {
+        return Ok(clt.to_string());
+    }
+    let out = Command::new("xcrun")
+        .arg("--show-sdk-path")
+        .output()
+        .map_err(|e| format!("xcrun failed: {}", e))?;
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}

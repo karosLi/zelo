@@ -1,0 +1,2871 @@
+use std::collections::{BTreeSet, HashMap};
+use std::fmt::Write;
+
+use zelo_syntax::ast::{AssignOp, BinOp, ExecSpace, ParamMode, ReduceOp, UnaryOp};
+use zelo_syntax::hir::*;
+use zelo_verify::ProofReport;
+
+use crate::msl_gen::{emit_msl_gpu_for, emit_msl_gpu_for_2d, emit_msl_gpu_reduce, GpuPtrBinding};
+
+/// Emits high-performance LLVM 22 IR from a monomorphized `HirProgram` + `ProofReport`.
+///
+/// Highlights:
+/// - **First-class SoA `table` layout**: 64-byte-aligned separate column arrays.
+/// - **`par for` & `par reduce` outlining**: generates a dedicated inner SIMD kernel whose
+///   captured column pointers are marked **`ptr noalias align 64`** so LLVM 22 emits full
+///   unrolled ARM64 NEON / AVX2 vector loops with zero alias-check fallbacks, dispatched
+///   across all CPU cores via `zelo_par_for` / `zelo_par_reduce_*`!
+/// - **DBM-proved bounds check elision**: statically proved `Vec` & `table` indices emit
+///   pure `getelementptr inbounds` with zero runtime bounds branch!
+/// - **`become` O(1)-stack tail calls**: emits `musttail call fastcc`!
+pub struct EmittedLlvm {
+    pub ir: String,
+    pub combined_msl: String,
+}
+
+pub fn emit_llvm_ir(prog: &HirProgram, proofs: &ProofReport) -> String {
+    emit_llvm_ir_with_metal(prog, proofs, None).ir
+}
+
+pub fn emit_llvm_ir_with_metal(
+    prog: &HirProgram,
+    proofs: &ProofReport,
+    aot_metallib: Option<&[u8]>,
+) -> EmittedLlvm {
+    let mut ctx = ModuleCtx::new(prog, proofs);
+    let ir = ctx.emit_module(aot_metallib);
+    let combined_msl = ctx.build_combined_msl();
+    EmittedLlvm { ir, combined_msl }
+}
+
+struct ModuleCtx<'a> {
+    prog: &'a HirProgram,
+    proofs: &'a ProofReport,
+    table_map: HashMap<String, &'a HirTable>,
+    struct_map: HashMap<String, &'a HirStruct>,
+    fn_map: HashMap<String, &'a HirFn>,
+    tail_fns: BTreeSet<String>,
+    consts_i64: HashMap<String, i64>,
+    consts_f64: HashMap<String, f64>,
+
+    globals: String,
+    outlined_fns: String,
+    msl_kernels: Vec<String>,
+    str_seq: usize,
+    par_seq: usize,
+    gpu_seq: usize,
+    uses_gpu: bool,
+}
+
+impl<'a> ModuleCtx<'a> {
+    fn new(prog: &'a HirProgram, proofs: &'a ProofReport) -> Self {
+        let mut table_map = HashMap::new();
+        for t in &prog.tables {
+            table_map.insert(t.name.clone(), t);
+        }
+        let mut struct_map = HashMap::new();
+        for s in &prog.structs {
+            struct_map.insert(s.name.clone(), s);
+        }
+        let mut fn_map = HashMap::new();
+        let mut tail_fns = BTreeSet::new();
+        for f in &prog.functions {
+            fn_map.insert(f.name.clone(), f);
+            if block_has_become(&f.body) {
+                tail_fns.insert(f.name.clone());
+            }
+        }
+        let mut consts_i64 = HashMap::new();
+        let mut consts_f64 = HashMap::new();
+        for c in &prog.consts {
+            match c.value.kind {
+                HirExprKind::IntLit(v) => {
+                    consts_i64.insert(c.name.clone(), v);
+                }
+                HirExprKind::FloatLit(v) => {
+                    consts_f64.insert(c.name.clone(), v);
+                }
+                _ => {}
+            }
+        }
+        Self {
+            prog,
+            proofs,
+            table_map,
+            struct_map,
+            fn_map,
+            tail_fns,
+            consts_i64,
+            consts_f64,
+            globals: String::new(),
+            outlined_fns: String::new(),
+            msl_kernels: Vec::new(),
+            str_seq: 0,
+            par_seq: 0,
+            gpu_seq: 0,
+            uses_gpu: crate::program_uses_gpu(prog),
+        }
+    }
+
+    fn build_combined_msl(&self) -> String {
+        if self.msl_kernels.is_empty() {
+            return String::new();
+        }
+        let mut combined = String::from("#include <metal_stdlib>\nusing namespace metal;\n\n");
+        combined.push_str(
+            r#"[[maybe_unused]] static inline long zl_splitmix64(long x) {
+  ulong z = (ulong)x + 0x9e3779b97f4a7c15UL;
+  z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9UL;
+  z = (z ^ (z >> 27)) * 0x94d049bb133111ebUL;
+  z = z ^ (z >> 31);
+  return (long)z;
+}
+
+"#,
+        );
+        let mut seen_helpers = BTreeSet::new();
+        for k in &self.msl_kernels {
+            let marker = "// --- ZELO_MSL_BODY ---\n";
+            if let Some(pos) = k.find(marker) {
+                let rest = &k[pos + marker.len()..];
+                if let Some(kpos) = rest.find("kernel void ") {
+                    let helpers = rest[..kpos].trim();
+                    if !helpers.is_empty() && seen_helpers.insert(helpers.to_string()) {
+                        combined.push_str(helpers);
+                        combined.push_str("\n\n");
+                    }
+                    combined.push_str(&rest[kpos..]);
+                    combined.push('\n');
+                }
+            }
+        }
+        combined
+    }
+
+    fn intern_string(&mut self, s: &str) -> (String, usize) {
+        let name = format!("@.str.{}", self.str_seq);
+        self.str_seq += 1;
+        let mut escaped = String::new();
+        for &b in s.as_bytes() {
+            if b.is_ascii_graphic() && b != b'"' && b != b'\\' {
+                escaped.push(b as char);
+            } else {
+                let _ = write!(escaped, "\\{:02X}", b);
+            }
+        }
+        let len = s.len() + 1;
+        let _ = writeln!(
+            self.globals,
+            "{} = private unnamed_addr constant [{} x i8] c\"{}\\00\", align 1",
+            name, len, escaped
+        );
+        (name, len)
+    }
+
+    fn emit_module(&mut self, aot_metallib: Option<&[u8]>) -> String {
+        let mut out = String::with_capacity(16384);
+        out.push_str("; Zelo LLVM 22 IR (SoA noalias align 64 + Octagon DBM Elision + Multicore)\n\n");
+
+        // Core container type: `%ZeloVec = { i64 len, i64 cap, ptr data }`
+        out.push_str("%ZeloVec = type { i64, i64, ptr }\n");
+
+        // User monomorphized structs
+        for s in &self.prog.structs {
+            let fields: Vec<String> = s.fields.iter().map(|(_, ty)| llvm_ty(ty)).collect();
+            let _ = writeln!(out, "%struct.{} = type {{ {} }}", s.name, fields.join(", "));
+        }
+
+        // User monomorphized tagged-union enums: `{ i64 tag, [N x i64] payload }`
+        for e in &self.prog.enums {
+            let max_slots = e.variants.iter().map(|(_, f)| f.len()).max().unwrap_or(1).max(1);
+            let _ = writeln!(out, "%enum.{} = type {{ i64, [{} x i64] }}", e.name, max_slots);
+        }
+
+        // First-class SoA `table` structs: `{ i64 len, i64 cap, ptr col0, ptr col1, ... }`
+        for t in &self.prog.tables {
+            let mut fields = vec!["i64".to_string(), "i64".to_string()];
+            for _ in &t.columns {
+                fields.push("ptr".to_string());
+            }
+            let _ = writeln!(out, "%table.{} = type {{ {} }}", t.name, fields.join(", "));
+        }
+        out.push('\n');
+
+        // Runtime & math declarations
+        out.push_str(
+            r#"declare void @zelo_set_args(i32, ptr)
+declare i64 @zelo_arg_count()
+declare i64 @zelo_arg_i64(i64)
+declare void @zelo_println_i64(i64)
+declare void @zelo_print_i64(i64)
+declare void @zelo_println_f64(double)
+declare void @zelo_print_f64(double)
+declare void @zelo_print_str(ptr)
+declare void @zelo_println_str(ptr)
+declare ptr @zelo_str_concat(ptr, ptr)
+declare ptr @zelo_str_slice(ptr, i64, i64)
+declare ptr @zelo_i64_to_str(i64)
+declare ptr @zelo_f64_to_str(double)
+declare ptr @zelo_bool_to_str(i8)
+declare void @zelo_assert_fail(i64) noreturn
+declare void @zelo_bounds_trap(i64, i64) noreturn
+declare i64 @zelo_clock_ns()
+declare noalias align 64 ptr @zelo_alloc_aligned(i64)
+declare noalias align 64 ptr @zelo_alloc_zeroed(i64)
+declare noalias align 64 ptr @zelo_realloc_aligned(ptr, i64, i64)
+declare void @zelo_free_aligned(ptr)
+declare void @zelo_par_for(i64, i64, ptr, ptr)
+declare double @zelo_par_reduce_f64(i64, i64, i32, double, ptr, ptr)
+declare i64 @zelo_par_reduce_i64(i64, i64, i32, i64, ptr, ptr)
+declare i64 @zelo_crc32c_bench(i64, i64)
+declare i64 @zelo_churn_bench(i64, i64)
+declare i64 @zelo_str_len(ptr)
+declare i8 @zelo_str_eq(ptr, ptr)
+declare i8 @zelo_json_validate(ptr)
+declare i64 @zelo_json_count_keys(ptr)
+declare i64 @zelo_sort_bench(i64)
+declare i64 @zelo_sha256_bench(i64, i64)
+declare void @zelo_gpu_register_metallib(ptr, i64)
+declare void @zelo_gpu_sync()
+declare void @zelo_gpu_for(ptr, ptr, i64, i64, ptr, ptr, i32, ptr, i32)
+declare void @zelo_gpu_for_2d(ptr, ptr, i64, i64, i64, i64, ptr, ptr, i32, ptr, i32, i32)
+declare void @zelo_gpu_matmul_f32(ptr, ptr, ptr, i64, i64, i64)
+declare void @zelo_gpu_matmul_f16(ptr, ptr, ptr, i64, i64, i64)
+declare double @zelo_gpu_reduce_f64(ptr, ptr, i64, i64, i32, double, ptr, ptr, i32, ptr, i32)
+declare float @zelo_gpu_reduce_f32(ptr, ptr, i64, i64, i32, float, ptr, ptr, i32, ptr, i32)
+declare i64 @zelo_gpu_reduce_i64(ptr, ptr, i64, i64, i32, i64, ptr, ptr, i32, ptr, i32)
+declare double @llvm.sqrt.f64(double)
+declare float @llvm.sqrt.f32(float)
+declare double @llvm.fabs.f64(double)
+declare double @llvm.fma.f64(double, double, double)
+declare float @llvm.fma.f32(float, float, float)
+declare double @llvm.sin.f64(double)
+declare double @llvm.cos.f64(double)
+declare double @llvm.minnum.f64(double, double)
+declare double @llvm.maxnum.f64(double, double)
+
+"#,
+        );
+
+        let mut fns_ir = String::with_capacity(8192);
+        for f in &self.prog.functions {
+            let fn_ir = self.emit_fn(f);
+            fns_ir.push_str(&fn_ir);
+            fns_ir.push('\n');
+        }
+
+        let mut metallib_glob = String::new();
+        let mut metallib_init = String::new();
+        if let Some(bytes) = aot_metallib {
+            if !bytes.is_empty() {
+                let mut esc = String::with_capacity(bytes.len() * 3);
+                for &b in bytes {
+                    let _ = write!(esc, "\\{:02X}", b);
+                }
+                let _ = writeln!(
+                    metallib_glob,
+                    "@__ks_aot_metallib = private unnamed_addr constant [{} x i8] c\"{}\", align 16",
+                    bytes.len(),
+                    esc
+                );
+                let _ = writeln!(
+                    metallib_init,
+                    "  call void @zelo_gpu_register_metallib(ptr @__ks_aot_metallib, i64 {})",
+                    bytes.len()
+                );
+            }
+        }
+
+        // C entry point wrapper calling `@zelo_set_args`, registering embedded AOT `.metallib`, then `@zl_main()`
+        let entry_wrapper = format!(
+            r#"
+define i32 @main(i32 %argc, ptr %argv) {{
+entry:
+  call void @zelo_set_args(i32 %argc, ptr %argv)
+{}  %ret = call i64 @zl_main()
+  %code = trunc i64 %ret to i32
+  ret i32 %code
+}}
+"#,
+            metallib_init
+        );
+
+        out.push_str(&self.globals);
+        out.push_str(&metallib_glob);
+        out.push('\n');
+        out.push_str(&self.outlined_fns);
+        out.push('\n');
+        out.push_str(&fns_ir);
+        out.push_str(&entry_wrapper);
+        out
+    }
+
+    fn emit_fn(&mut self, func: &HirFn) -> String {
+        let llvm_name = if func.name == "main" {
+            "zl_main".to_string()
+        } else {
+            format!("zl_{}", func.name)
+        };
+        let is_tail = self.tail_fns.contains(&func.name);
+        let cc = if is_tail && func.name != "main" { "fastcc " } else { "" };
+
+        let mut param_strs = Vec::new();
+        for p in &func.params {
+            let pty = if is_by_ref_param(p) {
+                "ptr".to_string()
+            } else {
+                llvm_ty(&p.ty)
+            };
+            param_strs.push(format!("{} %arg_{}", pty, p.name));
+        }
+
+        let mut fg = FnGen {
+            mctx: self,
+            fn_name: func.name.clone(),
+            ret_ty: func.ret_ty.clone(),
+            entry_allocas: String::new(),
+            body: String::new(),
+            tmp_seq: 0,
+            blk_seq: 0,
+            locals: HashMap::new(),
+            loop_stack: Vec::new(),
+            terminated: false,
+            pinned_table_cols: HashMap::new(),
+            pinned_vec_ptrs: HashMap::new(),
+            pinned_scalars: HashMap::new(),
+        };
+
+        for p in &func.params {
+            if is_by_ref_param(p) {
+                // Parameter passed as pointer to caller's slot
+                fg.locals.insert(
+                    p.name.clone(),
+                    LocalSlot {
+                        ptr: format!("%arg_{}", p.name),
+                        ty: p.ty.clone(),
+                    },
+                );
+            } else {
+                let slot = fg.alloca_entry(&p.name, &p.ty);
+                let _ = writeln!(
+                    fg.body,
+                    "  store {} %arg_{}, ptr {}",
+                    llvm_ty(&p.ty),
+                    p.name,
+                    slot
+                );
+                fg.locals.insert(
+                    p.name.clone(),
+                    LocalSlot {
+                        ptr: slot,
+                        ty: p.ty.clone(),
+                    },
+                );
+            }
+        }
+
+        let tail_val = fg.emit_block(&func.body);
+        if !fg.terminated {
+            if func.ret_ty == Ty::Void {
+                fg.body.push_str("  ret void\n");
+            } else if let Some(v) = tail_val {
+                let _ = writeln!(fg.body, "  ret {} {}", llvm_ty(&func.ret_ty), v);
+            } else {
+                let _ = writeln!(
+                    fg.body,
+                    "  ret {} {}",
+                    llvm_ty(&func.ret_ty),
+                    zero_literal(&func.ret_ty)
+                );
+            }
+        }
+
+        let mut res = String::new();
+        let linkage = if func.name == "main" { "" } else { "internal " };
+        let attrs = if func.name.contains("__spec_") {
+            " alwaysinline nounwind"
+        } else {
+            " nounwind"
+        };
+        let _ = writeln!(
+            res,
+            "define {}{}{} @{}({}){} {{",
+            linkage,
+            cc,
+            llvm_ty(&func.ret_ty),
+            llvm_name,
+            param_strs.join(", "),
+            attrs
+        );
+        res.push_str("entry:\n");
+        res.push_str(&fg.entry_allocas);
+        res.push_str(&fg.body);
+        res.push_str("}\n");
+        res
+    }
+}
+
+#[derive(Clone)]
+struct LocalSlot {
+    ptr: String,
+    ty: Ty,
+}
+
+struct FnGen<'a, 'b> {
+    mctx: &'a mut ModuleCtx<'b>,
+    fn_name: String,
+    ret_ty: Ty,
+    entry_allocas: String,
+    body: String,
+    tmp_seq: usize,
+    blk_seq: usize,
+    locals: HashMap<String, LocalSlot>,
+    loop_stack: Vec<(String, String)>,
+    terminated: bool,
+    /// Used inside outlined `noalias align 64` SIMD kernels: maps `(table_var, col_idx) -> %col_ptr`
+    pinned_table_cols: HashMap<(String, usize), String>,
+    /// Used inside outlined `noalias align 64` SIMD kernels: maps `vec_var -> %vec_data_ptr`
+    pinned_vec_ptrs: HashMap<String, String>,
+    /// Read-only scalar captures passed directly by value into SIMD kernels!
+    pinned_scalars: HashMap<String, (String, Ty)>,
+}
+
+impl<'a, 'b> FnGen<'a, 'b> {
+    fn fresh_tmp(&mut self) -> String {
+        let id = self.tmp_seq;
+        self.tmp_seq += 1;
+        format!("%t{}", id)
+    }
+
+    fn fresh_lbl(&mut self, prefix: &str) -> String {
+        let id = self.blk_seq;
+        self.blk_seq += 1;
+        format!("{}_{}", prefix, id)
+    }
+
+    fn alloca_entry(&mut self, hint: &str, ty: &Ty) -> String {
+        let id = self.tmp_seq;
+        self.tmp_seq += 1;
+        let name = format!("%slot_{}_{}", sanitize(hint), id);
+        let _ = writeln!(self.entry_allocas, "  {} = alloca {}", name, llvm_ty(ty));
+        name
+    }
+
+    fn emit_block(&mut self, blk: &HirBlock) -> Option<String> {
+        for stmt in &blk.stmts {
+            if self.terminated {
+                break;
+            }
+            self.emit_stmt(stmt);
+        }
+        if !self.terminated {
+            if let Some(t) = &blk.tail_expr {
+                return Some(self.emit_expr(t));
+            }
+        }
+        None
+    }
+
+    fn emit_stmt(&mut self, stmt: &HirStmt) {
+        match stmt {
+            HirStmt::Let { name, ty, value, .. } => {
+                let v = self.emit_expr(value);
+                let slot = self.alloca_entry(name, ty);
+                let _ = writeln!(self.body, "  store {} {}, ptr {}", llvm_ty(ty), v, slot);
+                self.locals.insert(name.clone(), LocalSlot { ptr: slot, ty: ty.clone() });
+            }
+            HirStmt::Assign { target, op, value, .. } => {
+                let rhs = self.emit_expr(value);
+                match target {
+                    HirLValue::Var { name, ty, .. } => {
+                        let ptr = self.locals[name].ptr.clone();
+                        let final_v = if matches!(op, AssignOp::Assign) {
+                            rhs
+                        } else {
+                            let cur = self.fresh_tmp();
+                            let _ = writeln!(self.body, "  {} = load {}, ptr {}", cur, llvm_ty(ty), ptr);
+                            self.emit_assign_arith(*op, ty, &cur, &rhs)
+                        };
+                        let _ = writeln!(self.body, "  store {} {}, ptr {}", llvm_ty(ty), final_v, ptr);
+                    }
+                    HirLValue::Field { base, field, ty, .. } => {
+                        if let HirLValue::Var { name, ty: Ty::Struct(sname), .. } = base.as_ref() {
+                            let fidx = self.mctx.struct_map[sname]
+                                .fields
+                                .iter()
+                                .position(|(n, _)| n == field)
+                                .unwrap_or(0);
+                            let base_ptr = self.locals[name].ptr.clone();
+                            let fptr = self.fresh_tmp();
+                            let _ = writeln!(
+                                self.body,
+                                "  {} = getelementptr inbounds %struct.{}, ptr {}, i32 0, i32 {}",
+                                fptr, sname, base_ptr, fidx
+                            );
+                            let final_v = if matches!(op, AssignOp::Assign) {
+                                rhs
+                            } else {
+                                let cur = self.fresh_tmp();
+                                let _ = writeln!(self.body, "  {} = load {}, ptr {}", cur, llvm_ty(ty), fptr);
+                                self.emit_assign_arith(*op, ty, &cur, &rhs)
+                            };
+                            let _ = writeln!(self.body, "  store {} {}, ptr {}", llvm_ty(ty), final_v, fptr);
+                        }
+                    }
+                    HirLValue::TableColIndex {
+                        table_var,
+                        table_name,
+                        col_idx,
+                        elem_ty,
+                        index,
+                        span,
+                        ..
+                    } => {
+                        let idx_v = self.emit_expr(index);
+                        let col_ptr = self.load_table_col_ptr(table_var, table_name, *col_idx);
+                        if !self.mctx.proofs.proved_bounds_spans.contains(&span.start)
+                            && !self.pinned_table_cols.contains_key(&(table_var.clone(), *col_idx))
+                        {
+                            self.emit_table_bounds_check(table_var, table_name, &idx_v);
+                        }
+                        let elem_ptr = self.fresh_tmp();
+                        let _ = writeln!(
+                            self.body,
+                            "  {} = getelementptr inbounds {}, ptr {}, i64 {}",
+                            elem_ptr,
+                            llvm_ty(elem_ty),
+                            col_ptr,
+                            idx_v
+                        );
+                        let final_v = if matches!(op, AssignOp::Assign) {
+                            rhs
+                        } else {
+                            let cur = self.fresh_tmp();
+                            let _ = writeln!(self.body, "  {} = load {}, ptr {}", cur, llvm_ty(elem_ty), elem_ptr);
+                            self.emit_assign_arith(*op, elem_ty, &cur, &rhs)
+                        };
+                        let _ = writeln!(self.body, "  store {} {}, ptr {}", llvm_ty(elem_ty), final_v, elem_ptr);
+                    }
+                    HirLValue::VecIndex { base, elem_ty, index, span } => {
+                        if let HirLValue::Var { name, .. } = base.as_ref() {
+                            let idx_v = self.emit_expr(index);
+                            let data_ptr = self.load_vec_data_ptr(name);
+                            if !self.mctx.proofs.proved_bounds_spans.contains(&span.start)
+                                && !self.pinned_vec_ptrs.contains_key(name)
+                            {
+                                self.emit_vec_bounds_check(name, &idx_v);
+                            }
+                            let elem_ptr = self.fresh_tmp();
+                            let _ = writeln!(
+                                self.body,
+                                "  {} = getelementptr inbounds {}, ptr {}, i64 {}",
+                                elem_ptr,
+                                llvm_ty(elem_ty),
+                                data_ptr,
+                                idx_v
+                            );
+                            let final_v = if matches!(op, AssignOp::Assign) {
+                                rhs
+                            } else {
+                                let cur = self.fresh_tmp();
+                                let _ = writeln!(self.body, "  {} = load {}, ptr {}", cur, llvm_ty(elem_ty), elem_ptr);
+                                self.emit_assign_arith(*op, elem_ty, &cur, &rhs)
+                            };
+                            let _ = writeln!(self.body, "  store {} {}, ptr {}", llvm_ty(elem_ty), final_v, elem_ptr);
+                        }
+                    }
+                    HirLValue::SharedIndex { .. } => {}
+                }
+            }
+            HirStmt::If { cond, then_block, else_block, .. } => {
+                let cv = self.emit_expr(cond);
+                let l_then = self.fresh_lbl("if_then");
+                let l_else = self.fresh_lbl("if_else");
+                let l_end = self.fresh_lbl("if_end");
+                let target_else = if else_block.is_some() { &l_else } else { &l_end };
+                let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}", cv, l_then, target_else);
+
+                let _ = writeln!(self.body, "{}:", l_then);
+                self.terminated = false;
+                self.emit_block(then_block);
+                let then_term = self.terminated;
+                if !then_term {
+                    let _ = writeln!(self.body, "  br label %{}", l_end);
+                }
+
+                let mut else_term = false;
+                if let Some(eb) = else_block {
+                    let _ = writeln!(self.body, "{}:", l_else);
+                    self.terminated = false;
+                    self.emit_block(eb);
+                    else_term = self.terminated;
+                    if !else_term {
+                        let _ = writeln!(self.body, "  br label %{}", l_end);
+                    }
+                }
+
+                if then_term && else_term && else_block.is_some() {
+                    self.terminated = true;
+                } else {
+                    let _ = writeln!(self.body, "{}:", l_end);
+                    self.terminated = false;
+                }
+            }
+            HirStmt::While { cond, body, .. } => {
+                let l_cond = self.fresh_lbl("while_cond");
+                let l_body = self.fresh_lbl("while_body");
+                let l_end = self.fresh_lbl("while_end");
+                let _ = writeln!(self.body, "  br label %{}", l_cond);
+                let _ = writeln!(self.body, "{}:", l_cond);
+                self.terminated = false;
+                let cv = self.emit_expr(cond);
+                let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}", cv, l_body, l_end);
+                let _ = writeln!(self.body, "{}:", l_body);
+                self.loop_stack.push((l_cond.clone(), l_end.clone()));
+                self.terminated = false;
+                self.emit_block(body);
+                if !self.terminated {
+                    let _ = writeln!(self.body, "  br label %{}", l_cond);
+                }
+                self.loop_stack.pop();
+                let _ = writeln!(self.body, "{}:", l_end);
+                self.terminated = false;
+            }
+            HirStmt::ForRange { var, start, end, inclusive, exec, body, .. } => {
+                if matches!(exec, ExecSpace::Par) {
+                    self.emit_par_for(var, start, end, body);
+                    return;
+                }
+                if matches!(exec, ExecSpace::Gpu) {
+                    self.emit_gpu_for(var, start, end, body);
+                    return;
+                }
+                let s_val = self.emit_expr(start);
+                let e_val = self.emit_expr(end);
+                let iv_slot = self.alloca_entry(var, &Ty::I64);
+                let _ = writeln!(self.body, "  store i64 {}, ptr {}", s_val, iv_slot);
+                let prev = self.locals.insert(
+                    var.clone(),
+                    LocalSlot {
+                        ptr: iv_slot.clone(),
+                        ty: Ty::I64,
+                    },
+                );
+
+                let l_cond = self.fresh_lbl("for_cond");
+                let l_body = self.fresh_lbl("for_body");
+                let l_step = self.fresh_lbl("for_step");
+                let l_end = self.fresh_lbl("for_end");
+
+                let _ = writeln!(self.body, "  br label %{}", l_cond);
+                let _ = writeln!(self.body, "{}:", l_cond);
+                let cur_i = self.fresh_tmp();
+                let cmp = self.fresh_tmp();
+                let pred = if *inclusive { "sle" } else { "slt" };
+                let _ = writeln!(self.body, "  {} = load i64, ptr {}", cur_i, iv_slot);
+                let _ = writeln!(self.body, "  {} = icmp {} i64 {}, {}", cmp, pred, cur_i, e_val);
+                let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}", cmp, l_body, l_end);
+
+                let _ = writeln!(self.body, "{}:", l_body);
+                self.loop_stack.push((l_step.clone(), l_end.clone()));
+                self.terminated = false;
+                self.emit_block(body);
+                if !self.terminated {
+                    let _ = writeln!(self.body, "  br label %{}", l_step);
+                }
+                self.loop_stack.pop();
+
+                let _ = writeln!(self.body, "{}:", l_step);
+                let i_cur = self.fresh_tmp();
+                let i_next = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = load i64, ptr {}", i_cur, iv_slot);
+                let _ = writeln!(self.body, "  {} = add nsw i64 {}, 1", i_next, i_cur);
+                let _ = writeln!(self.body, "  store i64 {}, ptr {}", i_next, iv_slot);
+                let _ = writeln!(self.body, "  br label %{}", l_cond);
+
+                let _ = writeln!(self.body, "{}:", l_end);
+                self.terminated = false;
+                if let Some(p) = prev {
+                    self.locals.insert(var.clone(), p);
+                } else {
+                    self.locals.remove(var);
+                }
+            }
+            HirStmt::GpuFor2D { row_var, col_var, r_start, r_end, c_start, c_end, body, .. } => {
+                self.emit_gpu_for_2d(row_var, col_var, r_start, r_end, c_start, c_end, body);
+            }
+            HirStmt::Return { value, .. } => {
+                if let Some(v) = value {
+                    let rv = self.emit_expr(v);
+                    let _ = writeln!(self.body, "  ret {} {}", llvm_ty(&self.ret_ty), rv);
+                } else {
+                    self.body.push_str("  ret void\n");
+                }
+                self.terminated = true;
+            }
+            HirStmt::Become { callee, args, .. } => {
+                let mut arg_strs = Vec::new();
+                for (mode, a) in args {
+                    if matches!(mode, ParamMode::Mut) {
+                        if let HirExprKind::Var(n) = &a.kind {
+                            arg_strs.push(format!("ptr {}", self.locals[n].ptr));
+                            continue;
+                        }
+                    }
+                    let v = self.emit_expr(a);
+                    arg_strs.push(format!("{} {}", llvm_ty(&a.ty), v));
+                }
+                let llvm_callee = format!("zl_{}", callee);
+                let cc = if self.mctx.tail_fns.contains(callee) { "fastcc " } else { "" };
+                let kw = if self.mctx.tail_fns.contains(callee) && self.mctx.tail_fns.contains(&self.fn_name) {
+                    "musttail call"
+                } else {
+                    "tail call"
+                };
+                if self.ret_ty == Ty::Void {
+                    let _ = writeln!(self.body, "  {} {}void @{}({})", kw, cc, llvm_callee, arg_strs.join(", "));
+                    self.body.push_str("  ret void\n");
+                } else {
+                    let res = self.fresh_tmp();
+                    let _ = writeln!(
+                        self.body,
+                        "  {} = {} {}{} @{}({})",
+                        res,
+                        kw,
+                        cc,
+                        llvm_ty(&self.ret_ty),
+                        llvm_callee,
+                        arg_strs.join(", ")
+                    );
+                    let _ = writeln!(self.body, "  ret {} {}", llvm_ty(&self.ret_ty), res);
+                }
+                self.terminated = true;
+            }
+            HirStmt::Assert { cond, span } => {
+                let cv = self.emit_expr(cond);
+                let l_ok = self.fresh_lbl("assert_ok");
+                let l_fail = self.fresh_lbl("assert_fail");
+                let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}", cv, l_ok, l_fail);
+                let _ = writeln!(self.body, "{}:", l_fail);
+                let _ = writeln!(self.body, "  call void @zelo_assert_fail(i64 {})", span.line);
+                self.body.push_str("  unreachable\n");
+                let _ = writeln!(self.body, "{}:", l_ok);
+            }
+            HirStmt::Break(_) => {
+                if let Some((_, brk)) = self.loop_stack.last().cloned() {
+                    let _ = writeln!(self.body, "  br label %{}", brk);
+                    self.terminated = true;
+                }
+            }
+            HirStmt::Continue(_) => {
+                if let Some((cont, _)) = self.loop_stack.last().cloned() {
+                    let _ = writeln!(self.body, "  br label %{}", cont);
+                    self.terminated = true;
+                }
+            }
+            HirStmt::SharedTile { .. } => {}
+            HirStmt::Expr(e) => {
+                let _ = self.emit_expr(e);
+            }
+        }
+    }
+
+    /// Outlines a `par for i in start..end { body }` into:
+    /// 1. Inner vectorizable kernel with EVERY captured table column & Vec data pointer marked
+    ///    **`ptr noalias align 64`** so LLVM 22 emits full NEON/AVX2 vectorization with zero alias guards!
+    /// 2. Outer trampoline matching `void(i64 lo, i64 hi, ptr ctx)` passed to `zelo_par_for`
+    ///    across all Apple M5 Pro cores!
+    fn emit_gpu_for_2d(
+        &mut self,
+        row_var: &str,
+        col_var: &str,
+        r_start: &HirExpr,
+        r_end: &HirExpr,
+        c_start: &HirExpr,
+        c_end: &HirExpr,
+        body: &HirBlock,
+    ) {
+        let r0 = self.emit_expr(r_start);
+        let r1 = self.emit_expr(r_end);
+        let c0 = self.emit_expr(c_start);
+        let c1 = self.emit_expr(c_end);
+
+        let mut cap = ParCaptures::default();
+        let mut inner_defs = BTreeSet::new();
+        inner_defs.insert(row_var.to_string());
+        inner_defs.insert(col_var.to_string());
+        scan_block_captures(body, &self.locals, &mut inner_defs, &mut cap);
+
+        let gid = self.mctx.gpu_seq;
+        self.mctx.gpu_seq += 1;
+
+        let ptr_bindings = self.build_gpu_ptr_bindings(&cap);
+        let scalar_bindings: Vec<(String, Ty)> = cap.scalars.iter().cloned().collect();
+        let msl = emit_msl_gpu_for_2d(
+            gid,
+            row_var,
+            col_var,
+            body,
+            ptr_bindings,
+            scalar_bindings,
+            &self.mctx.fn_map,
+        );
+        self.mctx.msl_kernels.push(msl.msl_source.clone());
+
+        let (msl_glob, _) = self.mctx.intern_string(&msl.msl_source);
+        let (kname_glob, _) = self.mctx.intern_string(&msl.kernel_name);
+        let (ptrs_arg, lens_arg, n_ptrs, scalars_arg, n_scalars) =
+            self.pack_gpu_args(gid, &msl.ptr_bindings, &msl.scalar_bindings);
+
+        let use_tg = if msl.uses_shared { 1 } else { 0 };
+        let _ = writeln!(
+            self.body,
+            "  call void @zelo_gpu_for_2d(ptr {}, ptr {}, i64 {}, i64 {}, i64 {}, i64 {}, ptr {}, ptr {}, i32 {}, ptr {}, i32 {}, i32 {})",
+            msl_glob, kname_glob, r0, r1, c0, c1, ptrs_arg, lens_arg, n_ptrs, scalars_arg, n_scalars, use_tg
+        );
+    }
+
+    fn emit_gpu_for(&mut self, var: &str, start: &HirExpr, end: &HirExpr, body: &HirBlock) {
+        let s_val = self.emit_expr(start);
+        let e_val = self.emit_expr(end);
+        let cap = self.collect_par_captures(var, body);
+        let gid = self.mctx.gpu_seq;
+        self.mctx.gpu_seq += 1;
+
+        let ptr_bindings = self.build_gpu_ptr_bindings(&cap);
+        let scalar_bindings: Vec<(String, Ty)> = cap.scalars.iter().cloned().collect();
+        let msl = emit_msl_gpu_for(gid, var, body, ptr_bindings, scalar_bindings, &self.mctx.fn_map);
+        self.mctx.msl_kernels.push(msl.msl_source.clone());
+
+        let (msl_glob, _) = self.mctx.intern_string(&msl.msl_source);
+        let (kname_glob, _) = self.mctx.intern_string(&msl.kernel_name);
+        let (ptrs_arg, lens_arg, n_ptrs, scalars_arg, n_scalars) =
+            self.pack_gpu_args(gid, &msl.ptr_bindings, &msl.scalar_bindings);
+
+        let _ = writeln!(
+            self.body,
+            "  call void @zelo_gpu_for(ptr {}, ptr {}, i64 {}, i64 {}, ptr {}, ptr {}, i32 {}, ptr {}, i32 {})",
+            msl_glob, kname_glob, s_val, e_val, ptrs_arg, lens_arg, n_ptrs, scalars_arg, n_scalars
+        );
+    }
+
+    fn emit_gpu_reduce(
+        &mut self,
+        op: ReduceOp,
+        init: &HirExpr,
+        var: &str,
+        start: &HirExpr,
+        end: &HirExpr,
+        body: &HirBlock,
+        ty: &Ty,
+    ) -> String {
+        let init_v = self.emit_expr(init);
+        let s_val = self.emit_expr(start);
+        let e_val = self.emit_expr(end);
+        let cap = self.collect_par_captures(var, body);
+        let gid = self.mctx.gpu_seq;
+        self.mctx.gpu_seq += 1;
+
+        let ptr_bindings = self.build_gpu_ptr_bindings(&cap);
+        let scalar_bindings: Vec<(String, Ty)> = cap.scalars.iter().cloned().collect();
+        let msl = emit_msl_gpu_reduce(gid, op, ty, var, body, ptr_bindings, scalar_bindings, &self.mctx.fn_map);
+        self.mctx.msl_kernels.push(msl.msl_source.clone());
+
+        let (msl_glob, _) = self.mctx.intern_string(&msl.msl_source);
+        let (kname_glob, _) = self.mctx.intern_string(&msl.kernel_name);
+        let (ptrs_arg, lens_arg, n_ptrs, scalars_arg, n_scalars) =
+            self.pack_gpu_args(gid, &msl.ptr_bindings, &msl.scalar_bindings);
+
+        let op_code = match op {
+            ReduceOp::Add => 0,
+            ReduceOp::Mul => 1,
+            ReduceOp::Min => 2,
+            ReduceOp::Max => 3,
+            ReduceOp::BitXor => 4,
+        };
+        let res = self.fresh_tmp();
+        match ty {
+            Ty::F32 => {
+                let _ = writeln!(
+                    self.body,
+                    "  {} = call float @zelo_gpu_reduce_f32(ptr {}, ptr {}, i64 {}, i64 {}, i32 {}, float {}, ptr {}, ptr {}, i32 {}, ptr {}, i32 {})",
+                    res, msl_glob, kname_glob, s_val, e_val, op_code, init_v, ptrs_arg, lens_arg, n_ptrs, scalars_arg, n_scalars
+                );
+            }
+            Ty::F64 => {
+                let _ = writeln!(
+                    self.body,
+                    "  {} = call double @zelo_gpu_reduce_f64(ptr {}, ptr {}, i64 {}, i64 {}, i32 {}, double {}, ptr {}, ptr {}, i32 {}, ptr {}, i32 {})",
+                    res, msl_glob, kname_glob, s_val, e_val, op_code, init_v, ptrs_arg, lens_arg, n_ptrs, scalars_arg, n_scalars
+                );
+            }
+            _ => {
+                let _ = writeln!(
+                    self.body,
+                    "  {} = call i64 @zelo_gpu_reduce_i64(ptr {}, ptr {}, i64 {}, i64 {}, i32 {}, i64 {}, ptr {}, ptr {}, i32 {}, ptr {}, i32 {})",
+                    res, msl_glob, kname_glob, s_val, e_val, op_code, init_v, ptrs_arg, lens_arg, n_ptrs, scalars_arg, n_scalars
+                );
+            }
+        }
+        res
+    }
+
+    fn build_gpu_ptr_bindings(&self, cap: &ParCaptures) -> Vec<GpuPtrBinding> {
+        let mut out = Vec::new();
+        for (tvar, tname, col_idx) in &cap.table_cols {
+            let elem_ty = self.mctx.table_map[tname].columns[*col_idx].1.clone();
+            out.push(GpuPtrBinding::TableCol {
+                table_var: tvar.clone(),
+                table_name: tname.clone(),
+                col_idx: *col_idx,
+                elem_ty,
+                param_name: format!("gcol_{}_{}", sanitize(tvar), col_idx),
+            });
+        }
+        for vvar in &cap.vecs {
+            let elem_ty = match &self.locals[vvar].ty {
+                Ty::Vec(t) | Ty::Slice(t) => (**t).clone(),
+                _ => Ty::I64,
+            };
+            out.push(GpuPtrBinding::VecBuf {
+                vec_var: vvar.clone(),
+                elem_ty,
+                param_name: format!("gvec_{}", sanitize(vvar)),
+            });
+        }
+        out
+    }
+
+    fn pack_gpu_args(
+        &mut self,
+        gid: usize,
+        ptrs: &[GpuPtrBinding],
+        scalars: &[(String, Ty)],
+    ) -> (String, String, usize, String, usize) {
+        let n_ptrs = ptrs.len();
+        let (ptrs_arg, lens_arg) = if n_ptrs == 0 {
+            ("null".to_string(), "null".to_string())
+        } else {
+            let pa = format!("%gpu_ptrs_{}", gid);
+            let la = format!("%gpu_lens_{}", gid);
+            let _ = writeln!(self.entry_allocas, "  {} = alloca [{} x ptr], align 8", pa, n_ptrs);
+            let _ = writeln!(self.entry_allocas, "  {} = alloca [{} x i64], align 8", la, n_ptrs);
+            for (idx, pb) in ptrs.iter().enumerate() {
+                let (data_ptr, byte_len) = match pb {
+                    GpuPtrBinding::TableCol { table_var, table_name, col_idx, elem_ty, .. } => {
+                        let cp = self.load_table_col_ptr(table_var, table_name, *col_idx);
+                        let slot = self.locals[table_var].ptr.clone();
+                        let cap_p = self.fresh_tmp();
+                        let cap_v = self.fresh_tmp();
+                        let bytes_v = self.fresh_tmp();
+                        let _ = writeln!(
+                            self.body,
+                            "  {} = getelementptr inbounds %table.{}, ptr {}, i32 0, i32 1",
+                            cap_p, table_name, slot
+                        );
+                        let _ = writeln!(self.body, "  {} = load i64, ptr {}", cap_v, cap_p);
+                        let _ = writeln!(
+                            self.body,
+                            "  {} = mul i64 {}, {}",
+                            bytes_v,
+                            cap_v,
+                            elem_ty.byte_size().max(1)
+                        );
+                        (cp, bytes_v)
+                    }
+                    GpuPtrBinding::VecBuf { vec_var, elem_ty, .. } => {
+                        let dp = self.load_vec_data_ptr(vec_var);
+                        let slot = self.locals[vec_var].ptr.clone();
+                        let cap_p = self.fresh_tmp();
+                        let cap_v = self.fresh_tmp();
+                        let bytes_v = self.fresh_tmp();
+                        let _ = writeln!(
+                            self.body,
+                            "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 1",
+                            cap_p, slot
+                        );
+                        let _ = writeln!(self.body, "  {} = load i64, ptr {}", cap_v, cap_p);
+                        let _ = writeln!(
+                            self.body,
+                            "  {} = mul i64 {}, {}",
+                            bytes_v,
+                            cap_v,
+                            elem_ty.byte_size().max(1)
+                        );
+                        (dp, bytes_v)
+                    }
+                };
+                let pe = self.fresh_tmp();
+                let le = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = getelementptr inbounds [{} x ptr], ptr {}, i64 0, i64 {}", pe, n_ptrs, pa, idx);
+                let _ = writeln!(self.body, "  store ptr {}, ptr {}", data_ptr, pe);
+                let _ = writeln!(self.body, "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 {}", le, n_ptrs, la, idx);
+                let _ = writeln!(self.body, "  store i64 {}, ptr {}", byte_len, le);
+            }
+            (pa, la)
+        };
+
+        let n_scalars = scalars.len();
+        let scalars_arg = if n_scalars == 0 {
+            "null".to_string()
+        } else {
+            let sa = format!("%gpu_sc_{}", gid);
+            let _ = writeln!(self.entry_allocas, "  {} = alloca [{} x i64], align 8", sa, n_scalars);
+            for (idx, (sname, sty)) in scalars.iter().enumerate() {
+                let slot = self.locals[sname].ptr.clone();
+                let v = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = load {}, ptr {}", v, llvm_ty(sty), slot);
+                let packed = match sty {
+                    Ty::F32 => {
+                        let bc = self.fresh_tmp();
+                        let ze = self.fresh_tmp();
+                        let _ = writeln!(self.body, "  {} = bitcast float {} to i32", bc, v);
+                        let _ = writeln!(self.body, "  {} = zext i32 {} to i64", ze, bc);
+                        ze
+                    }
+                    Ty::F64 => {
+                        let f32v = self.fresh_tmp();
+                        let bc = self.fresh_tmp();
+                        let ze = self.fresh_tmp();
+                        let _ = writeln!(self.body, "  {} = fptrunc double {} to float", f32v, v);
+                        let _ = writeln!(self.body, "  {} = bitcast float {} to i32", bc, f32v);
+                        let _ = writeln!(self.body, "  {} = zext i32 {} to i64", ze, bc);
+                        ze
+                    }
+                    Ty::Bool => {
+                        let ze = self.fresh_tmp();
+                        let _ = writeln!(self.body, "  {} = zext i1 {} to i64", ze, v);
+                        ze
+                    }
+                    Ty::I32 | Ty::U32 => {
+                        let se = self.fresh_tmp();
+                        let _ = writeln!(self.body, "  {} = sext i32 {} to i64", se, v);
+                        se
+                    }
+                    _ => v,
+                };
+                let se = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 {}", se, n_scalars, sa, idx);
+                let _ = writeln!(self.body, "  store i64 {}, ptr {}", packed, se);
+            }
+            sa
+        };
+        (ptrs_arg, lens_arg, n_ptrs, scalars_arg, n_scalars)
+    }
+
+    fn emit_par_for(&mut self, var: &str, start: &HirExpr, end: &HirExpr, body: &HirBlock) {
+        let s_val = self.emit_expr(start);
+        let e_val = self.emit_expr(end);
+
+        let cap = self.collect_par_captures(var, body);
+        let pid = self.mctx.par_seq;
+        self.mctx.par_seq += 1;
+
+        let ctx_ty_name = format!("%par_ctx_{}", pid);
+        let vec_kernel_name = format!("@__ks_vec_for_{}", pid);
+        let tramp_name = format!("@__ks_par_for_{}", pid);
+
+        let (ctx_fields, ctx_store_ir, kernel_params, tramp_loads_ir, tramp_call_args, pinned_t, pinned_v, pinned_s) =
+            self.build_par_capture_abi(&cap, &ctx_ty_name);
+
+        // Emit context struct definition + pack values on caller stack
+        let _ = writeln!(
+            self.mctx.globals,
+            "{} = type {{ {} }}",
+            ctx_ty_name,
+            if ctx_fields.is_empty() { "i64".to_string() } else { ctx_fields.join(", ") }
+        );
+        let ctx_slot = format!("%pctx_{}", pid);
+        let _ = writeln!(self.entry_allocas, "  {} = alloca {}, align 64", ctx_slot, ctx_ty_name);
+        self.body.push_str(&ctx_store_ir.replace("$CTX", &ctx_slot));
+        let _ = writeln!(
+            self.body,
+            "  call void @zelo_par_for(i64 {}, i64 {}, ptr {}, ptr {})",
+            s_val, e_val, tramp_name, ctx_slot
+        );
+
+        // Emit the inner `noalias align 64` SIMD vector kernel!
+        let mut inner_fg = FnGen {
+            mctx: self.mctx,
+            fn_name: format!("__ks_vec_for_{}", pid),
+            ret_ty: Ty::Void,
+            entry_allocas: String::new(),
+            body: String::new(),
+            tmp_seq: 0,
+            blk_seq: 0,
+            locals: HashMap::new(),
+            loop_stack: Vec::new(),
+            terminated: false,
+            pinned_table_cols: pinned_t,
+            pinned_vec_ptrs: pinned_v,
+            pinned_scalars: pinned_s,
+        };
+
+        let iv_slot = inner_fg.alloca_entry(var, &Ty::I64);
+        inner_fg.locals.insert(var.to_string(), LocalSlot { ptr: iv_slot.clone(), ty: Ty::I64 });
+        let _ = writeln!(inner_fg.body, "  store i64 %lo, ptr {}", iv_slot);
+        let _ = writeln!(inner_fg.body, "  br label %vloop_cond");
+        let _ = writeln!(inner_fg.body, "vloop_cond:");
+        let iv = inner_fg.fresh_tmp();
+        let cmp = inner_fg.fresh_tmp();
+        let _ = writeln!(inner_fg.body, "  {} = load i64, ptr {}", iv, iv_slot);
+        let _ = writeln!(inner_fg.body, "  {} = icmp slt i64 {}, %hi", cmp, iv);
+        let _ = writeln!(inner_fg.body, "  br i1 {}, label %vloop_body, label %vloop_exit", cmp);
+        let _ = writeln!(inner_fg.body, "vloop_body:");
+        inner_fg.emit_block(body);
+        let iv2 = inner_fg.fresh_tmp();
+        let iv_next = inner_fg.fresh_tmp();
+        let _ = writeln!(inner_fg.body, "  {} = load i64, ptr {}", iv2, iv_slot);
+        let _ = writeln!(inner_fg.body, "  {} = add nuw nsw i64 {}, 1", iv_next, iv2);
+        let _ = writeln!(inner_fg.body, "  store i64 {}, ptr {}", iv_next, iv_slot);
+        let _ = writeln!(inner_fg.body, "  br label %vloop_cond");
+        let _ = writeln!(inner_fg.body, "vloop_exit:");
+        let _ = writeln!(inner_fg.body, "  ret void");
+
+        let mut kernel_ir = String::new();
+        let all_kparams = if kernel_params.is_empty() {
+            "i64 %lo, i64 %hi".to_string()
+        } else {
+            format!("i64 %lo, i64 %hi, {}", kernel_params.join(", "))
+        };
+        let _ = writeln!(kernel_ir, "define internal void {}({}) {{", vec_kernel_name, all_kparams);
+        kernel_ir.push_str("entry:\n");
+        kernel_ir.push_str(&inner_fg.entry_allocas);
+        kernel_ir.push_str(&inner_fg.body);
+        kernel_ir.push_str("}\n\n");
+
+        // Trampoline unpacking ctx and calling the `noalias` inner vector kernel
+        let _ = writeln!(
+            kernel_ir,
+            "define internal void {}(i64 %lo, i64 %hi, ptr %ctx) {{",
+            tramp_name
+        );
+        kernel_ir.push_str("entry:\n");
+        kernel_ir.push_str(&tramp_loads_ir);
+        let call_args = if tramp_call_args.is_empty() {
+            "i64 %lo, i64 %hi".to_string()
+        } else {
+            format!("i64 %lo, i64 %hi, {}", tramp_call_args.join(", "))
+        };
+        let _ = writeln!(kernel_ir, "  call void {}({})", vec_kernel_name, call_args);
+        kernel_ir.push_str("  ret void\n}\n\n");
+
+        self.mctx.outlined_fns.push_str(&kernel_ir);
+    }
+
+    /// Outlines `par reduce(op, init) i in start..end { body }` across all cores + NEON SIMD!
+    fn emit_par_reduce(
+        &mut self,
+        op: ReduceOp,
+        init: &HirExpr,
+        var: &str,
+        start: &HirExpr,
+        end: &HirExpr,
+        body: &HirBlock,
+        ty: &Ty,
+    ) -> String {
+        let init_v = self.emit_expr(init);
+        let s_val = self.emit_expr(start);
+        let e_val = self.emit_expr(end);
+
+        let cap = self.collect_par_captures(var, body);
+        let pid = self.mctx.par_seq;
+        self.mctx.par_seq += 1;
+
+        let ctx_ty_name = format!("%par_rctx_{}", pid);
+        let vec_kernel_name = format!("@__ks_vec_red_{}", pid);
+        let tramp_name = format!("@__ks_par_red_{}", pid);
+
+        let (ctx_fields, ctx_store_ir, kernel_params, tramp_loads_ir, tramp_call_args, pinned_t, pinned_v, pinned_s) =
+            self.build_par_capture_abi(&cap, &ctx_ty_name);
+
+        let _ = writeln!(
+            self.mctx.globals,
+            "{} = type {{ {} }}",
+            ctx_ty_name,
+            if ctx_fields.is_empty() { "i64".to_string() } else { ctx_fields.join(", ") }
+        );
+        let ctx_slot = format!("%prctx_{}", pid);
+        let _ = writeln!(self.entry_allocas, "  {} = alloca {}, align 64", ctx_slot, ctx_ty_name);
+        self.body.push_str(&ctx_store_ir.replace("$CTX", &ctx_slot));
+
+        let op_code = match op {
+            ReduceOp::Add => 0,
+            ReduceOp::Mul => 1,
+            ReduceOp::Min => 2,
+            ReduceOp::Max => 3,
+            ReduceOp::BitXor => 4,
+        };
+        let is_fp = ty.is_float();
+        let ret_llvm = if is_fp { "double" } else { "i64" };
+        let res = self.fresh_tmp();
+        if is_fp {
+            let _ = writeln!(
+                self.body,
+                "  {} = call double @zelo_par_reduce_f64(i64 {}, i64 {}, i32 {}, double {}, ptr {}, ptr {})",
+                res, s_val, e_val, op_code, init_v, tramp_name, ctx_slot
+            );
+        } else {
+            let _ = writeln!(
+                self.body,
+                "  {} = call i64 @zelo_par_reduce_i64(i64 {}, i64 {}, i32 {}, i64 {}, ptr {}, ptr {})",
+                res, s_val, e_val, op_code, init_v, tramp_name, ctx_slot
+            );
+        }
+
+        // Emit inner SIMD reduction kernel with `fast` FP reduction so LLVM auto-vectorizes into NEON!
+        let mut inner_fg = FnGen {
+            mctx: self.mctx,
+            fn_name: format!("__ks_vec_red_{}", pid),
+            ret_ty: ty.clone(),
+            entry_allocas: String::new(),
+            body: String::new(),
+            tmp_seq: 0,
+            blk_seq: 0,
+            locals: HashMap::new(),
+            loop_stack: Vec::new(),
+            terminated: false,
+            pinned_table_cols: pinned_t,
+            pinned_vec_ptrs: pinned_v,
+            pinned_scalars: pinned_s,
+        };
+
+        let neutral = if is_fp {
+            match op {
+                ReduceOp::Add => "0.0".to_string(),
+                ReduceOp::Mul => "1.0".to_string(),
+                ReduceOp::Min => "0x7FF0000000000000".to_string(),
+                ReduceOp::Max => "0xFFF0000000000000".to_string(),
+                ReduceOp::BitXor => "0.0".to_string(),
+            }
+        } else {
+            match op {
+                ReduceOp::Add | ReduceOp::BitXor => "0".to_string(),
+                ReduceOp::Mul => "1".to_string(),
+                ReduceOp::Min => "9223372036854775807".to_string(),
+                ReduceOp::Max => "-9223372036854775808".to_string(),
+            }
+        };
+
+        let iv_slot = inner_fg.alloca_entry(var, &Ty::I64);
+        let acc_slot = inner_fg.alloca_entry("__acc", ty);
+        inner_fg.locals.insert(var.to_string(), LocalSlot { ptr: iv_slot.clone(), ty: Ty::I64 });
+        let _ = writeln!(inner_fg.body, "  store i64 %lo, ptr {}", iv_slot);
+        let _ = writeln!(inner_fg.body, "  store {} {}, ptr {}", ret_llvm, neutral, acc_slot);
+        let _ = writeln!(inner_fg.body, "  br label %rloop_cond");
+        let _ = writeln!(inner_fg.body, "rloop_cond:");
+        let iv = inner_fg.fresh_tmp();
+        let cmp = inner_fg.fresh_tmp();
+        let _ = writeln!(inner_fg.body, "  {} = load i64, ptr {}", iv, iv_slot);
+        let _ = writeln!(inner_fg.body, "  {} = icmp slt i64 {}, %hi", cmp, iv);
+        let _ = writeln!(inner_fg.body, "  br i1 {}, label %rloop_body, label %rloop_exit", cmp);
+        let _ = writeln!(inner_fg.body, "rloop_body:");
+        let item = inner_fg.emit_block(body).unwrap_or_else(|| neutral.clone());
+        let acc_cur = inner_fg.fresh_tmp();
+        let acc_next = inner_fg.fresh_tmp();
+        let _ = writeln!(inner_fg.body, "  {} = load {}, ptr {}", acc_cur, ret_llvm, acc_slot);
+        if is_fp {
+            match op {
+                ReduceOp::Add => {
+                    let _ = writeln!(inner_fg.body, "  {} = fadd fast double {}, {}", acc_next, acc_cur, item);
+                }
+                ReduceOp::Mul => {
+                    let _ = writeln!(inner_fg.body, "  {} = fmul fast double {}, {}", acc_next, acc_cur, item);
+                }
+                ReduceOp::Min => {
+                    let _ = writeln!(inner_fg.body, "  {} = call fast double @llvm.minnum.f64(double {}, double {})", acc_next, acc_cur, item);
+                }
+                ReduceOp::Max => {
+                    let _ = writeln!(inner_fg.body, "  {} = call fast double @llvm.maxnum.f64(double {}, double {})", acc_next, acc_cur, item);
+                }
+                ReduceOp::BitXor => {
+                    let _ = writeln!(inner_fg.body, "  {} = fadd fast double {}, {}", acc_next, acc_cur, item);
+                }
+            }
+        } else {
+            match op {
+                ReduceOp::Add => {
+                    let _ = writeln!(inner_fg.body, "  {} = add i64 {}, {}", acc_next, acc_cur, item);
+                }
+                ReduceOp::Mul => {
+                    let _ = writeln!(inner_fg.body, "  {} = mul i64 {}, {}", acc_next, acc_cur, item);
+                }
+                ReduceOp::BitXor => {
+                    let _ = writeln!(inner_fg.body, "  {} = xor i64 {}, {}", acc_next, acc_cur, item);
+                }
+                ReduceOp::Min => {
+                    let c = inner_fg.fresh_tmp();
+                    let _ = writeln!(inner_fg.body, "  {} = icmp slt i64 {}, {}", c, item, acc_cur);
+                    let _ = writeln!(inner_fg.body, "  {} = select i1 {}, i64 {}, i64 {}", acc_next, c, item, acc_cur);
+                }
+                ReduceOp::Max => {
+                    let c = inner_fg.fresh_tmp();
+                    let _ = writeln!(inner_fg.body, "  {} = icmp sgt i64 {}, {}", c, item, acc_cur);
+                    let _ = writeln!(inner_fg.body, "  {} = select i1 {}, i64 {}, i64 {}", acc_next, c, item, acc_cur);
+                }
+            }
+        }
+        let _ = writeln!(inner_fg.body, "  store {} {}, ptr {}", ret_llvm, acc_next, acc_slot);
+        let iv2 = inner_fg.fresh_tmp();
+        let iv_next = inner_fg.fresh_tmp();
+        let _ = writeln!(inner_fg.body, "  {} = load i64, ptr {}", iv2, iv_slot);
+        let _ = writeln!(inner_fg.body, "  {} = add nuw nsw i64 {}, 1", iv_next, iv2);
+        let _ = writeln!(inner_fg.body, "  store i64 {}, ptr {}", iv_next, iv_slot);
+        let _ = writeln!(inner_fg.body, "  br label %rloop_cond");
+        let _ = writeln!(inner_fg.body, "rloop_exit:");
+        let final_acc = inner_fg.fresh_tmp();
+        let _ = writeln!(inner_fg.body, "  {} = load {}, ptr {}", final_acc, ret_llvm, acc_slot);
+        let _ = writeln!(inner_fg.body, "  ret {} {}", ret_llvm, final_acc);
+
+        let mut kernel_ir = String::new();
+        let all_kparams = if kernel_params.is_empty() {
+            "i64 %lo, i64 %hi".to_string()
+        } else {
+            format!("i64 %lo, i64 %hi, {}", kernel_params.join(", "))
+        };
+        let _ = writeln!(
+            kernel_ir,
+            "define internal {} {}({}) {{",
+            ret_llvm, vec_kernel_name, all_kparams
+        );
+        kernel_ir.push_str("entry:\n");
+        kernel_ir.push_str(&inner_fg.entry_allocas);
+        kernel_ir.push_str(&inner_fg.body);
+        kernel_ir.push_str("}\n\n");
+
+        let _ = writeln!(
+            kernel_ir,
+            "define internal {} {}(i64 %lo, i64 %hi, ptr %ctx) {{",
+            ret_llvm, tramp_name
+        );
+        kernel_ir.push_str("entry:\n");
+        kernel_ir.push_str(&tramp_loads_ir);
+        let call_args = if tramp_call_args.is_empty() {
+            "i64 %lo, i64 %hi".to_string()
+        } else {
+            format!("i64 %lo, i64 %hi, {}", tramp_call_args.join(", "))
+        };
+        let _ = writeln!(kernel_ir, "  %rv = call {} {}({})", ret_llvm, vec_kernel_name, call_args);
+        let _ = writeln!(kernel_ir, "  ret {} %rv\n}}\n", ret_llvm);
+
+        self.mctx.outlined_fns.push_str(&kernel_ir);
+        res
+    }
+
+    fn collect_par_captures(&self, loop_var: &str, body: &HirBlock) -> ParCaptures {
+        let mut cap = ParCaptures::default();
+        let mut local_defs = BTreeSet::new();
+        local_defs.insert(loop_var.to_string());
+        scan_block_captures(body, &self.locals, &mut local_defs, &mut cap);
+        cap
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn build_par_capture_abi(
+        &mut self,
+        cap: &ParCaptures,
+        ctx_ty: &str,
+    ) -> (
+        Vec<String>,
+        String,
+        Vec<String>,
+        String,
+        Vec<String>,
+        HashMap<(String, usize), String>,
+        HashMap<String, String>,
+        HashMap<String, (String, Ty)>,
+    ) {
+        let mut ctx_fields = Vec::new();
+        let mut store_ir = String::new();
+        let mut kernel_params = Vec::new();
+        let mut tramp_loads = String::new();
+        let mut tramp_args = Vec::new();
+        let mut pinned_t = HashMap::new();
+        let mut pinned_v = HashMap::new();
+        let mut pinned_s = HashMap::new();
+        let mut fidx = 0usize;
+
+        // 1. Captured SoA table columns -> each gets its own `ptr noalias align 64` parameter!
+        for (tvar, tname, col_idx) in &cap.table_cols {
+            let col_ptr = self.load_table_col_ptr(tvar, tname, *col_idx);
+            let gep = self.fresh_tmp();
+            let _ = writeln!(
+                store_ir,
+                "  {} = getelementptr inbounds {}, ptr $CTX, i32 0, i32 {}",
+                gep, ctx_ty, fidx
+            );
+            let _ = writeln!(store_ir, "  store ptr {}, ptr {}", col_ptr, gep);
+            ctx_fields.push("ptr".to_string());
+
+            let pname = format!("%pcol_{}_{}", sanitize(tvar), col_idx);
+            kernel_params.push(format!("ptr noalias align 64 {}", pname));
+            let _ = writeln!(
+                tramp_loads,
+                "  %cg_{} = getelementptr inbounds {}, ptr %ctx, i32 0, i32 {}",
+                fidx, ctx_ty, fidx
+            );
+            let _ = writeln!(tramp_loads, "  %cv_{} = load ptr, ptr %cg_{}", fidx, fidx);
+            tramp_args.push(format!("ptr %cv_{}", fidx));
+            pinned_t.insert((tvar.clone(), *col_idx), pname);
+            fidx += 1;
+        }
+
+        // 2. Captured Vec data buffers -> `ptr noalias align 64`
+        for vvar in &cap.vecs {
+            let data_ptr = self.load_vec_data_ptr(vvar);
+            let gep = self.fresh_tmp();
+            let _ = writeln!(
+                store_ir,
+                "  {} = getelementptr inbounds {}, ptr $CTX, i32 0, i32 {}",
+                gep, ctx_ty, fidx
+            );
+            let _ = writeln!(store_ir, "  store ptr {}, ptr {}", data_ptr, gep);
+            ctx_fields.push("ptr".to_string());
+
+            let pname = format!("%pvec_{}", sanitize(vvar));
+            kernel_params.push(format!("ptr noalias align 64 {}", pname));
+            let _ = writeln!(
+                tramp_loads,
+                "  %cg_{} = getelementptr inbounds {}, ptr %ctx, i32 0, i32 {}",
+                fidx, ctx_ty, fidx
+            );
+            let _ = writeln!(tramp_loads, "  %cv_{} = load ptr, ptr %cg_{}", fidx, fidx);
+            tramp_args.push(format!("ptr %cv_{}", fidx));
+            pinned_v.insert(vvar.clone(), pname);
+            fidx += 1;
+        }
+
+        // 3. Captured read-only scalars -> passed by value directly in registers!
+        for (svar, sty) in &cap.scalars {
+            let slot_ptr = self.locals[svar].ptr.clone();
+            let val = self.fresh_tmp();
+            let lty = llvm_ty(sty);
+            let _ = writeln!(store_ir, "  {} = load {}, ptr {}", val, lty, slot_ptr);
+            let gep = self.fresh_tmp();
+            let _ = writeln!(
+                store_ir,
+                "  {} = getelementptr inbounds {}, ptr $CTX, i32 0, i32 {}",
+                gep, ctx_ty, fidx
+            );
+            let _ = writeln!(store_ir, "  store {} {}, ptr {}", lty, val, gep);
+            ctx_fields.push(lty.clone());
+
+            let pname = format!("%ps_{}", sanitize(svar));
+            kernel_params.push(format!("{} {}", lty, pname));
+            let _ = writeln!(
+                tramp_loads,
+                "  %cg_{} = getelementptr inbounds {}, ptr %ctx, i32 0, i32 {}",
+                fidx, ctx_ty, fidx
+            );
+            let _ = writeln!(tramp_loads, "  %cv_{} = load {}, ptr %cg_{}", fidx, lty, fidx);
+            tramp_args.push(format!("{} %cv_{}", lty, fidx));
+            pinned_s.insert(svar.clone(), (pname, sty.clone()));
+            fidx += 1;
+        }
+
+        (
+            ctx_fields,
+            store_ir,
+            kernel_params,
+            tramp_loads,
+            tramp_args,
+            pinned_t,
+            pinned_v,
+            pinned_s,
+        )
+    }
+
+    fn load_table_col_ptr(&mut self, table_var: &str, table_name: &str, col_idx: usize) -> String {
+        if let Some(pinned) = self.pinned_table_cols.get(&(table_var.to_string(), col_idx)) {
+            return pinned.clone();
+        }
+        let tbl_slot = self.locals[table_var].ptr.clone();
+        let gep = self.fresh_tmp();
+        let ptr_v = self.fresh_tmp();
+        let _ = writeln!(
+            self.body,
+            "  {} = getelementptr inbounds %table.{}, ptr {}, i32 0, i32 {}",
+            gep,
+            table_name,
+            tbl_slot,
+            col_idx + 2
+        );
+        let _ = writeln!(self.body, "  {} = load ptr, ptr {}, align 8", ptr_v, gep);
+        ptr_v
+    }
+
+    fn load_vec_data_ptr(&mut self, vec_var: &str) -> String {
+        if let Some(pinned) = self.pinned_vec_ptrs.get(vec_var) {
+            return pinned.clone();
+        }
+        let vslot = self.locals[vec_var].ptr.clone();
+        let gep = self.fresh_tmp();
+        let ptr_v = self.fresh_tmp();
+        let _ = writeln!(
+            self.body,
+            "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 2",
+            gep, vslot
+        );
+        let _ = writeln!(self.body, "  {} = load ptr, ptr {}, align 8", ptr_v, gep);
+        ptr_v
+    }
+
+    fn emit_table_bounds_check(&mut self, table_var: &str, table_name: &str, idx_v: &str) {
+        let tbl_slot = self.locals[table_var].ptr.clone();
+        let len_ptr = self.fresh_tmp();
+        let len_v = self.fresh_tmp();
+        let ok = self.fresh_tmp();
+        let l_ok = self.fresh_lbl("bnd_ok");
+        let l_trap = self.fresh_lbl("bnd_trap");
+        let _ = writeln!(
+            self.body,
+            "  {} = getelementptr inbounds %table.{}, ptr {}, i32 0, i32 0",
+            len_ptr, table_name, tbl_slot
+        );
+        let _ = writeln!(self.body, "  {} = load i64, ptr {}", len_v, len_ptr);
+        let _ = writeln!(self.body, "  {} = icmp ult i64 {}, {}", ok, idx_v, len_v);
+        let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}", ok, l_ok, l_trap);
+        let _ = writeln!(self.body, "{}:", l_trap);
+        let _ = writeln!(self.body, "  call void @zelo_bounds_trap(i64 {}, i64 {})", idx_v, len_v);
+        self.body.push_str("  unreachable\n");
+        let _ = writeln!(self.body, "{}:", l_ok);
+    }
+
+    fn emit_vec_bounds_check(&mut self, vec_var: &str, idx_v: &str) {
+        let vslot = self.locals[vec_var].ptr.clone();
+        let len_ptr = self.fresh_tmp();
+        let len_v = self.fresh_tmp();
+        let ok = self.fresh_tmp();
+        let l_ok = self.fresh_lbl("vbnd_ok");
+        let l_trap = self.fresh_lbl("vbnd_trap");
+        let _ = writeln!(
+            self.body,
+            "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 0",
+            len_ptr, vslot
+        );
+        let _ = writeln!(self.body, "  {} = load i64, ptr {}", len_v, len_ptr);
+        let _ = writeln!(self.body, "  {} = icmp ult i64 {}, {}", ok, idx_v, len_v);
+        let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}", ok, l_ok, l_trap);
+        let _ = writeln!(self.body, "{}:", l_trap);
+        let _ = writeln!(self.body, "  call void @zelo_bounds_trap(i64 {}, i64 {})", idx_v, len_v);
+        self.body.push_str("  unreachable\n");
+        let _ = writeln!(self.body, "{}:", l_ok);
+    }
+
+    fn emit_assign_arith(&mut self, op: AssignOp, ty: &Ty, lhs: &str, rhs: &str) -> String {
+        let res = self.fresh_tmp();
+        let is_fp = ty.is_float();
+        let lty = llvm_ty(ty);
+        let inst = if is_fp {
+            match op {
+                AssignOp::AddAssign => "fadd fast",
+                AssignOp::SubAssign => "fsub fast",
+                AssignOp::MulAssign => "fmul fast",
+                AssignOp::DivAssign => "fdiv fast",
+                AssignOp::Assign => unreachable!(),
+            }
+        } else {
+            match op {
+                AssignOp::AddAssign => "add",
+                AssignOp::SubAssign => "sub",
+                AssignOp::MulAssign => "mul",
+                AssignOp::DivAssign => "sdiv",
+                AssignOp::Assign => unreachable!(),
+            }
+        };
+        let _ = writeln!(self.body, "  {} = {} {} {}, {}", res, inst, lty, lhs, rhs);
+        res
+    }
+
+    fn emit_expr(&mut self, expr: &HirExpr) -> String {
+        match &expr.kind {
+            HirExprKind::IntLit(v) => format!("{}", v),
+            HirExprKind::FloatLit(v) => {
+                if expr.ty == Ty::F16 {
+                    format!("0xH{:04X}", f32_to_f16_bits(*v as f32))
+                } else if expr.ty == Ty::F32 {
+                    format_llvm_f64((*v as f32) as f64)
+                } else {
+                    format_llvm_f64(*v)
+                }
+            }
+            HirExprKind::BoolLit(b) => if *b { "true" } else { "false" }.to_string(),
+            HirExprKind::StrLit(s) => {
+                let (gname, _len) = self.mctx.intern_string(s);
+                gname
+            }
+            HirExprKind::Var(name) => {
+                if let Some((pname, _)) = self.pinned_scalars.get(name) {
+                    return pname.clone();
+                }
+                if let Some(slot) = self.locals.get(name).cloned() {
+                    let t = self.fresh_tmp();
+                    let _ = writeln!(self.body, "  {} = load {}, ptr {}", t, llvm_ty(&slot.ty), slot.ptr);
+                    t
+                } else if let Some(&ci) = self.mctx.consts_i64.get(name) {
+                    format!("{}", ci)
+                } else if let Some(&cf) = self.mctx.consts_f64.get(name) {
+                    format_llvm_f64(cf)
+                } else {
+                    zero_literal(&expr.ty)
+                }
+            }
+            HirExprKind::Unary { op, operand } => {
+                let v = self.emit_expr(operand);
+                let r = self.fresh_tmp();
+                let lty = llvm_ty(&operand.ty);
+                match op {
+                    UnaryOp::Neg => {
+                        if operand.ty.is_float() {
+                            let _ = writeln!(self.body, "  {} = fneg fast {} {}", r, lty, v);
+                        } else {
+                            let _ = writeln!(self.body, "  {} = sub {} 0, {}", r, lty, v);
+                        }
+                    }
+                    UnaryOp::Not => {
+                        let _ = writeln!(self.body, "  {} = xor i1 {}, true", r, v);
+                    }
+                    UnaryOp::BitNot => {
+                        let _ = writeln!(self.body, "  {} = xor {} {}, -1", r, lty, v);
+                    }
+                }
+                r
+            }
+            HirExprKind::Cast { expr: inner, to } => {
+                let v = self.emit_expr(inner);
+                if &inner.ty == to {
+                    return v;
+                }
+                let r = self.fresh_tmp();
+                let from_l = llvm_ty(&inner.ty);
+                let to_l = llvm_ty(to);
+                let op = if inner.ty.is_int() && to.is_float() {
+                    "sitofp"
+                } else if inner.ty.is_float() && to.is_int() {
+                    "fptosi"
+                } else if inner.ty.is_float() && to.is_float() {
+                    if inner.ty.byte_size() < to.byte_size() {
+                        "fpext"
+                    } else {
+                        "fptrunc"
+                    }
+                } else if inner.ty.byte_size() < to.byte_size() {
+                    "sext"
+                } else {
+                    "trunc"
+                };
+                let _ = writeln!(self.body, "  {} = {} {} {} to {}", r, op, from_l, v, to_l);
+                r
+            }
+            HirExprKind::Binary { op, lhs, rhs } => {
+                let lv = self.emit_expr(lhs);
+                let rv = self.emit_expr(rhs);
+                // First-class string concatenation & equality
+                if lhs.ty == Ty::Str && rhs.ty == Ty::Str {
+                    let res = self.fresh_tmp();
+                    match op {
+                        BinOp::Add => {
+                            let _ = writeln!(self.body, "  {} = call ptr @zelo_str_concat(ptr {}, ptr {})", res, lv, rv);
+                            return res;
+                        }
+                        BinOp::Eq => {
+                            let eq8 = self.fresh_tmp();
+                            let _ = writeln!(self.body, "  {} = call i8 @zelo_str_eq(ptr {}, ptr {})", eq8, lv, rv);
+                            let _ = writeln!(self.body, "  {} = icmp ne i8 {}, 0", res, eq8);
+                            return res;
+                        }
+                        BinOp::Ne => {
+                            let eq8 = self.fresh_tmp();
+                            let _ = writeln!(self.body, "  {} = call i8 @zelo_str_eq(ptr {}, ptr {})", eq8, lv, rv);
+                            let _ = writeln!(self.body, "  {} = icmp eq i8 {}, 0", res, eq8);
+                            return res;
+                        }
+                        _ => {}
+                    }
+                }
+                let res = self.fresh_tmp();
+                let is_fp = lhs.ty.is_float() || rhs.ty.is_float();
+                let lty = if is_fp {
+                    if lhs.ty == Ty::F16 && rhs.ty == Ty::F16 {
+                        "half"
+                    } else if lhs.ty == Ty::F32 && rhs.ty == Ty::F32 {
+                        "float"
+                    } else {
+                        "double"
+                    }
+                } else {
+                    match lhs.ty {
+                        Ty::Bool => "i1",
+                        Ty::I32 | Ty::U32 => "i32",
+                        Ty::U8 => "i8",
+                        _ => "i64",
+                    }
+                };
+                if is_fp {
+                    match op {
+                        BinOp::Add => writeln!(self.body, "  {} = fadd fast {} {}, {}", res, lty, lv, rv).unwrap(),
+                        BinOp::Sub => writeln!(self.body, "  {} = fsub fast {} {}, {}", res, lty, lv, rv).unwrap(),
+                        BinOp::Mul => writeln!(self.body, "  {} = fmul fast {} {}, {}", res, lty, lv, rv).unwrap(),
+                        BinOp::Div => writeln!(self.body, "  {} = fdiv fast {} {}, {}", res, lty, lv, rv).unwrap(),
+                        BinOp::Eq => writeln!(self.body, "  {} = fcmp oeq {} {}, {}", res, lty, lv, rv).unwrap(),
+                        BinOp::Ne => writeln!(self.body, "  {} = fcmp one {} {}, {}", res, lty, lv, rv).unwrap(),
+                        BinOp::Lt => writeln!(self.body, "  {} = fcmp olt {} {}, {}", res, lty, lv, rv).unwrap(),
+                        BinOp::Le => writeln!(self.body, "  {} = fcmp ole {} {}, {}", res, lty, lv, rv).unwrap(),
+                        BinOp::Gt => writeln!(self.body, "  {} = fcmp ogt {} {}, {}", res, lty, lv, rv).unwrap(),
+                        BinOp::Ge => writeln!(self.body, "  {} = fcmp oge {} {}, {}", res, lty, lv, rv).unwrap(),
+                        _ => {}
+                    }
+                } else {
+                    match op {
+                        BinOp::Add => writeln!(self.body, "  {} = add {} {}, {}", res, lty, lv, rv).unwrap(),
+                        BinOp::Sub => writeln!(self.body, "  {} = sub {} {}, {}", res, lty, lv, rv).unwrap(),
+                        BinOp::Mul => writeln!(self.body, "  {} = mul {} {}, {}", res, lty, lv, rv).unwrap(),
+                        BinOp::Div => writeln!(self.body, "  {} = sdiv {} {}, {}", res, lty, lv, rv).unwrap(),
+                        BinOp::Rem => writeln!(self.body, "  {} = srem {} {}, {}", res, lty, lv, rv).unwrap(),
+                        BinOp::BitAnd | BinOp::And => writeln!(self.body, "  {} = and {} {}, {}", res, lty, lv, rv).unwrap(),
+                        BinOp::BitOr | BinOp::Or => writeln!(self.body, "  {} = or {} {}, {}", res, lty, lv, rv).unwrap(),
+                        BinOp::BitXor => writeln!(self.body, "  {} = xor {} {}, {}", res, lty, lv, rv).unwrap(),
+                        BinOp::Shl => writeln!(self.body, "  {} = shl {} {}, {}", res, lty, lv, rv).unwrap(),
+                        BinOp::Shr => writeln!(self.body, "  {} = ashr {} {}, {}", res, lty, lv, rv).unwrap(),
+                        BinOp::Eq => writeln!(self.body, "  {} = icmp eq {} {}, {}", res, lty, lv, rv).unwrap(),
+                        BinOp::Ne => writeln!(self.body, "  {} = icmp ne {} {}, {}", res, lty, lv, rv).unwrap(),
+                        BinOp::Lt => writeln!(self.body, "  {} = icmp slt {} {}, {}", res, lty, lv, rv).unwrap(),
+                        BinOp::Le => writeln!(self.body, "  {} = icmp sle {} {}, {}", res, lty, lv, rv).unwrap(),
+                        BinOp::Gt => writeln!(self.body, "  {} = icmp sgt {} {}, {}", res, lty, lv, rv).unwrap(),
+                        BinOp::Ge => writeln!(self.body, "  {} = icmp sge {} {}, {}", res, lty, lv, rv).unwrap(),
+                    }
+                }
+                res
+            }
+            HirExprKind::Call { callee, args } => self.emit_call(callee, args, &expr.ty),
+            HirExprKind::StructLit { name, fields } => {
+                let sdecl = self.mctx.struct_map[name];
+                let mut cur = "undef".to_string();
+                for (idx, (fname, fty)) in sdecl.fields.iter().enumerate() {
+                    if let Some((_, fexpr)) = fields.iter().find(|(n, _)| n == fname) {
+                        let fv = self.emit_expr(fexpr);
+                        let next = self.fresh_tmp();
+                        let _ = writeln!(
+                            self.body,
+                            "  {} = insertvalue %struct.{} {}, {} {}, {}",
+                            next,
+                            name,
+                            cur,
+                            llvm_ty(fty),
+                            fv,
+                            idx
+                        );
+                        cur = next;
+                    }
+                }
+                cur
+            }
+            HirExprKind::Field { base, field_idx, .. } => {
+                let bv = self.emit_expr(base);
+                if let Ty::Struct(sname) = &base.ty {
+                    let r = self.fresh_tmp();
+                    let _ = writeln!(
+                        self.body,
+                        "  {} = extractvalue %struct.{} {}, {}",
+                        r, sname, bv, field_idx
+                    );
+                    r
+                } else {
+                    zero_literal(&expr.ty)
+                }
+            }
+            HirExprKind::VecNew { elem_ty, capacity, zeroed } => {
+                let cap_v = match capacity {
+                    Some(c) => self.emit_expr(c),
+                    None => "8".to_string(),
+                };
+                let esize = elem_ty.byte_size().max(1) as i64;
+                let bytes = self.fresh_tmp();
+                let data = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = mul i64 {}, {}", bytes, cap_v, esize);
+                let alloc_fn = if *zeroed { "@zelo_alloc_zeroed" } else { "@zelo_alloc_aligned" };
+                let _ = writeln!(self.body, "  {} = call ptr {}(i64 {})", data, alloc_fn, bytes);
+                let init_len = if *zeroed { cap_v.clone() } else { "0".to_string() };
+                let v1 = self.fresh_tmp();
+                let v2 = self.fresh_tmp();
+                let v3 = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = insertvalue %ZeloVec undef, i64 {}, 0", v1, init_len);
+                let _ = writeln!(self.body, "  {} = insertvalue %ZeloVec {}, i64 {}, 1", v2, v1, cap_v);
+                let _ = writeln!(self.body, "  {} = insertvalue %ZeloVec {}, ptr {}, 2", v3, v2, data);
+                v3
+            }
+            HirExprKind::VecLen { vec } => {
+                if let HirExprKind::Var(n) = &vec.kind {
+                    let slot = self.locals[n].ptr.clone();
+                    let lp = self.fresh_tmp();
+                    let lv = self.fresh_tmp();
+                    let _ = writeln!(self.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 0", lp, slot);
+                    let _ = writeln!(self.body, "  {} = load i64, ptr {}", lv, lp);
+                    lv
+                } else {
+                    let v = self.emit_expr(vec);
+                    let lv = self.fresh_tmp();
+                    let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 0", lv, v);
+                    lv
+                }
+            }
+            HirExprKind::VecPush { vec, value } => {
+                let val = self.emit_expr(value);
+                if let HirExprKind::Var(n) = &vec.kind {
+                    let slot = self.locals[n].ptr.clone();
+                    let elem_ty = match &self.locals[n].ty {
+                        Ty::Vec(t) => (**t).clone(),
+                        _ => Ty::I64,
+                    };
+                    let esize = elem_ty.byte_size().max(1) as i64;
+                    let len_p = self.fresh_tmp();
+                    let cap_p = self.fresh_tmp();
+                    let data_p = self.fresh_tmp();
+                    let len_v = self.fresh_tmp();
+                    let cap_v = self.fresh_tmp();
+                    let need_grow = self.fresh_tmp();
+                    let l_grow = self.fresh_lbl("vgrow");
+                    let l_put = self.fresh_lbl("vput");
+                    let _ = writeln!(self.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 0", len_p, slot);
+                    let _ = writeln!(self.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 1", cap_p, slot);
+                    let _ = writeln!(self.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 2", data_p, slot);
+                    let _ = writeln!(self.body, "  {} = load i64, ptr {}", len_v, len_p);
+                    let _ = writeln!(self.body, "  {} = load i64, ptr {}", cap_v, cap_p);
+                    let _ = writeln!(self.body, "  {} = icmp sge i64 {}, {}", need_grow, len_v, cap_v);
+                    let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}", need_grow, l_grow, l_put);
+
+                    let _ = writeln!(self.body, "{}:", l_grow);
+                    let cap2 = self.fresh_tmp();
+                    let new_cap = self.fresh_tmp();
+                    let old_b = self.fresh_tmp();
+                    let new_b = self.fresh_tmp();
+                    let old_ptr = self.fresh_tmp();
+                    let new_ptr = self.fresh_tmp();
+                    let _ = writeln!(self.body, "  {} = mul i64 {}, 2", cap2, cap_v);
+                    let _ = writeln!(self.body, "  {} = add i64 {}, 8", new_cap, cap2);
+                    let _ = writeln!(self.body, "  {} = mul i64 {}, {}", old_b, cap_v, esize);
+                    let _ = writeln!(self.body, "  {} = mul i64 {}, {}", new_b, new_cap, esize);
+                    let _ = writeln!(self.body, "  {} = load ptr, ptr {}", old_ptr, data_p);
+                    let _ = writeln!(self.body, "  {} = call ptr @zelo_realloc_aligned(ptr {}, i64 {}, i64 {})", new_ptr, old_ptr, old_b, new_b);
+                    let _ = writeln!(self.body, "  store i64 {}, ptr {}", new_cap, cap_p);
+                    let _ = writeln!(self.body, "  store ptr {}, ptr {}", new_ptr, data_p);
+                    let _ = writeln!(self.body, "  br label %{}", l_put);
+
+                    let _ = writeln!(self.body, "{}:", l_put);
+                    let dp = self.fresh_tmp();
+                    let ep = self.fresh_tmp();
+                    let len_next = self.fresh_tmp();
+                    let _ = writeln!(self.body, "  {} = load ptr, ptr {}", dp, data_p);
+                    let _ = writeln!(self.body, "  {} = getelementptr inbounds {}, ptr {}, i64 {}", ep, llvm_ty(&elem_ty), dp, len_v);
+                    let _ = writeln!(self.body, "  store {} {}, ptr {}", llvm_ty(&elem_ty), val, ep);
+                    let _ = writeln!(self.body, "  {} = add i64 {}, 1", len_next, len_v);
+                    let _ = writeln!(self.body, "  store i64 {}, ptr {}", len_next, len_p);
+                }
+                "0".to_string()
+            }
+            HirExprKind::VecIndex { vec, index } => {
+                if self.mctx.uses_gpu && self.pinned_vec_ptrs.is_empty() {
+                    let _ = writeln!(self.body, "  call void @zelo_gpu_sync()");
+                }
+                let idx_v = self.emit_expr(index);
+                if let HirExprKind::Var(n) = &vec.kind {
+                    let dp = self.load_vec_data_ptr(n);
+                    if !self.mctx.proofs.proved_bounds_spans.contains(&expr.span.start)
+                        && !self.pinned_vec_ptrs.contains_key(n)
+                    {
+                        self.emit_vec_bounds_check(n, &idx_v);
+                    }
+                    let ep = self.fresh_tmp();
+                    let res = self.fresh_tmp();
+                    let _ = writeln!(
+                        self.body,
+                        "  {} = getelementptr inbounds {}, ptr {}, i64 {}",
+                        ep,
+                        llvm_ty(&expr.ty),
+                        dp,
+                        idx_v
+                    );
+                    let _ = writeln!(self.body, "  {} = load {}, ptr {}", res, llvm_ty(&expr.ty), ep);
+                    res
+                } else {
+                    zero_literal(&expr.ty)
+                }
+            }
+            HirExprKind::TableNew { table_name, capacity, zeroed } => {
+                let cap_v = self.emit_expr(capacity);
+                let cols: Vec<Ty> = self.mctx.table_map[table_name]
+                    .columns
+                    .iter()
+                    .map(|(_, t)| t.clone())
+                    .collect();
+                let alloc_fn = if *zeroed { "@zelo_alloc_zeroed" } else { "@zelo_alloc_aligned" };
+                let init_len = if *zeroed { cap_v.clone() } else { "0".to_string() };
+                let mut cur = self.fresh_tmp();
+                let _ = writeln!(
+                    self.body,
+                    "  {} = insertvalue %table.{} undef, i64 {}, 0",
+                    cur, table_name, init_len
+                );
+                let next = self.fresh_tmp();
+                let _ = writeln!(
+                    self.body,
+                    "  {} = insertvalue %table.{} {}, i64 {}, 1",
+                    next, table_name, cur, cap_v
+                );
+                cur = next;
+                for (i, cty) in cols.iter().enumerate() {
+                    let bytes = self.fresh_tmp();
+                    let col_ptr = self.fresh_tmp();
+                    let _ = writeln!(self.body, "  {} = mul i64 {}, {}", bytes, cap_v, cty.byte_size().max(1));
+                    let _ = writeln!(self.body, "  {} = call ptr {}(i64 {})", col_ptr, alloc_fn, bytes);
+                    let ins = self.fresh_tmp();
+                    let _ = writeln!(
+                        self.body,
+                        "  {} = insertvalue %table.{} {}, ptr {}, {}",
+                        ins,
+                        table_name,
+                        cur,
+                        col_ptr,
+                        i + 2
+                    );
+                    cur = ins;
+                }
+                cur
+            }
+            HirExprKind::TableLen { table, table_name } => {
+                if let HirExprKind::Var(n) = &table.kind {
+                    let slot = self.locals[n].ptr.clone();
+                    let lp = self.fresh_tmp();
+                    let lv = self.fresh_tmp();
+                    let _ = writeln!(
+                        self.body,
+                        "  {} = getelementptr inbounds %table.{}, ptr {}, i32 0, i32 0",
+                        lp, table_name, slot
+                    );
+                    let _ = writeln!(self.body, "  {} = load i64, ptr {}", lv, lp);
+                    lv
+                } else {
+                    "0".to_string()
+                }
+            }
+            HirExprKind::TablePush { table, table_name, values } => {
+                let evals: Vec<(String, Ty)> = values.iter().map(|v| (self.emit_expr(v), v.ty.clone())).collect();
+                if let HirExprKind::Var(n) = &table.kind {
+                    let slot = self.locals[n].ptr.clone();
+                    let len_p = self.fresh_tmp();
+                    let len_v = self.fresh_tmp();
+                    let _ = writeln!(
+                        self.body,
+                        "  {} = getelementptr inbounds %table.{}, ptr {}, i32 0, i32 0",
+                        len_p, table_name, slot
+                    );
+                    let _ = writeln!(self.body, "  {} = load i64, ptr {}", len_v, len_p);
+                    for (ci, (v, ty)) in evals.into_iter().enumerate() {
+                        let cp = self.load_table_col_ptr(n, table_name, ci);
+                        let ep = self.fresh_tmp();
+                        let _ = writeln!(
+                            self.body,
+                            "  {} = getelementptr inbounds {}, ptr {}, i64 {}",
+                            ep,
+                            llvm_ty(&ty),
+                            cp,
+                            len_v
+                        );
+                        let _ = writeln!(self.body, "  store {} {}, ptr {}", llvm_ty(&ty), v, ep);
+                    }
+                    let next_l = self.fresh_tmp();
+                    let _ = writeln!(self.body, "  {} = add i64 {}, 1", next_l, len_v);
+                    let _ = writeln!(self.body, "  store i64 {}, ptr {}", next_l, len_p);
+                }
+                "0".to_string()
+            }
+            HirExprKind::TableColIndex { table, table_name, col_idx, index, .. } => {
+                if self.mctx.uses_gpu && self.pinned_table_cols.is_empty() {
+                    let _ = writeln!(self.body, "  call void @zelo_gpu_sync()");
+                }
+                let idx_v = self.emit_expr(index);
+                if let HirExprKind::Var(n) = &table.kind {
+                    let cp = self.load_table_col_ptr(n, table_name, *col_idx);
+                    if !self.mctx.proofs.proved_bounds_spans.contains(&expr.span.start)
+                        && !self.pinned_table_cols.contains_key(&(n.clone(), *col_idx))
+                    {
+                        self.emit_table_bounds_check(n, table_name, &idx_v);
+                    }
+                    let ep = self.fresh_tmp();
+                    let res = self.fresh_tmp();
+                    let _ = writeln!(
+                        self.body,
+                        "  {} = getelementptr inbounds {}, ptr {}, i64 {}",
+                        ep,
+                        llvm_ty(&expr.ty),
+                        cp,
+                        idx_v
+                    );
+                    let _ = writeln!(self.body, "  {} = load {}, ptr {}", res, llvm_ty(&expr.ty), ep);
+                    res
+                } else {
+                    zero_literal(&expr.ty)
+                }
+            }
+            HirExprKind::SharedIndex { .. } => zero_literal(&expr.ty),
+            HirExprKind::EnumLit { enum_name, tag, payload } => {
+                let ety = format!("%enum.{}", enum_name);
+                let mut cur = self.fresh_tmp();
+                let _ = writeln!(
+                    self.body,
+                    "  {} = insertvalue {} zeroinitializer, i64 {}, 0",
+                    cur, ety, tag
+                );
+                for (idx, pexpr) in payload.iter().enumerate() {
+                    let pv = self.emit_expr(pexpr);
+                    let packed = self.pack_val_to_i64(&pv, &pexpr.ty);
+                    let next = self.fresh_tmp();
+                    let _ = writeln!(
+                        self.body,
+                        "  {} = insertvalue {} {}, i64 {}, 1, {}",
+                        next, ety, cur, packed, idx
+                    );
+                    cur = next;
+                }
+                cur
+            }
+            HirExprKind::Match { scrutinee, arms } => {
+                let sv = self.emit_expr(scrutinee);
+                let is_void = expr.ty == Ty::Void;
+                let res_slot = if !is_void {
+                    Some(self.alloca_entry("match_res", &expr.ty))
+                } else {
+                    None
+                };
+                let scrut_tag = if let Ty::Enum(ename) = &scrutinee.ty {
+                    let t = self.fresh_tmp();
+                    let _ = writeln!(self.body, "  {} = extractvalue %enum.{} {}, 0", t, ename, sv);
+                    t
+                } else {
+                    sv.clone()
+                };
+
+                let l_end = self.fresh_lbl("match_end");
+                let mut check_lbls = Vec::with_capacity(arms.len() + 1);
+                for i in 0..arms.len() {
+                    check_lbls.push(self.fresh_lbl(&format!("match_chk_{}", i)));
+                }
+                check_lbls.push(l_end.clone());
+
+                if !arms.is_empty() {
+                    let _ = writeln!(self.body, "  br label %{}", check_lbls[0]);
+                } else {
+                    let _ = writeln!(self.body, "  br label %{}", l_end);
+                }
+
+                for (i, arm) in arms.iter().enumerate() {
+                    let l_body = self.fresh_lbl(&format!("match_arm_{}", i));
+                    let l_next = &check_lbls[i + 1];
+                    let _ = writeln!(self.body, "{}:", check_lbls[i]);
+                    self.terminated = false;
+                    match &arm.pattern {
+                        HirPattern::Wildcard => {
+                            let _ = writeln!(self.body, "  br label %{}", l_body);
+                        }
+                        HirPattern::Variant { tag, .. } => {
+                            let cmp = self.fresh_tmp();
+                            let _ = writeln!(self.body, "  {} = icmp eq i64 {}, {}", cmp, scrut_tag, tag);
+                            let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}", cmp, l_body, l_next);
+                        }
+                        HirPattern::IntLit(v) => {
+                            let cmp = self.fresh_tmp();
+                            let _ = writeln!(self.body, "  {} = icmp eq i64 {}, {}", cmp, scrut_tag, v);
+                            let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}", cmp, l_body, l_next);
+                        }
+                        HirPattern::BoolLit(b) => {
+                            let cmp = self.fresh_tmp();
+                            let _ = writeln!(
+                                self.body,
+                                "  {} = icmp eq i1 {}, {}",
+                                cmp,
+                                scrut_tag,
+                                if *b { "true" } else { "false" }
+                            );
+                            let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}", cmp, l_body, l_next);
+                        }
+                    }
+
+                    let _ = writeln!(self.body, "{}:", l_body);
+                    self.terminated = false;
+                    let mut saved_locals = Vec::new();
+                    if let HirPattern::Variant { enum_name, bindings, .. } = &arm.pattern {
+                        for (bidx, (bname, bty)) in bindings.iter().enumerate() {
+                            if bname == "_" {
+                                continue;
+                            }
+                            let raw = self.fresh_tmp();
+                            let _ = writeln!(
+                                self.body,
+                                "  {} = extractvalue %enum.{} {}, 1, {}",
+                                raw, enum_name, sv, bidx
+                            );
+                            let unpacked = self.unpack_i64_to_ty(&raw, bty);
+                            let bslot = self.alloca_entry(bname, bty);
+                            let _ = writeln!(self.body, "  store {} {}, ptr {}", llvm_ty(bty), unpacked, bslot);
+                            let prev = self.locals.insert(bname.clone(), LocalSlot { ptr: bslot, ty: bty.clone() });
+                            saved_locals.push((bname.clone(), prev));
+                        }
+                    }
+                    if let Some(av) = self.emit_block(&arm.body) {
+                        if !self.terminated {
+                            if let Some(ref rs) = res_slot {
+                                let _ = writeln!(self.body, "  store {} {}, ptr {}", llvm_ty(&expr.ty), av, rs);
+                            }
+                        }
+                    }
+                    for (bname, prev) in saved_locals {
+                        if let Some(p) = prev {
+                            self.locals.insert(bname, p);
+                        } else {
+                            self.locals.remove(&bname);
+                        }
+                    }
+                    if !self.terminated {
+                        let _ = writeln!(self.body, "  br label %{}", l_end);
+                    }
+                }
+
+                let _ = writeln!(self.body, "{}:", l_end);
+                self.terminated = false;
+                if let Some(rs) = res_slot {
+                    let r = self.fresh_tmp();
+                    let _ = writeln!(self.body, "  {} = load {}, ptr {}", r, llvm_ty(&expr.ty), rs);
+                    r
+                } else {
+                    "0".to_string()
+                }
+            }
+            HirExprKind::StrLen { str_expr } => {
+                let s = self.emit_expr(str_expr);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_str_len(ptr {})", r, s);
+                r
+            }
+            HirExprKind::StrSlice { base, start, end } => {
+                let s = self.emit_expr(base);
+                let lo = self.emit_expr(start);
+                let hi = self.emit_expr(end);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call ptr @zelo_str_slice(ptr {}, i64 {}, i64 {})", r, s, lo, hi);
+                r
+            }
+            HirExprKind::StrInterp { parts } => {
+                let mut acc: Option<String> = None;
+                for part in parts {
+                    let seg = match part {
+                        HirInterpPart::Lit(s) => self.mctx.intern_string(s).0,
+                        HirInterpPart::Expr(e) => {
+                            let ev = self.emit_expr(e);
+                            match &e.ty {
+                                Ty::Str => ev,
+                                Ty::Bool => {
+                                    let b8 = self.fresh_tmp();
+                                    let r = self.fresh_tmp();
+                                    let _ = writeln!(self.body, "  {} = zext i1 {} to i8", b8, ev);
+                                    let _ = writeln!(self.body, "  {} = call ptr @zelo_bool_to_str(i8 {})", r, b8);
+                                    r
+                                }
+                                Ty::F64 => {
+                                    let r = self.fresh_tmp();
+                                    let _ = writeln!(self.body, "  {} = call ptr @zelo_f64_to_str(double {})", r, ev);
+                                    r
+                                }
+                                Ty::F32 | Ty::F16 => {
+                                    let d = self.fresh_tmp();
+                                    let r = self.fresh_tmp();
+                                    let _ = writeln!(self.body, "  {} = fpext {} {} to double", d, llvm_ty(&e.ty), ev);
+                                    let _ = writeln!(self.body, "  {} = call ptr @zelo_f64_to_str(double {})", r, d);
+                                    r
+                                }
+                                _ => {
+                                    let iv = if e.ty.byte_size() < 8 {
+                                        let se = self.fresh_tmp();
+                                        let _ = writeln!(self.body, "  {} = sext {} {} to i64", se, llvm_ty(&e.ty), ev);
+                                        se
+                                    } else {
+                                        ev
+                                    };
+                                    let r = self.fresh_tmp();
+                                    let _ = writeln!(self.body, "  {} = call ptr @zelo_i64_to_str(i64 {})", r, iv);
+                                    r
+                                }
+                            }
+                        }
+                    };
+                    acc = Some(match acc {
+                        None => seg,
+                        Some(prev) => {
+                            let c = self.fresh_tmp();
+                            let _ = writeln!(self.body, "  {} = call ptr @zelo_str_concat(ptr {}, ptr {})", c, prev, seg);
+                            c
+                        }
+                    });
+                }
+                acc.unwrap_or_else(|| self.mctx.intern_string("").0)
+            }
+            HirExprKind::IfExpr { cond, then_block, else_block } => {
+                let cv = self.emit_expr(cond);
+                let res_slot = self.alloca_entry("if_res", &expr.ty);
+                let l_then = self.fresh_lbl("ifx_then");
+                let l_else = self.fresh_lbl("ifx_else");
+                let l_end = self.fresh_lbl("ifx_end");
+                let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}", cv, l_then, l_else);
+
+                let _ = writeln!(self.body, "{}:", l_then);
+                self.terminated = false;
+                if let Some(tv) = self.emit_block(then_block) {
+                    if !self.terminated {
+                        let _ = writeln!(self.body, "  store {} {}, ptr {}", llvm_ty(&expr.ty), tv, res_slot);
+                    }
+                }
+                if !self.terminated {
+                    let _ = writeln!(self.body, "  br label %{}", l_end);
+                }
+
+                let _ = writeln!(self.body, "{}:", l_else);
+                self.terminated = false;
+                if let Some(ev) = self.emit_block(else_block) {
+                    if !self.terminated {
+                        let _ = writeln!(self.body, "  store {} {}, ptr {}", llvm_ty(&expr.ty), ev, res_slot);
+                    }
+                }
+                if !self.terminated {
+                    let _ = writeln!(self.body, "  br label %{}", l_end);
+                }
+
+                let _ = writeln!(self.body, "{}:", l_end);
+                self.terminated = false;
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = load {}, ptr {}", r, llvm_ty(&expr.ty), res_slot);
+                r
+            }
+            HirExprKind::ParReduce { op, init, var, start, end, exec, body } => {
+                if matches!(exec, ExecSpace::Gpu) {
+                    self.emit_gpu_reduce(*op, init, var, start, end, body, &expr.ty)
+                } else {
+                    self.emit_par_reduce(*op, init, var, start, end, body, &expr.ty)
+                }
+            }
+        }
+    }
+
+    fn emit_call(&mut self, callee: &str, args: &[(ParamMode, HirExpr)], ret_ty: &Ty) -> String {
+        match callee {
+            "println_i64" | "println" if args.len() == 1 && args[0].1.ty.is_int() => {
+                let v = self.emit_expr(&args[0].1);
+                let _ = writeln!(self.body, "  call void @zelo_println_i64(i64 {})", v);
+                return "0".to_string();
+            }
+            "print_i64" | "print" if args.len() == 1 && args[0].1.ty.is_int() => {
+                let v = self.emit_expr(&args[0].1);
+                let _ = writeln!(self.body, "  call void @zelo_print_i64(i64 {})", v);
+                return "0".to_string();
+            }
+            "println_f64" | "println" if args.len() == 1 && args[0].1.ty.is_float() => {
+                let v = self.emit_expr(&args[0].1);
+                let _ = writeln!(self.body, "  call void @zelo_println_f64(double {})", v);
+                return "0".to_string();
+            }
+            "print_f64" if args.len() == 1 => {
+                let v = self.emit_expr(&args[0].1);
+                let _ = writeln!(self.body, "  call void @zelo_print_f64(double {})", v);
+                return "0".to_string();
+            }
+            "print_str" | "print" if args.len() == 1 && args[0].1.ty == Ty::Str => {
+                let v = self.emit_expr(&args[0].1);
+                let _ = writeln!(self.body, "  call void @zelo_print_str(ptr {})", v);
+                return "0".to_string();
+            }
+            "println_str" | "println" if args.len() == 1 && args[0].1.ty == Ty::Str => {
+                let v = self.emit_expr(&args[0].1);
+                let _ = writeln!(self.body, "  call void @zelo_println_str(ptr {})", v);
+                return "0".to_string();
+            }
+            "clock_ns" => {
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_clock_ns()", r);
+                return r;
+            }
+            "arg_count" => {
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_arg_count()", r);
+                return r;
+            }
+            "arg_i64" => {
+                let a = self.emit_expr(&args[0].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_arg_i64(i64 {})", r, a);
+                return r;
+            }
+            "sqrt" => {
+                let a = self.emit_expr(&args[0].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call fast double @llvm.sqrt.f64(double {})", r, a);
+                return r;
+            }
+            "sqrt_f32" => {
+                let a = self.emit_expr(&args[0].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call fast float @llvm.sqrt.f32(float {})", r, a);
+                return r;
+            }
+            "abs_f64" => {
+                let a = self.emit_expr(&args[0].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call fast double @llvm.fabs.f64(double {})", r, a);
+                return r;
+            }
+            "fma" => {
+                let a = self.emit_expr(&args[0].1);
+                let b = self.emit_expr(&args[1].1);
+                let c = self.emit_expr(&args[2].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(
+                    self.body,
+                    "  {} = call fast double @llvm.fma.f64(double {}, double {}, double {})",
+                    r, a, b, c
+                );
+                return r;
+            }
+            "fma_f32" => {
+                let a = self.emit_expr(&args[0].1);
+                let b = self.emit_expr(&args[1].1);
+                let c = self.emit_expr(&args[2].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(
+                    self.body,
+                    "  {} = call fast float @llvm.fma.f32(float {}, float {}, float {})",
+                    r, a, b, c
+                );
+                return r;
+            }
+            "sin" => {
+                let a = self.emit_expr(&args[0].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call double @llvm.sin.f64(double {})", r, a);
+                return r;
+            }
+            "cos" => {
+                let a = self.emit_expr(&args[0].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call double @llvm.cos.f64(double {})", r, a);
+                return r;
+            }
+            "min_f64" => {
+                let a = self.emit_expr(&args[0].1);
+                let b = self.emit_expr(&args[1].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call fast double @llvm.minnum.f64(double {}, double {})", r, a, b);
+                return r;
+            }
+            "max_f64" => {
+                let a = self.emit_expr(&args[0].1);
+                let b = self.emit_expr(&args[1].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call fast double @llvm.maxnum.f64(double {}, double {})", r, a, b);
+                return r;
+            }
+            "splitmix64" => {
+                // Fully inlineable SplitMix64 (enables auto-vectorization inside `par reduce`!)
+                let x = self.emit_expr(&args[0].1);
+                let z0 = self.fresh_tmp();
+                let s1 = self.fresh_tmp();
+                let x1 = self.fresh_tmp();
+                let m1 = self.fresh_tmp();
+                let s2 = self.fresh_tmp();
+                let x2 = self.fresh_tmp();
+                let m2 = self.fresh_tmp();
+                let s3 = self.fresh_tmp();
+                let zf = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = add i64 {}, -7046029254386353131", z0, x);
+                let _ = writeln!(self.body, "  {} = lshr i64 {}, 30", s1, z0);
+                let _ = writeln!(self.body, "  {} = xor i64 {}, {}", x1, z0, s1);
+                let _ = writeln!(self.body, "  {} = mul i64 {}, -4658895280553007687", m1, x1);
+                let _ = writeln!(self.body, "  {} = lshr i64 {}, 27", s2, m1);
+                let _ = writeln!(self.body, "  {} = xor i64 {}, {}", x2, m1, s2);
+                let _ = writeln!(self.body, "  {} = mul i64 {}, -7723592293110705685", m2, x2);
+                let _ = writeln!(self.body, "  {} = lshr i64 {}, 31", s3, m2);
+                let _ = writeln!(self.body, "  {} = xor i64 {}, {}", zf, m2, s3);
+                return zf;
+            }
+            "crc32c_bench" => {
+                let a = self.emit_expr(&args[0].1);
+                let b = self.emit_expr(&args[1].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_crc32c_bench(i64 {}, i64 {})", r, a, b);
+                return r;
+            }
+            "churn_bench" => {
+                let a = self.emit_expr(&args[0].1);
+                let b = self.emit_expr(&args[1].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_churn_bench(i64 {}, i64 {})", r, a, b);
+                return r;
+            }
+            "str_len" => {
+                let a = self.emit_expr(&args[0].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_str_len(ptr {})", r, a);
+                return r;
+            }
+            "str_eq" => {
+                let a = self.emit_expr(&args[0].1);
+                let b = self.emit_expr(&args[1].1);
+                let r8 = self.fresh_tmp();
+                let r1 = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i8 @zelo_str_eq(ptr {}, ptr {})", r8, a, b);
+                let _ = writeln!(self.body, "  {} = icmp ne i8 {}, 0", r1, r8);
+                return r1;
+            }
+            "json_validate" => {
+                let a = self.emit_expr(&args[0].1);
+                let r8 = self.fresh_tmp();
+                let r1 = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i8 @zelo_json_validate(ptr {})", r8, a);
+                let _ = writeln!(self.body, "  {} = icmp ne i8 {}, 0", r1, r8);
+                return r1;
+            }
+            "json_count_keys" => {
+                let a = self.emit_expr(&args[0].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_json_count_keys(ptr {})", r, a);
+                return r;
+            }
+            "sort_bench" => {
+                let a = self.emit_expr(&args[0].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_sort_bench(i64 {})", r, a);
+                return r;
+            }
+            "gpu_sync" => {
+                let _ = writeln!(self.body, "  call void @zelo_gpu_sync()");
+                return "0".to_string();
+            }
+            "gpu_matmul_f32" | "gpu_matmul_f16" if args.len() == 6 => {
+                let c_ptr = if let HirExprKind::Var(n) = &args[0].1.kind {
+                    self.load_vec_data_ptr(n)
+                } else {
+                    "null".to_string()
+                };
+                let a_ptr = if let HirExprKind::Var(n) = &args[1].1.kind {
+                    self.load_vec_data_ptr(n)
+                } else {
+                    "null".to_string()
+                };
+                let b_ptr = if let HirExprKind::Var(n) = &args[2].1.kind {
+                    self.load_vec_data_ptr(n)
+                } else {
+                    "null".to_string()
+                };
+                let m = self.emit_expr(&args[3].1);
+                let n = self.emit_expr(&args[4].1);
+                let k = self.emit_expr(&args[5].1);
+                let rt_fn = if callee == "gpu_matmul_f16" {
+                    "@zelo_gpu_matmul_f16"
+                } else {
+                    "@zelo_gpu_matmul_f32"
+                };
+                let _ = writeln!(
+                    self.body,
+                    "  call void {}(ptr {}, ptr {}, ptr {}, i64 {}, i64 {}, i64 {})",
+                    rt_fn, c_ptr, a_ptr, b_ptr, m, n, k
+                );
+                return "0".to_string();
+            }
+            "sha256_bench" => {
+                let a = self.emit_expr(&args[0].1);
+                let b = self.emit_expr(&args[1].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_sha256_bench(i64 {}, i64 {})", r, a, b);
+                return r;
+            }
+            _ => {}
+        }
+
+        // User function call
+        let target_params: Vec<bool> = self
+            .mctx
+            .fn_map
+            .get(callee)
+            .map(|f| f.params.iter().map(is_by_ref_param).collect())
+            .unwrap_or_default();
+
+        let mut arg_strs = Vec::new();
+        for (idx, (_, a)) in args.iter().enumerate() {
+            let pass_ref = target_params.get(idx).copied().unwrap_or(false);
+            if pass_ref {
+                if let HirExprKind::Var(n) = &a.kind {
+                    arg_strs.push(format!("ptr {}", self.locals[n].ptr));
+                    continue;
+                }
+            }
+            let v = self.emit_expr(a);
+            arg_strs.push(format!("{} {}", llvm_ty(&a.ty), v));
+        }
+
+        let llvm_callee = if callee == "main" {
+            "zl_main".to_string()
+        } else {
+            format!("zl_{}", callee)
+        };
+        let cc = if self.mctx.tail_fns.contains(callee) && callee != "main" {
+            "fastcc "
+        } else {
+            ""
+        };
+        if *ret_ty == Ty::Void {
+            let _ = writeln!(self.body, "  call {}void @{}({})", cc, llvm_callee, arg_strs.join(", "));
+            "0".to_string()
+        } else {
+            let r = self.fresh_tmp();
+            let _ = writeln!(
+                self.body,
+                "  {} = call {}{} @{}({})",
+                r,
+                cc,
+                llvm_ty(ret_ty),
+                llvm_callee,
+                arg_strs.join(", ")
+            );
+            r
+        }
+    }
+    fn pack_val_to_i64(&mut self, val: &str, ty: &Ty) -> String {
+        match ty {
+            Ty::I64 | Ty::U64 => val.to_string(),
+            Ty::F64 => {
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = bitcast double {} to i64", r, val);
+                r
+            }
+            Ty::F32 => {
+                let b = self.fresh_tmp();
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = bitcast float {} to i32", b, val);
+                let _ = writeln!(self.body, "  {} = zext i32 {} to i64", r, b);
+                r
+            }
+            Ty::F16 => {
+                let b = self.fresh_tmp();
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = bitcast half {} to i16", b, val);
+                let _ = writeln!(self.body, "  {} = zext i16 {} to i64", r, b);
+                r
+            }
+            Ty::Bool => {
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = zext i1 {} to i64", r, val);
+                r
+            }
+            Ty::U8 => {
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = zext i8 {} to i64", r, val);
+                r
+            }
+            Ty::I32 | Ty::U32 => {
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = sext i32 {} to i64", r, val);
+                r
+            }
+            Ty::Str | Ty::Ref { .. } => {
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = ptrtoint ptr {} to i64", r, val);
+                r
+            }
+            _ => "0".to_string(),
+        }
+    }
+
+    fn unpack_i64_to_ty(&mut self, raw: &str, ty: &Ty) -> String {
+        match ty {
+            Ty::I64 | Ty::U64 => raw.to_string(),
+            Ty::F64 => {
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = bitcast i64 {} to double", r, raw);
+                r
+            }
+            Ty::F32 => {
+                let t = self.fresh_tmp();
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = trunc i64 {} to i32", t, raw);
+                let _ = writeln!(self.body, "  {} = bitcast i32 {} to float", r, t);
+                r
+            }
+            Ty::F16 => {
+                let t = self.fresh_tmp();
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = trunc i64 {} to i16", t, raw);
+                let _ = writeln!(self.body, "  {} = bitcast i16 {} to half", r, t);
+                r
+            }
+            Ty::Bool => {
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = trunc i64 {} to i1", r, raw);
+                r
+            }
+            Ty::U8 => {
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = trunc i64 {} to i8", r, raw);
+                r
+            }
+            Ty::I32 | Ty::U32 => {
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = trunc i64 {} to i32", r, raw);
+                r
+            }
+            Ty::Str | Ty::Ref { .. } => {
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = inttoptr i64 {} to ptr", r, raw);
+                r
+            }
+            _ => zero_literal(ty),
+        }
+    }
+}
+
+#[derive(Default)]
+struct ParCaptures {
+    table_cols: BTreeSet<(String, String, usize)>,
+    vecs: BTreeSet<String>,
+    scalars: BTreeSet<(String, Ty)>,
+}
+
+fn scan_block_captures(
+    blk: &HirBlock,
+    outer_locals: &HashMap<String, LocalSlot>,
+    inner_defs: &mut BTreeSet<String>,
+    cap: &mut ParCaptures,
+) {
+    for stmt in &blk.stmts {
+        match stmt {
+            HirStmt::Let { name, value, .. } => {
+                scan_expr_captures(value, outer_locals, inner_defs, cap);
+                inner_defs.insert(name.clone());
+            }
+            HirStmt::Assign { target, value, .. } => {
+                scan_lvalue_captures(target, outer_locals, inner_defs, cap);
+                scan_expr_captures(value, outer_locals, inner_defs, cap);
+            }
+            HirStmt::If { cond, then_block, else_block, .. } => {
+                scan_expr_captures(cond, outer_locals, inner_defs, cap);
+                scan_block_captures(then_block, outer_locals, inner_defs, cap);
+                if let Some(eb) = else_block {
+                    scan_block_captures(eb, outer_locals, inner_defs, cap);
+                }
+            }
+            HirStmt::While { cond, body, .. } => {
+                scan_expr_captures(cond, outer_locals, inner_defs, cap);
+                scan_block_captures(body, outer_locals, inner_defs, cap);
+            }
+            HirStmt::ForRange { var, start, end, body, .. } => {
+                scan_expr_captures(start, outer_locals, inner_defs, cap);
+                scan_expr_captures(end, outer_locals, inner_defs, cap);
+                inner_defs.insert(var.clone());
+                scan_block_captures(body, outer_locals, inner_defs, cap);
+            }
+            HirStmt::GpuFor2D { row_var, col_var, r_start, r_end, c_start, c_end, body, .. } => {
+                scan_expr_captures(r_start, outer_locals, inner_defs, cap);
+                scan_expr_captures(r_end, outer_locals, inner_defs, cap);
+                scan_expr_captures(c_start, outer_locals, inner_defs, cap);
+                scan_expr_captures(c_end, outer_locals, inner_defs, cap);
+                inner_defs.insert(row_var.clone());
+                inner_defs.insert(col_var.clone());
+                scan_block_captures(body, outer_locals, inner_defs, cap);
+            }
+            HirStmt::SharedTile { name, .. } => {
+                inner_defs.insert(name.clone());
+            }
+            HirStmt::Return { value, .. } => {
+                if let Some(v) = value {
+                    scan_expr_captures(v, outer_locals, inner_defs, cap);
+                }
+            }
+            HirStmt::Assert { cond, .. } | HirStmt::Expr(cond) => {
+                scan_expr_captures(cond, outer_locals, inner_defs, cap);
+            }
+            _ => {}
+        }
+    }
+    if let Some(t) = &blk.tail_expr {
+        scan_expr_captures(t, outer_locals, inner_defs, cap);
+    }
+}
+
+fn scan_lvalue_captures(
+    lv: &HirLValue,
+    outer_locals: &HashMap<String, LocalSlot>,
+    inner_defs: &mut BTreeSet<String>,
+    cap: &mut ParCaptures,
+) {
+    match lv {
+        HirLValue::TableColIndex { table_var, table_name, col_idx, index, .. } => {
+            cap.table_cols.insert((table_var.clone(), table_name.clone(), *col_idx));
+            scan_expr_captures(index, outer_locals, inner_defs, cap);
+        }
+        HirLValue::VecIndex { base, index, .. } => {
+            if let HirLValue::Var { name, .. } = base.as_ref() {
+                if outer_locals.contains_key(name) {
+                    cap.vecs.insert(name.clone());
+                }
+            }
+            scan_expr_captures(index, outer_locals, inner_defs, cap);
+        }
+        HirLValue::SharedIndex { row, col, .. } => {
+            scan_expr_captures(row, outer_locals, inner_defs, cap);
+            if let Some(c) = col {
+                scan_expr_captures(c, outer_locals, inner_defs, cap);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn scan_expr_captures(
+    expr: &HirExpr,
+    outer_locals: &HashMap<String, LocalSlot>,
+    inner_defs: &mut BTreeSet<String>,
+    cap: &mut ParCaptures,
+) {
+    match &expr.kind {
+        HirExprKind::Var(n) => {
+            if !inner_defs.contains(n) {
+                if let Some(slot) = outer_locals.get(n) {
+                    if slot.ty.is_scalar() {
+                        cap.scalars.insert((n.clone(), slot.ty.clone()));
+                    }
+                }
+            }
+        }
+        HirExprKind::Binary { lhs, rhs, .. } => {
+            scan_expr_captures(lhs, outer_locals, inner_defs, cap);
+            scan_expr_captures(rhs, outer_locals, inner_defs, cap);
+        }
+        HirExprKind::Unary { operand, .. } | HirExprKind::Cast { expr: operand, .. } => {
+            scan_expr_captures(operand, outer_locals, inner_defs, cap);
+        }
+        HirExprKind::Call { args, .. } => {
+            for (_, a) in args {
+                scan_expr_captures(a, outer_locals, inner_defs, cap);
+            }
+        }
+        HirExprKind::TableColIndex { table, table_name, col_idx, index, .. } => {
+            if let HirExprKind::Var(tvar) = &table.kind {
+                cap.table_cols.insert((tvar.clone(), table_name.clone(), *col_idx));
+            }
+            scan_expr_captures(index, outer_locals, inner_defs, cap);
+        }
+        HirExprKind::VecIndex { vec, index } => {
+            if let HirExprKind::Var(vvar) = &vec.kind {
+                if outer_locals.contains_key(vvar) {
+                    cap.vecs.insert(vvar.clone());
+                }
+            }
+            scan_expr_captures(index, outer_locals, inner_defs, cap);
+        }
+        HirExprKind::SharedIndex { row, col, .. } => {
+            scan_expr_captures(row, outer_locals, inner_defs, cap);
+            if let Some(c) = col {
+                scan_expr_captures(c, outer_locals, inner_defs, cap);
+            }
+        }
+        HirExprKind::IfExpr { cond, then_block, else_block } => {
+            scan_expr_captures(cond, outer_locals, inner_defs, cap);
+            scan_block_captures(then_block, outer_locals, inner_defs, cap);
+            scan_block_captures(else_block, outer_locals, inner_defs, cap);
+        }
+        _ => {}
+    }
+}
+
+fn is_by_ref_param(p: &HirParam) -> bool {
+    matches!(p.mode, ParamMode::Mut | ParamMode::Ref)
+        || matches!(p.ty, Ty::Table(_) | Ty::Vec(_) | Ty::Slice(_))
+}
+
+fn block_has_become(blk: &HirBlock) -> bool {
+    for s in &blk.stmts {
+        match s {
+            HirStmt::Become { .. } => return true,
+            HirStmt::If { then_block, else_block, .. } => {
+                if block_has_become(then_block) || else_block.as_ref().is_some_and(block_has_become) {
+                    return true;
+                }
+            }
+            HirStmt::While { body, .. } | HirStmt::ForRange { body, .. } => {
+                if block_has_become(body) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn llvm_ty(ty: &Ty) -> String {
+    match ty {
+        Ty::I64 | Ty::U64 => "i64".into(),
+        Ty::I32 | Ty::U32 => "i32".into(),
+        Ty::U8 => "i8".into(),
+        Ty::F64 => "double".into(),
+        Ty::F32 => "float".into(),
+        Ty::F16 => "half".into(),
+        Ty::Bool => "i1".into(),
+        Ty::Str | Ty::Ref { .. } => "ptr".into(),
+        Ty::Void => "void".into(),
+        Ty::Vec(_) | Ty::Slice(_) => "%ZeloVec".into(),
+        Ty::Struct(s) => format!("%struct.{}", s),
+        Ty::Enum(e) => format!("%enum.{}", e),
+        Ty::Table(t) => format!("%table.{}", t),
+        Ty::SharedTile { .. } => "ptr".into(),
+    }
+}
+
+fn zero_literal(ty: &Ty) -> String {
+    match ty {
+        Ty::F16 => "0xH0000".into(),
+        Ty::F64 | Ty::F32 => "0.0".into(),
+        Ty::Bool => "false".into(),
+        Ty::Str | Ty::Ref { .. } => "null".into(),
+        Ty::Vec(_) | Ty::Slice(_) | Ty::Struct(_) | Ty::Enum(_) | Ty::Table(_) => "zeroinitializer".into(),
+        _ => "0".into(),
+    }
+}
+
+fn f32_to_f16_bits(v: f32) -> u16 {
+    let bits = v.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let exp = ((bits >> 23) & 0xff) as i32;
+    let mant = bits & 0x007f_ffff;
+    if exp == 0xff {
+        return sign | 0x7c00 | if mant != 0 { 0x0200 } else { 0 };
+    }
+    let hexp = exp - 127 + 15;
+    if hexp >= 31 {
+        return sign | 0x7c00;
+    }
+    if hexp <= 0 {
+        return sign;
+    }
+    sign | ((hexp as u16) << 10) | ((mant >> 13) as u16)
+}
+
+fn format_llvm_f64(v: f64) -> String {
+    if v.is_finite() {
+        // Exact IEEE-754 hex double guarantees bit-exact roundtrip in LLVM IR!
+        format!("0x{:016X}", v.to_bits())
+    } else {
+        "0.0".into()
+    }
+}
+
+fn sanitize(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+        .collect()
+}

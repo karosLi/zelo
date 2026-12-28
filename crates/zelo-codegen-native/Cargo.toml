@@ -1,0 +1,8 @@
+[package]
+name = "zelo-codegen-native"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+zelo-syntax = { path = "../zelo-syntax" }
+zelo-verify = { path = "../zelo-verify" }

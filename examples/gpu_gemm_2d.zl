@@ -1,0 +1,39 @@
+// examples/gpu_gemm_2d.zl
+// Showcases Zelo v0.3 Apple Silicon Metal 4 GPU compute:
+//   1. First-class 2D GPU grid: `gpu for (r, c) in 0..N, 0..N` (16x16 Metal tiles + Octagon 2D bounds proof!)
+//   2. Hardware `simdgroup_float8x8` 64x64 tiled shared-memory GEMM: `gpu_matmul_f32(C, A, B, N, N, N)`
+//   3. Zero-copy Unified Memory + persistent `MTLBinaryArchive` disk cache + GPU tree reduction.
+
+fn init_matrices(mut a: Vec<f32>, mut b: Vec<f32>, n: i64)
+    requires n > 0 && a.len() >= n * n && b.len() >= n * n
+{
+    gpu for (r, c) in 0..n, 0..n {
+        a[r * n + c] = (((r * 7 + c * 3) & 31) as f32) * 0.03125
+        b[r * n + c] = (((r * 5 + c * 11) & 31) as f32) * 0.03125
+    }
+}
+
+fn main() -> i64 with io, env, clock {
+    let n: i64 = if arg_count() > 1 { arg_i64(1) } else { 1024 }
+    let elems = n * n
+    var a = Vec<f32>::zeroed(elems)
+    var b = Vec<f32>::zeroed(elems)
+    var c = Vec<f32>::zeroed(elems)
+
+    init_matrices(mut a, mut b, n)
+    gpu_matmul_f32(c, a, b, n, n, n)
+    gpu_sync()
+
+    // Steady-state hardware `simdgroup_float8x8` GEMM timing
+    let t0 = clock_ns()
+    gpu_matmul_f32(c, a, b, n, n, n)
+    gpu_sync()
+    let dt_us = (clock_ns() - t0) / 1000
+
+    let checksum = gpu reduce(+, 0.0) i in 0..elems {
+        c[i]
+    }
+    println_i64(checksum as i64)
+    println_i64(dt_us)
+    0
+}

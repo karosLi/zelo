@@ -1,0 +1,70 @@
+// examples/direct_enum_str_match.zl
+// Compiles DIRECTLY to signed ARM64 Mach-O or Apple Silicon MAP_JIT in < 0.5 ms with ZERO LLVM!
+// Exercises ALL of Zelo v0.4 Direction C:
+//   - Parametric generic `enum Option<T>` and concrete multi-payload `enum Shape`
+//   - Exhaustive `match` with destructuring, returning enums from functions, and integer/wildcard match
+//   - `f"..."` string interpolation, `s[a..b]` slicing, `s.len()`, `+` concat, `==` eq, and `println_str`
+
+enum Option<T> {
+    Some(T),
+    None,
+}
+
+enum Shape {
+    Circle(f64),
+    Rect(f64, f64),
+    Point,
+}
+
+fn find_even(x: i64) -> Option<i64> {
+    if (x & 1) == 0 {
+        Option<i64>::Some(x * 10)
+    } else {
+        Option<i64>::None
+    }
+}
+
+fn shape_area_x10(s: Shape) -> i64 {
+    let a = match s {
+        Shape::Circle(r) => 3.0 * r * r,
+        Shape::Rect(w, h) => w * h,
+        Shape::Point => 0.0,
+    }
+    (a * 10.0) as i64
+}
+
+fn label_code(code: i64) -> str {
+    match code {
+        0 => "zero",
+        1 => "one",
+        _ => "many",
+    }
+}
+
+fn main() -> i64 with io {
+    let o1 = find_even(4)
+    let o2 = find_even(5)
+    let v1 = match o1 {
+        Option::Some(v) => v,
+        Option::None => -1,
+    }
+    let v2 = match o2 {
+        Option::Some(v) => v,
+        Option::None => -1,
+    }
+
+    let c = Shape::Circle(2.0)
+    let r = Shape::Rect(3.5, 4.0)
+    let p = Shape::Point
+    let total_area = shape_area_x10(c) + shape_area_x10(r) + shape_area_x10(p)
+
+    let greeting = "Hello, " + "Zelo World!"
+    let lang = greeting[7..11]
+    assert lang == "Zelo"
+    assert lang.len() == 4
+
+    let tag = label_code(1)
+    let msg = f"{lang}: v1={v1}, v2={v2}, area10={total_area}, tag={tag}, ok={lang == \"Zelo\"}"
+    println_str(msg)
+    0
+}

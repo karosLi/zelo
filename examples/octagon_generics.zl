@@ -1,0 +1,69 @@
+// Example 2: Parametric Generics (`Pair<A, B>`, `clamp<T>`) + True Octagon/DBM Relational Proofs
+// Proves binary search midpoint `0 <= lo <= mid < hi <= arr.len()`, sliding window `i + 3 < n`,
+// and 2D stride `0 <= r * cols + c < rows * cols` — all impossible in Grace 0.2.11's 4-bitflag DBM!
+
+struct Pair<A, B> {
+    first: A,
+    second: B,
+}
+
+fn clamp<T>(x: T, lo: T, hi: T) -> T {
+    if x < lo { return lo }
+    if x > hi { return hi }
+    x
+}
+
+fn binary_search(arr: Vec<i64>, target: i64) -> i64 {
+    var lo: i64 = 0
+    var hi: i64 = arr.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        // Octagon/DBM proves: 0 <= mid < arr.len() => bounds check 100% ELIDED!
+        let v = arr[mid]
+        if v == target {
+            return mid
+        }
+        if v < target {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    -1
+}
+
+fn sliding_window_sum(arr: Vec<i64>) -> i64 {
+    let n = arr.len()
+    var total: i64 = 0
+    for i in 0..(n - 3) {
+        // Octagon/DBM proves: 0 <= i, i+1, i+2, i+3 < arr.len() => ALL 4 checks ELIDED!
+        total += arr[i] + arr[i + 1] + arr[i + 2] + arr[i + 3]
+    }
+    total
+}
+
+fn matrix_trace_sum(grid: Vec<i64>, rows: i64, cols: i64) -> i64
+    requires rows > 0 && cols > 0 && grid.len() >= rows * cols
+{
+    var acc: i64 = 0
+    for r in 0..rows {
+        for c in 0..cols {
+            // Octagon 2D stride rule proves: 0 <= r * cols + c < rows * cols <= grid.len()!
+            acc += grid[r * cols + c]
+        }
+    }
+    acc
+}
+
+fn main() -> i64 with io {
+    var v = Vec<i64>::zeroed(1024)
+    for i in 0..1024 {
+        v[i] = i * 3
+    }
+    let found = binary_search(v, 300)
+    let win = sliding_window_sum(v)
+    let p = Pair<i64, i64> { first: clamp<i64>(found, 0, 1000), second: win }
+    let mat = matrix_trace_sum(v, 32, 32)
+    println_i64(p.first + p.second + mat)
+    0
+}

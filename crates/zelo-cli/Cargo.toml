@@ -1,0 +1,15 @@
+[package]
+name = "zelo-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "zelo"
+path = "src/main.rs"
+
+[dependencies]
+zelo-syntax = { path = "../zelo-syntax" }
+zelo-verify = { path = "../zelo-verify" }
+zelo-opt = { path = "../zelo-opt" }
+zelo-codegen-native = { path = "../zelo-codegen-native" }
+zelo-codegen-llvm = { path = "../zelo-codegen-llvm" }

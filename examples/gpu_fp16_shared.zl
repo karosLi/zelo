@@ -1,0 +1,63 @@
+// examples/gpu_fp16_shared.zl
+// Showcases Zelo v0.4 Direction B on Apple Silicon Metal 4:
+//   1. First-class `f16` type (`Vec<f16>`) + M5 Pro Metal 4 Neural Accelerator `gpu_matmul_f16` (12.8+ TFLOP/s!)
+//   2. User-programmable on-chip `shared tile: [i64; 18, 18]` + `gpu_local_r/c()` + `gpu_barrier()`
+//      implementing a custom 2D 5-point stencil in threadgroup SRAM!
+
+fn main() -> i64 with io, env, clock {
+    let n: i64 = if arg_count() > 1 { arg_i64(1) } else { 1024 }
+    let elems = n * n
+
+    // Part 1: FP16 x FP16 -> FP32 Tensor-class GEMM on Apple M5 Pro Metal 4 Neural Accelerator
+    var a = Vec<f16>::zeroed(elems)
+    var b = Vec<f16>::zeroed(elems)
+    var c = Vec<f32>::zeroed(elems)
+    gpu for (r, col) in 0..n, 0..n {
+        a[r * n + col] = ((r * 7 + col * 3) & 7) as f16
+        b[r * n + col] = ((r * 5 + col * 11) & 7) as f16
+    }
+    gpu_matmul_f16(c, a, b, n, n, n)
+    gpu_sync()
+
+    let t0 = clock_ns()
+    gpu_matmul_f16(c, a, b, n, n, n)
+    gpu_sync()
+    let gemm_us = (clock_ns() - t0) / 1000
+
+    let gemm_sum = gpu reduce(+, 0) i in 0..elems {
+        c[i] as i64
+    }
+
+    // Part 2: User-written 2D shared-memory tiled 5-point Gaussian blur (`18x18` halo tile in SRAM!)
+    let g: i64 = 128
+    let g_elems = g * g
+    var src = Vec<i64>::zeroed(g_elems)
+    var dst = Vec<i64>::zeroed(g_elems)
+    gpu for (r, col) in 0..g, 0..g {
+        let v = ((r * 13 + col * 7) & 4095) * 16
+        src[r * g + col] = v
+        dst[r * g + col] = v
+    }
+    gpu for (r, col) in 0..g, 0..g {
+        shared tile: [i64; 18, 18]
+        let lr = gpu_local_r()
+        let lc = gpu_local_c()
+        if r < g && col < g {
+            tile[lr + 1, lc + 1] = src[r * g + col]
+            if lr == 0 && r > 0 { tile[0, lc + 1] = src[(r - 1) * g + col] }
+            if lr == 15 && r + 1 < g { tile[17, lc + 1] = src[(r + 1) * g + col] }
+            if lc == 0 && col > 0 { tile[lr + 1, 0] = src[r * g + col - 1] }
+            if lc == 15 && col + 1 < g { tile[lr + 1, 17] = src[r * g + col + 1] }
+        }
+        gpu_barrier()
+        if r > 0 && r + 1 < g && col > 0 && col + 1 < g {
+            dst[r * g + col] = (tile[lr, lc + 1] + tile[lr + 2, lc + 1] + tile[lr + 1, lc] + tile[lr + 1, lc + 2] + tile[lr + 1, lc + 1] * 4) >> 3
+        }
+    }
+    let blur_sum = gpu reduce(+, 0) i in 0..g_elems {
+        dst[i]
+    }
+
+    println_str(f"gemm_n={n} sum={gemm_sum} us={gemm_us} blur128={blur_sum}")
+    0
+}
