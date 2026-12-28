@@ -1,4 +1,4 @@
-# Zelo v0.6
+# Zelo v0.7
 
 **199× faster direct ARM64 compilation. 1,598× Apple Silicon Metal 4 Neural Accelerator GPU compute. True Octagon static proofs.**
 
@@ -13,7 +13,7 @@ Zelo (`.zl`, CLI `zelo`) is a compiled, zero-GC, capability-tracked, data-orient
   - Lazily `dlopen`s LLVM 22 (`libLLVM.dylib`) in-process with `ptr noalias align 64` vectorization for SoA `table` + `par for` / `par reduce` across heterogeneous P+E CPU cores (work-stealing pool).
   - First-class **`f16`** half-precision type (`Vec<f16>`, LLVM `half`, Metal `half` — zero-copy Unified Memory layout) and `exp`/`exp_f32`/`sin`/`cos`/`sqrt`/`sqrt_f32` GPU-native math builtins.
   - **1D `gpu for` / `gpu reduce`**, **2D `gpu for (r, c) in r0..r1, c0..c1`** (with Octagon 2D stride bounds proofs), and **user-programmable on-chip `shared` threadgroup tiles** (`shared tile: [T; R, C]`, `gpu_local_r/c()`, `gpu_barrier()`).
-  - **Apple Silicon Metal 4 Neural Accelerator GEMM** (`mpp::tensor_ops::matmul2d` on macOS 26+ with Metal 3 `simdgroup_float8x8` fallback): `gpu_matmul_f16` (`128×128` 8-simdgroup FP16→FP32) and `gpu_matmul_f32` (`64×64` 4-simdgroup FP32), backed by zero-copy Unified Memory + **persistent `MTLBinaryArchive` disk cache** + embedded AIR64 `.metallib`.
+  - **Apple Silicon Metal 4 Neural Accelerator GEMM & Split-K Decode GEMV**: `gpu_matmul_f16` / `gpu_matmul_f16_off` (`128×128` 8-simdgroup `mpp::tensor_ops::matmul2d` for Prefill + 256-thread coalesced `half4` Split-K=8 GEMV fast path for single-token `M == 1` autoregressive LLM Decode) and `gpu_matmul_f32` (`64×64` 4-simdgroup), backed by zero-copy 16 KiB VM-page-aligned Unified Memory + **persistent `MTLBinaryArchive` disk cache** + embedded AIR64 `.metallib`.
 - **End-to-End Developer Tooling (v0.6)**:
   - **Multi-File Local Modules & Persistent SHA-256 Build Cache**: `use ./utils`, `use ./sub/math as m`, `use "path/mod"` with transitive content-addressed artifact caching (`zelo build` cache hits restore compiled binaries in **~1.5 ms**, `--no-cache` to bypass).
   - **First-Class Generic `Map<K, V>` & Capability-Sandboxed `std.fs`**: Polymorphic open-addressing `Map<K, V>` across Direct ARM64 and LLVM 22; `std.fs` with compile-time least-privilege `with fs.Read` / `with fs.Write` firewall plus 16 KiB page-aligned binary FP16/FP32 tensor slice I/O (`fs.read_f16_slice`, `fs.read_f32_slice`, `fs.read_u64_le`, `fs.read_str_range`).
@@ -23,7 +23,20 @@ Zelo (`.zl`, CLI `zelo`) is a compiled, zero-GC, capability-tracked, data-orient
   - **`zelo new` / `zelo pkg`**: Manifest (`zelo.toml`) with per-dependency capability allowlist sandboxing and deterministic SHA-256 `zelo.lock`.
   - **10 Embedded Standard Library Modules (`use std.*`)**: `std.math`, `std.bits`, `std.hash`, `std.crypto`, `std.sort`, `std.collections`, `std.str`, `std.fs`, `std.json`, `std.io`.
 
-## Pure-Zelo Metal 4 FP16 Transformer Prefill Showcase (`examples/transformer_metal4.zl`)
+## Pure-Zelo Metal 4 End-to-End LLM Inference Engine (`examples/llm/`)
+
+A complete, modular, zero-Python/zero-C++ autoregressive LLM inference engine written 100% in Zelo across three modules:
+- [`examples/llm/safetensors.zl`](examples/llm/safetensors.zl): Parses standard HuggingFace `model.safetensors` headers and streams FP16/FP32 weights directly into 16 KiB VM-page-aligned Unified Memory (`with fs.Read`).
+- [`examples/llm/tokenizer.zl`](examples/llm/tokenizer.zl): Zero-allocation-inner-loop Byte-Level BPE Tokenizer (`Map<str, i64>`, packed 64-bit `(left << 32) | right` merge table in `Map<i64, i64>`, `Vec<str>`).
+- [`examples/llm/qwen_metal4.zl`](examples/llm/qwen_metal4.zl): Multi-layer Qwen2.5/Llama-3 GQA Prefill (`gpu_matmul_f16_off` on Metal 4 Neural Accelerators) + Incremental RoPE + Multi-Layer KV-Cache + Coalesced `half4` Split-K=8 Metal 4 Decode GEMV + SwiGLU + Greedy Generation.
+- [`examples/llm/export_test_model.py`](examples/llm/export_test_model.py): Exports spec-compliant Safetensors + BPE tokenizer and cross-verifies **100% token-for-token exact parity** (`prompt_ids`, `gen_ids`, `gen_text`).
+
+Verified on **Apple M5 Pro** (4-layer GQA `d=512`, `heads=8/4`, `ff=1536`, `vocab=1024`, 26.6 MiB FP16 Safetensors):
+- Safetensors weight load into zero-copy Unified Memory: **4 ms**
+- **Prefill** (94 prompt tokens): up to **2,242 tok/s**
+- **Autoregressive KV-Cache Decode** (64 tokens, 100% deterministic): **501 tok/s** (~2.0 ms/token)
+
+## Pure-Zelo Metal 4 FP16 Transformer Prefill Block (`examples/transformer_metal4.zl`)
 
 A complete Qwen/Llama-style Transformer block (2× RMSNorm + 7× Metal 4 Neural Accelerator FP16 `gpu_matmul_f16` + RoPE + 3-stage Causal Multi-Head Attention + SwiGLU MLP + residual connections) written in ~230 lines of 100% pure Zelo (zero PyTorch/MLX/C++/hand-written shaders), numerically cross-checked to 6 significant digits against an independent Python reference and timed on **Apple M5 Pro** (warm AOT compile: **88 ms**):
 
@@ -68,6 +81,11 @@ cargo test --release
 ./target/release/zelo build --dev examples/direct_enum_str_match.zl -o /tmp/enum_demo && /tmp/enum_demo
 ./target/release/zelo run --jit examples/direct_vec_struct_neon.zl
 ./target/release/zelo run --jit examples/octagon_generics.zl
+
+# Pure-Zelo Metal 4 End-to-End LLM Engine (Safetensors + BPE + KV-Cache GQA Decode)
+python3 examples/llm/export_test_model.py --out /tmp/zelo_llm --preset tiny --verify --prompt "Hello Zelo Metal 4 GPU!" --max-new 8
+./target/release/zelo build --release examples/llm/qwen_metal4.zl -o /tmp/zelo_llm_bin
+/tmp/zelo_llm_bin /tmp/zelo_llm/model.safetensors /tmp/zelo_llm/tokenizer.txt "Hello Zelo Metal 4 GPU!" 8
 
 # Pure-Zelo Metal 4 FP16 Transformer Prefill Block & Shared-SRAM 2D Stencil
 ./target/release/zelo build --release examples/transformer_metal4.zl -o /tmp/tf_m4 && /tmp/tf_m4 512

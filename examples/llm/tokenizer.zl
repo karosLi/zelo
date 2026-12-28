@@ -1,0 +1,181 @@
+// examples/llm/tokenizer.zl
+// Pure-Zelo Byte-Level BPE Tokenizer built on `Map<str, i64>`, `Map<i64, i64>`, `Vec<str>`, and `std.fs`.
+//
+// File format (`tokenizer.txt`):
+//   V <token_id> <hex_utf8_bytes>
+//   M <rank> <left_id> <right_id> <merged_id>
+// Keying BPE merge pairs by packed 64-bit `(left_id << 32) | right_id` enables zero-allocation inner loops!
+
+use std.fs
+use std.str
+
+fn hex_nibble(b: i64) -> i64 {
+    if b >= 48 && b <= 57 {
+        return b - 48
+    }
+    if b >= 97 && b <= 102 {
+        return b - 97 + 10
+    }
+    if b >= 65 && b <= 70 {
+        return b - 65 + 10
+    }
+    0
+}
+
+/// Decodes a lowercase/uppercase hex byte string into its exact UTF-8 byte sequence.
+fn hex_decode(hex: str) -> str {
+    let n = hex.len()
+    var out = ""
+    var i: i64 = 0
+    while i + 1 < n {
+        let hi = hex_nibble(str.byte_at(hex, i))
+        let lo = hex_nibble(str.byte_at(hex, i + 1))
+        out = out + str.from_byte(hi * 16 + lo)
+        i += 2
+    }
+    out
+}
+
+/// Loads vocab (`id_to_tok`, `tok_to_id`) and BPE merges (`merge_rank`, `merge_to`) from `tokenizer.txt`.
+/// Returns vocabulary size.
+fn tok_load(
+    path: str,
+    mut id_to_tok: Vec<str>,
+    tok_to_id: Map<str, i64>,
+    merge_rank: Map<i64, i64>,
+    merge_to: Map<i64, i64>,
+) -> i64 with fs.Read {
+    let content = fs.read_str(path)
+    let total = content.len()
+    var pos: i64 = 0
+    var max_id: i64 = -1
+
+    while pos < total {
+        var nl = str.find(content, "\n", pos)
+        if nl < 0 {
+            nl = total
+        }
+        if nl > pos {
+            let line = content[pos..nl]
+            let tag = str.byte_at(line, 0)
+            if tag == 86 {
+                // 'V' <id> <hex>
+                let sp1 = str.find(line, " ", 0)
+                let sp2 = str.find(line, " ", sp1 + 1)
+                if sp1 >= 0 && sp2 > sp1 {
+                    let id = str.to_i64(line[(sp1 + 1)..sp2])
+                    let piece = hex_decode(line[(sp2 + 1)..line.len()])
+                    while id_to_tok.len() <= id {
+                        id_to_tok.push("")
+                    }
+                    id_to_tok[id] = piece
+                    tok_to_id.insert(piece, id)
+                    if id > max_id {
+                        max_id = id
+                    }
+                }
+            } else if tag == 77 {
+                // 'M' <rank> <left_id> <right_id> <merged_id>
+                let sp1 = str.find(line, " ", 0)
+                let sp2 = str.find(line, " ", sp1 + 1)
+                let sp3 = str.find(line, " ", sp2 + 1)
+                let sp4 = str.find(line, " ", sp3 + 1)
+                if sp1 >= 0 && sp2 > sp1 && sp3 > sp2 && sp4 > sp3 {
+                    let rank = str.to_i64(line[(sp1 + 1)..sp2])
+                    let left_id = str.to_i64(line[(sp2 + 1)..sp3])
+                    let right_id = str.to_i64(line[(sp3 + 1)..sp4])
+                    let merged_id = str.to_i64(line[(sp4 + 1)..line.len()])
+                    let key = (left_id << 32) | right_id
+                    merge_rank.insert(key, rank)
+                    merge_to.insert(key, merged_id)
+                }
+            }
+        }
+        pos = nl + 1
+    }
+    max_id + 1
+}
+
+/// Encodes `text` into token IDs via exact minimum-rank iterative Byte-Pair Encoding (BPE).
+fn bpe_encode(
+    text: str,
+    tok_to_id: Map<str, i64>,
+    merge_rank: Map<i64, i64>,
+    merge_to: Map<i64, i64>,
+    bos_id: i64,
+    mut out_ids: Vec<i64>,
+) -> i64 {
+    // 1. Seed token buffer with initial UTF-8 byte IDs
+    var cur = Vec<i64>::with_capacity(text.len() + 4)
+    for i in 0..text.len() {
+        let b = str.byte_at(text, i)
+        let sym = str.from_byte(b)
+        cur.push(tok_to_id.get_or(sym, 0))
+    }
+
+    // 2. Iteratively merge lowest-rank adjacent token pair until convergence
+    var cur_len = cur.len()
+    var active = true
+    while active && cur_len >= 2 {
+        var best_rank: i64 = 9223372036854775807
+        var best_a: i64 = -1
+        var best_b: i64 = -1
+        var best_to: i64 = -1
+        var i: i64 = 0
+        while i + 1 < cur_len {
+            let a = cur[i]
+            let b = cur[i + 1]
+            let key = (a << 32) | b
+            let r = merge_rank.get_or(key, -1)
+            if r >= 0 && r < best_rank {
+                best_rank = r
+                best_a = a
+                best_b = b
+                best_to = merge_to.get_or(key, -1)
+            }
+            i += 1
+        }
+        if best_a < 0 || best_to < 0 {
+            active = false
+        } else {
+            var write_idx: i64 = 0
+            var read_idx: i64 = 0
+            while read_idx < cur_len {
+                if read_idx + 1 < cur_len && cur[read_idx] == best_a && cur[read_idx + 1] == best_b {
+                    cur[write_idx] = best_to
+                    write_idx += 1
+                    read_idx += 2
+                } else {
+                    cur[write_idx] = cur[read_idx]
+                    write_idx += 1
+                    read_idx += 1
+                }
+            }
+            cur_len = write_idx
+        }
+    }
+
+    if bos_id >= 0 {
+        out_ids.push(bos_id)
+    }
+    for i in 0..cur_len {
+        out_ids.push(cur[i])
+    }
+    out_ids.len()
+}
+
+/// Decodes a sequence of token IDs back into UTF-8 text.
+fn bpe_decode(ids: Vec<i64>, start_idx: i64, id_to_tok: Vec<str>) -> str {
+    var out = ""
+    let n = ids.len()
+    let vlen = id_to_tok.len()
+    var i = start_idx
+    while i < n {
+        let tid = ids[i]
+        if tid >= 0 && tid < vlen {
+            out = out + id_to_tok[tid]
+        }
+        i += 1
+    }
+    out
+}

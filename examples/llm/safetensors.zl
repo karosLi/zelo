@@ -1,0 +1,132 @@
+// examples/llm/safetensors.zl
+// Pure-Zelo HuggingFace Safetensors binary weight loader (`with fs.Read`).
+// Wire format:
+//   [0..8)                u64_le header_len
+//   [8..8 + header_len)   UTF-8 JSON header mapping tensor names -> {dtype, shape, data_offsets:[start, end]}
+//   [8 + header_len..EOF) raw little-endian binary tensor payload (loaded into 16 KiB page-aligned Unified Memory!)
+
+use std.fs
+use std.str
+
+/// Reads the 64-bit little-endian JSON header byte length from a Safetensors file.
+fn st_header_len(path: str) -> i64 with fs.Read {
+    fs.read_u64_le(path, 0)
+}
+
+/// Reads the raw UTF-8 JSON header string from a Safetensors file.
+fn st_read_header(path: str, header_len: i64) -> str with fs.Read {
+    fs.read_str_range(path, 8, header_len)
+}
+
+/// Extracts an integer value stored under `__metadata__` (as a JSON string, per Safetensors spec).
+fn st_meta_i64(header: str, key: str) -> i64 {
+    let pat = f"\"{key}\""
+    let kpos = str.find(header, pat, 0)
+    if kpos < 0 {
+        return -1
+    }
+    let colon = str.find(header, ":", kpos + pat.len())
+    if colon < 0 {
+        return -1
+    }
+    let q1 = str.find(header, "\"", colon + 1)
+    if q1 < 0 {
+        return -1
+    }
+    let q2 = str.find(header, "\"", q1 + 1)
+    if q2 < 0 {
+        return -1
+    }
+    str.to_i64(header[(q1 + 1)..q2])
+}
+
+/// Returns the relative start byte offset (`data_offsets[0]`) for tensor `name`.
+fn st_tensor_start(header: str, name: str) -> i64 {
+    let pat = f"\"{name}\""
+    let pos = str.find(header, pat, 0)
+    if pos < 0 {
+        return -1
+    }
+    let off_pos = str.find(header, "data_offsets", pos + pat.len())
+    if off_pos < 0 {
+        return -1
+    }
+    let lb = str.find(header, "[", off_pos)
+    let comma = str.find(header, ",", lb + 1)
+    if lb < 0 || comma < 0 {
+        return -1
+    }
+    str.to_i64(header[(lb + 1)..comma])
+}
+
+/// Returns the relative end byte offset (`data_offsets[1]`) for tensor `name`.
+fn st_tensor_end(header: str, name: str) -> i64 {
+    let pat = f"\"{name}\""
+    let pos = str.find(header, pat, 0)
+    if pos < 0 {
+        return -1
+    }
+    let off_pos = str.find(header, "data_offsets", pos + pat.len())
+    if off_pos < 0 {
+        return -1
+    }
+    let lb = str.find(header, "[", off_pos)
+    let comma = str.find(header, ",", lb + 1)
+    let rb = str.find(header, "]", comma + 1)
+    if lb < 0 || comma < 0 || rb < 0 {
+        return -1
+    }
+    str.to_i64(header[(comma + 1)..rb])
+}
+
+/// Loads an FP16 tensor directly into 16 KiB page-aligned Unified Memory `Vec<f16>` (zero-copy Metal 4 ready).
+fn st_load_f16(path: str, data_base: i64, header: str, name: str) -> Vec<f16> with fs.Read {
+    let s = st_tensor_start(header, name)
+    let e = st_tensor_end(header, name)
+    let count = (e - s) / 2
+    fs.read_f16_slice(path, data_base + s, count)
+}
+
+/// Loads an FP32 tensor directly into 16 KiB page-aligned Unified Memory `Vec<f32>`.
+fn st_load_f32(path: str, data_base: i64, header: str, name: str) -> Vec<f32> with fs.Read {
+    let s = st_tensor_start(header, name)
+    let e = st_tensor_end(header, name)
+    let count = (e - s) / 4
+    fs.read_f32_slice(path, data_base + s, count)
+}
+
+/// Streams an FP16 tensor from Safetensors directly into a slice of a pre-allocated multi-layer `Vec<f16>`.
+fn st_load_f16_into(
+    mut dst: Vec<f16>,
+    dst_off: i64,
+    path: str,
+    data_base: i64,
+    header: str,
+    name: str,
+) -> i64 with fs.Read {
+    let s = st_tensor_start(header, name)
+    let e = st_tensor_end(header, name)
+    if s < 0 || e <= s {
+        return -1
+    }
+    let count = (e - s) / 2
+    fs.read_f16_into(mut dst, dst_off, path, data_base + s, count)
+}
+
+/// Streams an FP32 tensor from Safetensors directly into a slice of a pre-allocated multi-layer `Vec<f32>`.
+fn st_load_f32_into(
+    mut dst: Vec<f32>,
+    dst_off: i64,
+    path: str,
+    data_base: i64,
+    header: str,
+    name: str,
+) -> i64 with fs.Read {
+    let s = st_tensor_start(header, name)
+    let e = st_tensor_end(header, name)
+    if s < 0 || e <= s {
+        return -1
+    }
+    let count = (e - s) / 4
+    fs.read_f32_into(mut dst, dst_off, path, data_base + s, count)
+}

@@ -1,0 +1,494 @@
+// examples/llm/qwen_metal4.zl
+// Complete End-to-End LLM Inference Engine in 100% Pure Zelo on Apple Silicon Metal 4!
+//
+// Features:
+//   - Standard HuggingFace Safetensors binary weight loading (`./safetensors`, `std.fs`)
+//   - Exact Byte-Level BPE Tokenization (`./tokenizer`, `Map<str, i64>`, `Map<i64, i64>`, `Vec<str>`)
+//   - Multi-layer Qwen2.5 / Llama-3 GQA Transformer architecture:
+//       * Embedding Lookup (`Vec<f16>` Unified Memory)
+//       * Pre-Norm RMSNorm (`Vec<f32>` -> `Vec<f16>`)
+//       * Metal 4 Neural Accelerator FP16 Prefill GEMM (`gpu_matmul_f16_off`)
+//       * Coalesced `half4` Metal 4 FP16 Decode GEMV (`M == 1` fast path!)
+//       * Incremental Rotary Positional Embeddings (RoPE with exact `rope_theta`)
+//       * Multi-Layer KV-Cache + Causal GQA Attention (Prefill & Decode)
+//       * SwiGLU MLP + Final RMSNorm + LM Head + Greedy Autoregressive Generation
+//
+// Usage:
+//   zelo build --release examples/llm/qwen_metal4.zl -o /tmp/zelo_llm
+//   /tmp/zelo_llm <model.safetensors> <tokenizer.txt> "<prompt>" [max_new_tokens]
+
+use ./safetensors as st
+use ./tokenizer as tok
+use std.fs
+use std.str
+
+fn embed_lookup(
+    mut dst: Vec<f32>,
+    embed_f16: Vec<f16>,
+    token_ids: Vec<i64>,
+    seq_len: i64,
+    d_model: i64,
+) {
+    gpu for (pos, c) in 0..seq_len, 0..d_model {
+        let tid = token_ids[pos]
+        dst[pos * d_model + c] = embed_f16[tid * d_model + c] as f32
+    }
+}
+
+fn embed_lookup_one(
+    mut dst: Vec<f32>,
+    embed_f16: Vec<f16>,
+    tid: i64,
+    d_model: i64,
+) {
+    gpu for c in 0..d_model {
+        dst[c] = embed_f16[tid * d_model + c] as f32
+    }
+}
+
+fn rms_norm_layer_to_f16(
+    mut dst: Vec<f16>,
+    src: Vec<f32>,
+    gamma_all: Vec<f32>,
+    gamma_off: i64,
+    src_row_off: i64,
+    seq_len: i64,
+    d_model: i64,
+) {
+    gpu for row in 0..seq_len {
+        let sbase = (src_row_off + row) * d_model
+        let dbase = row * d_model
+        var sq: f32 = 0.0
+        for c in 0..d_model {
+            let v = src[sbase + c]
+            sq = sq + v * v
+        }
+        let inv_rms = 1.0 / sqrt_f32(sq / (d_model as f32) + 0.00001)
+        for c in 0..d_model {
+            dst[dbase + c] = (src[sbase + c] * inv_rms * gamma_all[gamma_off + c]) as f16
+        }
+    }
+}
+
+fn apply_rope(
+    mut buf: Vec<f32>,
+    seq_len: i64,
+    pos_offset: i64,
+    total_dim: i64,
+    head_dim: i64,
+    log_theta: f32,
+) {
+    let half_d = total_dim / 2
+    let half_hd = head_dim / 2
+    gpu for (row, pair) in 0..seq_len, 0..half_d {
+        let head = pair / half_hd
+        let local_p = pair - head * half_hd
+        let base = row * total_dim + head * head_dim + local_p * 2
+        let freq = exp_f32(-log_theta * ((local_p * 2) as f32) / (head_dim as f32))
+        let pos = pos_offset + row
+        let theta = ((pos as f32) * freq) as f64
+        let c_val = cos(theta) as f32
+        let s_val = sin(theta) as f32
+        let x0 = buf[base]
+        let x1 = buf[base + 1]
+        buf[base] = x0 * c_val - x1 * s_val
+        buf[base + 1] = x0 * s_val + x1 * c_val
+    }
+}
+
+fn kv_cache_write(
+    mut k_cache: Vec<f32>,
+    mut v_cache: Vec<f32>,
+    k: Vec<f32>,
+    v: Vec<f32>,
+    layer_base: i64,
+    pos_offset: i64,
+    seq_len: i64,
+    kv_dim: i64,
+) {
+    gpu for (row, c) in 0..seq_len, 0..kv_dim {
+        let src_idx = row * kv_dim + c
+        let dst_idx = layer_base + (pos_offset + row) * kv_dim + c
+        k_cache[dst_idx] = k[src_idx]
+        v_cache[dst_idx] = v[src_idx]
+    }
+}
+
+fn prefill_gqa_to_f16(
+    mut out_f16: Vec<f16>,
+    mut scores: Vec<f32>,
+    q: Vec<f32>,
+    k_cache: Vec<f32>,
+    v_cache: Vec<f32>,
+    layer_base: i64,
+    seq_len: i64,
+    n_heads: i64,
+    n_kv_heads: i64,
+    head_dim: i64,
+) {
+    let d_model = n_heads * head_dim
+    let kv_dim = n_kv_heads * head_dim
+    let kv_group = n_heads / n_kv_heads
+    let hs = n_heads * seq_len
+    let scale = 1.0 / sqrt_f32(head_dim as f32)
+
+    // Stage 1: Causal scaled QK^T across (n_heads * seq_len) x seq_len GPU threads
+    gpu for (hq, k_pos) in 0..hs, 0..seq_len {
+        let head = hq / seq_len
+        let q_pos = hq - head * seq_len
+        let kv_head = head / kv_group
+        if k_pos <= q_pos {
+            let q_base = q_pos * d_model + head * head_dim
+            let k_base = layer_base + k_pos * kv_dim + kv_head * head_dim
+            var dot: f32 = 0.0
+            for d in 0..head_dim {
+                dot = dot + q[q_base + d] * k_cache[k_base + d]
+            }
+            scores[hq * seq_len + k_pos] = dot * scale
+        } else {
+            scores[hq * seq_len + k_pos] = -1000000.0
+        }
+    }
+
+    // Stage 2: Row-wise numerically-stable causal Softmax
+    gpu for hq in 0..hs {
+        let head = hq / seq_len
+        let q_pos = hq - head * seq_len
+        let row_base = hq * seq_len
+        var max_v: f32 = -1000000.0
+        for k_pos in 0..=q_pos {
+            let s = scores[row_base + k_pos]
+            if s > max_v {
+                max_v = s
+            }
+        }
+        var denom: f32 = 0.0
+        for k_pos in 0..=q_pos {
+            let e = exp_f32(scores[row_base + k_pos] - max_v)
+            scores[row_base + k_pos] = e
+            denom = denom + e
+        }
+        let inv = 1.0 / denom
+        for k_pos in 0..=q_pos {
+            scores[row_base + k_pos] = scores[row_base + k_pos] * inv
+        }
+    }
+
+    // Stage 3: Weighted V aggregation -> FP16
+    gpu for (hq, d) in 0..hs, 0..head_dim {
+        let head = hq / seq_len
+        let q_pos = hq - head * seq_len
+        let kv_head = head / kv_group
+        let row_base = hq * seq_len
+        let v_off = kv_head * head_dim + d
+        var acc: f32 = 0.0
+        for k_pos in 0..=q_pos {
+            acc = acc + scores[row_base + k_pos] * v_cache[layer_base + k_pos * kv_dim + v_off]
+        }
+        out_f16[q_pos * d_model + head * head_dim + d] = acc as f16
+    }
+}
+
+fn decode_gqa_to_f16(
+    mut out_f16: Vec<f16>,
+    mut scores: Vec<f32>,
+    q_dec: Vec<f32>,
+    k_cache: Vec<f32>,
+    v_cache: Vec<f32>,
+    layer_base: i64,
+    cur_len: i64,
+    max_seq: i64,
+    n_heads: i64,
+    n_kv_heads: i64,
+    head_dim: i64,
+) {
+    let kv_dim = n_kv_heads * head_dim
+    let kv_group = n_heads / n_kv_heads
+    let scale = 1.0 / sqrt_f32(head_dim as f32)
+
+    // Stage 1: Q . K_cache[0..cur_len] across n_heads x cur_len GPU threads
+    gpu for (head, k_pos) in 0..n_heads, 0..cur_len {
+        let kv_head = head / kv_group
+        let q_base = head * head_dim
+        let k_base = layer_base + k_pos * kv_dim + kv_head * head_dim
+        var dot: f32 = 0.0
+        for d in 0..head_dim {
+            dot = dot + q_dec[q_base + d] * k_cache[k_base + d]
+        }
+        scores[head * max_seq + k_pos] = dot * scale
+    }
+
+    // Stage 2: Softmax per head over 0..cur_len
+    gpu for head in 0..n_heads {
+        let row_base = head * max_seq
+        var max_v: f32 = -1000000.0
+        for k_pos in 0..cur_len {
+            let s = scores[row_base + k_pos]
+            if s > max_v {
+                max_v = s
+            }
+        }
+        var denom: f32 = 0.0
+        for k_pos in 0..cur_len {
+            let e = exp_f32(scores[row_base + k_pos] - max_v)
+            scores[row_base + k_pos] = e
+            denom = denom + e
+        }
+        let inv = 1.0 / denom
+        for k_pos in 0..cur_len {
+            scores[row_base + k_pos] = scores[row_base + k_pos] * inv
+        }
+    }
+
+    // Stage 3: Weighted V_cache aggregation -> FP16 across n_heads x head_dim threads
+    gpu for (head, d) in 0..n_heads, 0..head_dim {
+        let kv_head = head / kv_group
+        let row_base = head * max_seq
+        let v_off = kv_head * head_dim + d
+        var acc: f32 = 0.0
+        for k_pos in 0..cur_len {
+            acc = acc + scores[row_base + k_pos] * v_cache[layer_base + k_pos * kv_dim + v_off]
+        }
+        out_f16[head * head_dim + d] = acc as f16
+    }
+}
+
+fn swiglu_to_f16(mut dst: Vec<f16>, gate: Vec<f32>, up: Vec<f32>, total: i64) {
+    gpu for i in 0..total {
+        let g = gate[i]
+        let silu = g / (1.0 + exp_f32(-g))
+        dst[i] = (silu * up[i]) as f16
+    }
+}
+
+fn residual_add(mut x: Vec<f32>, delta: Vec<f32>, total: i64) {
+    gpu for i in 0..total {
+        x[i] = x[i] + delta[i]
+    }
+}
+
+fn argmax_f32(logits: Vec<f32>, n: i64) -> i64 {
+    var best_idx: i64 = 0
+    var best_val: f32 = logits[0]
+    for i in 1..n {
+        let v = logits[i]
+        if v > best_val {
+            best_val = v
+            best_idx = i
+        }
+    }
+    best_idx
+}
+
+fn main() -> i64 with io, env, clock, fs.Read {
+    if arg_count() < 4 {
+        println_str("usage: qwen_metal4 <model.safetensors> <tokenizer.txt> <prompt> [max_new_tokens]")
+        return 1
+    }
+    let model_path = arg_str(1)
+    let tok_path = arg_str(2)
+    let prompt = arg_str(3)
+    let max_new: i64 = if arg_count() > 4 { arg_i64(4) } else { 16 }
+
+    // 1. Parse Safetensors header & model hyperparameters
+    let t_load0 = clock_ns()
+    let hlen = st.st_header_len(model_path)
+    if hlen <= 0 {
+        println_str(f"error: failed to read safetensors header from {model_path}")
+        return 1
+    }
+    let header = st.st_read_header(model_path, hlen)
+    let data_base = 8 + hlen
+
+    let d_model = st.st_meta_i64(header, "d_model")
+    let n_layers = st.st_meta_i64(header, "n_layers")
+    let n_heads = st.st_meta_i64(header, "n_heads")
+    let n_kv_heads = st.st_meta_i64(header, "n_kv_heads")
+    let head_dim = st.st_meta_i64(header, "head_dim")
+    let d_ff = st.st_meta_i64(header, "d_ff")
+    let vocab_size = st.st_meta_i64(header, "vocab_size")
+    let rope_theta = st.st_meta_i64(header, "rope_theta")
+    let bos_id = st.st_meta_i64(header, "bos_id")
+    let eos_id = st.st_meta_i64(header, "eos_id")
+
+    let kv_dim = n_kv_heads * head_dim
+    let log_theta = ln_f32(rope_theta as f32)
+
+    // 2. Load BPE tokenizer & encode prompt
+    var id_to_tok = Vec<str>::with_capacity(vocab_size + 8)
+    let tok_to_id = Map<str, i64>::with_capacity(vocab_size * 2)
+    let merge_rank = Map<i64, i64>::with_capacity(vocab_size * 2)
+    let merge_to = Map<i64, i64>::with_capacity(vocab_size * 2)
+    let loaded_vocab = tok.tok_load(tok_path, mut id_to_tok, tok_to_id, merge_rank, merge_to)
+
+    var all_ids = Vec<i64>::with_capacity(256)
+    let prompt_len = tok.bpe_encode(prompt, tok_to_id, merge_rank, merge_to, bos_id, mut all_ids)
+    let max_seq = prompt_len + max_new + 8
+
+    // 3. Stream all Safetensors weights into page-aligned Unified Memory buffers (zero-copy Metal 4!)
+    let embed_f16 = st.st_load_f16(model_path, data_base, header, "model.embed_tokens.weight")
+    let final_norm = st.st_load_f32(model_path, data_base, header, "model.norm.weight")
+    let lm_head = st.st_load_f16(model_path, data_base, header, "lm_head.weight")
+
+    var gamma1_all = Vec<f32>::zeroed(n_layers * d_model)
+    var gamma2_all = Vec<f32>::zeroed(n_layers * d_model)
+    var wq_all = Vec<f16>::zeroed(n_layers * d_model * d_model)
+    var wk_all = Vec<f16>::zeroed(n_layers * d_model * kv_dim)
+    var wv_all = Vec<f16>::zeroed(n_layers * d_model * kv_dim)
+    var wo_all = Vec<f16>::zeroed(n_layers * d_model * d_model)
+    var w_gate_all = Vec<f16>::zeroed(n_layers * d_model * d_ff)
+    var w_up_all = Vec<f16>::zeroed(n_layers * d_model * d_ff)
+    var w_down_all = Vec<f16>::zeroed(n_layers * d_ff * d_model)
+
+    for layer in 0..n_layers {
+        st.st_load_f32_into(mut gamma1_all, layer * d_model, model_path, data_base, header, f"model.layers.{layer}.input_layernorm.weight")
+        st.st_load_f32_into(mut gamma2_all, layer * d_model, model_path, data_base, header, f"model.layers.{layer}.post_attention_layernorm.weight")
+        st.st_load_f16_into(mut wq_all, layer * d_model * d_model, model_path, data_base, header, f"model.layers.{layer}.self_attn.q_proj.weight")
+        st.st_load_f16_into(mut wk_all, layer * d_model * kv_dim, model_path, data_base, header, f"model.layers.{layer}.self_attn.k_proj.weight")
+        st.st_load_f16_into(mut wv_all, layer * d_model * kv_dim, model_path, data_base, header, f"model.layers.{layer}.self_attn.v_proj.weight")
+        st.st_load_f16_into(mut wo_all, layer * d_model * d_model, model_path, data_base, header, f"model.layers.{layer}.self_attn.o_proj.weight")
+        st.st_load_f16_into(mut w_gate_all, layer * d_model * d_ff, model_path, data_base, header, f"model.layers.{layer}.mlp.gate_proj.weight")
+        st.st_load_f16_into(mut w_up_all, layer * d_model * d_ff, model_path, data_base, header, f"model.layers.{layer}.mlp.up_proj.weight")
+        st.st_load_f16_into(mut w_down_all, layer * d_ff * d_model, model_path, data_base, header, f"model.layers.{layer}.mlp.down_proj.weight")
+    }
+    let load_ms = (clock_ns() - t_load0) / 1000000
+
+    // 4. Allocate KV-Cache & Activation Scratchpad in Unified Memory
+    var k_cache = Vec<f32>::zeroed(n_layers * max_seq * kv_dim)
+    var v_cache = Vec<f32>::zeroed(n_layers * max_seq * kv_dim)
+
+    // Prefill buffers
+    let sd = prompt_len * d_model
+    let skv = prompt_len * kv_dim
+    let sff = prompt_len * d_ff
+    var x = Vec<f32>::zeroed(sd)
+    var x_norm = Vec<f16>::zeroed(sd)
+    var q = Vec<f32>::zeroed(sd)
+    var k = Vec<f32>::zeroed(skv)
+    var v = Vec<f32>::zeroed(skv)
+    var scores_pf = Vec<f32>::zeroed(n_heads * prompt_len * prompt_len)
+    var attn_f16 = Vec<f16>::zeroed(sd)
+    var proj = Vec<f32>::zeroed(sd)
+    var gate = Vec<f32>::zeroed(sff)
+    var up = Vec<f32>::zeroed(sff)
+    var ffn_mid = Vec<f16>::zeroed(sff)
+    var down = Vec<f32>::zeroed(sd)
+
+    // Decode single-token buffers (M == 1)
+    var x_dec = Vec<f32>::zeroed(d_model)
+    var x_norm_dec = Vec<f16>::zeroed(d_model)
+    var q_dec = Vec<f32>::zeroed(d_model)
+    var k_dec = Vec<f32>::zeroed(kv_dim)
+    var v_dec = Vec<f32>::zeroed(kv_dim)
+    var scores_dec = Vec<f32>::zeroed(n_heads * max_seq)
+    var attn_dec_f16 = Vec<f16>::zeroed(d_model)
+    var proj_dec = Vec<f32>::zeroed(d_model)
+    var gate_dec = Vec<f32>::zeroed(d_ff)
+    var up_dec = Vec<f32>::zeroed(d_ff)
+    var ffn_dec = Vec<f16>::zeroed(d_ff)
+    var down_dec = Vec<f32>::zeroed(d_model)
+    var logits = Vec<f32>::zeroed(vocab_size)
+
+    // 5. Prefill Phase (all prompt tokens in parallel on Metal 4 Neural Accelerator)
+    let t_pf0 = clock_ns()
+    embed_lookup(mut x, embed_f16, all_ids, prompt_len, d_model)
+    for layer in 0..n_layers {
+        let l_kv_base = layer * max_seq * kv_dim
+        rms_norm_layer_to_f16(mut x_norm, x, gamma1_all, layer * d_model, 0, prompt_len, d_model)
+        gpu_matmul_f16_off(q, 0, x_norm, 0, wq_all, layer * d_model * d_model, prompt_len, d_model, d_model)
+        gpu_matmul_f16_off(k, 0, x_norm, 0, wk_all, layer * d_model * kv_dim, prompt_len, kv_dim, d_model)
+        gpu_matmul_f16_off(v, 0, x_norm, 0, wv_all, layer * d_model * kv_dim, prompt_len, kv_dim, d_model)
+        apply_rope(mut q, prompt_len, 0, d_model, head_dim, log_theta)
+        apply_rope(mut k, prompt_len, 0, kv_dim, head_dim, log_theta)
+        kv_cache_write(mut k_cache, mut v_cache, k, v, l_kv_base, 0, prompt_len, kv_dim)
+        prefill_gqa_to_f16(mut attn_f16, mut scores_pf, q, k_cache, v_cache, l_kv_base, prompt_len, n_heads, n_kv_heads, head_dim)
+        gpu_matmul_f16_off(proj, 0, attn_f16, 0, wo_all, layer * d_model * d_model, prompt_len, d_model, d_model)
+        residual_add(mut x, proj, sd)
+
+        rms_norm_layer_to_f16(mut x_norm, x, gamma2_all, layer * d_model, 0, prompt_len, d_model)
+        gpu_matmul_f16_off(gate, 0, x_norm, 0, w_gate_all, layer * d_model * d_ff, prompt_len, d_ff, d_model)
+        gpu_matmul_f16_off(up, 0, x_norm, 0, w_up_all, layer * d_model * d_ff, prompt_len, d_ff, d_model)
+        swiglu_to_f16(mut ffn_mid, gate, up, sff)
+        gpu_matmul_f16_off(down, 0, ffn_mid, 0, w_down_all, layer * d_ff * d_model, prompt_len, d_model, d_ff)
+        residual_add(mut x, down, sd)
+    }
+    rms_norm_layer_to_f16(mut x_norm_dec, x, final_norm, 0, prompt_len - 1, 1, d_model)
+    gpu_matmul_f16_off(logits, 0, x_norm_dec, 0, lm_head, 0, 1, vocab_size, d_model)
+    gpu_sync()
+    let pf_us = (clock_ns() - t_pf0) / 1000
+
+    var next_tok = argmax_f32(logits, vocab_size)
+    all_ids.push(next_tok)
+    var generated: i64 = 1
+
+    // 6. Autoregressive Incremental KV-Cache Decode Phase (M == 1 GEMV fast path)
+    let t_dec0 = clock_ns()
+    var step: i64 = 1
+    while step < max_new && next_tok != eos_id {
+        let cur_pos = prompt_len + step - 1
+        let cur_len = cur_pos + 1
+        embed_lookup_one(mut x_dec, embed_f16, next_tok, d_model)
+        for layer in 0..n_layers {
+            let l_kv_base = layer * max_seq * kv_dim
+            rms_norm_layer_to_f16(mut x_norm_dec, x_dec, gamma1_all, layer * d_model, 0, 1, d_model)
+            gpu_matmul_f16_off(q_dec, 0, x_norm_dec, 0, wq_all, layer * d_model * d_model, 1, d_model, d_model)
+            gpu_matmul_f16_off(k_dec, 0, x_norm_dec, 0, wk_all, layer * d_model * kv_dim, 1, kv_dim, d_model)
+            gpu_matmul_f16_off(v_dec, 0, x_norm_dec, 0, wv_all, layer * d_model * kv_dim, 1, kv_dim, d_model)
+            apply_rope(mut q_dec, 1, cur_pos, d_model, head_dim, log_theta)
+            apply_rope(mut k_dec, 1, cur_pos, kv_dim, head_dim, log_theta)
+            kv_cache_write(mut k_cache, mut v_cache, k_dec, v_dec, l_kv_base, cur_pos, 1, kv_dim)
+            decode_gqa_to_f16(mut attn_dec_f16, mut scores_dec, q_dec, k_cache, v_cache, l_kv_base, cur_len, max_seq, n_heads, n_kv_heads, head_dim)
+            gpu_matmul_f16_off(proj_dec, 0, attn_dec_f16, 0, wo_all, layer * d_model * d_model, 1, d_model, d_model)
+            residual_add(mut x_dec, proj_dec, d_model)
+
+            rms_norm_layer_to_f16(mut x_norm_dec, x_dec, gamma2_all, layer * d_model, 0, 1, d_model)
+            gpu_matmul_f16_off(gate_dec, 0, x_norm_dec, 0, w_gate_all, layer * d_model * d_ff, 1, d_ff, d_model)
+            gpu_matmul_f16_off(up_dec, 0, x_norm_dec, 0, w_up_all, layer * d_model * d_ff, 1, d_ff, d_model)
+            swiglu_to_f16(mut ffn_dec, gate_dec, up_dec, d_ff)
+            gpu_matmul_f16_off(down_dec, 0, ffn_dec, 0, w_down_all, layer * d_ff * d_model, 1, d_model, d_ff)
+            residual_add(mut x_dec, down_dec, d_model)
+        }
+        rms_norm_layer_to_f16(mut x_norm_dec, x_dec, final_norm, 0, 0, 1, d_model)
+        gpu_matmul_f16_off(logits, 0, x_norm_dec, 0, lm_head, 0, 1, vocab_size, d_model)
+        gpu_sync()
+        next_tok = argmax_f32(logits, vocab_size)
+        all_ids.push(next_tok)
+        generated += 1
+        step += 1
+    }
+    let dec_us = (clock_ns() - t_dec0) / 1000
+    let dec_steps = generated - 1
+    let dec_tps = if dec_us > 0 && dec_steps > 0 {
+        (dec_steps * 1000000) / dec_us
+    } else {
+        0
+    }
+    let pf_tps = if pf_us > 0 {
+        (prompt_len * 1000000) / pf_us
+    } else {
+        0
+    }
+
+    // Format prompt IDs & generated IDs for exact machine verification
+    var p_str = ""
+    for i in 0..prompt_len {
+        if i > 0 {
+            p_str = p_str + ","
+        }
+        p_str = p_str + f"{all_ids[i]}"
+    }
+    var g_str = ""
+    for i in prompt_len..all_ids.len() {
+        if i > prompt_len {
+            g_str = g_str + ","
+        }
+        g_str = g_str + f"{all_ids[i]}"
+    }
+    let gen_text = tok.bpe_decode(all_ids, prompt_len, id_to_tok)
+    println_str(f"model: layers={n_layers} d={d_model} heads={n_heads}/{n_kv_heads} ff={d_ff} vocab={loaded_vocab} load={load_ms}ms")
+    println_str(f"prompt_ids=[{p_str}]")
+    println_str(f"gen_ids=[{g_str}]")
+    println_str(f"gen_text={gen_text}")
+    println_str(f"perf: prefill={prompt_len}tok in {pf_us}us ({pf_tps} tok/s), decode={dec_steps}tok in {dec_us}us ({dec_tps} tok/s)")
+    0
+}

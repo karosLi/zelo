@@ -2700,6 +2700,35 @@ impl<'a> FnCodegen<'a> {
                 }
             }
             HirExprKind::Binary { op, lhs, rhs } => {
+                // Short-circuit boolean `&&` and `||`!
+                if *op == BinOp::And {
+                    let l_false = self.fresh_label("sc_and_f");
+                    let l_end = self.fresh_label("sc_and_e");
+                    self.compile_expr(lhs)?;
+                    self.asm.cbz(0, &l_false);
+                    self.compile_expr(rhs)?;
+                    self.asm.cmp_imm(0, 0);
+                    self.asm.cset(0, COND_NE);
+                    self.asm.b(&l_end);
+                    self.asm.bind_label(&l_false);
+                    self.asm.movz(0, 0, 0);
+                    self.asm.bind_label(&l_end);
+                    return Ok(());
+                }
+                if *op == BinOp::Or {
+                    let l_true = self.fresh_label("sc_or_t");
+                    let l_end = self.fresh_label("sc_or_e");
+                    self.compile_expr(lhs)?;
+                    self.asm.cbnz(0, &l_true);
+                    self.compile_expr(rhs)?;
+                    self.asm.cmp_imm(0, 0);
+                    self.asm.cset(0, COND_NE);
+                    self.asm.b(&l_end);
+                    self.asm.bind_label(&l_true);
+                    self.asm.movz(0, 1, 0);
+                    self.asm.bind_label(&l_end);
+                    return Ok(());
+                }
                 // First-class string concatenation (`+`) and equality (`==`, `!=`)!
                 if lhs.ty == Ty::Str && rhs.ty == Ty::Str {
                     self.compile_expr(lhs)?;
@@ -3154,11 +3183,12 @@ impl<'a> FnCodegen<'a> {
             "crc32c_bench" | "sha256_bench" | "base64_bench" | "sort_bench" | "map_bench"
             | "heap_bench" | "json_bench" | "churn_bench" | "clock_ns" | "arg_count"
             | "arg_i64" | "arg_str" | "println_f64" | "print_f64" | "sin" | "cos" | "exp"
-            | "exp_f32" | "json_validate" | "json_count_keys" | "gpu_matmul_f32"
-            | "gpu_matmul_f16" | "gpu_sync" | "gpu_barrier" | "fs_exists" | "fs_file_size"
-            | "fs_read_str" | "fs_read_str_range" | "fs_read_u64_le" | "fs_read_bytes"
-            | "fs_read_f16_slice" | "fs_read_f32_slice" | "fs_write_str" | "fs_write_bytes"
-            | "fs_write_f16_vec" | "fs_write_f32_vec" => {
+            | "exp_f32" | "ln_f32" | "json_validate" | "json_count_keys" | "gpu_matmul_f32"
+            | "gpu_matmul_f16" | "gpu_matmul_f16_off" | "gpu_sync" | "gpu_barrier" | "fs_exists"
+            | "fs_file_size" | "fs_read_str" | "fs_read_str_range" | "fs_read_u64_le"
+            | "fs_read_bytes" | "fs_read_f16_slice" | "fs_read_f32_slice" | "fs_read_f16_into"
+            | "fs_read_f32_into" | "fs_write_str" | "fs_write_bytes" | "fs_write_f16_vec"
+            | "fs_write_f32_vec" => {
                 return Err(format!("builtin `{}` requires C/SIMD/Metal runtime (LLVM backend)", callee));
             }
             _ => {}

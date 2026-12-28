@@ -94,9 +94,9 @@ static size_t g_recycle_cap = 0;
 
 void *zelo_alloc_aligned(size_t bytes) {
     if (bytes == 0) bytes = 64;
-    if (bytes >= 4096) {
+    if (bytes >= 256) {
         // Align to 16 KiB Apple Silicon VM page boundary so Metal `newBufferWithBytesNoCopy:`
-        // wraps table/Vec columns with ZERO copy!
+        // wraps table/Vec buffers (including single-token LLM decode activations!) with ZERO copy!
         size_t page_bytes = (bytes + 16383) & ~(size_t)16383;
         void *p = NULL;
         if (posix_memalign(&p, 16384, page_bytes) != 0) abort();
@@ -110,7 +110,7 @@ void *zelo_alloc_aligned(size_t bytes) {
 
 void *zelo_alloc_zeroed(size_t bytes) {
     if (bytes == 0) bytes = 64;
-    if (bytes >= 4096) {
+    if (bytes >= 256) {
         size_t page_bytes = (bytes + 16383) & ~(size_t)16383;
         void *p = calloc(1, page_bytes);
         if (!p) abort();
@@ -1087,6 +1087,28 @@ void zelo_fs_read_f32_slice(ZeloVecRT *out, const char *path, int64_t byte_offse
     fclose(f);
     out->cap = count;
     out->data = dst;
+}
+
+int64_t zelo_fs_read_f16_into(ZeloVecRT *dst, int64_t dst_offset, const char *path, int64_t byte_offset, int64_t count) {
+    if (!dst || !dst->data || !path || dst_offset < 0 || byte_offset < 0 || count <= 0) return -1;
+    if (dst_offset + count > dst->len) return -1;
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    if (fseeko(f, (off_t)byte_offset, SEEK_SET) != 0) { fclose(f); return -1; }
+    size_t got = fread((uint16_t *)dst->data + dst_offset, 2, (size_t)count, f);
+    fclose(f);
+    return (int64_t)got;
+}
+
+int64_t zelo_fs_read_f32_into(ZeloVecRT *dst, int64_t dst_offset, const char *path, int64_t byte_offset, int64_t count) {
+    if (!dst || !dst->data || !path || dst_offset < 0 || byte_offset < 0 || count <= 0) return -1;
+    if (dst_offset + count > dst->len) return -1;
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    if (fseeko(f, (off_t)byte_offset, SEEK_SET) != 0) { fclose(f); return -1; }
+    size_t got = fread((float *)dst->data + dst_offset, 4, (size_t)count, f);
+    fclose(f);
+    return (int64_t)got;
 }
 
 int64_t zelo_fs_write_str(const char *path, const char *content) {

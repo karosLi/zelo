@@ -1079,3 +1079,156 @@ fn main() -> i64 with io, env, fs {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn short_circuit_and_or_soundness_both_backends() {
+    let zelo_bin = env!("CARGO_BIN_EXE_zelo");
+    let tmp = std::env::temp_dir().join(format!("zelo_v07_sc_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let src = tmp.join("sc.zl");
+    fs::write(
+        &src,
+        r#"fn main() -> i64 with io {
+    var xs = Vec<i64>::with_capacity(4)
+    xs.push(10)
+    xs.push(20)
+    var hits: i64 = 0
+    for i in 0..5 {
+        if i < xs.len() && xs[i] == 20 {
+            hits += 1
+        }
+        if i >= xs.len() || xs[i] == 10 {
+            hits += 10
+        }
+    }
+    for d in 0..3 {
+        if d != 0 && (100 / d) == 50 {
+            hits += 100
+        }
+    }
+    println_i64(hits)
+    0
+}
+"#,
+    )
+    .unwrap();
+
+    let jit = Command::new(zelo_bin)
+        .args(["run", "--jit", src.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "MAP_JIT short-circuit failed: {}", String::from_utf8_lossy(&jit.stderr));
+    assert_eq!(String::from_utf8_lossy(&jit.stdout).trim(), "141");
+
+    let rel_bin = tmp.join("sc_rel");
+    let st = Command::new(zelo_bin)
+        .args(["build", "--release", "--no-cache", src.to_str().unwrap(), "-o", rel_bin.to_str().unwrap()])
+        .status()
+        .unwrap();
+    assert!(st.success(), "LLVM short-circuit build failed");
+    let run_rel = Command::new(&rel_bin).output().unwrap();
+    assert!(run_rel.status.success(), "LLVM short-circuit runtime failed");
+    assert_eq!(String::from_utf8_lossy(&run_rel.stdout).trim(), "141");
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn metal4_end_to_end_safetensors_bpe_llm_parity() {
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest_dir.parent().unwrap().parent().unwrap();
+    let zelo_bin = env!("CARGO_BIN_EXE_zelo");
+
+    let tmp = std::env::temp_dir().join(format!("zelo_v07_llm_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let prompt = "Hello Zelo Metal 4 GPU!";
+    let py_out = Command::new("python3")
+        .args([
+            root.join("examples/llm/export_test_model.py").to_str().unwrap(),
+            "--out",
+            tmp.to_str().unwrap(),
+            "--preset",
+            "tiny",
+            "--verify",
+            "--prompt",
+            prompt,
+            "--max-new",
+            "8",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        py_out.status.success(),
+        "export_test_model.py failed: {}",
+        String::from_utf8_lossy(&py_out.stderr)
+    );
+    let py_stdout = String::from_utf8_lossy(&py_out.stdout);
+    let py_pids = py_stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("py_prompt_ids="))
+        .expect("missing py_prompt_ids")
+        .trim();
+    let py_gids = py_stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("py_gen_ids="))
+        .expect("missing py_gen_ids")
+        .trim();
+    let py_text = py_stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("py_gen_text="))
+        .expect("missing py_gen_text");
+
+    let llm_bin = tmp.join("zelo_llm");
+    let st = Command::new(zelo_bin)
+        .args([
+            "build",
+            "--release",
+            root.join("examples/llm/qwen_metal4.zl").to_str().unwrap(),
+            "-o",
+            llm_bin.to_str().unwrap(),
+        ])
+        .current_dir(root)
+        .status()
+        .unwrap();
+    assert!(st.success(), "building examples/llm/qwen_metal4.zl failed");
+
+    let run = Command::new(&llm_bin)
+        .args([
+            tmp.join("model.safetensors").to_str().unwrap(),
+            tmp.join("tokenizer.txt").to_str().unwrap(),
+            prompt,
+            "8",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "qwen_metal4 execution failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let zl_stdout = String::from_utf8_lossy(&run.stdout);
+    let zl_pids = zl_stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("prompt_ids="))
+        .expect("missing prompt_ids")
+        .trim();
+    let zl_gids = zl_stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("gen_ids="))
+        .expect("missing gen_ids")
+        .trim();
+    let zl_text = zl_stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("gen_text="))
+        .expect("missing gen_text");
+
+    assert_eq!(zl_pids, py_pids, "BPE prompt_ids mismatch between Zelo and Python");
+    assert_eq!(zl_gids, py_gids, "Metal 4 GQA Prefill+Decode gen_ids mismatch vs Python");
+    assert_eq!(zl_text, py_text, "BPE decoded gen_text mismatch vs Python");
+
+    let _ = fs::remove_dir_all(&tmp);
+}

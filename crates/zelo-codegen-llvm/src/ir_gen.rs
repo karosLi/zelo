@@ -241,6 +241,8 @@ declare i64 @zelo_fs_read_u64_le(ptr, i64)
 declare void @zelo_fs_read_bytes(ptr, ptr)
 declare void @zelo_fs_read_f16_slice(ptr, ptr, i64, i64)
 declare void @zelo_fs_read_f32_slice(ptr, ptr, i64, i64)
+declare i64 @zelo_fs_read_f16_into(ptr, i64, ptr, i64, i64)
+declare i64 @zelo_fs_read_f32_into(ptr, i64, ptr, i64, i64)
 declare i64 @zelo_fs_write_str(ptr, ptr)
 declare i64 @zelo_fs_write_bytes(ptr, ptr)
 declare i64 @zelo_fs_write_f16_vec(ptr, ptr)
@@ -255,6 +257,7 @@ declare void @zelo_gpu_for(ptr, ptr, i64, i64, ptr, ptr, i32, ptr, i32)
 declare void @zelo_gpu_for_2d(ptr, ptr, i64, i64, i64, i64, ptr, ptr, i32, ptr, i32, i32)
 declare void @zelo_gpu_matmul_f32(ptr, ptr, ptr, i64, i64, i64)
 declare void @zelo_gpu_matmul_f16(ptr, ptr, ptr, i64, i64, i64)
+declare void @zelo_gpu_matmul_f16_off(ptr, i64, i64, ptr, i64, i64, ptr, i64, i64, i64, i64, i64)
 declare double @zelo_gpu_reduce_f64(ptr, ptr, i64, i64, i32, double, ptr, ptr, i32, ptr, i32)
 declare float @zelo_gpu_reduce_f32(ptr, ptr, i64, i64, i32, float, ptr, ptr, i32, ptr, i32)
 declare i64 @zelo_gpu_reduce_i64(ptr, ptr, i64, i64, i32, i64, ptr, ptr, i32, ptr, i32)
@@ -267,6 +270,7 @@ declare double @llvm.sin.f64(double)
 declare double @llvm.cos.f64(double)
 declare double @llvm.exp.f64(double)
 declare float @llvm.exp.f32(float)
+declare float @llvm.log.f32(float)
 declare double @llvm.minnum.f64(double, double)
 declare double @llvm.maxnum.f64(double, double)
 
@@ -1684,6 +1688,27 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 r
             }
             HirExprKind::Binary { op, lhs, rhs } => {
+                // Short-circuit boolean `&&` and `||` so guarded indexing/div (`i < n && a[i] == k`) is 100% sound!
+                if matches!(op, BinOp::And | BinOp::Or) {
+                    let slot = self.alloca_entry("sc_bool", &Ty::Bool);
+                    let lv = self.emit_expr(lhs);
+                    let _ = writeln!(self.body, "  store i1 {}, ptr {}", lv, slot);
+                    let l_rhs = self.fresh_lbl("sc_rhs");
+                    let l_end = self.fresh_lbl("sc_end");
+                    if *op == BinOp::And {
+                        let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}", lv, l_rhs, l_end);
+                    } else {
+                        let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}", lv, l_end, l_rhs);
+                    }
+                    let _ = writeln!(self.body, "{}:", l_rhs);
+                    let rv = self.emit_expr(rhs);
+                    let _ = writeln!(self.body, "  store i1 {}, ptr {}", rv, slot);
+                    let _ = writeln!(self.body, "  br label %{}", l_end);
+                    let _ = writeln!(self.body, "{}:", l_end);
+                    let res = self.fresh_tmp();
+                    let _ = writeln!(self.body, "  {} = load i1, ptr {}", res, slot);
+                    return res;
+                }
                 let lv = self.emit_expr(lhs);
                 let rv = self.emit_expr(rhs);
                 // First-class string concatenation & equality
@@ -2400,6 +2425,12 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let _ = writeln!(self.body, "  {} = call float @llvm.exp.f32(float {})", r, a);
                 return r;
             }
+            "ln_f32" => {
+                let a = self.emit_expr(&args[0].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call float @llvm.log.f32(float {})", r, a);
+                return r;
+            }
             "min_f64" => {
                 let a = self.emit_expr(&args[0].1);
                 let b = self.emit_expr(&args[1].1);
@@ -2634,6 +2665,29 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let _ = writeln!(self.body, "  {} = load %ZeloVec, ptr {}", v, slot);
                 return v;
             }
+            "fs_read_f16_into" | "fs_read_f32_into" if args.len() == 5 => {
+                let vec_ptr = if let HirExprKind::Var(n) = &args[0].1.kind {
+                    self.locals[n].ptr.clone()
+                } else {
+                    "null".to_string()
+                };
+                let dst_off = self.emit_expr(&args[1].1);
+                let p = self.emit_expr(&args[2].1);
+                let boff = self.emit_expr(&args[3].1);
+                let cnt = self.emit_expr(&args[4].1);
+                let rt = if callee == "fs_read_f16_into" {
+                    "@zelo_fs_read_f16_into"
+                } else {
+                    "@zelo_fs_read_f32_into"
+                };
+                let r = self.fresh_tmp();
+                let _ = writeln!(
+                    self.body,
+                    "  {} = call i64 {}(ptr {}, i64 {}, ptr {}, i64 {}, i64 {})",
+                    r, rt, vec_ptr, dst_off, p, boff, cnt
+                );
+                return r;
+            }
             "fs_write_str" => {
                 let p = self.emit_expr(&args[0].1);
                 let s = self.emit_expr(&args[1].1);
@@ -2712,6 +2766,50 @@ impl<'a, 'b> FnGen<'a, 'b> {
                     self.body,
                     "  call void {}(ptr {}, ptr {}, ptr {}, i64 {}, i64 {}, i64 {})",
                     rt_fn, c_ptr, a_ptr, b_ptr, m, n, k
+                );
+                return "0".to_string();
+            }
+            "gpu_matmul_f16_off" if args.len() == 9 => {
+                let (c_ptr, c_len) = if let HirExprKind::Var(n) = &args[0].1.kind {
+                    let slot = self.locals[n].ptr.clone();
+                    let lp = self.fresh_tmp();
+                    let lv = self.fresh_tmp();
+                    let _ = writeln!(self.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 0", lp, slot);
+                    let _ = writeln!(self.body, "  {} = load i64, ptr {}", lv, lp);
+                    (self.load_vec_data_ptr(n), lv)
+                } else {
+                    ("null".to_string(), "0".to_string())
+                };
+                let c_off = self.emit_expr(&args[1].1);
+                let (a_ptr, a_len) = if let HirExprKind::Var(n) = &args[2].1.kind {
+                    let slot = self.locals[n].ptr.clone();
+                    let lp = self.fresh_tmp();
+                    let lv = self.fresh_tmp();
+                    let _ = writeln!(self.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 0", lp, slot);
+                    let _ = writeln!(self.body, "  {} = load i64, ptr {}", lv, lp);
+                    (self.load_vec_data_ptr(n), lv)
+                } else {
+                    ("null".to_string(), "0".to_string())
+                };
+                let a_off = self.emit_expr(&args[3].1);
+                let (b_ptr, b_len) = if let HirExprKind::Var(n) = &args[4].1.kind {
+                    let slot = self.locals[n].ptr.clone();
+                    let lp = self.fresh_tmp();
+                    let lv = self.fresh_tmp();
+                    let _ = writeln!(self.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 0", lp, slot);
+                    let _ = writeln!(self.body, "  {} = load i64, ptr {}", lv, lp);
+                    (self.load_vec_data_ptr(n), lv)
+                } else {
+                    ("null".to_string(), "0".to_string())
+                };
+                let b_off = self.emit_expr(&args[5].1);
+                let m = self.emit_expr(&args[6].1);
+                let n = self.emit_expr(&args[7].1);
+                let k = self.emit_expr(&args[8].1);
+                let _ = writeln!(
+                    self.body,
+                    "  call void @zelo_gpu_matmul_f16_off(ptr {}, i64 {}, i64 {}, ptr {}, i64 {}, i64 {}, ptr {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {})",
+                    c_ptr, c_len, c_off, a_ptr, a_len, a_off, b_ptr, b_len, b_off, m, n, k
                 );
                 return "0".to_string();
             }

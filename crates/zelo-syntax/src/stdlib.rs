@@ -270,6 +270,8 @@ fn std_str__hash(s: str) -> i64 { str_hash(s) }
             ("read_bytes", "fn(path: str) -> Vec<i64> with fs.Read"),
             ("read_f16_slice", "fn(path: str, byte_offset: i64, count: i64) -> Vec<f16> with fs.Read"),
             ("read_f32_slice", "fn(path: str, byte_offset: i64, count: i64) -> Vec<f32> with fs.Read"),
+            ("read_f16_into", "fn(mut dst: Vec<f16>, dst_offset: i64, path: str, byte_offset: i64, count: i64) -> i64 with fs.Read"),
+            ("read_f32_into", "fn(mut dst: Vec<f32>, dst_offset: i64, path: str, byte_offset: i64, count: i64) -> i64 with fs.Read"),
             ("write_str", "fn(path: str, content: str) -> i64 with fs.Write"),
             ("write_bytes", "fn(path: str, data: Vec<i64>) -> i64 with fs.Write"),
             ("write_f16_vec", "fn(path: str, data: Vec<f16>) -> i64 with fs.Write"),
@@ -284,6 +286,8 @@ fn std_fs__read_u64_le(path: str, offset: i64) -> i64 with fs.Read { fs_read_u64
 fn std_fs__read_bytes(path: str) -> Vec<i64> with fs.Read { fs_read_bytes(path) }
 fn std_fs__read_f16_slice(path: str, byte_offset: i64, count: i64) -> Vec<f16> with fs.Read { fs_read_f16_slice(path, byte_offset, count) }
 fn std_fs__read_f32_slice(path: str, byte_offset: i64, count: i64) -> Vec<f32> with fs.Read { fs_read_f32_slice(path, byte_offset, count) }
+fn std_fs__read_f16_into(mut dst: Vec<f16>, dst_offset: i64, path: str, byte_offset: i64, count: i64) -> i64 with fs.Read { fs_read_f16_into(dst, dst_offset, path, byte_offset, count) }
+fn std_fs__read_f32_into(mut dst: Vec<f32>, dst_offset: i64, path: str, byte_offset: i64, count: i64) -> i64 with fs.Read { fs_read_f32_into(dst, dst_offset, path, byte_offset, count) }
 fn std_fs__write_str(path: str, content: str) -> i64 with fs.Write { fs_write_str(path, content) }
 fn std_fs__write_bytes(path: str, data: Vec<i64>) -> i64 with fs.Write { fs_write_bytes(path, data) }
 fn std_fs__write_f16_vec(path: str, data: Vec<f16>) -> i64 with fs.Write { fs_write_f16_vec(path, data) }
