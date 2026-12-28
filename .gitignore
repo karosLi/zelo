@@ -16,6 +16,7 @@ zelo-metal-cache/
 editors/vscode/node_modules/
 editors/vscode/*.vsix
 
-# Temp binaries / benchmark scratch
+# Temp binaries / benchmark scratch / distribution output
+/dist
 /tmp_*
 *.out

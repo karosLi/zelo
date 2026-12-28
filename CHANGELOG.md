@@ -1,0 +1,90 @@
+# Changelog
+
+All notable changes to **Zelo** (`kiln-sh/Zelo`) are documented in this file.
+
+---
+
+## [1.0.0] - 2026-12-29
+
+### Added
+- **Developer Documentation Suite**:
+  - [`docs/TOUR.md`](docs/TOUR.md) — 15-minute hands-on language & tooling tour covering Direct ARM64, `impl`, `Option`/`Result`/`?`, `Map`/`Vec`/`table`, Octagon proofs, capabilities, Metal 4 GPU, and CLI workflows.
+  - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — full compiler & runtime architecture reference across all 6 workspace crates.
+  - [`CHANGELOG.md`](CHANGELOG.md) — complete release history from `v0.4.0` to `v1.0.0`.
+- **Distribution & Open-Source Release Automation**:
+  - [`install.sh`](install.sh) — POSIX one-line installer for `macos-arm64` and `linux-x64` with SHA-256 verification and `--from-source` fallback.
+  - [`packaging/homebrew/zelo.rb`](packaging/homebrew/zelo.rb) — Homebrew Formula (`brew install kiln-sh/tap/zelo`) installing `bin/zelo` and `share/zelo/runtime/`.
+  - [`scripts/package_vsix.py`](scripts/package_vsix.py) — zero-dependency pure-Python VS Code `.vsix` packager (no Node/`npm`/`vsce` required).
+  - [`.github/workflows/release.yml`](.github/workflows/release.yml) — automated multi-platform GitHub Release builder triggered on `v*` tags (`macos-arm64`, `linux-x64`, `zelo-vscode-vX.Y.Z.vsix`, `SHA256SUMS.txt`).
+
+### Changed
+- **Cross-Platform Native Target Defaults & Guards**:
+  - `zelo build`, `zelo run`, and `zelo test` now automatically select the host target (`linux-x64` on Linux, `macos-arm64` on Apple Silicon macOS) and guard Apple Silicon `MAP_JIT` / Direct ARM64 Mach-O execution with `cfg!(all(target_os = "macos", target_arch = "aarch64"))`.
+  - `find_runtime_c()` now automatically discovers installed `<prefix>/share/zelo/runtime/zelo_rt.c` (Homebrew & `install.sh` layouts) alongside source-tree `runtime/zelo_rt.c`.
+- **VS Code Extension (`editors/vscode/`)**:
+  - Bumped to `1.0.0`; updated TextMate grammar with `impl`, `@bench`, `Map`, `Option`, `Result`, `?`, `gpu_matmul_f16_off`, `gpu_matmul_q8_off`, `ln_f32`, `arg_str`, `str_*`, `fs_*`, `http_*`, and `json_*`.
+  - `extension.js` now degrades gracefully to syntax-only mode when packaged offline without `node_modules`, while automatically activating full `zelo lsp` integration when `vscode-languageclient` is bundled.
+- Expanded Linux x86-64 CI job to validate `zelo fmt --check`, `zelo doc --std`, `scripts/package_vsix.py`, and `install.sh` syntax.
+
+---
+
+## [0.9.0] - 2026-12-29
+
+### Added
+- **First-Class `impl` Method Blocks**: `impl Type { fn m(self / mut self, ...) }`, generic `impl<T> Type<T>`, and static associated calls `Type::new(...)` across both Direct ARM64 (`MAP_JIT` / Mach-O) and LLVM 22.
+- **Built-in `Option<T>` & `Result<T, E>` + Postfix `?` Operator**: Auto-injected generic enums and exhaustive `Match` + early-return `?` propagation across both Direct ARM64 and LLVM 22.
+- **Capability-Sandboxed `std.http` & Upgraded `std.json`**: POSIX TCP HTTP/1.1 server & localhost client guarded by `with net.Listen` / `with net.Connect` / `with net`, plus `json.get_str`, `json.get_i64`, `json.escape` (11 embedded `std.*` modules total).
+- **Pure-Zelo OpenAI-Compatible Metal 4 LLM HTTP Server** ([`examples/llm/openai_server.zl`](examples/llm/openai_server.zl)): Single-binary `GET /health` and `POST /v1/completions` server combining `impl`, `Result` + `?`, `std.http`, `std.json`, and Q8_0/FP16 Metal 4 GQA KV-Cache inference.
+
+---
+
+## [0.8.0] - 2026-12-29
+
+### Added
+- **Q8_0 Metal 4 Block Quantization**: `gpu_matmul_q8_off` with 32-element `int8 + f16 scale` blocks, Split-K=8 coalesced `char4` Decode GEMV, and tiled `char4` Prefill GEMM (`1.82×` smaller weights, **578 tok/s** decode vs 510 tok/s FP16 on Apple M5 Pro 4L `d=512`).
+- **Qwen2.5 / Llama Inference Enhancements**: Optional Q/K/V attention biases, GPU-transposed `tie_word_embeddings`, Temperature + Top-P nucleus sampling, live token streaming (`fflush(stdout)`), and `fs.read_u8_slice` / `fs.read_u8_into`.
+- **HuggingFace Checkpoint Converter** ([`examples/llm/convert_hf.py`](examples/llm/convert_hf.py)): Zero-dependency BF16/F16/F32 Safetensors (`[out, in]` -> `[in, out]`, `--quant f16|q8_0`) + `tokenizer.json` converter.
+
+---
+
+## [0.7.0] - 2026-12-29
+
+### Added
+- **Pure-Zelo Metal 4 End-to-End LLM Inference Engine** ([`examples/llm/`](examples/llm)):
+  - [`safetensors.zl`](examples/llm/safetensors.zl) — Safetensors header parser and 16 KiB page-aligned tensor loader.
+  - [`tokenizer.zl`](examples/llm/tokenizer.zl) — Byte-Level BPE tokenizer using `Map<str, i64>` and packed 64-bit merge tables.
+  - [`qwen_metal4.zl`](examples/llm/qwen_metal4.zl) — Multi-layer GQA Prefill & KV-Cache Decode engine verified to 100% token-for-token exact parity against Python.
+- **Offset-Aware Metal 4 Decode GEMV**: `gpu_matmul_f16_off` with 256-thread coalesced `half4` Split-K=8 fast path for `M == 1` decode, plus lowered 16 KiB VM alignment threshold (`4096 B` -> `256 B`) for zero-copy single-token activation buffers (3.4×–4.9× decode speedup).
+- **True Short-Circuit `&&` / `||`**: Implemented across both LLVM 22 and Direct ARM64 backends.
+
+---
+
+## [0.6.0] - 2026-12-29
+
+### Added
+- **Polymorphic Generic `Map<K, V>`**: Open-addressing hash tables (`i64`/`str` keys, 70% auto-rehash, tombstones) across both Direct ARM64 and LLVM 22, plus extended `std.str` (`byte_at`, `from_byte`, `find`, `to_i64`, `hash`) and `Vec<str>` support.
+- **Capability-Sandboxed `std.fs`**: `with fs.Read` / `with fs.Write` / `with fs` text, range, `u64_le`, and 16 KiB page-aligned FP16/FP32 binary slice I/O, plus `arg_str`.
+- **Persistent SHA-256 Artifact Build Cache**: Transitive source + runtime hashing in `zelo build` (~1.5 ms cache hits, `--no-cache`).
+- **`zelo doc` & `zelo bench`**: Automatic Markdown + interactive searchable HTML API docs (`--std`) and `@bench` microbenchmark suite (`min`/`median`/`p95`/`mean` `ns/op`, `ops/s`, `--json`).
+
+---
+
+## [0.5.0] - 2026-12-28
+
+### Added
+- **Multi-File Local Modules**: `use ./mod as alias` and transitive dependency loading.
+- **`@test` + `zelo test` & Comment-Preserving `zelo fmt`**: Native isolated test runner and idempotent canonical formatter (`--check`).
+- **VS Code Extension (`editors/vscode/`)**: TextMate grammar, language config, and `zelo lsp` client.
+- **Pure-Zelo Metal 4 FP16 Transformer Prefill Block** ([`examples/transformer_metal4.zl`](examples/transformer_metal4.zl)): 1.255–2.070 ms/layer (**247k tok/s/layer** at `seq=512` on Apple M5 Pro), 6-digit exact parity with Python.
+
+---
+
+## [0.4.0] - 2026-12-28
+
+### Added
+- **Initial Zelo Compiler Workspace (6 Crates, Zero External Cargo Dependencies)**:
+  - Direct ARM64 + 128-bit NEON SIMD backend (`MAP_JIT`, self-signed Mach-O, 139 B+ Linux x86-64 ELF, Wasm32) compiling in **0.24–0.56 ms/file** (up to **199× faster** than Grace `0.2.11`).
+  - Miné Octagon/DBM static verifier (9/9 bounds & div-by-zero proofs) + ownership & capability checks.
+  - E-Graph equality saturation + `@specialize` partial evaluation + `--supercompile`.
+  - In-process LLVM 22 (`libLLVM.dylib`) + work-stealing `par for`/`par reduce` + Metal 4 GPU (`f16`, 1D/2D `gpu for`, `shared` SRAM tiles, **12.83 TFLOP/s** peak FP16 Neural Accelerator GEMM, persistent `MTLBinaryArchive`).
+  - Built-in `zelo lsp`, `zelo new`, `zelo pkg`, and 9 initial embedded `std.*` modules.

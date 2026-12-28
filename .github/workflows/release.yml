@@ -1,0 +1,116 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-binaries:
+    name: Build ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: macos-arm64
+            os: macos-15
+          - target: linux-x64
+            os: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+      - name: Build release binary
+        run: cargo build --release --locked --bin zelo
+      - name: Package release tarball
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          ARCHIVE="zelo-${TAG}-${{ matrix.target }}.tar.gz"
+          rm -rf stage
+          mkdir -p stage/bin stage/share/zelo/runtime
+          cp target/release/zelo stage/bin/zelo
+          chmod 0755 stage/bin/zelo
+          cp -R runtime/. stage/share/zelo/runtime/
+          cp README.md LICENSE CHANGELOG.md stage/
+          tar -C stage -czf "${ARCHIVE}" .
+          ls -lh "${ARCHIVE}"
+      - name: Upload tarball artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: zelo-*.tar.gz
+
+  build-vsix:
+    name: Package VS Code Extension (.vsix)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Node.js for vscode-languageclient bundling
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install production LSP client dependency
+        run: |
+          cd editors/vscode
+          npm install --omit=dev --no-audit --no-fund
+      - name: Build .vsix with pure-Python packager
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VSIX="zelo-vscode-${TAG}.vsix"
+          python3 scripts/package_vsix.py --out "${VSIX}"
+          ls -lh "${VSIX}"
+      - name: Upload VSIX artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-vsix
+          path: zelo-vscode-*.vsix
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-binaries, build-vsix]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum zelo-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Create or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-assets/* --clobber
+          else
+            gh release create "${TAG}" release-assets/* \
+              --title "Zelo ${TAG}" \
+              --generate-notes
+          fi

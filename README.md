@@ -1,8 +1,8 @@
-# Zelo v0.9
+# Zelo v1.0
 
 **199× faster direct ARM64 compilation. 1,598× Apple Silicon Metal 4 Neural Accelerator GPU compute. True Octagon static proofs.**
 
-Repository: [`https://github.com/kiln-sh/Zelo`](https://github.com/kiln-sh/Zelo)
+Repository: [`https://github.com/kiln-sh/Zelo`](https://github.com/kiln-sh/Zelo) · [15-Minute Tour](docs/TOUR.md) · [Architecture](docs/ARCHITECTURE.md) · [Changelog](CHANGELOG.md)
 
 Zelo (`.zl`, CLI `zelo`) is a compiled, zero-GC, capability-tracked, data-oriented systems & GPU programming language written in Rust (**zero external Cargo dependencies**) with a dual-tier Direct ARM64 + Apple Silicon Metal 4 GPU architecture:
 
@@ -14,7 +14,7 @@ Zelo (`.zl`, CLI `zelo`) is a compiled, zero-GC, capability-tracked, data-orient
   - First-class **`f16`** half-precision type (`Vec<f16>`, LLVM `half`, Metal `half` — zero-copy Unified Memory layout) and `exp`/`exp_f32`/`sin`/`cos`/`sqrt`/`sqrt_f32` GPU-native math builtins.
   - **1D `gpu for` / `gpu reduce`**, **2D `gpu for (r, c) in r0..r1, c0..c1`** (with Octagon 2D stride bounds proofs), and **user-programmable on-chip `shared` threadgroup tiles** (`shared tile: [T; R, C]`, `gpu_local_r/c()`, `gpu_barrier()`).
   - **Apple Silicon Metal 4 Neural Accelerator GEMM & Split-K Decode GEMV**: `gpu_matmul_f16` / `gpu_matmul_f16_off` (`128×128` 8-simdgroup `mpp::tensor_ops::matmul2d` for Prefill + 256-thread coalesced `half4` Split-K=8 GEMV fast path for single-token `M == 1` autoregressive LLM Decode) and `gpu_matmul_f32` (`64×64` 4-simdgroup), backed by zero-copy 16 KiB VM-page-aligned Unified Memory + **persistent `MTLBinaryArchive` disk cache** + embedded AIR64 `.metallib`.
-- **End-to-End Developer Tooling (v0.6)**:
+- **End-to-End Developer Tooling**:
   - **Multi-File Local Modules & Persistent SHA-256 Build Cache**: `use ./utils`, `use ./sub/math as m`, `use "path/mod"` with transitive content-addressed artifact caching (`zelo build` cache hits restore compiled binaries in **~1.5 ms**, `--no-cache` to bypass).
   - **First-Class Generic `Map<K, V>` & Capability-Sandboxed `std.fs`**: Polymorphic open-addressing `Map<K, V>` across Direct ARM64 and LLVM 22; `std.fs` with compile-time least-privilege `with fs.Read` / `with fs.Write` firewall plus 16 KiB page-aligned binary FP16/FP32 tensor slice I/O (`fs.read_f16_slice`, `fs.read_f32_slice`, `fs.read_u64_le`, `fs.read_str_range`).
   - **`zelo test` & `zelo bench`**: Native isolated `@test` runner (`--filter`, `--release`, `--json`) and `@bench` microbenchmark suite (`min`/`median`/`p95`/`mean` `ns/op` + `ops/s`, `--iters`, `--samples`, `--json`).
@@ -65,6 +65,44 @@ Full raw JSON report: [`benchmarks/results_m5pro.json`](benchmarks/results_m5pro
 | **Metal 4 Neural Accel FP16 GEMM (`2048×2048`, EXACT)** | 4,615.59 ms | **2.889 ms** | **1,597.6×** (**5.95 TFLOP/s**, peak **12.83 TFLOP/s**) |
 | **Static Bounds Proofs (Suite C)** | 1 / 9 | **9 / 9** | True Miné Octagon/DBM (`18–111 µs`) |
 | **Supercompile Linux x86-64 ELF** | 142 B+ | **150 B** (139 B base) | + macOS ARM64 signed Mach-O (16,640 B) & Wasm32 (61 B) |
+
+## Install
+
+### Prebuilt Binary (macOS Apple Silicon & Linux x86-64)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/kiln-sh/Zelo/main/install.sh | sh
+```
+
+### Homebrew (macOS / Linux)
+
+```sh
+brew install --formula packaging/homebrew/zelo.rb
+# Or once published to kiln-sh/homebrew-tap:
+# brew install kiln-sh/tap/zelo
+```
+
+### From Source (Zero External Cargo Dependencies)
+
+```sh
+git clone https://github.com/kiln-sh/Zelo.git && cd Zelo
+sh install.sh --from-source
+```
+
+### VS Code Extension (`.vsix`)
+
+Download `zelo-vscode-v1.0.0.vsix` from GitHub Releases or package locally with zero Node/npm dependencies:
+
+```sh
+python3 scripts/package_vsix.py --out zelo-vscode-v1.0.0.vsix
+code --install-extension zelo-vscode-v1.0.0.vsix
+```
+
+## Documentation
+
+- [**15-Minute Tour (`docs/TOUR.md`)**](docs/TOUR.md) — syntax, `impl`, `Option`/`Result`/`?`, `Vec`/`Map`/`table`, Octagon proofs, capabilities, Metal 4 GPU, and CLI workflows.
+- [**Compiler & Runtime Architecture (`docs/ARCHITECTURE.md`)**](docs/ARCHITECTURE.md) — 6-crate workspace, Dual-Tier Direct ARM64 + LLVM 22, Miné Octagon DBM, Metal 4 Neural Accelerator + Q8_0 Split-K=8 GEMV, and SHA-256 build cache.
+- [**Changelog (`CHANGELOG.md`)**](CHANGELOG.md) — complete release notes from `v0.4.0` to `v1.0.0`.
 
 ## Quick Start
 

@@ -265,7 +265,7 @@ fn run_single_test(
     ));
 
     let backend: &'static str;
-    if !force_release {
+    if !force_release && cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         if let Ok(compiled) = compile_program_arm64(&hir) {
             if emit_macos_arm64_macho(&compiled, &bin_path).is_ok() {
                 backend = "direct-arm64";

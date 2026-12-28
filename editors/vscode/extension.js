@@ -1,7 +1,6 @@
 const path = require("path");
 const fs = require("fs");
 const vscode = require("vscode");
-const { LanguageClient, TransportKind } = require("vscode-languageclient/node");
 
 let client;
 
@@ -22,6 +21,21 @@ function resolveServerPath() {
 }
 
 function activate(context) {
+  let langClient;
+  try {
+    langClient = require("vscode-languageclient/node");
+  } catch (_err) {
+    // Lightweight syntax-only VSIX (packaged without node_modules): syntax highlighting
+    // and language configuration remain active without showing an error popup.
+    const out = vscode.window.createOutputChannel("Zelo");
+    out.appendLine(
+      "Zelo syntax highlighting active. Install vscode-languageclient or use the release VSIX to enable live `zelo lsp` proof hints."
+    );
+    context.subscriptions.push(out);
+    return;
+  }
+
+  const { LanguageClient, TransportKind } = langClient;
   const serverCommand = resolveServerPath();
   const serverOptions = {
     command: serverCommand,

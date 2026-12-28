@@ -1,8 +1,19 @@
 # Zelo VS Code Extension (`kiln-sh/Zelo`)
 
-Provides syntax highlighting (`.zl`, `f"..."` interpolation, `enum`/`match`, `table`, `shared`, `gpu for`) and live Language Server Protocol integration via `zelo lsp` (Octagon/DBM diagnostics, hover proof witnesses, `/* DBM proved */` inlay hints, completions, and document symbols).
+Provides syntax highlighting (`.zl`, `f"..."` interpolation, `impl`, `Option`/`Result`/`?`, `enum`/`match`, `Map`, `table`, `shared`, `gpu for`, `@test`/`@bench`) and live Language Server Protocol integration via `zelo lsp` (Octagon/DBM diagnostics, hover proof witnesses, `/* DBM proved */` inlay hints, completions, and document symbols).
 
-## Local Installation
+## Install from `.vsix` (Recommended)
+
+Download `zelo-vscode-v1.0.0.vsix` from GitHub Releases — or build it locally with zero Node/npm dependencies:
+
+```sh
+python3 scripts/package_vsix.py --out zelo-vscode-v1.0.0.vsix
+code --install-extension zelo-vscode-v1.0.0.vsix
+```
+
+Or in VS Code / Cursor: open the Extensions sidebar (`Cmd+Shift+X`), click `...` -> **Install from VSIX...**, and choose `zelo-vscode-v1.0.0.vsix`.
+
+## Local Extension Development Host
 
 ```sh
 # 1. Build the Zelo compiler (includes `zelo lsp`)
@@ -14,4 +25,4 @@ npm install
 code --extensionDevelopmentPath="$PWD" ../..
 ```
 
-Or configure `"zelo.serverPath": "/path/to/Zelo/target/release/zelo"` in your VS Code settings.
+Configure `"zelo.serverPath": "/path/to/zelo"` in VS Code settings if `zelo` is not on your `PATH`.

@@ -32,7 +32,7 @@
       "patterns": [
         {
           "name": "entity.other.attribute-name.zelo",
-          "match": "@(?:specialize|test)\\b"
+          "match": "@(?:specialize|test|bench)\\b"
         }
       ]
     },
@@ -82,7 +82,7 @@
         },
         {
           "name": "keyword.declaration.zelo",
-          "match": "\\b(?:fn|let|var|const|struct|enum|table|shared|use|pub|as|mut|take|ref|of)\\b"
+          "match": "\\b(?:fn|let|var|const|struct|enum|impl|table|shared|use|pub|as|mut|take|ref|of|self)\\b"
         },
         {
           "name": "constant.language.boolean.zelo",
@@ -94,7 +94,7 @@
       "patterns": [
         {
           "name": "storage.type.primitive.zelo",
-          "match": "\\b(?:i64|i32|u64|u32|u8|f64|f32|f16|bool|str|void|Vec)\\b"
+          "match": "\\b(?:i64|i32|u64|u32|u8|f64|f32|f16|bool|str|void|Vec|Map|Option|Result)\\b"
         },
         {
           "name": "entity.name.type.zelo",
@@ -106,7 +106,7 @@
       "patterns": [
         {
           "name": "support.function.builtin.zelo",
-          "match": "\\b(?:gpu_matmul_f16|gpu_matmul_f32|gpu_sync|gpu_barrier|gpu_local_r|gpu_local_c|gpu_group_r|gpu_group_c|println_i64|print_i64|println_f64|print_f64|println_str|print_str|println|print|clock_ns|arg_count|arg_i64|splitmix64|sqrt|sqrt_f32|fma|fma_f32|exp|exp_f32|sin|cos|abs_f64|min_f64|max_f64|str_len|str_eq)\\b"
+          "match": "\\b(?:gpu_matmul_f16|gpu_matmul_f16_off|gpu_matmul_q8_off|gpu_matmul_f32|gpu_sync|gpu_barrier|gpu_local_r|gpu_local_c|gpu_group_r|gpu_group_c|println_i64|print_i64|println_f64|print_f64|println_str|print_str|println|print|clock_ns|arg_count|arg_i64|arg_str|splitmix64|sqrt|sqrt_f32|fma|fma_f32|exp|exp_f32|ln_f32|sin|cos|abs_f64|min_f64|max_f64|str_len|str_eq|str_byte_at|str_from_byte|str_find|str_to_i64|str_hash|fs_exists|fs_file_size|fs_read_text|fs_write_text|fs_read_str_range|fs_read_u64_le|fs_read_f16_slice|fs_read_f32_slice|fs_read_u8_slice|fs_read_u8_into|http_listen|http_accept|http_close|http_req_method|http_req_path|http_req_body|http_respond|http_get|http_post|json_get_str|json_get_i64|json_escape)\\b"
         }
       ]
     },
@@ -138,7 +138,7 @@
       "patterns": [
         {
           "name": "keyword.operator.zelo",
-          "match": "=>|->|::|\\.\\.=|\\.\\.|==|!=|<=|>=|&&|\\|\\||<<|>>|\\+=|-=|\\*=|/=|[=+\\-*/%&|^~!<>]"
+          "match": "=>|->|::|\\.\\.=|\\.\\.|==|!=|<=|>=|&&|\\|\\||<<|>>|\\+=|-=|\\*=|/=|[=+\\-*/%&|^~!<>?]"
         }
       ]
     }

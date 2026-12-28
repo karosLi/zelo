@@ -25,7 +25,7 @@ use zelo_syntax::{
 };
 use zelo_verify::verify_program;
 
-const VERSION: &str = "zelo 0.9.0 (direct-arm64-impl-try-map-enum-str-vec-neon, arm64-jit, metal4-fp16-q8-gemv-shared-tiles, llvm-22-inproc, octagon-dbm, egraph-pe, build-cache, modules, std-fs-http-json, test, bench, doc, fmt, lsp, pkg)";
+const VERSION: &str = "zelo 1.0.0 (direct-arm64-impl-try-map-enum-str-vec-neon, arm64-jit, metal4-fp16-q8-gemv-shared-tiles, llvm-22-inproc, octagon-dbm, egraph-pe, build-cache, modules, std-fs-http-json, test, bench, doc, fmt, lsp, pkg)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BuildMode {
@@ -121,6 +121,10 @@ fn find_runtime_c() -> PathBuf {
             let cand = anc.join("runtime").join("zelo_rt.c");
             if cand.exists() {
                 return cand;
+            }
+            let installed = anc.join("share").join("zelo").join("runtime").join("zelo_rt.c");
+            if installed.exists() {
+                return installed;
             }
         }
     }
@@ -402,11 +406,19 @@ fn cmd_bench_compile(args: &[String]) -> i32 {
     0
 }
 
+fn default_host_target() -> TargetKind {
+    if cfg!(target_os = "linux") {
+        TargetKind::LinuxX64
+    } else {
+        TargetKind::MacosArm64
+    }
+}
+
 fn cmd_build(args: &[String]) -> i32 {
     let mut file = None;
     let mut out_path = None;
     let mut mode = BuildMode::DevDirect;
-    let mut target = TargetKind::MacosArm64;
+    let mut target = default_host_target();
     let mut quiet = false;
     let mut no_cache = false;
 
@@ -435,7 +447,8 @@ fn cmd_build(args: &[String]) -> i32 {
             }
             "--target" if i + 1 < args.len() => {
                 target = match args[i + 1].as_str() {
-                    "macos-arm64" | "native" => TargetKind::MacosArm64,
+                    "native" => default_host_target(),
+                    "macos-arm64" => TargetKind::MacosArm64,
                     "linux-x64" | "x86_64-linux" => TargetKind::LinuxX64,
                     "wasm32" | "wasm" => TargetKind::Wasm32,
                     other => {
@@ -723,7 +736,7 @@ fn cmd_run(args: &[String]) -> i32 {
     let _ = optimize_program(&mut hir);
 
     // Fast path: in-process Apple Silicon ARM64 `MAP_JIT`!
-    if use_jit && !release && prog_args.is_empty() {
+    if use_jit && !release && prog_args.is_empty() && cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         if let Ok(compiled) = compile_program_arm64(&hir) {
             match run_arm64_jit(&compiled) {
                 Ok(code) => return (code & 0xff) as i32,
@@ -737,7 +750,7 @@ fn cmd_run(args: &[String]) -> i32 {
 
     // Build temp executable and run
     let tmp_bin = cache_dir_path().join(format!("zelo_run_{}", process::id()));
-    let built_ok = if !release {
+    let built_ok = if !release && cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         if let Ok(compiled) = compile_program_arm64(&hir) {
             emit_macos_arm64_macho(&compiled, &tmp_bin).is_ok()
         } else {
