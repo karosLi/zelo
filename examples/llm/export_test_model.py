@@ -143,17 +143,40 @@ def bpe_encode_py(
     return ([bos_id] if bos_id >= 0 else []) + ids
 
 
-def gen_f16_matrix(rows: int, cols: int, scale: float, seed: int) -> bytes:
-    vals = []
-    for i in range(rows * cols):
-        h = splitmix64(i * 13 + seed) & 1023
-        vals.append((h - 511.5) * scale)
-    return struct.pack(f"<{rows * cols}e", *vals)
+def gen_f32_vec(n: int, scale: float, seed: int) -> List[float]:
+    return [((splitmix64(i * 19 + seed) & 1023) - 511.5) * scale for i in range(n)]
 
 
-def gen_lm_head_f16(d_model: int, vocab_size: int, seed: int) -> bytes:
-    """Full-rank FP16 LM head with slight positive preference for readable BPE tokens
-    (merged tokens 258..315) so generated tokens decode to clean readable words."""
+def gen_f16_vals(rows: int, cols: int, scale: float, seed: int) -> List[float]:
+    return [((splitmix64(i * 13 + seed) & 1023) - 511.5) * scale for i in range(rows * cols)]
+
+
+def quantize_q8_0(vals: List[float], K: int, N: int) -> Tuple[bytes, bytes]:
+    assert N % 32 == 0
+    blocks = N // 32
+    qbytes = bytearray(K * N)
+    scales: List[float] = []
+    for r in range(K):
+        rb = r * N
+        for b in range(blocks):
+            off = rb + b * 32
+            blk = vals[off : off + 32]
+            amax = max(abs(x) for x in blk)
+            sc = to_f16(amax / 127.0) if amax > 0.0 else 0.0
+            scales.append(sc)
+            inv = (1.0 / sc) if sc > 0.0 else 0.0
+            for j in range(32):
+                q = int(round(blk[j] * inv))
+                if q > 127:
+                    q = 127
+                elif q < -127:
+                    q = -127
+                qbytes[off + j] = q & 0xFF
+    return bytes(qbytes), struct.pack(f"<{len(scales)}e", *scales)
+
+
+def gen_lm_head_vals(d_model: int, vocab_size: int, seed: int) -> List[float]:
+    """Full-rank LM head with slight positive preference for readable BPE tokens."""
     scale = 0.00025
     vals = []
     for r in range(d_model):
@@ -166,42 +189,61 @@ def gen_lm_head_f16(d_model: int, vocab_size: int, seed: int) -> bytes:
             elif c < 32 or (127 <= c < 258):
                 v *= 0.05
             vals.append(v)
-    return struct.pack(f"<{d_model * vocab_size}e", *vals)
+    return vals
 
 
 def export_safetensors(out_dir: str, cfg: Dict[str, int]) -> Tuple[str, str, List[bytes], List[Tuple[int, int, int, int]]]:
     os.makedirs(out_dir, exist_ok=True)
     d_model = cfg["d_model"]
     n_layers = cfg["n_layers"]
-    n_heads = cfg["n_heads"]
     n_kv_heads = cfg["n_kv_heads"]
     head_dim = cfg["head_dim"]
     kv_dim = n_kv_heads * head_dim
     d_ff = cfg["d_ff"]
     vocab_size = cfg["vocab_size"]
+    quant_q8 = cfg.get("quant_q8", 0) == 1
+    has_qkv_bias = cfg.get("has_qkv_bias", 0) == 1
+    tie_emb = cfg.get("tie_word_embeddings", 0) == 1
 
     vocab, merges = build_bpe_tokenizer(vocab_size)
     tok_path = os.path.join(out_dir, "tokenizer.txt")
     write_tokenizer(tok_path, vocab, merges)
 
     tensors: List[Tuple[str, str, List[int], bytes]] = []
-    tensors.append(("model.embed_tokens.weight", "F16", [vocab_size, d_model], gen_f16_matrix(vocab_size, d_model, 0.0015, 101)))
+    emb_vals = gen_f16_vals(vocab_size, d_model, 0.0015, 101)
+    tensors.append(("model.embed_tokens.weight", "F16", [vocab_size, d_model], struct.pack(f"<{len(emb_vals)}e", *emb_vals)))
+
+    def append_linear(name: str, K: int, N: int, vals: List[float]):
+        if quant_q8:
+            qb, sb = quantize_q8_0(vals, K, N)
+            tensors.append((f"{name}.q8", "U8", [K, N], qb))
+            tensors.append((f"{name}.scale", "F16", [K, N // 32], sb))
+        else:
+            tensors.append((name, "F16", [K, N], struct.pack(f"<{len(vals)}e", *vals)))
 
     ones_f32 = struct.pack(f"<{d_model}f", *([1.0] * d_model))
     for l in range(n_layers):
         s = 1000 + l * 97
         tensors.append((f"model.layers.{l}.input_layernorm.weight", "F32", [d_model], ones_f32))
         tensors.append((f"model.layers.{l}.post_attention_layernorm.weight", "F32", [d_model], ones_f32))
-        tensors.append((f"model.layers.{l}.self_attn.q_proj.weight", "F16", [d_model, d_model], gen_f16_matrix(d_model, d_model, 0.00018, s + 1)))
-        tensors.append((f"model.layers.{l}.self_attn.k_proj.weight", "F16", [d_model, kv_dim], gen_f16_matrix(d_model, kv_dim, 0.00018, s + 2)))
-        tensors.append((f"model.layers.{l}.self_attn.v_proj.weight", "F16", [d_model, kv_dim], gen_f16_matrix(d_model, kv_dim, 0.00018, s + 3)))
-        tensors.append((f"model.layers.{l}.self_attn.o_proj.weight", "F16", [d_model, d_model], gen_f16_matrix(d_model, d_model, 0.00018, s + 4)))
-        tensors.append((f"model.layers.{l}.mlp.gate_proj.weight", "F16", [d_model, d_ff], gen_f16_matrix(d_model, d_ff, 0.00015, s + 5)))
-        tensors.append((f"model.layers.{l}.mlp.up_proj.weight", "F16", [d_model, d_ff], gen_f16_matrix(d_model, d_ff, 0.00015, s + 6)))
-        tensors.append((f"model.layers.{l}.mlp.down_proj.weight", "F16", [d_ff, d_model], gen_f16_matrix(d_ff, d_model, 0.00012, s + 7)))
+        if has_qkv_bias:
+            bq = gen_f32_vec(d_model, 0.0005, s + 31)
+            bk = gen_f32_vec(kv_dim, 0.0005, s + 32)
+            bv = gen_f32_vec(kv_dim, 0.0005, s + 33)
+            tensors.append((f"model.layers.{l}.self_attn.q_proj.bias", "F32", [d_model], struct.pack(f"<{d_model}f", *bq)))
+            tensors.append((f"model.layers.{l}.self_attn.k_proj.bias", "F32", [kv_dim], struct.pack(f"<{kv_dim}f", *bk)))
+            tensors.append((f"model.layers.{l}.self_attn.v_proj.bias", "F32", [kv_dim], struct.pack(f"<{kv_dim}f", *bv)))
+        append_linear(f"model.layers.{l}.self_attn.q_proj.weight", d_model, d_model, gen_f16_vals(d_model, d_model, 0.00018, s + 1))
+        append_linear(f"model.layers.{l}.self_attn.k_proj.weight", d_model, kv_dim, gen_f16_vals(d_model, kv_dim, 0.00018, s + 2))
+        append_linear(f"model.layers.{l}.self_attn.v_proj.weight", d_model, kv_dim, gen_f16_vals(d_model, kv_dim, 0.00018, s + 3))
+        append_linear(f"model.layers.{l}.self_attn.o_proj.weight", d_model, d_model, gen_f16_vals(d_model, d_model, 0.00018, s + 4))
+        append_linear(f"model.layers.{l}.mlp.gate_proj.weight", d_model, d_ff, gen_f16_vals(d_model, d_ff, 0.00015, s + 5))
+        append_linear(f"model.layers.{l}.mlp.up_proj.weight", d_model, d_ff, gen_f16_vals(d_model, d_ff, 0.00015, s + 6))
+        append_linear(f"model.layers.{l}.mlp.down_proj.weight", d_ff, d_model, gen_f16_vals(d_ff, d_model, 0.00012, s + 7))
 
     tensors.append(("model.norm.weight", "F32", [d_model], ones_f32))
-    tensors.append(("lm_head.weight", "F16", [d_model, vocab_size], gen_lm_head_f16(d_model, vocab_size, 9999)))
+    if not tie_emb:
+        append_linear("lm_head.weight", d_model, vocab_size, gen_lm_head_vals(d_model, vocab_size, 9999))
 
     header_obj = {
         "__metadata__": {k: str(v) for k, v in cfg.items()},
@@ -245,6 +287,8 @@ def load_safetensors_py(path: str):
         if info["dtype"] == "F16":
             cnt = len(raw) // 2
             weights[name] = list(struct.unpack(f"<{cnt}e", raw))
+        elif info["dtype"] == "U8":
+            weights[name] = list(struct.unpack(f"<{len(raw)}b", raw))
         else:
             cnt = len(raw) // 4
             weights[name] = list(struct.unpack(f"<{cnt}f", raw))
@@ -265,16 +309,25 @@ def run_python_reference(model_path: str, vocab: List[bytes], merges, prompt: st
     log_theta = math.log(float(meta["rope_theta"]))
     bos = meta["bos_id"]
     eos = meta["eos_id"]
+    quant_q8 = meta.get("quant_q8", 0) == 1
+    has_qkv_bias = meta.get("has_qkv_bias", 0) == 1
+    tie_emb = meta.get("tie_word_embeddings", 0) == 1
 
     prompt_ids = bpe_encode_py(prompt, vocab, merges, bos)
     embed = w["model.embed_tokens.weight"]
+    lm_head_tied = None
+    if tie_emb:
+        lm_head_tied = [0.0] * (d * V)
+        for r in range(V):
+            for c in range(d):
+                lm_head_tied[c * V + r] = embed[r * d + c]
 
     def rms_norm(row: List[float], gamma: List[float]) -> List[float]:
         sq = sum(v * v for v in row)
         inv = 1.0 / math.sqrt(sq / d + 1e-5)
         return [to_f16(v * inv * g) for v, g in zip(row, gamma)]
 
-    def matvec(a: List[float], mat: List[float], K: int, N: int) -> List[float]:
+    def matvec_f16(a: List[float], mat: List[float], K: int, N: int) -> List[float]:
         out = [0.0] * N
         for k in range(K):
             av = a[k]
@@ -282,6 +335,25 @@ def run_python_reference(model_path: str, vocab: List[bytes], merges, prompt: st
             for j in range(N):
                 out[j] += av * mat[base + j]
         return out
+
+    def matvec_q8(a: List[float], q: List[int], sc: List[float], K: int, N: int) -> List[float]:
+        out = [0.0] * N
+        blocks = N // 32
+        for k in range(K):
+            av = a[k]
+            qbase = k * N
+            sbase = k * blocks
+            for b in range(blocks):
+                av_s = av * sc[sbase + b]
+                off = b * 32
+                for j in range(32):
+                    out[off + j] += float(q[qbase + off + j]) * av_s
+        return out
+
+    def linear(a: List[float], name: str, K: int, N: int) -> List[float]:
+        if quant_q8:
+            return matvec_q8(a, w[f"{name}.q8"], w[f"{name}.scale"], K, N)
+        return matvec_f16(a, w[name], K, N)
 
     def rope_row(vec: List[float], pos: int, total_dim: int) -> List[float]:
         out = vec[:]
@@ -306,9 +378,15 @@ def run_python_reference(model_path: str, vocab: List[bytes], merges, prompt: st
         scale = 1.0 / math.sqrt(hd)
         for l in range(L):
             xn = rms_norm(x, w[f"model.layers.{l}.input_layernorm.weight"])
-            q = rope_row(matvec(xn, w[f"model.layers.{l}.self_attn.q_proj.weight"], d, d), pos, d)
-            k = rope_row(matvec(xn, w[f"model.layers.{l}.self_attn.k_proj.weight"], d, kvd), pos, kvd)
-            v = matvec(xn, w[f"model.layers.{l}.self_attn.v_proj.weight"], d, kvd)
+            q = linear(xn, f"model.layers.{l}.self_attn.q_proj.weight", d, d)
+            k = linear(xn, f"model.layers.{l}.self_attn.k_proj.weight", d, kvd)
+            v = linear(xn, f"model.layers.{l}.self_attn.v_proj.weight", d, kvd)
+            if has_qkv_bias:
+                q = [a + b for a, b in zip(q, w[f"model.layers.{l}.self_attn.q_proj.bias"])]
+                k = [a + b for a, b in zip(k, w[f"model.layers.{l}.self_attn.k_proj.bias"])]
+                v = [a + b for a, b in zip(v, w[f"model.layers.{l}.self_attn.v_proj.bias"])]
+            q = rope_row(q, pos, d)
+            k = rope_row(k, pos, kvd)
             k_cache[l].append(k)
             v_cache[l].append(v)
 
@@ -327,18 +405,20 @@ def run_python_reference(model_path: str, vocab: List[bytes], merges, prompt: st
                     acc = sum(sm[kp] * v_cache[l][kp][kvh * hd + i] for kp in range(pos + 1))
                     attn_f16[h * hd + i] = to_f16(acc)
 
-            proj = matvec(attn_f16, w[f"model.layers.{l}.self_attn.o_proj.weight"], d, d)
+            proj = linear(attn_f16, f"model.layers.{l}.self_attn.o_proj.weight", d, d)
             x = [a + b for a, b in zip(x, proj)]
 
             xn2 = rms_norm(x, w[f"model.layers.{l}.post_attention_layernorm.weight"])
-            g = matvec(xn2, w[f"model.layers.{l}.mlp.gate_proj.weight"], d, dff)
-            u = matvec(xn2, w[f"model.layers.{l}.mlp.up_proj.weight"], d, dff)
+            g = linear(xn2, f"model.layers.{l}.mlp.gate_proj.weight", d, dff)
+            u = linear(xn2, f"model.layers.{l}.mlp.up_proj.weight", d, dff)
             ffn = [to_f16((gv / (1.0 + math.exp(-gv))) * uv) for gv, uv in zip(g, u)]
-            down = matvec(ffn, w[f"model.layers.{l}.mlp.down_proj.weight"], dff, d)
+            down = linear(ffn, f"model.layers.{l}.mlp.down_proj.weight", dff, d)
             x = [a + b for a, b in zip(x, down)]
 
         xf = rms_norm(x, w["model.norm.weight"])
-        return matvec(xf, w["lm_head.weight"], d, V)
+        if tie_emb:
+            return matvec_f16(xf, lm_head_tied, d, V)
+        return linear(xf, "lm_head.weight", d, V)
 
     logits = None
     for pos, tid in enumerate(prompt_ids):
@@ -362,6 +442,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
     ap.add_argument("--preset", choices=["tiny", "medium"], default="tiny")
+    ap.add_argument("--quant", choices=["f16", "q8_0"], default="f16")
+    ap.add_argument("--qkv-bias", action="store_true")
+    ap.add_argument("--tie-embeddings", action="store_true")
     ap.add_argument("--verify", action="store_true")
     ap.add_argument("--prompt", default="Hello Zelo Metal 4 GPU!")
     ap.add_argument("--max-new", type=int, default=8)
@@ -379,6 +462,9 @@ def main():
             "rope_theta": 10000,
             "bos_id": 256,
             "eos_id": 257,
+            "quant_q8": 1 if args.quant == "q8_0" else 0,
+            "has_qkv_bias": 1 if args.qkv_bias else 0,
+            "tie_word_embeddings": 1 if args.tie_embeddings else 0,
         }
     else:
         cfg = {
@@ -392,6 +478,9 @@ def main():
             "rope_theta": 1000000,
             "bos_id": 256,
             "eos_id": 257,
+            "quant_q8": 1 if args.quant == "q8_0" else 0,
+            "has_qkv_bias": 1 if args.qkv_bias else 0,
+            "tie_word_embeddings": 1 if args.tie_embeddings else 0,
         }
 
     model_path, tok_path, vocab, merges = export_safetensors(args.out, cfg)

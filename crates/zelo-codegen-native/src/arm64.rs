@@ -3184,9 +3184,10 @@ impl<'a> FnCodegen<'a> {
             | "heap_bench" | "json_bench" | "churn_bench" | "clock_ns" | "arg_count"
             | "arg_i64" | "arg_str" | "println_f64" | "print_f64" | "sin" | "cos" | "exp"
             | "exp_f32" | "ln_f32" | "json_validate" | "json_count_keys" | "gpu_matmul_f32"
-            | "gpu_matmul_f16" | "gpu_matmul_f16_off" | "gpu_sync" | "gpu_barrier" | "fs_exists"
-            | "fs_file_size" | "fs_read_str" | "fs_read_str_range" | "fs_read_u64_le"
-            | "fs_read_bytes" | "fs_read_f16_slice" | "fs_read_f32_slice" | "fs_read_f16_into"
+            | "gpu_matmul_f16" | "gpu_matmul_f16_off" | "gpu_matmul_q8_off" | "gpu_sync"
+            | "gpu_barrier" | "fs_exists" | "fs_file_size" | "fs_read_str" | "fs_read_str_range"
+            | "fs_read_u64_le" | "fs_read_bytes" | "fs_read_u8_slice" | "fs_read_u8_into"
+            | "fs_read_f16_slice" | "fs_read_f32_slice" | "fs_read_f16_into"
             | "fs_read_f32_into" | "fs_write_str" | "fs_write_bytes" | "fs_write_f16_vec"
             | "fs_write_f32_vec" => {
                 return Err(format!("builtin `{}` requires C/SIMD/Metal runtime (LLVM backend)", callee));

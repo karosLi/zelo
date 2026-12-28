@@ -1232,3 +1232,209 @@ fn metal4_end_to_end_safetensors_bpe_llm_parity() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn metal4_q8_quant_qkv_bias_tied_and_hf_converter_end_to_end() {
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest_dir.parent().unwrap().parent().unwrap();
+    let zelo_bin = env!("CARGO_BIN_EXE_zelo");
+
+    let tmp = std::env::temp_dir().join(format!("zelo_v08_q8_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let llm_bin = tmp.join("zelo_llm");
+    let st = Command::new(zelo_bin)
+        .args([
+            "build",
+            "--release",
+            root.join("examples/llm/qwen_metal4.zl").to_str().unwrap(),
+            "-o",
+            llm_bin.to_str().unwrap(),
+        ])
+        .current_dir(root)
+        .status()
+        .unwrap();
+    assert!(st.success(), "building examples/llm/qwen_metal4.zl failed");
+
+    // 1. Q8_0 + QKV Bias (untied LM head) exact parity vs Python reference
+    let q8_dir = tmp.join("q8_bias");
+    let prompt = "Hello Zelo Metal 4 GPU!";
+    let py = Command::new("python3")
+        .args([
+            root.join("examples/llm/export_test_model.py").to_str().unwrap(),
+            "--out",
+            q8_dir.to_str().unwrap(),
+            "--preset",
+            "tiny",
+            "--quant",
+            "q8_0",
+            "--qkv-bias",
+            "--verify",
+            "--prompt",
+            prompt,
+            "--max-new",
+            "8",
+        ])
+        .output()
+        .unwrap();
+    assert!(py.status.success(), "export q8_0 failed: {}", String::from_utf8_lossy(&py.stderr));
+    let py_s = String::from_utf8_lossy(&py.stdout);
+    let py_gids = py_s.lines().find_map(|l| l.strip_prefix("py_gen_ids=")).unwrap().trim();
+
+    let run_q8 = Command::new(&llm_bin)
+        .args([
+            q8_dir.join("model.safetensors").to_str().unwrap(),
+            q8_dir.join("tokenizer.txt").to_str().unwrap(),
+            prompt,
+            "8",
+        ])
+        .output()
+        .unwrap();
+    assert!(run_q8.status.success());
+    let zl_s = String::from_utf8_lossy(&run_q8.stdout);
+    let zl_gids = zl_s.lines().find_map(|l| l.strip_prefix("gen_ids=")).unwrap().trim();
+    assert!(zl_s.contains("quant=q8_0 bias=true tied=false"), "unexpected header: {}", zl_s);
+    assert_eq!(zl_gids, py_gids, "Q8_0 + QKV bias gen_ids mismatch vs Python");
+
+    // 2. Tied Embeddings + Temperature/Top-P Streaming mode (`temp=700, top_p=900, stream=1`)
+    let tied_dir = tmp.join("q8_tied");
+    let py2 = Command::new("python3")
+        .args([
+            root.join("examples/llm/export_test_model.py").to_str().unwrap(),
+            "--out",
+            tied_dir.to_str().unwrap(),
+            "--preset",
+            "tiny",
+            "--quant",
+            "q8_0",
+            "--qkv-bias",
+            "--tie-embeddings",
+        ])
+        .status()
+        .unwrap();
+    assert!(py2.success());
+
+    let run_topp1 = Command::new(&llm_bin)
+        .args([
+            tied_dir.join("model.safetensors").to_str().unwrap(),
+            tied_dir.join("tokenizer.txt").to_str().unwrap(),
+            prompt,
+            "6",
+            "700",
+            "900",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(run_topp1.status.success());
+    let run_topp2 = Command::new(&llm_bin)
+        .args([
+            tied_dir.join("model.safetensors").to_str().unwrap(),
+            tied_dir.join("tokenizer.txt").to_str().unwrap(),
+            prompt,
+            "6",
+            "700",
+            "900",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(run_topp2.status.success());
+    let s1 = String::from_utf8_lossy(&run_topp1.stdout);
+    let s2 = String::from_utf8_lossy(&run_topp2.stdout);
+    assert!(s1.contains("quant=q8_0 bias=true tied=true"));
+    assert_eq!(
+        s1.lines().find_map(|l| l.strip_prefix("gen_ids=")),
+        s2.lines().find_map(|l| l.strip_prefix("gen_ids=")),
+        "Top-P sampler should be deterministic for fixed seed"
+    );
+
+    // 3. HuggingFace BF16 checkpoint -> `convert_hf.py --quant q8_0` -> `qwen_metal4.zl` end-to-end!
+    let hf_dir = tmp.join("mock_hf");
+    let hf_conv = tmp.join("hf_converted");
+    fs::create_dir_all(&hf_dir).unwrap();
+    let py_mk_hf = Command::new("python3")
+        .args([
+            "-c",
+            r#"
+import json, os, struct, sys
+d_out = sys.argv[1]
+d, nh, nkv, hd, dff, V = 64, 2, 2, 32, 128, 320
+cfg = {
+    "hidden_size": d, "num_hidden_layers": 1, "num_attention_heads": nh,
+    "num_key_value_heads": nkv, "head_dim": hd, "intermediate_size": dff,
+    "vocab_size": V, "rope_theta": 10000, "bos_token_id": 1, "eos_token_id": 2,
+    "tie_word_embeddings": True,
+}
+with open(os.path.join(d_out, "config.json"), "w") as f:
+    json.dump(cfg, f)
+def pack_bf16(vals):
+    u32 = struct.unpack(f"<{len(vals)}I", struct.pack(f"<{len(vals)}f", *vals))
+    return struct.pack(f"<{len(vals)}H", *[(x >> 16) & 0xffff for x in u32])
+tensors = [
+    ("model.embed_tokens.weight", "BF16", [V, d], pack_bf16([0.02 * ((i % 7) - 3) for i in range(V * d)])),
+    ("model.layers.0.input_layernorm.weight", "F32", [d], struct.pack(f"<{d}f", *([1.0] * d))),
+    ("model.layers.0.post_attention_layernorm.weight", "F32", [d], struct.pack(f"<{d}f", *([1.0] * d))),
+    ("model.layers.0.self_attn.q_proj.bias", "F32", [d], struct.pack(f"<{d}f", *([0.01] * d))),
+    ("model.layers.0.self_attn.k_proj.bias", "F32", [d], struct.pack(f"<{d}f", *([0.01] * d))),
+    ("model.layers.0.self_attn.v_proj.bias", "F32", [d], struct.pack(f"<{d}f", *([0.01] * d))),
+    ("model.layers.0.self_attn.q_proj.weight", "BF16", [d, d], pack_bf16([0.01 * ((i % 5) - 2) for i in range(d * d)])),
+    ("model.layers.0.self_attn.k_proj.weight", "BF16", [d, d], pack_bf16([0.01 * ((i % 5) - 2) for i in range(d * d)])),
+    ("model.layers.0.self_attn.v_proj.weight", "BF16", [d, d], pack_bf16([0.01 * ((i % 5) - 2) for i in range(d * d)])),
+    ("model.layers.0.self_attn.o_proj.weight", "BF16", [d, d], pack_bf16([0.01 * ((i % 5) - 2) for i in range(d * d)])),
+    ("model.layers.0.mlp.gate_proj.weight", "BF16", [dff, d], pack_bf16([0.01 * ((i % 5) - 2) for i in range(dff * d)])),
+    ("model.layers.0.mlp.up_proj.weight", "BF16", [dff, d], pack_bf16([0.01 * ((i % 5) - 2) for i in range(dff * d)])),
+    ("model.layers.0.mlp.down_proj.weight", "BF16", [d, dff], pack_bf16([0.01 * ((i % 5) - 2) for i in range(d * dff)])),
+    ("model.norm.weight", "F32", [d], struct.pack(f"<{d}f", *([1.0] * d))),
+]
+hdr, off = {}, 0
+for n, dt, sh, raw in tensors:
+    hdr[n] = {"dtype": dt, "shape": sh, "data_offsets": [off, off + len(raw)]}
+    off += len(raw)
+hb = json.dumps(hdr).encode("utf-8")
+with open(os.path.join(d_out, "model.safetensors"), "wb") as f:
+    f.write(struct.pack("<Q", len(hb)) + hb)
+    for _, _, _, raw in tensors: f.write(raw)
+vocab = {chr(33 + i): i for i in range(94)}
+vocab["<bos>"] = 1
+vocab["<eos>"] = 2
+vocab["Zelo"] = 100
+with open(os.path.join(d_out, "tokenizer.json"), "w") as f:
+    json.dump({"model": {"vocab": vocab, "merges": ["Z e", "Ze l", "Zel o"]}}, f)
+"#,
+            hf_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(py_mk_hf.status.success(), "mock HF creation failed: {}", String::from_utf8_lossy(&py_mk_hf.stderr));
+
+    let conv = Command::new("python3")
+        .args([
+            root.join("examples/llm/convert_hf.py").to_str().unwrap(),
+            "--hf-dir",
+            hf_dir.to_str().unwrap(),
+            "--out",
+            hf_conv.to_str().unwrap(),
+            "--quant",
+            "q8_0",
+        ])
+        .output()
+        .unwrap();
+    assert!(conv.status.success(), "convert_hf.py failed: {}", String::from_utf8_lossy(&conv.stderr));
+
+    let run_hf = Command::new(&llm_bin)
+        .args([
+            hf_conv.join("model.safetensors").to_str().unwrap(),
+            hf_conv.join("tokenizer.txt").to_str().unwrap(),
+            "Zelo!",
+            "4",
+        ])
+        .output()
+        .unwrap();
+    assert!(run_hf.status.success(), "running converted HF model failed: {}", String::from_utf8_lossy(&run_hf.stderr));
+    let hf_out = String::from_utf8_lossy(&run_hf.stdout);
+    assert!(hf_out.contains("quant=q8_0 bias=true tied=true layers=1 d=64"));
+
+    let _ = fs::remove_dir_all(&tmp);
+}

@@ -239,6 +239,8 @@ declare ptr @zelo_fs_read_str(ptr)
 declare ptr @zelo_fs_read_str_range(ptr, i64, i64)
 declare i64 @zelo_fs_read_u64_le(ptr, i64)
 declare void @zelo_fs_read_bytes(ptr, ptr)
+declare void @zelo_fs_read_u8_slice(ptr, ptr, i64, i64)
+declare i64 @zelo_fs_read_u8_into(ptr, i64, ptr, i64, i64)
 declare void @zelo_fs_read_f16_slice(ptr, ptr, i64, i64)
 declare void @zelo_fs_read_f32_slice(ptr, ptr, i64, i64)
 declare i64 @zelo_fs_read_f16_into(ptr, i64, ptr, i64, i64)
@@ -258,6 +260,7 @@ declare void @zelo_gpu_for_2d(ptr, ptr, i64, i64, i64, i64, ptr, ptr, i32, ptr, 
 declare void @zelo_gpu_matmul_f32(ptr, ptr, ptr, i64, i64, i64)
 declare void @zelo_gpu_matmul_f16(ptr, ptr, ptr, i64, i64, i64)
 declare void @zelo_gpu_matmul_f16_off(ptr, i64, i64, ptr, i64, i64, ptr, i64, i64, i64, i64, i64)
+declare void @zelo_gpu_matmul_q8_off(ptr, i64, i64, ptr, i64, i64, ptr, i64, i64, ptr, i64, i64, i64, i64, i64)
 declare double @zelo_gpu_reduce_f64(ptr, ptr, i64, i64, i32, double, ptr, ptr, i32, ptr, i32)
 declare float @zelo_gpu_reduce_f32(ptr, ptr, i64, i64, i32, float, ptr, ptr, i32, ptr, i32)
 declare i64 @zelo_gpu_reduce_i64(ptr, ptr, i64, i64, i32, i64, ptr, ptr, i32, ptr, i32)
@@ -2645,6 +2648,16 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let _ = writeln!(self.body, "  {} = load %ZeloVec, ptr {}", v, slot);
                 return v;
             }
+            "fs_read_u8_slice" => {
+                let p = self.emit_expr(&args[0].1);
+                let off = self.emit_expr(&args[1].1);
+                let cnt = self.emit_expr(&args[2].1);
+                let slot = self.alloca_entry("fs_u8", ret_ty);
+                let _ = writeln!(self.body, "  call void @zelo_fs_read_u8_slice(ptr {}, ptr {}, i64 {}, i64 {})", slot, p, off, cnt);
+                let v = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = load %ZeloVec, ptr {}", v, slot);
+                return v;
+            }
             "fs_read_f16_slice" => {
                 let p = self.emit_expr(&args[0].1);
                 let off = self.emit_expr(&args[1].1);
@@ -2665,7 +2678,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let _ = writeln!(self.body, "  {} = load %ZeloVec, ptr {}", v, slot);
                 return v;
             }
-            "fs_read_f16_into" | "fs_read_f32_into" if args.len() == 5 => {
+            "fs_read_u8_into" | "fs_read_f16_into" | "fs_read_f32_into" if args.len() == 5 => {
                 let vec_ptr = if let HirExprKind::Var(n) = &args[0].1.kind {
                     self.locals[n].ptr.clone()
                 } else {
@@ -2675,10 +2688,10 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let p = self.emit_expr(&args[2].1);
                 let boff = self.emit_expr(&args[3].1);
                 let cnt = self.emit_expr(&args[4].1);
-                let rt = if callee == "fs_read_f16_into" {
-                    "@zelo_fs_read_f16_into"
-                } else {
-                    "@zelo_fs_read_f32_into"
+                let rt = match callee {
+                    "fs_read_u8_into" => "@zelo_fs_read_u8_into",
+                    "fs_read_f16_into" => "@zelo_fs_read_f16_into",
+                    _ => "@zelo_fs_read_f32_into",
                 };
                 let r = self.fresh_tmp();
                 let _ = writeln!(
@@ -2810,6 +2823,37 @@ impl<'a, 'b> FnGen<'a, 'b> {
                     self.body,
                     "  call void @zelo_gpu_matmul_f16_off(ptr {}, i64 {}, i64 {}, ptr {}, i64 {}, i64 {}, ptr {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {})",
                     c_ptr, c_len, c_off, a_ptr, a_len, a_off, b_ptr, b_len, b_off, m, n, k
+                );
+                return "0".to_string();
+            }
+            "gpu_matmul_q8_off" if args.len() == 11 => {
+                let extract_vec = |this: &mut Self, e: &HirExpr| -> (String, String) {
+                    if let HirExprKind::Var(n) = &e.kind {
+                        let slot = this.locals[n].ptr.clone();
+                        let lp = this.fresh_tmp();
+                        let lv = this.fresh_tmp();
+                        let _ = writeln!(this.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 0", lp, slot);
+                        let _ = writeln!(this.body, "  {} = load i64, ptr {}", lv, lp);
+                        (this.load_vec_data_ptr(n), lv)
+                    } else {
+                        ("null".to_string(), "0".to_string())
+                    }
+                };
+                let (c_ptr, c_len) = extract_vec(self, &args[0].1);
+                let c_off = self.emit_expr(&args[1].1);
+                let (a_ptr, a_len) = extract_vec(self, &args[2].1);
+                let a_off = self.emit_expr(&args[3].1);
+                let (q_ptr, q_len) = extract_vec(self, &args[4].1);
+                let q_off = self.emit_expr(&args[5].1);
+                let (s_ptr, s_len) = extract_vec(self, &args[6].1);
+                let s_off = self.emit_expr(&args[7].1);
+                let m = self.emit_expr(&args[8].1);
+                let n = self.emit_expr(&args[9].1);
+                let k = self.emit_expr(&args[10].1);
+                let _ = writeln!(
+                    self.body,
+                    "  call void @zelo_gpu_matmul_q8_off(ptr {}, i64 {}, i64 {}, ptr {}, i64 {}, i64 {}, ptr {}, i64 {}, i64 {}, ptr {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {})",
+                    c_ptr, c_len, c_off, a_ptr, a_len, a_off, q_ptr, q_len, q_off, s_ptr, s_len, s_off, m, n, k
                 );
                 return "0".to_string();
             }

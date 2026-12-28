@@ -268,6 +268,8 @@ fn std_str__hash(s: str) -> i64 { str_hash(s) }
             ("read_str_range", "fn(path: str, offset: i64, len: i64) -> str with fs.Read"),
             ("read_u64_le", "fn(path: str, offset: i64) -> i64 with fs.Read"),
             ("read_bytes", "fn(path: str) -> Vec<i64> with fs.Read"),
+            ("read_u8_slice", "fn(path: str, byte_offset: i64, count: i64) -> Vec<u8> with fs.Read"),
+            ("read_u8_into", "fn(mut dst: Vec<u8>, dst_offset: i64, path: str, byte_offset: i64, count: i64) -> i64 with fs.Read"),
             ("read_f16_slice", "fn(path: str, byte_offset: i64, count: i64) -> Vec<f16> with fs.Read"),
             ("read_f32_slice", "fn(path: str, byte_offset: i64, count: i64) -> Vec<f32> with fs.Read"),
             ("read_f16_into", "fn(mut dst: Vec<f16>, dst_offset: i64, path: str, byte_offset: i64, count: i64) -> i64 with fs.Read"),
@@ -284,6 +286,8 @@ fn std_fs__read_str(path: str) -> str with fs.Read { fs_read_str(path) }
 fn std_fs__read_str_range(path: str, offset: i64, len: i64) -> str with fs.Read { fs_read_str_range(path, offset, len) }
 fn std_fs__read_u64_le(path: str, offset: i64) -> i64 with fs.Read { fs_read_u64_le(path, offset) }
 fn std_fs__read_bytes(path: str) -> Vec<i64> with fs.Read { fs_read_bytes(path) }
+fn std_fs__read_u8_slice(path: str, byte_offset: i64, count: i64) -> Vec<u8> with fs.Read { fs_read_u8_slice(path, byte_offset, count) }
+fn std_fs__read_u8_into(mut dst: Vec<u8>, dst_offset: i64, path: str, byte_offset: i64, count: i64) -> i64 with fs.Read { fs_read_u8_into(dst, dst_offset, path, byte_offset, count) }
 fn std_fs__read_f16_slice(path: str, byte_offset: i64, count: i64) -> Vec<f16> with fs.Read { fs_read_f16_slice(path, byte_offset, count) }
 fn std_fs__read_f32_slice(path: str, byte_offset: i64, count: i64) -> Vec<f32> with fs.Read { fs_read_f32_slice(path, byte_offset, count) }
 fn std_fs__read_f16_into(mut dst: Vec<f16>, dst_offset: i64, path: str, byte_offset: i64, count: i64) -> i64 with fs.Read { fs_read_f16_into(dst, dst_offset, path, byte_offset, count) }

@@ -1974,16 +1974,17 @@ fn builtin_return_type(name: &str, _args: &[(ParamMode, HirExpr)]) -> Option<Ty>
     Some(match name {
         "print" | "println" | "print_i64" | "println_i64" | "print_f64" | "println_f64"
         | "print_str" | "println_str" | "gpu_matmul_f32" | "gpu_matmul_f16"
-        | "gpu_matmul_f16_off" | "gpu_sync" | "gpu_barrier" => Ty::Void,
+        | "gpu_matmul_f16_off" | "gpu_matmul_q8_off" | "gpu_sync" | "gpu_barrier" => Ty::Void,
         "clock_ns" | "arg_count" | "arg_i64" | "abs_i64" | "min_i64" | "max_i64" | "splitmix64"
         | "crc32c_bench" | "sha256_bench" | "base64_bench" | "sort_bench" | "map_bench" | "heap_bench"
         | "json_bench" | "churn_bench" | "str_len" | "str_byte_at" | "str_find" | "str_to_i64"
         | "str_hash" | "json_count_keys" | "fs_file_size" | "fs_write_str" | "fs_write_bytes"
-        | "fs_read_u64_le" | "fs_read_f16_into" | "fs_read_f32_into"
+        | "fs_read_u64_le" | "fs_read_u8_into" | "fs_read_f16_into" | "fs_read_f32_into"
         | "fs_write_f16_vec" | "fs_write_f32_vec"
         | "gpu_local_r" | "gpu_local_c" | "gpu_group_r" | "gpu_group_c" => Ty::I64,
         "arg_str" | "str_from_byte" | "fs_read_str" | "fs_read_str_range" => Ty::Str,
         "fs_read_bytes" => Ty::Vec(Box::new(Ty::I64)),
+        "fs_read_u8_slice" => Ty::Vec(Box::new(Ty::U8)),
         "fs_read_f16_slice" => Ty::Vec(Box::new(Ty::F16)),
         "fs_read_f32_slice" => Ty::Vec(Box::new(Ty::F32)),
         "str_eq" | "json_validate" | "fs_exists" => Ty::Bool,

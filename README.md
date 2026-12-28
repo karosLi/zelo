@@ -1,4 +1,4 @@
-# Zelo v0.7
+# Zelo v0.8
 
 **199× faster direct ARM64 compilation. 1,598× Apple Silicon Metal 4 Neural Accelerator GPU compute. True Octagon static proofs.**
 
@@ -28,13 +28,13 @@ Zelo (`.zl`, CLI `zelo`) is a compiled, zero-GC, capability-tracked, data-orient
 A complete, modular, zero-Python/zero-C++ autoregressive LLM inference engine written 100% in Zelo across three modules:
 - [`examples/llm/safetensors.zl`](examples/llm/safetensors.zl): Parses standard HuggingFace `model.safetensors` headers and streams FP16/FP32 weights directly into 16 KiB VM-page-aligned Unified Memory (`with fs.Read`).
 - [`examples/llm/tokenizer.zl`](examples/llm/tokenizer.zl): Zero-allocation-inner-loop Byte-Level BPE Tokenizer (`Map<str, i64>`, packed 64-bit `(left << 32) | right` merge table in `Map<i64, i64>`, `Vec<str>`).
-- [`examples/llm/qwen_metal4.zl`](examples/llm/qwen_metal4.zl): Multi-layer Qwen2.5/Llama-3 GQA Prefill (`gpu_matmul_f16_off` on Metal 4 Neural Accelerators) + Incremental RoPE + Multi-Layer KV-Cache + Coalesced `half4` Split-K=8 Metal 4 Decode GEMV + SwiGLU + Greedy Generation.
-- [`examples/llm/export_test_model.py`](examples/llm/export_test_model.py): Exports spec-compliant Safetensors + BPE tokenizer and cross-verifies **100% token-for-token exact parity** (`prompt_ids`, `gen_ids`, `gen_text`).
+- [`examples/llm/qwen_metal4.zl`](examples/llm/qwen_metal4.zl): Multi-layer Qwen2.5/SmolLM2/Llama-3 GQA Prefill & Decode engine supporting **FP16** (`gpu_matmul_f16_off`) AND **Q8_0 Block Quantization** (`gpu_matmul_q8_off`, 32-element block `int8 + f16 scale`, 1.82–1.88× smaller), optional Qwen2.5 Q/K/V attention biases, GPU-transposed `tie_word_embeddings`, incremental RoPE, multi-layer KV-Cache, Temperature + Top-P nucleus sampling, and live token streaming.
+- [`examples/llm/convert_hf.py`](examples/llm/convert_hf.py): Zero-dependency HuggingFace `config.json` + `model.safetensors` (BF16/F16/F32) + `tokenizer.json` converter (`--quant f16|q8_0`).
+- [`examples/llm/export_test_model.py`](examples/llm/export_test_model.py): Exports spec-compliant FP16/Q8_0 Safetensors + BPE tokenizer and cross-verifies **100% token-for-token exact parity** (`prompt_ids`, `gen_ids`, `gen_text`).
 
-Verified on **Apple M5 Pro** (4-layer GQA `d=512`, `heads=8/4`, `ff=1536`, `vocab=1024`, 26.6 MiB FP16 Safetensors):
-- Safetensors weight load into zero-copy Unified Memory: **4 ms**
-- **Prefill** (94 prompt tokens): up to **2,242 tok/s**
-- **Autoregressive KV-Cache Decode** (64 tokens, 100% deterministic): **501 tok/s** (~2.0 ms/token)
+Verified on **Apple M5 Pro** (4-layer GQA `d=512`, `heads=8/4`, `ff=1536`, `vocab=1024`, QKV bias):
+- **FP16** (`26.66 MiB`, 5 ms load): Decode **510 tok/s**, Prefill **772–2,242 tok/s**
+- **Q8_0** (`14.67 MiB`, 1.82× smaller, 4 ms load): Decode **578 tok/s** (**+13% faster**), Prefill **861 tok/s** (and **717 tok/s** on 2L `d=128`)
 
 ## Pure-Zelo Metal 4 FP16 Transformer Prefill Block (`examples/transformer_metal4.zl`)
 

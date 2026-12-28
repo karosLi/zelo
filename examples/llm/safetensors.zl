@@ -113,6 +113,38 @@ fn st_load_f16_into(
     fs.read_f16_into(mut dst, dst_off, path, data_base + s, count)
 }
 
+/// Returns `true` if tensor `name` exists in the Safetensors JSON header.
+fn st_has_tensor(header: str, name: str) -> bool {
+    let pat = f"\"{name}\""
+    str.find(header, pat, 0) >= 0
+}
+
+/// Streams a raw `u8` / `int8` quantized tensor from Safetensors into a pre-allocated multi-layer `Vec<u8>`.
+fn st_load_u8_into(
+    mut dst: Vec<u8>,
+    dst_off: i64,
+    path: str,
+    data_base: i64,
+    header: str,
+    name: str,
+) -> i64 with fs.Read {
+    let s = st_tensor_start(header, name)
+    let e = st_tensor_end(header, name)
+    if s < 0 || e <= s {
+        return -1
+    }
+    let count = e - s
+    fs.read_u8_into(mut dst, dst_off, path, data_base + s, count)
+}
+
+/// Loads a raw `u8` / `int8` quantized tensor directly into 16 KiB page-aligned Unified Memory `Vec<u8>`.
+fn st_load_u8(path: str, data_base: i64, header: str, name: str) -> Vec<u8> with fs.Read {
+    let s = st_tensor_start(header, name)
+    let e = st_tensor_end(header, name)
+    let count = e - s
+    fs.read_u8_slice(path, data_base + s, count)
+}
+
 /// Streams an FP32 tensor from Safetensors directly into a slice of a pre-allocated multi-layer `Vec<f32>`.
 fn st_load_f32_into(
     mut dst: Vec<f32>,

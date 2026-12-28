@@ -11,8 +11,8 @@ pub fn builtin_effect(name: &str) -> Option<&'static str> {
         "clock_ns" => Some("clock"),
         "arg_count" | "arg_i64" | "arg_str" => Some("env"),
         "fs_exists" | "fs_file_size" | "fs_read_str" | "fs_read_str_range" | "fs_read_u64_le"
-        | "fs_read_bytes" | "fs_read_f16_slice" | "fs_read_f32_slice" | "fs_read_f16_into"
-        | "fs_read_f32_into" => Some("fs.Read"),
+        | "fs_read_bytes" | "fs_read_u8_slice" | "fs_read_u8_into" | "fs_read_f16_slice"
+        | "fs_read_f32_slice" | "fs_read_f16_into" | "fs_read_f32_into" => Some("fs.Read"),
         "fs_write_str" | "fs_write_bytes" | "fs_write_f16_vec" | "fs_write_f32_vec" => Some("fs.Write"),
         _ => None,
     }

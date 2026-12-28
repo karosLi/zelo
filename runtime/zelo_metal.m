@@ -574,6 +574,66 @@ static const char *ZELO_GEMM_MSL =
     "                     + sh[4][tid.x] + sh[5][tid.x] + sh[6][tid.x] + sh[7][tid.x];\n"
     "        *(device float4 *)(C + c_off + col) = total;\n"
     "    }\n"
+    "}\n"
+    "\n"
+    "kernel void zl_gemv_q8_vec4(\n"
+    "    device const half *A [[buffer(0)]],\n"
+    "    device const char *Q [[buffer(1)]],\n"
+    "    device const half *S [[buffer(2)]],\n"
+    "    device float *C [[buffer(3)]],\n"
+    "    constant uint *d [[buffer(4)]],\n"
+    "    uint2 tgid [[threadgroup_position_in_grid]],\n"
+    "    uint2 tid [[thread_position_in_threadgroup]])\n"
+    "{\n"
+    "    // Split-K=8 x 32-lane coalesced char4 Q8_0 (32-elem block scale) GEMV (~1.88x less DRAM traffic than FP16!)\n"
+    "    uint N = d[1], K = d[2], c_off = d[3], a_off = d[4], q_off = d[5], s_off = d[6];\n"
+    "    uint blocks_per_row = N >> 5;\n"
+    "    uint col = (tgid.x * 32 + tid.x) * 4;\n"
+    "    uint blk = col >> 5;\n"
+    "    threadgroup float4 sh[8][32];\n"
+    "    float4 acc = float4(0.0f);\n"
+    "    if (col + 3 < N) {\n"
+    "        device const half *a = A + a_off;\n"
+    "        device const char *q = Q + q_off + col;\n"
+    "        device const half *s = S + s_off + blk;\n"
+    "        for (uint k = tid.y; k < K; k += 8) {\n"
+    "            float av_s = (float)a[k] * (float)s[k * blocks_per_row];\n"
+    "            char4 qv = *(device const char4 *)(q + k * N);\n"
+    "            acc = fma(float4(qv), av_s, acc);\n"
+    "        }\n"
+    "    }\n"
+    "    sh[tid.y][tid.x] = acc;\n"
+    "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+    "    if (tid.y == 0 && col + 3 < N) {\n"
+    "        float4 total = sh[0][tid.x] + sh[1][tid.x] + sh[2][tid.x] + sh[3][tid.x]\n"
+    "                     + sh[4][tid.x] + sh[5][tid.x] + sh[6][tid.x] + sh[7][tid.x];\n"
+    "        *(device float4 *)(C + c_off + col) = total;\n"
+    "    }\n"
+    "}\n"
+    "\n"
+    "kernel void zl_gemm_q8_vec4(\n"
+    "    device const half *A [[buffer(0)]],\n"
+    "    device const char *Q [[buffer(1)]],\n"
+    "    device const half *S [[buffer(2)]],\n"
+    "    device float *C [[buffer(3)]],\n"
+    "    constant uint *d [[buffer(4)]],\n"
+    "    uint2 gid [[thread_position_in_grid]])\n"
+    "{\n"
+    "    uint M = d[0], N = d[1], K = d[2], c_off = d[3], a_off = d[4], q_off = d[5], s_off = d[6];\n"
+    "    uint col = gid.x * 4;\n"
+    "    if (gid.y >= M || col + 3 >= N) return;\n"
+    "    uint blocks_per_row = N >> 5;\n"
+    "    uint blk = col >> 5;\n"
+    "    device const half *a = A + a_off + gid.y * K;\n"
+    "    device const char *q = Q + q_off + col;\n"
+    "    device const half *s = S + s_off + blk;\n"
+    "    float4 acc = float4(0.0f);\n"
+    "    for (uint k = 0; k < K; k++) {\n"
+    "        float av_s = (float)a[k] * (float)s[k * blocks_per_row];\n"
+    "        char4 qv = *(device const char4 *)(q + k * N);\n"
+    "        acc = fma(float4(qv), av_s, acc);\n"
+    "    }\n"
+    "    *(device float4 *)(C + c_off + gid.y * N + col) = acc;\n"
     "}\n";
 
 #if defined(__MAC_26_0)
@@ -793,6 +853,61 @@ void zelo_gpu_matmul_f16(
     int64_t K
 ) {
     zelo_gpu_matmul_f16_off(c_f32_ptr, M * N, 0, a_f16_ptr, M * K, 0, b_f16_ptr, K * N, 0, M, N, K);
+}
+
+void zelo_gpu_matmul_q8_off(
+    void *c_f32_ptr, int64_t c_len, int64_t c_off,
+    void *a_f16_ptr, int64_t a_len, int64_t a_off,
+    void *q_i8_ptr,  int64_t q_len, int64_t q_off,
+    void *s_f16_ptr, int64_t s_len, int64_t s_off,
+    int64_t M,
+    int64_t N,
+    int64_t K
+) {
+    if (M <= 0 || N <= 0 || K <= 0) return;
+    zelo_metal_init();
+    uint32_t dims[8] = {
+        (uint32_t)M, (uint32_t)N, (uint32_t)K,
+        (uint32_t)c_off, (uint32_t)a_off, (uint32_t)q_off, (uint32_t)s_off, 0
+    };
+    size_t a_bytes = (size_t)(a_len > 0 ? a_len : (a_off + M * K)) * 2;
+    size_t q_bytes = (size_t)(q_len > 0 ? q_len : (q_off + K * N));
+    size_t s_bytes = (size_t)(s_len > 0 ? s_len : (s_off + K * (N >> 5))) * 2;
+    size_t c_bytes = (size_t)(c_len > 0 ? c_len : (c_off + M * N)) * sizeof(float);
+
+    @autoreleasepool {
+        zelo_ensure_encoder();
+        id<MTLBuffer> bufA = zelo_wrap_buffer(a_f16_ptr, a_bytes);
+        id<MTLBuffer> bufQ = zelo_wrap_buffer(q_i8_ptr, q_bytes);
+        id<MTLBuffer> bufS = zelo_wrap_buffer(s_f16_ptr, s_bytes);
+        id<MTLBuffer> bufC = zelo_wrap_buffer(c_f32_ptr, c_bytes);
+
+        if (M == 1) {
+            id<MTLComputePipelineState> pso = zelo_get_pipeline(ZELO_GEMM_MSL, "zl_gemv_q8_vec4");
+            [g_active_enc setComputePipelineState:pso];
+            [g_active_enc setBuffer:bufA offset:0 atIndex:0];
+            [g_active_enc setBuffer:bufQ offset:0 atIndex:1];
+            [g_active_enc setBuffer:bufS offset:0 atIndex:2];
+            [g_active_enc setBuffer:bufC offset:0 atIndex:3];
+            [g_active_enc setBytes:dims length:sizeof(dims) atIndex:4];
+            NSUInteger groups = (NSUInteger)((N + 127) / 128);
+            [g_active_enc dispatchThreadgroups:MTLSizeMake(groups, 1, 1)
+                         threadsPerThreadgroup:MTLSizeMake(32, 8, 1)];
+        } else {
+            id<MTLComputePipelineState> pso = zelo_get_pipeline(ZELO_GEMM_MSL, "zl_gemm_q8_vec4");
+            [g_active_enc setComputePipelineState:pso];
+            [g_active_enc setBuffer:bufA offset:0 atIndex:0];
+            [g_active_enc setBuffer:bufQ offset:0 atIndex:1];
+            [g_active_enc setBuffer:bufS offset:0 atIndex:2];
+            [g_active_enc setBuffer:bufC offset:0 atIndex:3];
+            [g_active_enc setBytes:dims length:sizeof(dims) atIndex:4];
+            NSUInteger cols4 = (NSUInteger)(N / 4);
+            NSUInteger tgx = cols4 < 16 ? cols4 : 16;
+            NSUInteger tgy = (NSUInteger)M < 16 ? (NSUInteger)M : 16;
+            [g_active_enc dispatchThreads:MTLSizeMake(cols4, (NSUInteger)M, 1)
+                    threadsPerThreadgroup:MTLSizeMake(tgx, tgy, 1)];
+        }
+    }
 }
 
 static void zelo_gpu_reduce_dispatch(

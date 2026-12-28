@@ -606,7 +606,10 @@ int64_t zelo_churn_bench(int64_t iters, int64_t size) {
 // 5. Stdlib Support Kernels (std.str, std.json, std.sort, std.crypto)
 // ---------------------------------------------------------------------------
 void zelo_print_str(const char *s) {
-    if (s) fputs(s, stdout);
+    if (s) {
+        fputs(s, stdout);
+        fflush(stdout);
+    }
 }
 
 int64_t zelo_str_len(const char *s) {
@@ -1087,6 +1090,39 @@ void zelo_fs_read_f32_slice(ZeloVecRT *out, const char *path, int64_t byte_offse
     fclose(f);
     out->cap = count;
     out->data = dst;
+}
+
+void zelo_fs_read_u8_slice(ZeloVecRT *out, const char *path, int64_t byte_offset, int64_t count) {
+    out->len = 0;
+    out->cap = 0;
+    out->data = NULL;
+    if (!path || byte_offset < 0 || count <= 0) return;
+    void *dst = zelo_alloc_zeroed((size_t)count);
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        out->len = count;
+        out->cap = count;
+        out->data = dst;
+        return;
+    }
+    if (fseeko(f, (off_t)byte_offset, SEEK_SET) == 0) {
+        size_t got = fread(dst, 1, (size_t)count, f);
+        out->len = (int64_t)got;
+    }
+    fclose(f);
+    out->cap = count;
+    out->data = dst;
+}
+
+int64_t zelo_fs_read_u8_into(ZeloVecRT *dst, int64_t dst_offset, const char *path, int64_t byte_offset, int64_t count) {
+    if (!dst || !dst->data || !path || dst_offset < 0 || byte_offset < 0 || count <= 0) return -1;
+    if (dst_offset + count > dst->len) return -1;
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    if (fseeko(f, (off_t)byte_offset, SEEK_SET) != 0) { fclose(f); return -1; }
+    size_t got = fread((uint8_t *)dst->data + dst_offset, 1, (size_t)count, f);
+    fclose(f);
+    return (int64_t)got;
 }
 
 int64_t zelo_fs_read_f16_into(ZeloVecRT *dst, int64_t dst_offset, const char *path, int64_t byte_offset, int64_t count) {

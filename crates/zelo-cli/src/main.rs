@@ -25,7 +25,7 @@ use zelo_syntax::{
 };
 use zelo_verify::verify_program;
 
-const VERSION: &str = "zelo 0.7.0 (direct-arm64-map-enum-str-vec-neon, arm64-jit, metal4-fp16-neural-accel-gemv-shared-tiles, llvm-22-inproc, octagon-dbm, egraph-pe, build-cache, modules, std-fs, test, bench, doc, fmt, lsp, pkg)";
+const VERSION: &str = "zelo 0.8.0 (direct-arm64-map-enum-str-vec-neon, arm64-jit, metal4-fp16-q8-gemv-shared-tiles, llvm-22-inproc, octagon-dbm, egraph-pe, build-cache, modules, std-fs, test, bench, doc, fmt, lsp, pkg)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BuildMode {
