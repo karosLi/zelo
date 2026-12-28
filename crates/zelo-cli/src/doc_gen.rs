@@ -115,7 +115,10 @@ pub fn cmd_doc(args: &[String]) -> i32 {
         written.push(p);
     }
 
-    let fn_count: usize = docs.iter().map(|d| d.prog.functions.len()).sum();
+    let fn_count: usize = docs
+        .iter()
+        .map(|d| d.prog.functions.len() + d.prog.impls.iter().map(|im| im.methods.len()).sum::<usize>())
+        .sum();
     let type_count: usize = docs
         .iter()
         .map(|d| d.prog.structs.len() + d.prog.enums.len() + d.prog.tables.len())
@@ -330,6 +333,17 @@ fn render_markdown(docs: &[DocFile], include_std: bool) -> String {
             out.push('\n');
         }
 
+        for im in &df.prog.impls {
+            out.push_str(&format!("### `impl {}`\n\n", im.target_name));
+            for m in &im.methods {
+                out.push_str(&format!("```zelo\n{}\n```\n\n", format_fn_sig(m)));
+                let doc = extract_item_doc(&df.src, m.span.line);
+                if !doc.is_empty() {
+                    out.push_str(&format!("{}\n\n", doc));
+                }
+            }
+        }
+
         for f in &df.prog.functions {
             let mut tags = Vec::new();
             if f.is_test {
@@ -479,6 +493,26 @@ fn render_html(docs: &[DocFile], include_std: bool) -> String {
                 esc_html(&cols.join(", "))
             ));
         }
+        for im in &df.prog.impls {
+            for m in &im.methods {
+                let sig = format_fn_sig(m);
+                let doc = extract_item_doc(&df.src, m.span.line);
+                main.push_str(&format!(
+                    "<div class=\"item\" data-search=\"{}.{} {}\"><div class=\"item-head\"><strong>{}::{}</strong><span class=\"badge\">impl</span></div><pre class=\"code\">{}</pre>",
+                    esc_html(&im.target_name),
+                    esc_html(&m.name),
+                    esc_html(&doc),
+                    esc_html(&im.target_name),
+                    esc_html(&m.name),
+                    esc_html(&sig)
+                ));
+                if !doc.is_empty() {
+                    main.push_str(&format!("<p>{}</p>", esc_html(&doc)));
+                }
+                main.push_str("</div>");
+            }
+        }
+
         for f in &df.prog.functions {
             let sig = format_fn_sig(f);
             let doc = extract_item_doc(&df.src, f.span.line);

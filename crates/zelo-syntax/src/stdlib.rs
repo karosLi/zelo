@@ -300,14 +300,46 @@ fn std_fs__write_f32_vec(path: str, data: Vec<f32>) -> i64 with fs.Write { fs_wr
     },
     StdModuleSpec {
         name: "json",
-        summary: "Fast RFC 8259 JSON structural validation and key counting",
+        summary: "Fast RFC 8259 JSON validation, key counting, field extraction, and string escaping",
         exports: &[
             ("validate", "fn(s: str) -> bool"),
             ("count_keys", "fn(s: str) -> i64"),
+            ("get_str", "fn(json: str, key: str) -> str"),
+            ("get_i64", "fn(json: str, key: str, default: i64) -> i64"),
+            ("escape", "fn(s: str) -> str"),
         ],
         source: r#"
 fn std_json__validate(s: str) -> bool { json_validate(s) }
 fn std_json__count_keys(s: str) -> i64 { json_count_keys(s) }
+fn std_json__get_str(json: str, key: str) -> str { json_get_str(json, key) }
+fn std_json__get_i64(json: str, key: str, default: i64) -> i64 { json_get_i64(json, key, default) }
+fn std_json__escape(s: str) -> str { json_escape(s) }
+"#,
+    },
+    StdModuleSpec {
+        name: "http",
+        summary: "Capability-sandboxed localhost HTTP/1.1 server & client (requires `with net.Listen` / `with net.Connect` or `with net`)",
+        exports: &[
+            ("listen", "fn(port: i64) -> i64 with net.Listen"),
+            ("local_port", "fn(server_fd: i64) -> i64 with net.Listen"),
+            ("accept", "fn(server_fd: i64) -> i64 with net.Listen"),
+            ("req_method", "fn(conn_id: i64) -> str with net.Listen"),
+            ("req_path", "fn(conn_id: i64) -> str with net.Listen"),
+            ("req_body", "fn(conn_id: i64) -> str with net.Listen"),
+            ("respond", "fn(conn_id: i64, status: i64, content_type: str, body: str) -> i64 with net.Listen"),
+            ("close", "fn(server_fd: i64) -> i64 with net.Listen"),
+            ("post_local", "fn(port: i64, path: str, body: str) -> str with net.Connect"),
+        ],
+        source: r#"
+fn std_http__listen(port: i64) -> i64 with net.Listen { http_listen(port) }
+fn std_http__local_port(server_fd: i64) -> i64 with net.Listen { http_local_port(server_fd) }
+fn std_http__accept(server_fd: i64) -> i64 with net.Listen { http_accept(server_fd) }
+fn std_http__req_method(conn_id: i64) -> str with net.Listen { http_req_method(conn_id) }
+fn std_http__req_path(conn_id: i64) -> str with net.Listen { http_req_path(conn_id) }
+fn std_http__req_body(conn_id: i64) -> str with net.Listen { http_req_body(conn_id) }
+fn std_http__respond(conn_id: i64, status: i64, content_type: str, body: str) -> i64 with net.Listen { http_respond(conn_id, status, content_type, body) }
+fn std_http__close(server_fd: i64) -> i64 with net.Listen { http_close(server_fd) }
+fn std_http__post_local(port: i64, path: str, body: str) -> str with net.Connect { http_post_local(port, path, body) }
 "#,
     },
     StdModuleSpec {

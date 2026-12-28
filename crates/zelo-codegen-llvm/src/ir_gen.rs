@@ -251,6 +251,18 @@ declare i64 @zelo_fs_write_f16_vec(ptr, ptr)
 declare i64 @zelo_fs_write_f32_vec(ptr, ptr)
 declare i8 @zelo_json_validate(ptr)
 declare i64 @zelo_json_count_keys(ptr)
+declare ptr @zelo_json_get_str(ptr, ptr)
+declare i64 @zelo_json_get_i64(ptr, ptr, i64)
+declare ptr @zelo_json_escape(ptr)
+declare i64 @zelo_http_listen(i64)
+declare i64 @zelo_http_local_port(i64)
+declare i64 @zelo_http_accept(i64)
+declare ptr @zelo_http_req_method(i64)
+declare ptr @zelo_http_req_path(i64)
+declare ptr @zelo_http_req_body(i64)
+declare i64 @zelo_http_respond(i64, i64, ptr, ptr)
+declare i64 @zelo_http_close(i64)
+declare ptr @zelo_http_post_local(i64, ptr, ptr)
 declare i64 @zelo_sort_bench(i64)
 declare i64 @zelo_sha256_bench(i64, i64)
 declare void @zelo_gpu_register_metallib(ptr, i64)
@@ -2739,6 +2751,86 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let a = self.emit_expr(&args[0].1);
                 let r = self.fresh_tmp();
                 let _ = writeln!(self.body, "  {} = call i64 @zelo_json_count_keys(ptr {})", r, a);
+                return r;
+            }
+            "json_get_str" => {
+                let j = self.emit_expr(&args[0].1);
+                let k = self.emit_expr(&args[1].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call ptr @zelo_json_get_str(ptr {}, ptr {})", r, j, k);
+                return r;
+            }
+            "json_get_i64" => {
+                let j = self.emit_expr(&args[0].1);
+                let k = self.emit_expr(&args[1].1);
+                let d = self.emit_expr(&args[2].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_json_get_i64(ptr {}, ptr {}, i64 {})", r, j, k, d);
+                return r;
+            }
+            "json_escape" => {
+                let s = self.emit_expr(&args[0].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call ptr @zelo_json_escape(ptr {})", r, s);
+                return r;
+            }
+            "http_listen" => {
+                let p = self.emit_expr(&args[0].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_http_listen(i64 {})", r, p);
+                return r;
+            }
+            "http_local_port" => {
+                let fd = self.emit_expr(&args[0].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_http_local_port(i64 {})", r, fd);
+                return r;
+            }
+            "http_accept" => {
+                let fd = self.emit_expr(&args[0].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_http_accept(i64 {})", r, fd);
+                return r;
+            }
+            "http_req_method" => {
+                let c = self.emit_expr(&args[0].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call ptr @zelo_http_req_method(i64 {})", r, c);
+                return r;
+            }
+            "http_req_path" => {
+                let c = self.emit_expr(&args[0].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call ptr @zelo_http_req_path(i64 {})", r, c);
+                return r;
+            }
+            "http_req_body" => {
+                let c = self.emit_expr(&args[0].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call ptr @zelo_http_req_body(i64 {})", r, c);
+                return r;
+            }
+            "http_respond" => {
+                let c = self.emit_expr(&args[0].1);
+                let st = self.emit_expr(&args[1].1);
+                let ct = self.emit_expr(&args[2].1);
+                let bd = self.emit_expr(&args[3].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_http_respond(i64 {}, i64 {}, ptr {}, ptr {})", r, c, st, ct, bd);
+                return r;
+            }
+            "http_close" => {
+                let fd = self.emit_expr(&args[0].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_http_close(i64 {})", r, fd);
+                return r;
+            }
+            "http_post_local" => {
+                let p = self.emit_expr(&args[0].1);
+                let path = self.emit_expr(&args[1].1);
+                let bd = self.emit_expr(&args[2].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call ptr @zelo_http_post_local(i64 {}, ptr {}, ptr {})", r, p, path, bd);
                 return r;
             }
             "sort_bench" => {

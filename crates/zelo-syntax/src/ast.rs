@@ -166,6 +166,14 @@ pub struct ImportDecl {
 }
 
 #[derive(Debug, Clone)]
+pub struct ImplDecl {
+    pub target_name: String,
+    pub type_params: Vec<String>,
+    pub methods: Vec<FnDecl>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
 pub struct Program {
     pub imports: Vec<ImportDecl>,
     pub resolved_modules: Vec<(String, String)>,
@@ -173,6 +181,7 @@ pub struct Program {
     pub structs: Vec<StructDecl>,
     pub enums: Vec<EnumDecl>,
     pub tables: Vec<TableDecl>,
+    pub impls: Vec<ImplDecl>,
     pub functions: Vec<FnDecl>,
 }
 
@@ -402,6 +411,7 @@ pub enum ExprKind {
         start: Box<Expr>,
         end: Box<Expr>,
     },
+    Try(Box<Expr>),
     StrInterp {
         parts: Vec<InterpPart>,
     },

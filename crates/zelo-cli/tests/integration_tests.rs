@@ -650,8 +650,8 @@ fn multi_file_modules_fmt_and_zelo_test_runner() {
     );
     let repo_json = String::from_utf8_lossy(&test_repo.stdout);
     assert!(
-        repo_json.contains("\"passed\":4,\"failed\":0") && repo_json.contains("\"backend\":\"direct-arm64\""),
-        "expected 4 direct-arm64 tests passing, got: {}",
+        repo_json.contains("\"passed\":5,\"failed\":0") && repo_json.contains("\"backend\":\"direct-arm64\""),
+        "expected 5 direct-arm64 tests passing, got: {}",
         repo_json
     );
 
@@ -1435,6 +1435,216 @@ with open(os.path.join(d_out, "tokenizer.json"), "w") as f:
     assert!(run_hf.status.success(), "running converted HF model failed: {}", String::from_utf8_lossy(&run_hf.stderr));
     let hf_out = String::from_utf8_lossy(&run_hf.stdout);
     assert!(hf_out.contains("quant=q8_0 bias=true tied=true layers=1 d=64"));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn impl_blocks_try_operator_and_net_capability_firewall() {
+    let zelo_bin = env!("CARGO_BIN_EXE_zelo");
+    let tmp = std::env::temp_dir().join(format!("zelo_v09_impl_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // 1. Generic `impl<T>`, `mut self`, built-in `Option<T>` & `Result<T, E>`, `?` propagation across MAP_JIT + LLVM
+    let prog = tmp.join("impl_try.zl");
+    fs::write(
+        &prog,
+        r#"struct Boxed<T> {
+    inner: T,
+}
+
+impl<T> Boxed<T> {
+    fn get(self) -> T {
+        self.inner
+    }
+    fn set(mut self, v: T) {
+        self.inner = v
+    }
+}
+
+fn non_neg(x: i64) -> Option<i64> {
+    if x < 0 { return Option<i64>::None() }
+    Option<i64>::Some(x)
+}
+
+fn add_non_neg(a: i64, b: i64) -> Option<i64> {
+    let x = non_neg(a)?
+    let y = non_neg(b)?
+    Option<i64>::Some(x + y)
+}
+
+fn parse_pos(x: i64) -> Result<i64, str> {
+    if x <= 0 { return Result<i64, str>::Err("non-pos") }
+    Result<i64, str>::Ok(x * 3)
+}
+
+fn chain_res(x: i64) -> Result<i64, str> {
+    let v = parse_pos(x)?
+    Result<i64, str>::Ok(v + 1)
+}
+
+fn main() -> i64 with io {
+    var b = Boxed<i64> { inner: 10 }
+    b.set(42)
+    let o1 = match add_non_neg(3, 4) { Option::Some(v) => v, Option::None() => -1 }
+    let o2 = match add_non_neg(3, -5) { Option::Some(v) => v, Option::None() => -1 }
+    let r1 = match chain_res(7) { Result::Ok(v) => f"{v}", Result::Err(e) => e }
+    let r2 = match chain_res(0) { Result::Ok(v) => f"{v}", Result::Err(e) => e }
+    println_str(f"b={b.get()} o1={o1} o2={o2} r1={r1} r2={r2}")
+    0
+}
+"#,
+    )
+    .unwrap();
+
+    let jit = Command::new(zelo_bin)
+        .args(["run", "--jit", prog.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "MAP_JIT impl/? failed: {}", String::from_utf8_lossy(&jit.stderr));
+    let out_jit = String::from_utf8_lossy(&jit.stdout).trim().to_string();
+    assert_eq!(out_jit, "b=42 o1=7 o2=-1 r1=22 r2=non-pos");
+
+    let rel_bin = tmp.join("impl_rel");
+    let st = Command::new(zelo_bin)
+        .args(["build", "--release", "--no-cache", prog.to_str().unwrap(), "-o", rel_bin.to_str().unwrap()])
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let run_rel = Command::new(&rel_bin).output().unwrap();
+    assert!(run_rel.status.success());
+    assert_eq!(String::from_utf8_lossy(&run_rel.stdout).trim(), out_jit);
+
+    // 2. Capability firewall: `with net.Connect` MUST NOT call `http.listen`, `with net.Listen` MUST NOT call `http.post_local`
+    let bad_net = tmp.join("bad_net.zl");
+    fs::write(
+        &bad_net,
+        "use std.http\nfn bad() -> i64 with net.Connect { http.listen(0) }\nfn main() -> i64 { 0 }\n",
+    )
+    .unwrap();
+    let chk = Command::new(zelo_bin)
+        .args(["check", bad_net.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!chk.status.success(), "expected net.Connect -> net.Listen violation to fail");
+    assert!(String::from_utf8_lossy(&chk.stderr).contains("E0401"));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn metal4_openai_compatible_llm_http_server_end_to_end() {
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest_dir.parent().unwrap().parent().unwrap();
+    let zelo_bin = env!("CARGO_BIN_EXE_zelo");
+
+    let tmp = std::env::temp_dir().join(format!("zelo_v09_srv_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let prompt = "Hello Zelo Metal 4 GPU!";
+    let py = Command::new("python3")
+        .args([
+            root.join("examples/llm/export_test_model.py").to_str().unwrap(),
+            "--out",
+            tmp.to_str().unwrap(),
+            "--preset",
+            "tiny",
+            "--quant",
+            "q8_0",
+            "--qkv-bias",
+            "--verify",
+            "--prompt",
+            prompt,
+            "--max-new",
+            "8",
+        ])
+        .output()
+        .unwrap();
+    assert!(py.status.success());
+    let py_s = String::from_utf8_lossy(&py.stdout);
+    let expected_text = py_s
+        .lines()
+        .find_map(|l| l.strip_prefix("py_gen_text="))
+        .expect("missing py_gen_text");
+
+    let srv_bin = tmp.join("zelo_openai_srv");
+    let st = Command::new(zelo_bin)
+        .args([
+            "build",
+            "--release",
+            root.join("examples/llm/openai_server.zl").to_str().unwrap(),
+            "-o",
+            srv_bin.to_str().unwrap(),
+        ])
+        .current_dir(root)
+        .status()
+        .unwrap();
+    assert!(st.success(), "building examples/llm/openai_server.zl failed");
+
+    // Drive live HTTP requests via Python stdlib `urllib.request`
+    let client = Command::new("python3")
+        .args([
+            "-c",
+            r#"
+import json, subprocess, sys, urllib.request, urllib.error
+srv_bin, model, tok, prompt, exp_text = sys.argv[1:6]
+p = subprocess.Popen([srv_bin, model, tok, "0", "3"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+ready = p.stdout.readline().strip()
+assert ready.startswith("READY port="), f"bad ready line: {ready}"
+port = int(ready.split("port=")[1].split()[0])
+
+with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5) as r:
+    h = json.loads(r.read().decode())
+    assert r.status == 200 and h["status"] == "ok" and h["quant"] == "q8_0"
+
+req = urllib.request.Request(
+    f"http://127.0.0.1:{port}/v1/completions",
+    data=json.dumps({"prompt": prompt, "max_tokens": 8}).encode(),
+    headers={"Content-Type": "application/json"},
+    method="POST",
+)
+with urllib.request.urlopen(req, timeout=15) as r:
+    c = json.loads(r.read().decode())
+    assert r.status == 200
+    assert c["object"] == "text_completion"
+    assert c["choices"][0]["text"] == exp_text, f"got {c['choices'][0]['text']!r} vs {exp_text!r}"
+    assert c["usage"]["completion_tokens"] == 8
+
+bad = urllib.request.Request(
+    f"http://127.0.0.1:{port}/v1/completions",
+    data=b'{"prompt":""}',
+    headers={"Content-Type": "application/json"},
+    method="POST",
+)
+got_400 = False
+try:
+    urllib.request.urlopen(bad, timeout=5)
+except urllib.error.HTTPError as e:
+    got_400 = (e.code == 400)
+assert got_400, "expected HTTP 400 on empty prompt"
+
+rest = p.stdout.read().strip()
+p.wait(timeout=5)
+assert p.returncode == 0 and "requests=1" in rest, f"bad shutdown: {rest} rc={p.returncode}"
+print("OPENAI_SERVER_E2E_OK")
+"#,
+            srv_bin.to_str().unwrap(),
+            tmp.join("model.safetensors").to_str().unwrap(),
+            tmp.join("tokenizer.txt").to_str().unwrap(),
+            prompt,
+            expected_text,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        client.status.success(),
+        "live OpenAI HTTP server E2E failed:\n{}\n{}",
+        String::from_utf8_lossy(&client.stdout),
+        String::from_utf8_lossy(&client.stderr)
+    );
+    assert!(String::from_utf8_lossy(&client.stdout).contains("OPENAI_SERVER_E2E_OK"));
 
     let _ = fs::remove_dir_all(&tmp);
 }

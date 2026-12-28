@@ -9,6 +9,7 @@ pub enum TokenKind {
     Const,
     Struct,
     Enum,
+    Impl,
     Match,
     Table,
     Shared,
@@ -47,6 +48,7 @@ pub enum TokenKind {
 
     // Punctuation & Operators
     At,         // @
+    Question,   // ?
     LParen,     // (
     RParen,     // )
     LBrace,     // {
@@ -374,6 +376,7 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
                 "const" => TokenKind::Const,
                 "struct" => TokenKind::Struct,
                 "enum" => TokenKind::Enum,
+                "impl" => TokenKind::Impl,
                 "match" => TokenKind::Match,
                 "table" => TokenKind::Table,
                 "shared" => TokenKind::Shared,
@@ -433,6 +436,7 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
             (b'&', b'&', _) => (TokenKind::AmpAmp, 2),
             (b'|', b'|', _) => (TokenKind::PipePipe, 2),
             (b'@', _, _) => (TokenKind::At, 1),
+            (b'?', _, _) => (TokenKind::Question, 1),
             (b'(', _, _) => (TokenKind::LParen, 1),
             (b')', _, _) => (TokenKind::RParen, 1),
             (b'{', _, _) => (TokenKind::LBrace, 1),

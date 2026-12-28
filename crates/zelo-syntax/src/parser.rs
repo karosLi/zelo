@@ -105,6 +105,7 @@ impl Parser {
         let mut structs = Vec::new();
         let mut enums = Vec::new();
         let mut tables = Vec::new();
+        let mut impls = Vec::new();
         let mut functions = Vec::new();
 
         while !self.at(&TokenKind::Eof) {
@@ -160,8 +161,15 @@ impl Parser {
                         self.sync_top();
                     }
                 }
+                TokenKind::Impl => {
+                    if let Ok(im) = self.parse_impl() {
+                        impls.push(im);
+                    } else {
+                        self.sync_top();
+                    }
+                }
                 TokenKind::Fn => {
-                    if let Ok(f) = self.parse_fn(specialize, is_test, is_bench) {
+                    if let Ok(f) = self.parse_fn(specialize, is_test, is_bench, None) {
                         functions.push(f);
                     } else {
                         self.sync_top();
@@ -185,6 +193,7 @@ impl Parser {
             structs,
             enums,
             tables,
+            impls,
             functions,
         }
     }
@@ -278,7 +287,7 @@ impl Parser {
         while !self.at(&TokenKind::Eof)
             && !matches!(
                 self.peek().kind,
-                TokenKind::Use | TokenKind::Fn | TokenKind::Struct | TokenKind::Enum | TokenKind::Table | TokenKind::Const | TokenKind::At | TokenKind::Pub
+                TokenKind::Use | TokenKind::Fn | TokenKind::Struct | TokenKind::Enum | TokenKind::Impl | TokenKind::Table | TokenKind::Const | TokenKind::At | TokenKind::Pub
             )
         {
             self.bump();
@@ -397,7 +406,64 @@ impl Parser {
         })
     }
 
-    fn parse_fn(&mut self, specialize: bool, is_test: bool, is_bench: bool) -> Result<FnDecl, ()> {
+    fn parse_impl(&mut self) -> Result<ImplDecl, ()> {
+        let start = self.bump().span;
+        let mut type_params = self.parse_type_params()?;
+        let (target_name, _) = self.expect_ident("impl target type")?;
+        // Optional `<T, ...>` after target name: `impl<T> Box<T>` or `impl Box<T>`
+        let post_tps = self.parse_type_params()?;
+        if type_params.is_empty() {
+            type_params = post_tps;
+        }
+        let self_ty = TypeExpr::Named {
+            name: target_name.clone(),
+            type_args: type_params
+                .iter()
+                .map(|tp| TypeExpr::Named {
+                    name: tp.clone(),
+                    type_args: Vec::new(),
+                })
+                .collect(),
+        };
+        self.expect(&TokenKind::LBrace, "`{`")?;
+        let mut methods = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
+            let mut specialize = false;
+            let mut is_test = false;
+            let mut is_bench = false;
+            while self.eat(&TokenKind::At) {
+                if let Ok((attr, _)) = self.expect_ident("attribute") {
+                    if attr == "specialize" {
+                        specialize = true;
+                    } else if attr == "test" {
+                        is_test = true;
+                    } else if attr == "bench" {
+                        is_bench = true;
+                    }
+                }
+            }
+            let _ = self.eat(&TokenKind::Pub);
+            if self.at(&TokenKind::Fn) {
+                methods.push(self.parse_fn(specialize, is_test, is_bench, Some(&self_ty))?);
+            } else {
+                let tok = self.bump();
+                self.errors.push(Diagnostic::error(
+                    "E0102",
+                    format!("expected `fn` inside `impl {}`, found `{:?}`", target_name, tok.kind),
+                    tok.span,
+                ));
+            }
+        }
+        let end = self.expect(&TokenKind::RBrace, "`}`")?.span;
+        Ok(ImplDecl {
+            target_name,
+            type_params,
+            methods,
+            span: start.merge(end),
+        })
+    }
+
+    fn parse_fn(&mut self, specialize: bool, is_test: bool, is_bench: bool, self_ty: Option<&TypeExpr>) -> Result<FnDecl, ()> {
         let start = self.bump().span;
         let (name, _) = self.expect_ident("function name")?;
         let type_params = self.parse_type_params()?;
@@ -429,8 +495,17 @@ impl Parser {
                 }
                 self.expect(&TokenKind::RBrace, "`}`")?;
             }
-            self.expect(&TokenKind::Colon, "`:`")?;
-            let ty = self.parse_type()?;
+            let ty = if pname == "self" && !self.at(&TokenKind::Colon) {
+                if let Some(st) = self_ty {
+                    st.clone()
+                } else {
+                    self.expect(&TokenKind::Colon, "`:`")?;
+                    self.parse_type()?
+                }
+            } else {
+                self.expect(&TokenKind::Colon, "`:`")?;
+                self.parse_type()?
+            };
             params.push(Param {
                 name: pname,
                 mode,
@@ -1084,6 +1159,13 @@ impl Parser {
                         span,
                     };
                 }
+            } else if self.at(&TokenKind::Question) {
+                let qsp = self.bump().span;
+                let span = expr.span.merge(qsp);
+                expr = Expr {
+                    kind: ExprKind::Try(Box::new(expr)),
+                    span,
+                };
             } else {
                 break;
             }

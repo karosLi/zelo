@@ -10,6 +10,9 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 #include <pthread.h>
 #include <stdatomic.h>
 
@@ -1192,4 +1195,342 @@ int64_t zelo_fs_write_f32_vec(const char *path, const ZeloVecRT *v) {
     size_t wrote = (v->len > 0 && v->data) ? fwrite(v->data, 4, (size_t)v->len, f) : 0;
     fclose(f);
     return (int64_t)(wrote * 4);
+}
+
+// ---------------------------------------------------------------------------
+// 9. Structured JSON Field Extraction & RFC 8259 Escaping (std.json v0.9)
+// ---------------------------------------------------------------------------
+static const char *zelo_json_find_value(const char *json, const char *key) {
+    if (!json || !key) return NULL;
+    size_t klen = strlen(key);
+    const char *p = json;
+    int in_str = 0, esc = 0;
+    while (*p) {
+        char c = *p;
+        if (in_str) {
+            if (esc) { esc = 0; p++; continue; }
+            if (c == '\\') { esc = 1; p++; continue; }
+            if (c == '"') { in_str = 0; p++; continue; }
+            p++;
+            continue;
+        }
+        if (c == '"') {
+            const char *kstart = p + 1;
+            const char *q = kstart;
+            int kesc = 0;
+            while (*q) {
+                if (kesc) { kesc = 0; q++; continue; }
+                if (*q == '\\') { kesc = 1; q++; continue; }
+                if (*q == '"') break;
+                q++;
+            }
+            if (*q == '"' && (size_t)(q - kstart) == klen && memcmp(kstart, key, klen) == 0) {
+                const char *after = q + 1;
+                while (*after == ' ' || *after == '\t' || *after == '\r' || *after == '\n') after++;
+                if (*after == ':') {
+                    after++;
+                    while (*after == ' ' || *after == '\t' || *after == '\r' || *after == '\n') after++;
+                    return after;
+                }
+            }
+            p = (*q == '"') ? (q + 1) : q;
+            continue;
+        }
+        p++;
+    }
+    return NULL;
+}
+
+char *zelo_json_get_str(const char *json, const char *key) {
+    const char *v = zelo_json_find_value(json, key);
+    if (!v || *v != '"') return (char *)calloc(1, 1);
+    v++;
+    size_t cap = 64, len = 0;
+    char *out = (char *)malloc(cap);
+    if (!out) abort();
+    while (*v && *v != '"') {
+        char ch = *v++;
+        if (ch == '\\' && *v) {
+            char e = *v++;
+            switch (e) {
+                case 'n': ch = '\n'; break;
+                case 'r': ch = '\r'; break;
+                case 't': ch = '\t'; break;
+                case '"': ch = '"'; break;
+                case '\\': ch = '\\'; break;
+                case '/': ch = '/'; break;
+                default: ch = e; break;
+            }
+        }
+        if (len + 2 >= cap) {
+            cap *= 2;
+            out = (char *)realloc(out, cap);
+            if (!out) abort();
+        }
+        out[len++] = ch;
+    }
+    out[len] = '\0';
+    return out;
+}
+
+int64_t zelo_json_get_i64(const char *json, const char *key, int64_t def_val) {
+    const char *v = zelo_json_find_value(json, key);
+    if (!v) return def_val;
+    if (*v == '"') v++;
+    char *endp = NULL;
+    long long parsed = strtoll(v, &endp, 10);
+    if (endp == v) return def_val;
+    return (int64_t)parsed;
+}
+
+char *zelo_json_escape(const char *s) {
+    if (!s) return (char *)calloc(1, 1);
+    size_t n = strlen(s);
+    char *out = (char *)malloc(n * 6 + 1);
+    if (!out) abort();
+    size_t o = 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        switch (c) {
+            case '"':  out[o++] = '\\'; out[o++] = '"'; break;
+            case '\\': out[o++] = '\\'; out[o++] = '\\'; break;
+            case '\n': out[o++] = '\\'; out[o++] = 'n'; break;
+            case '\r': out[o++] = '\\'; out[o++] = 'r'; break;
+            case '\t': out[o++] = '\\'; out[o++] = 't'; break;
+            default:
+                if (c < 0x20) {
+                    o += (size_t)snprintf(out + o, 7, "\\u%04x", (unsigned)c);
+                } else {
+                    out[o++] = (char)c;
+                }
+                break;
+        }
+    }
+    out[o] = '\0';
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// 10. Capability-Sandboxed POSIX HTTP/1.1 Server & Local Client (std.http)
+// ---------------------------------------------------------------------------
+#define ZELO_MAX_HTTP_CONNS 64
+typedef struct {
+    int fd;
+    char *method;
+    char *path;
+    char *body;
+} ZeloHttpConn;
+
+static ZeloHttpConn g_http_conns[ZELO_MAX_HTTP_CONNS];
+
+int64_t zelo_http_listen(int64_t port) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons((uint16_t)port);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return -1;
+    }
+    if (listen(fd, 64) != 0) {
+        close(fd);
+        return -1;
+    }
+    return (int64_t)fd;
+}
+
+int64_t zelo_http_local_port(int64_t server_fd) {
+    struct sockaddr_in addr;
+    socklen_t len = sizeof(addr);
+    memset(&addr, 0, sizeof(addr));
+    if (getsockname((int)server_fd, (struct sockaddr *)&addr, &len) != 0) return -1;
+    return (int64_t)ntohs(addr.sin_port);
+}
+
+static size_t zelo_parse_content_length(const char *hdr, size_t hdr_len) {
+    for (size_t i = 0; i + 15 < hdr_len; i++) {
+        if ((hdr[i] == 'C' || hdr[i] == 'c') && strncasecmp(hdr + i, "Content-Length:", 15) == 0) {
+            const char *p = hdr + i + 15;
+            while (*p == ' ' || *p == '\t') p++;
+            long long v = strtoll(p, NULL, 10);
+            return v > 0 ? (size_t)v : 0;
+        }
+    }
+    return 0;
+}
+
+int64_t zelo_http_accept(int64_t server_fd) {
+    int cfd = accept((int)server_fd, NULL, NULL);
+    if (cfd < 0) return -1;
+
+    int slot = -1;
+    for (int i = 0; i < ZELO_MAX_HTTP_CONNS; i++) {
+        if (g_http_conns[i].fd <= 0) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        close(cfd);
+        return -1;
+    }
+
+    size_t cap = 8192, used = 0;
+    char *buf = (char *)malloc(cap);
+    if (!buf) abort();
+    size_t hdr_end = 0;
+    size_t content_len = 0;
+
+    for (;;) {
+        if (used + 4096 >= cap) {
+            cap *= 2;
+            buf = (char *)realloc(buf, cap);
+            if (!buf) abort();
+        }
+        ssize_t n = recv(cfd, buf + used, 4096, 0);
+        if (n <= 0) break;
+        used += (size_t)n;
+        buf[used] = '\0';
+        if (hdr_end == 0) {
+            char *sep = strstr(buf, "\r\n\r\n");
+            if (sep) {
+                hdr_end = (size_t)(sep - buf) + 4;
+                content_len = zelo_parse_content_length(buf, hdr_end);
+            }
+        }
+        if (hdr_end > 0 && used >= hdr_end + content_len) break;
+    }
+
+    // Parse request line: `<METHOD> <PATH> HTTP/1.1`
+    char *method = (char *)calloc(1, 1);
+    char *path = (char *)calloc(1, 1);
+    char *sp1 = strchr(buf, ' ');
+    if (sp1) {
+        size_t ml = (size_t)(sp1 - buf);
+        free(method);
+        method = (char *)malloc(ml + 1);
+        memcpy(method, buf, ml);
+        method[ml] = '\0';
+        char *sp2 = strchr(sp1 + 1, ' ');
+        if (sp2) {
+            size_t pl = (size_t)(sp2 - (sp1 + 1));
+            free(path);
+            path = (char *)malloc(pl + 1);
+            memcpy(path, sp1 + 1, pl);
+            path[pl] = '\0';
+        }
+    }
+    size_t blen = (hdr_end > 0 && used >= hdr_end) ? (used - hdr_end) : 0;
+    if (content_len > 0 && blen > content_len) blen = content_len;
+    char *body = (char *)malloc(blen + 1);
+    if (blen > 0) memcpy(body, buf + hdr_end, blen);
+    body[blen] = '\0';
+    free(buf);
+
+    g_http_conns[slot].fd = cfd;
+    g_http_conns[slot].method = method;
+    g_http_conns[slot].path = path;
+    g_http_conns[slot].body = body;
+    return (int64_t)(slot + 1);
+}
+
+const char *zelo_http_req_method(int64_t cid) {
+    int slot = (int)cid - 1;
+    if (slot < 0 || slot >= ZELO_MAX_HTTP_CONNS || !g_http_conns[slot].method) return "";
+    return g_http_conns[slot].method;
+}
+
+const char *zelo_http_req_path(int64_t cid) {
+    int slot = (int)cid - 1;
+    if (slot < 0 || slot >= ZELO_MAX_HTTP_CONNS || !g_http_conns[slot].path) return "";
+    return g_http_conns[slot].path;
+}
+
+const char *zelo_http_req_body(int64_t cid) {
+    int slot = (int)cid - 1;
+    if (slot < 0 || slot >= ZELO_MAX_HTTP_CONNS || !g_http_conns[slot].body) return "";
+    return g_http_conns[slot].body;
+}
+
+int64_t zelo_http_respond(int64_t cid, int64_t status, const char *ctype, const char *body) {
+    int slot = (int)cid - 1;
+    if (slot < 0 || slot >= ZELO_MAX_HTTP_CONNS || g_http_conns[slot].fd <= 0) return -1;
+    int cfd = g_http_conns[slot].fd;
+    const char *reason = (status == 200) ? "OK" : (status == 404 ? "Not Found" : "Error");
+    const char *ct = ctype ? ctype : "application/json";
+    const char *bd = body ? body : "";
+    size_t blen = strlen(bd);
+    char hdr[512];
+    int hlen = snprintf(
+        hdr, sizeof(hdr),
+        "HTTP/1.1 %lld %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
+        (long long)status, reason, ct, blen
+    );
+    ssize_t w1 = send(cfd, hdr, (size_t)hlen, 0);
+    ssize_t w2 = (blen > 0) ? send(cfd, bd, blen, 0) : 0;
+    close(cfd);
+    free(g_http_conns[slot].method);
+    free(g_http_conns[slot].path);
+    free(g_http_conns[slot].body);
+    memset(&g_http_conns[slot], 0, sizeof(ZeloHttpConn));
+    return (w1 >= 0 && w2 >= 0) ? (int64_t)blen : -1;
+}
+
+int64_t zelo_http_close(int64_t server_fd) {
+    if (server_fd < 0) return -1;
+    return close((int)server_fd) == 0 ? 0 : -1;
+}
+
+char *zelo_http_post_local(int64_t port, const char *path, const char *body) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return (char *)calloc(1, 1);
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons((uint16_t)port);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return (char *)calloc(1, 1);
+    }
+    const char *p = path ? path : "/";
+    const char *b = body ? body : "";
+    size_t blen = strlen(b);
+    char hdr[512];
+    int hlen = snprintf(
+        hdr, sizeof(hdr),
+        "POST %s HTTP/1.1\r\nHost: 127.0.0.1:%lld\r\nContent-Type: application/json\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
+        p, (long long)port, blen
+    );
+    (void)send(fd, hdr, (size_t)hlen, 0);
+    if (blen > 0) (void)send(fd, b, blen, 0);
+
+    size_t cap = 4096, used = 0;
+    char *resp = (char *)malloc(cap);
+    if (!resp) abort();
+    for (;;) {
+        if (used + 2048 >= cap) {
+            cap *= 2;
+            resp = (char *)realloc(resp, cap);
+            if (!resp) abort();
+        }
+        ssize_t n = recv(fd, resp + used, 2048, 0);
+        if (n <= 0) break;
+        used += (size_t)n;
+    }
+    close(fd);
+    resp[used] = '\0';
+    char *sep = strstr(resp, "\r\n\r\n");
+    if (!sep) return resp;
+    size_t rblen = used - (size_t)(sep - resp) - 4;
+    char *out = (char *)malloc(rblen + 1);
+    memcpy(out, sep + 4, rblen);
+    out[rblen] = '\0';
+    free(resp);
+    return out;
 }

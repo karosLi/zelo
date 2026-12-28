@@ -1,4 +1,4 @@
-# Zelo v0.8
+# Zelo v0.9
 
 **199× faster direct ARM64 compilation. 1,598× Apple Silicon Metal 4 Neural Accelerator GPU compute. True Octagon static proofs.**
 
@@ -8,7 +8,7 @@ Zelo (`.zl`, CLI `zelo`) is a compiled, zero-GC, capability-tracked, data-orient
 
 - **Fast Tier (`--dev` / `--jit` / `--supercompile`) — Zero External Toolchain**:
   - Directly emits AArch64 + **128-bit NEON SIMD (`FMLA.2D`/`FADD.2D`/`FMUL.4S`/`ADD.2D`)** machine code with zero `clang`, `ld`, `codesign`, `wasm-ld`, or LLVM!
-  - Natively compiles **multi-file local modules (`use ./mod as alias`)**, **polymorphic `Map<K, V>` hash tables** (auto-rehash + tombstones), **`enum` / exhaustive `match`**, **`f"..."` string interpolation**, **`s[a..b]` slicing**, **`str` concat/eq/len/byte_at/find/to_i64/hash/I/O** (pure zero-libc Darwin `SYS_write`), **`Vec<T>`** (`::new`/`::with_capacity`/`::zeroed`/`.len()`/`.push()` via zero-libc `SYS_mmap`, auto-NEON over `Vec`), **monomorphized `struct`s**, and **SoA `table`** into Apple Silicon `MAP_JIT` or self-signed ARM64 Mach-O (embedded SHA-256 `LC_CODE_SIGNATURE`), **139 B+** Linux x86-64 ELF, and Wasm32 1.0 in **0.24–0.85 ms/file**.
+  - Natively compiles **multi-file local modules (`use ./mod as alias`)**, **`impl` method blocks (`self` / `mut self` / generic `impl<T>`)**, **built-in `Option<T>` & `Result<T, E>` + `?` error propagation**, **polymorphic `Map<K, V>` hash tables** (auto-rehash + tombstones), **`enum` / exhaustive `match`**, **`f"..."` string interpolation**, **`s[a..b]` slicing**, **`str` concat/eq/len/byte_at/find/to_i64/hash/I/O** (pure zero-libc Darwin `SYS_write`), **`Vec<T>`** (`::new`/`::with_capacity`/`::zeroed`/`.len()`/`.push()` via zero-libc `SYS_mmap`, auto-NEON over `Vec`), **monomorphized `struct`s**, and **SoA `table`** into Apple Silicon `MAP_JIT` or self-signed ARM64 Mach-O (embedded SHA-256 `LC_CODE_SIGNATURE`), **139 B+** Linux x86-64 ELF, and Wasm32 1.0 in **0.24–0.85 ms/file**.
 - **Peak CPU & Metal 4 GPU Tier (`--release`)**:
   - Lazily `dlopen`s LLVM 22 (`libLLVM.dylib`) in-process with `ptr noalias align 64` vectorization for SoA `table` + `par for` / `par reduce` across heterogeneous P+E CPU cores (work-stealing pool).
   - First-class **`f16`** half-precision type (`Vec<f16>`, LLVM `half`, Metal `half` — zero-copy Unified Memory layout) and `exp`/`exp_f32`/`sin`/`cos`/`sqrt`/`sqrt_f32` GPU-native math builtins.
@@ -21,7 +21,7 @@ Zelo (`.zl`, CLI `zelo`) is a compiled, zero-GC, capability-tracked, data-orient
   - **`zelo doc` & `zelo fmt`**: Automatic Markdown + interactive searchable HTML API documentation generator (`--std`) and comment-preserving idempotent formatter (`--check`).
   - **VS Code Extension (`editors/vscode/`)**: Ready-to-use `.zl` TextMate grammar, language configuration, and live `zelo lsp` client (Octagon proof hover witnesses & `/* DBM proved */` inlay hints).
   - **`zelo new` / `zelo pkg`**: Manifest (`zelo.toml`) with per-dependency capability allowlist sandboxing and deterministic SHA-256 `zelo.lock`.
-  - **10 Embedded Standard Library Modules (`use std.*`)**: `std.math`, `std.bits`, `std.hash`, `std.crypto`, `std.sort`, `std.collections`, `std.str`, `std.fs`, `std.json`, `std.io`.
+  - **11 Embedded Standard Library Modules (`use std.*`)**: `std.math`, `std.bits`, `std.hash`, `std.crypto`, `std.sort`, `std.collections`, `std.str`, `std.fs`, `std.http` (`with net.Listen` / `with net.Connect`), `std.json` (`validate`, `count_keys`, `get_str`, `get_i64`, `escape`), `std.io`.
 
 ## Pure-Zelo Metal 4 End-to-End LLM Inference Engine (`examples/llm/`)
 
@@ -29,6 +29,7 @@ A complete, modular, zero-Python/zero-C++ autoregressive LLM inference engine wr
 - [`examples/llm/safetensors.zl`](examples/llm/safetensors.zl): Parses standard HuggingFace `model.safetensors` headers and streams FP16/FP32 weights directly into 16 KiB VM-page-aligned Unified Memory (`with fs.Read`).
 - [`examples/llm/tokenizer.zl`](examples/llm/tokenizer.zl): Zero-allocation-inner-loop Byte-Level BPE Tokenizer (`Map<str, i64>`, packed 64-bit `(left << 32) | right` merge table in `Map<i64, i64>`, `Vec<str>`).
 - [`examples/llm/qwen_metal4.zl`](examples/llm/qwen_metal4.zl): Multi-layer Qwen2.5/SmolLM2/Llama-3 GQA Prefill & Decode engine supporting **FP16** (`gpu_matmul_f16_off`) AND **Q8_0 Block Quantization** (`gpu_matmul_q8_off`, 32-element block `int8 + f16 scale`, 1.82–1.88× smaller), optional Qwen2.5 Q/K/V attention biases, GPU-transposed `tie_word_embeddings`, incremental RoPE, multi-layer KV-Cache, Temperature + Top-P nucleus sampling, and live token streaming.
+- [`examples/llm/openai_server.zl`](examples/llm/openai_server.zl): Pure-Zelo single-binary **OpenAI-Compatible Local Metal 4 LLM HTTP Server** (`GET /health`, `POST /v1/completions`) combining `impl`, `Result<T, E>` + `?`, `std.http` (`with net.Listen`), `std.json`, and Q8_0/FP16 Metal 4 GQA KV-Cache inference.
 - [`examples/llm/convert_hf.py`](examples/llm/convert_hf.py): Zero-dependency HuggingFace `config.json` + `model.safetensors` (BF16/F16/F32) + `tokenizer.json` converter (`--quant f16|q8_0`).
 - [`examples/llm/export_test_model.py`](examples/llm/export_test_model.py): Exports spec-compliant FP16/Q8_0 Safetensors + BPE tokenizer and cross-verifies **100% token-for-token exact parity** (`prompt_ids`, `gen_ids`, `gen_text`).
 

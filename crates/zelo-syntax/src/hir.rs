@@ -429,6 +429,62 @@ pub fn lower_and_monomorphize(prog: &Program) -> Result<HirProgram, Vec<Diagnost
         return Err(import_errors);
     }
 
+    // Auto-provide built-in generic `Option<T>` and `Result<T, E>` unless user declared their own
+    if !merged.enums.iter().any(|e| e.name == "Option") {
+        merged.enums.push(EnumDecl {
+            name: "Option".to_string(),
+            type_params: vec!["T".to_string()],
+            variants: vec![
+                EnumVariantDecl {
+                    name: "Some".to_string(),
+                    fields: vec![TypeExpr::Named { name: "T".to_string(), type_args: Vec::new() }],
+                    span: Span::default(),
+                },
+                EnumVariantDecl {
+                    name: "None".to_string(),
+                    fields: Vec::new(),
+                    span: Span::default(),
+                },
+            ],
+            span: Span::default(),
+        });
+    }
+    if !merged.enums.iter().any(|e| e.name == "Result") {
+        merged.enums.push(EnumDecl {
+            name: "Result".to_string(),
+            type_params: vec!["T".to_string(), "E".to_string()],
+            variants: vec![
+                EnumVariantDecl {
+                    name: "Ok".to_string(),
+                    fields: vec![TypeExpr::Named { name: "T".to_string(), type_args: Vec::new() }],
+                    span: Span::default(),
+                },
+                EnumVariantDecl {
+                    name: "Err".to_string(),
+                    fields: vec![TypeExpr::Named { name: "E".to_string(), type_args: Vec::new() }],
+                    span: Span::default(),
+                },
+            ],
+            span: Span::default(),
+        });
+    }
+
+    // Desugar `impl<T> TypeName<T> { fn method(...) }` into mangled functions `TypeName__method`
+    let impls = std::mem::take(&mut merged.impls);
+    for im in impls {
+        for mut m in im.methods {
+            let mut combined_tps = im.type_params.clone();
+            for tp in &m.type_params {
+                if !combined_tps.contains(tp) {
+                    combined_tps.push(tp.clone());
+                }
+            }
+            m.type_params = combined_tps;
+            m.name = format!("{}__{}", im.target_name, m.name);
+            merged.functions.push(m);
+        }
+    }
+
     let mut lowerer = Lowerer::new(&merged, module_aliases);
     lowerer.run()?;
     Ok(HirProgram {
@@ -451,6 +507,8 @@ struct Lowerer<'a> {
 
     monomorphized_structs: HashMap<String, HirStruct>,
     monomorphized_enums: HashMap<String, HirEnum>,
+    type_origins: HashMap<String, (String, Vec<Ty>)>,
+    current_ret_ty: Ty,
     hir_structs: Vec<HirStruct>,
     hir_enums: Vec<HirEnum>,
     hir_tables: Vec<HirTable>,
@@ -491,6 +549,8 @@ impl<'a> Lowerer<'a> {
             const_types: HashMap::new(),
             monomorphized_structs: HashMap::new(),
             monomorphized_enums: HashMap::new(),
+            type_origins: HashMap::new(),
+            current_ret_ty: Ty::Void,
             hir_structs: Vec::new(),
             hir_enums: Vec::new(),
             hir_tables: Vec::new(),
@@ -609,6 +669,7 @@ impl<'a> Lowerer<'a> {
             }
             let ret_ty = self.resolve_type(&decl.ret_ty, &subst, decl.span);
             self.fn_sigs.insert(mangled.clone(), (param_tys, ret_ty.clone()));
+            let prev_ret_ty = std::mem::replace(&mut self.current_ret_ty, ret_ty.clone());
 
             let requires: Vec<HirExpr> = decl
                 .requires
@@ -621,6 +682,7 @@ impl<'a> Lowerer<'a> {
                 .map(|e| self.lower_expr(e, &mut env, &subst))
                 .collect();
             let body = self.lower_block(&decl.body, &mut env, &subst);
+            self.current_ret_ty = prev_ret_ty;
 
             self.hir_fns.push(HirFn {
                 name: mangled,
@@ -731,6 +793,7 @@ impl<'a> Lowerer<'a> {
             fields,
         };
         self.monomorphized_structs.insert(mangled.clone(), hs.clone());
+        self.type_origins.insert(mangled.clone(), (name.to_string(), type_args.to_vec()));
         self.hir_structs.push(hs);
         mangled
     }
@@ -779,6 +842,7 @@ impl<'a> Lowerer<'a> {
             variants,
         };
         self.monomorphized_enums.insert(mangled.clone(), he.clone());
+        self.type_origins.insert(mangled.clone(), (name.to_string(), type_args.to_vec()));
         self.hir_enums.push(he);
         mangled
     }
@@ -1350,24 +1414,45 @@ impl<'a> Lowerer<'a> {
                             }
                         }
                     }
-                    let tag = match found_tag {
-                        Some(t) => t,
-                        None => {
-                            self.errors.push(Diagnostic::error(
-                                "E0217",
-                                format!("enum `{}` has no variant `{}`", mangled, method),
-                                span,
-                            ));
-                            0
-                        }
-                    };
+                    if let Some(tag) = found_tag {
+                        return HirExpr {
+                            kind: HirExprKind::EnumLit {
+                                enum_name: mangled.clone(),
+                                tag,
+                                payload: hargs,
+                            },
+                            ty: Ty::Enum(mangled),
+                            span,
+                        };
+                    }
+                }
+                // Check `impl TypeName { fn associated_method(...) }`
+                let assoc_template = format!("{}__{}", type_name, method);
+                if let Some(&decl) = self.fn_templates.get(&assoc_template) {
+                    let concrete_args: Vec<Ty> = type_args
+                        .iter()
+                        .map(|t| self.resolve_type(t, subst, span))
+                        .collect();
+                    let mangled = mangle_fn_name(&assoc_template, &concrete_args);
+                    let mut fn_subst = HashMap::new();
+                    for (tp, concrete) in decl.type_params.iter().zip(concrete_args.iter()) {
+                        fn_subst.insert(tp.clone(), concrete.clone());
+                    }
+                    let ret_ty = self.resolve_type(&decl.ret_ty, &fn_subst, span);
+                    let call_args: Vec<(ParamMode, HirExpr)> = args
+                        .iter()
+                        .zip(hargs.into_iter())
+                        .map(|(a, ha)| (a.mode, ha))
+                        .collect();
+                    if !self.instantiated_fns.contains(&mangled) {
+                        self.pending_fn_insts.push((assoc_template, concrete_args, span));
+                    }
                     return HirExpr {
-                        kind: HirExprKind::EnumLit {
-                            enum_name: mangled.clone(),
-                            tag,
-                            payload: hargs,
+                        kind: HirExprKind::Call {
+                            callee: mangled,
+                            args: call_args,
                         },
-                        ty: Ty::Enum(mangled),
+                        ty: ret_ty,
                         span,
                     };
                 }
@@ -1599,6 +1684,55 @@ impl<'a> Lowerer<'a> {
                             span,
                         }
                     }
+                    (Ty::Struct(tname) | Ty::Enum(tname) | Ty::Table(tname), _) => {
+                        let (base_name, concrete_args) = self
+                            .type_origins
+                            .get(tname)
+                            .cloned()
+                            .unwrap_or_else(|| (tname.clone(), Vec::new()));
+                        let impl_template = format!("{}__{}", base_name, method);
+                        if let Some(&decl) = self.fn_templates.get(&impl_template) {
+                            let mangled = mangle_fn_name(&impl_template, &concrete_args);
+                            let mut fn_subst = HashMap::new();
+                            for (tp, concrete) in decl.type_params.iter().zip(concrete_args.iter()) {
+                                fn_subst.insert(tp.clone(), concrete.clone());
+                            }
+                            let ret_ty = self.resolve_type(&decl.ret_ty, &fn_subst, span);
+                            let self_mode = decl.params.first().map(|p| p.mode).unwrap_or(ParamMode::Read);
+                            let mut all_args = Vec::with_capacity(hargs.len() + 1);
+                            all_args.push((self_mode, hrec));
+                            for (idx, ha) in hargs.into_iter().enumerate() {
+                                let pmode = decl
+                                    .params
+                                    .get(idx + 1)
+                                    .map(|p| p.mode)
+                                    .unwrap_or(ParamMode::Read);
+                                all_args.push((pmode, ha));
+                            }
+                            if !self.instantiated_fns.contains(&mangled) {
+                                self.pending_fn_insts.push((impl_template, concrete_args, span));
+                            }
+                            HirExpr {
+                                kind: HirExprKind::Call {
+                                    callee: mangled,
+                                    args: all_args,
+                                },
+                                ty: ret_ty,
+                                span,
+                            }
+                        } else {
+                            self.errors.push(Diagnostic::error(
+                                "E0210",
+                                format!("type `{}` has no method `{}`", base_name, method),
+                                span,
+                            ));
+                            HirExpr {
+                                kind: HirExprKind::IntLit(0),
+                                ty: Ty::I64,
+                                span,
+                            }
+                        }
+                    }
                     _ => {
                         self.errors.push(Diagnostic::error(
                             "E0210",
@@ -1709,6 +1843,117 @@ impl<'a> Lowerer<'a> {
                         end: Box::new(hend),
                     },
                     ty: Ty::Str,
+                    span,
+                }
+            }
+            ExprKind::Try(inner) => {
+                let he = self.lower_expr(inner, env, subst);
+                let Ty::Enum(in_ename) = &he.ty else {
+                    self.errors.push(Diagnostic::error(
+                        "E0225",
+                        format!("`?` operator requires a `Result`/`Option` enum, found `{:?}`", he.ty),
+                        span,
+                    ));
+                    return he;
+                };
+                let in_ename = in_ename.clone();
+                let Some(in_enum) = self.monomorphized_enums.get(&in_ename).cloned() else {
+                    self.errors.push(Diagnostic::error("E0225", format!("unknown enum `{}` in `?`", in_ename), span));
+                    return he;
+                };
+                if in_enum.variants.len() < 2 || in_enum.variants[0].1.len() != 1 {
+                    self.errors.push(Diagnostic::error(
+                        "E0225",
+                        format!("enum `{}` cannot be used with `?` (expected Ok(T)/Err(E) or Some(T)/None)", in_ename),
+                        span,
+                    ));
+                    return he;
+                }
+                let ok_ty = in_enum.variants[0].1[0].clone();
+                let err_fields = in_enum.variants[1].1.clone();
+                let Ty::Enum(ret_ename) = self.current_ret_ty.clone() else {
+                    self.errors.push(Diagnostic::error(
+                        "E0226",
+                        format!("`?` operator used in function returning `{:?}` instead of a compatible `Result`/`Option` enum", self.current_ret_ty),
+                        span,
+                    ));
+                    return HirExpr { kind: HirExprKind::IntLit(0), ty: ok_ty, span };
+                };
+                let ret_ok = self
+                    .monomorphized_enums
+                    .get(&ret_ename)
+                    .map(|re| re.variants.len() >= 2 && re.variants[1].1.len() == err_fields.len())
+                    .unwrap_or(false);
+                if !ret_ok {
+                    self.errors.push(Diagnostic::error(
+                        "E0226",
+                        format!("incompatible `?` error propagation from `{}` into return type `{}`", in_ename, ret_ename),
+                        span,
+                    ));
+                    return HirExpr { kind: HirExprKind::IntLit(0), ty: ok_ty, span };
+                }
+
+                let ok_arm = HirMatchArm {
+                    pattern: HirPattern::Variant {
+                        enum_name: in_ename.clone(),
+                        tag: 0,
+                        bindings: vec![("__try_ok".to_string(), ok_ty.clone())],
+                    },
+                    body: HirBlock {
+                        stmts: Vec::new(),
+                        tail_expr: Some(Box::new(HirExpr {
+                            kind: HirExprKind::Var("__try_ok".to_string()),
+                            ty: ok_ty.clone(),
+                            span,
+                        })),
+                        ty: ok_ty.clone(),
+                        span,
+                    },
+                    span,
+                };
+                let (err_bindings, err_payload) = if let Some(ety) = err_fields.first() {
+                    (
+                        vec![("__try_err".to_string(), ety.clone())],
+                        vec![HirExpr {
+                            kind: HirExprKind::Var("__try_err".to_string()),
+                            ty: ety.clone(),
+                            span,
+                        }],
+                    )
+                } else {
+                    (Vec::new(), Vec::new())
+                };
+                let err_arm = HirMatchArm {
+                    pattern: HirPattern::Variant {
+                        enum_name: in_ename,
+                        tag: 1,
+                        bindings: err_bindings,
+                    },
+                    body: HirBlock {
+                        stmts: vec![HirStmt::Return {
+                            value: Some(HirExpr {
+                                kind: HirExprKind::EnumLit {
+                                    enum_name: ret_ename.clone(),
+                                    tag: 1,
+                                    payload: err_payload,
+                                },
+                                ty: Ty::Enum(ret_ename),
+                                span,
+                            }),
+                            span,
+                        }],
+                        tail_expr: None,
+                        ty: Ty::Void,
+                        span,
+                    },
+                    span,
+                };
+                HirExpr {
+                    kind: HirExprKind::Match {
+                        scrutinee: Box::new(he),
+                        arms: vec![ok_arm, err_arm],
+                    },
+                    ty: ok_ty,
                     span,
                 }
             }
@@ -1978,11 +2223,14 @@ fn builtin_return_type(name: &str, _args: &[(ParamMode, HirExpr)]) -> Option<Ty>
         "clock_ns" | "arg_count" | "arg_i64" | "abs_i64" | "min_i64" | "max_i64" | "splitmix64"
         | "crc32c_bench" | "sha256_bench" | "base64_bench" | "sort_bench" | "map_bench" | "heap_bench"
         | "json_bench" | "churn_bench" | "str_len" | "str_byte_at" | "str_find" | "str_to_i64"
-        | "str_hash" | "json_count_keys" | "fs_file_size" | "fs_write_str" | "fs_write_bytes"
-        | "fs_read_u64_le" | "fs_read_u8_into" | "fs_read_f16_into" | "fs_read_f32_into"
-        | "fs_write_f16_vec" | "fs_write_f32_vec"
+        | "str_hash" | "json_count_keys" | "json_get_i64" | "fs_file_size" | "fs_write_str"
+        | "fs_write_bytes" | "fs_read_u64_le" | "fs_read_u8_into" | "fs_read_f16_into"
+        | "fs_read_f32_into" | "fs_write_f16_vec" | "fs_write_f32_vec"
+        | "http_listen" | "http_local_port" | "http_accept" | "http_respond" | "http_close"
         | "gpu_local_r" | "gpu_local_c" | "gpu_group_r" | "gpu_group_c" => Ty::I64,
-        "arg_str" | "str_from_byte" | "fs_read_str" | "fs_read_str_range" => Ty::Str,
+        "arg_str" | "str_from_byte" | "fs_read_str" | "fs_read_str_range"
+        | "json_get_str" | "json_escape" | "http_req_method" | "http_req_path"
+        | "http_req_body" | "http_post_local" => Ty::Str,
         "fs_read_bytes" => Ty::Vec(Box::new(Ty::I64)),
         "fs_read_u8_slice" => Ty::Vec(Box::new(Ty::U8)),
         "fs_read_f16_slice" => Ty::Vec(Box::new(Ty::F16)),

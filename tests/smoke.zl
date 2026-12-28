@@ -65,3 +65,47 @@ fn test_map_and_str_primitives() {
     assert(str.find("abc_zelo_xyz", "zelo", 0) == 4)
     assert(str.to_i64("-2048") == -2048)
 }
+
+struct Accum {
+    total: i64,
+}
+
+impl Accum {
+    fn add(mut self, v: i64) {
+        self.total += v
+    }
+
+    fn value(self) -> i64 {
+        self.total
+    }
+}
+
+fn safe_half(x: i64) -> Result<i64, str> {
+    if (x & 1) != 0 {
+        return Result<i64, str>::Err("odd")
+    }
+    Result<i64, str>::Ok(x / 2)
+}
+
+fn double_half(x: i64) -> Result<i64, str> {
+    let h = safe_half(x)?
+    Result<i64, str>::Ok(h + 10)
+}
+
+@test
+fn test_impl_and_try_operator() {
+    var a = Accum { total: 5 }
+    a.add(12)
+    a.add(3)
+    assert(a.value() == 20)
+    let ok_val = match double_half(14) {
+        Result::Ok(v) => v,
+        Result::Err(_) => -1,
+    }
+    let err_tag = match double_half(9) {
+        Result::Ok(_) => "ok",
+        Result::Err(e) => e,
+    }
+    assert(ok_val == 17)
+    assert(err_tag == "odd")
+}

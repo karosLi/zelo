@@ -14,6 +14,9 @@ pub fn builtin_effect(name: &str) -> Option<&'static str> {
         | "fs_read_bytes" | "fs_read_u8_slice" | "fs_read_u8_into" | "fs_read_f16_slice"
         | "fs_read_f32_slice" | "fs_read_f16_into" | "fs_read_f32_into" => Some("fs.Read"),
         "fs_write_str" | "fs_write_bytes" | "fs_write_f16_vec" | "fs_write_f32_vec" => Some("fs.Write"),
+        "http_listen" | "http_local_port" | "http_accept" | "http_req_method" | "http_req_path"
+        | "http_req_body" | "http_respond" | "http_close" => Some("net.Listen"),
+        "http_post_local" => Some("net.Connect"),
         _ => None,
     }
 }
@@ -59,6 +62,16 @@ fn expand_effect(e: &str, out: &mut HashSet<String>) {
         }
         "fs.Write" => {
             out.insert("fs.Write".to_string());
+        }
+        "net" => {
+            out.insert("net.Listen".to_string());
+            out.insert("net.Connect".to_string());
+        }
+        "net.Listen" => {
+            out.insert("net.Listen".to_string());
+        }
+        "net.Connect" => {
+            out.insert("net.Connect".to_string());
         }
         other => {
             out.insert(other.to_string());

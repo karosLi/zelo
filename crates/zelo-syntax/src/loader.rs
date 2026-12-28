@@ -158,6 +158,14 @@ fn resolve_local_imports(
                 prog.tables.push(t);
             }
         }
+        for mut im in sub.impls {
+            for m in &mut im.methods {
+                m.is_test = false;
+                m.is_bench = false;
+                rewrite_block_fn_calls(&mut m.body, &local_fn_renames);
+            }
+            prog.impls.push(im);
+        }
         for c in sub.consts {
             if !prog.consts.iter().any(|x| x.name == c.name) {
                 prog.consts.push(c);
@@ -292,6 +300,7 @@ fn rewrite_expr_fn_calls(expr: &mut Expr, renames: &HashMap<String, String>) {
             rewrite_expr_fn_calls(start, renames);
             rewrite_expr_fn_calls(end, renames);
         }
+        ExprKind::Try(inner) => rewrite_expr_fn_calls(inner, renames),
         ExprKind::StrInterp { parts } => {
             for p in parts {
                 if let InterpPart::Expr(e) = p {
