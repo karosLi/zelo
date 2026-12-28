@@ -1648,3 +1648,713 @@ print("OPENAI_SERVER_E2E_OK")
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn security_p0_par_data_race_and_contract_soundness() {
+    let tmp = std::env::temp_dir().join(format!("zelo_v11_p0_ver_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    let zelo = env!("CARGO_BIN_EXE_zelo");
+
+    // 1. Compile-time E0304: `par for` mutating outer scalar
+    let r1 = tmp.join("race_scalar.zl");
+    fs::write(
+        &r1,
+        r#"
+fn main() -> i64 {
+    var sum: i64 = 0
+    par for i in 0..100 {
+        sum += i
+    }
+    sum
+}
+"#,
+    )
+    .unwrap();
+    let out1 = Command::new(&zelo).args(["check", r1.to_str().unwrap()]).output().unwrap();
+    assert!(!out1.status.success(), "par outer scalar mutation must be rejected");
+    assert!(
+        String::from_utf8_lossy(&out1.stderr).contains("E0304"),
+        "expected E0304, got:\n{}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+
+    // 2. Compile-time E0304: `par for` writing constant index on outer Vec
+    let r2 = tmp.join("race_const_idx.zl");
+    fs::write(
+        &r2,
+        r#"
+fn main() -> i64 {
+    var a = Vec<i64>::zeroed(16)
+    par for i in 0..16 {
+        a[0] = i
+    }
+    a[0]
+}
+"#,
+    )
+    .unwrap();
+    let out2 = Command::new(&zelo).args(["check", r2.to_str().unwrap()]).output().unwrap();
+    assert!(!out2.status.success());
+    assert!(String::from_utf8_lossy(&out2.stderr).contains("E0304"));
+
+    // 3. Compile-time E0304: `par for` conflicting cross-iteration write indices (`a[i]` and `a[i + 1]`)
+    let r3 = tmp.join("race_overlap.zl");
+    fs::write(
+        &r3,
+        r#"
+fn main() -> i64 {
+    var a = Vec<i64>::zeroed(100)
+    par for i in 0..99 {
+        a[i] = i
+        a[i + 1] = i + 1
+    }
+    a[0]
+}
+"#,
+    )
+    .unwrap();
+    let out3 = Command::new(&zelo).args(["check", r3.to_str().unwrap()]).output().unwrap();
+    assert!(!out3.status.success());
+    assert!(String::from_utf8_lossy(&out3.stderr).contains("E0304"));
+
+    // 4. Compile-time E0304: `par for` calling `.push` on outer Vec
+    let r4 = tmp.join("race_push.zl");
+    fs::write(
+        &r4,
+        r#"
+fn main() -> i64 {
+    var a = Vec<i64>::new()
+    par for i in 0..16 {
+        a.push(i)
+    }
+    a.len()
+}
+"#,
+    )
+    .unwrap();
+    let out4 = Command::new(&zelo).args(["check", r4.to_str().unwrap()]).output().unwrap();
+    assert!(!out4.status.success());
+    assert!(String::from_utf8_lossy(&out4.stderr).contains("E0304"));
+
+    // 5. Compile-time E0301: use-after-move across loop iterations
+    let r5 = tmp.join("loop_move.zl");
+    fs::write(
+        &r5,
+        r#"
+fn consume(take x: i64) -> i64 { x }
+fn main() -> i64 {
+    let k: i64 = 7
+    var i: i64 = 0
+    while i < 3 {
+        let _ = consume(take k)
+        i += 1
+    }
+    0
+}
+"#,
+    )
+    .unwrap();
+    let out5 = Command::new(&zelo).args(["check", r5.to_str().unwrap()]).output().unwrap();
+    assert!(!out5.status.success());
+    assert!(String::from_utf8_lossy(&out5.stderr).contains("E0301"));
+
+    // 6. Compile-time E0503: caller statically violates `requires`
+    let r6 = tmp.join("bad_req_static.zl");
+    fs::write(
+        &r6,
+        r#"
+fn positive_only(x: i64) -> i64 requires x > 0 { x + 1 }
+fn main() -> i64 {
+    positive_only(-5)
+}
+"#,
+    )
+    .unwrap();
+    let out6 = Command::new(&zelo).args(["check", r6.to_str().unwrap()]).output().unwrap();
+    assert!(!out6.status.success(), "static requires violation must fail");
+    assert!(
+        String::from_utf8_lossy(&out6.stderr).contains("E0503"),
+        "expected E0503, got:\n{}",
+        String::from_utf8_lossy(&out6.stderr)
+    );
+
+    // 7. Compile-time E0504: function statically violates `ensures`
+    let r7 = tmp.join("bad_ens_static.zl");
+    fs::write(
+        &r7,
+        r#"
+fn always_pos() -> i64 ensures result > 0 {
+    -3
+}
+fn main() -> i64 { always_pos() }
+"#,
+    )
+    .unwrap();
+    let out7 = Command::new(&zelo).args(["check", r7.to_str().unwrap()]).output().unwrap();
+    assert!(!out7.status.success(), "static ensures violation must fail");
+    assert!(
+        String::from_utf8_lossy(&out7.stderr).contains("E0504"),
+        "expected E0504, got:\n{}",
+        String::from_utf8_lossy(&out7.stderr)
+    );
+
+    // 8. Runtime contract trap on BOTH Direct ARM64 and LLVM 22 when dynamic caller violates `requires`
+    //    (proves `requires` can NEVER bypass Octagon bounds checks!)
+    let r8 = tmp.join("bad_req_dyn.zl");
+    fs::write(
+        &r8,
+        r#"
+fn unchecked_index(a: Vec<i64>, idx: i64) -> i64 requires idx >= 0 && idx < a.len() {
+    a[idx]
+}
+fn dyn_bad(n: i64) -> i64 {
+    var k: i64 = n
+    for i in 0..2 { k += 10 }
+    k
+}
+fn main() -> i64 {
+    var a = Vec<i64>::zeroed(4)
+    let bad = dyn_bad(5)
+    unchecked_index(a, bad)
+}
+"#,
+    )
+    .unwrap();
+
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        let dev_bin = tmp.join("req_dyn_dev");
+        assert!(Command::new(&zelo)
+            .args(["build", "--dev", "--no-cache", r8.to_str().unwrap(), "-o", dev_bin.to_str().unwrap()])
+            .status()
+            .unwrap()
+            .success());
+        let run_dev = Command::new(&dev_bin).output().unwrap();
+        assert!(!run_dev.status.success(), "Direct ARM64 must trap on dynamic requires violation");
+        assert!(String::from_utf8_lossy(&run_dev.stderr).contains("contract violation"));
+
+        let rel_bin = tmp.join("req_dyn_rel");
+        assert!(Command::new(&zelo)
+            .args(["build", "--release", "--no-cache", r8.to_str().unwrap(), "-o", rel_bin.to_str().unwrap()])
+            .status()
+            .unwrap()
+            .success());
+        let run_rel = Command::new(&rel_bin).output().unwrap();
+        assert!(!run_rel.status.success(), "LLVM 22 must trap on dynamic requires violation");
+        assert!(String::from_utf8_lossy(&run_rel.stderr).contains("contract violation"));
+    }
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn security_p0_dual_backend_oob_div0_and_intmin_traps() {
+    let tmp = std::env::temp_dir().join(format!("zelo_v11_p0_traps_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    let zelo = env!("CARGO_BIN_EXE_zelo");
+
+    let cases: [(&str, &str, &str); 4] = [
+        (
+            "oob_vec",
+            r#"
+fn dyn_idx(k: i64) -> i64 {
+    var x: i64 = k
+    for i in 0..2 { x += 5 }
+    x
+}
+fn main() -> i64 {
+    var a = Vec<i64>::zeroed(4)
+    let idx = dyn_idx(1)
+    a[idx]
+}
+"#,
+            "out of bounds",
+        ),
+        (
+            "oob_neon",
+            r#"
+fn dyn_end(k: i64) -> i64 {
+    var x: i64 = k
+    for i in 0..2 { x += 10 }
+    x
+}
+fn main() -> i64 {
+    var a = Vec<f64>::zeroed(4)
+    let bad_n = dyn_end(4)
+    for i in 0..bad_n {
+        a[i] = a[i] + 1.0
+    }
+    0
+}
+"#,
+            "out of bounds",
+        ),
+        (
+            "div_zero",
+            r#"
+fn dyn_zero(k: i64) -> i64 {
+    var x: i64 = k
+    for i in 0..2 { x -= 1 }
+    x
+}
+fn main() -> i64 {
+    let d = dyn_zero(2)
+    100 / d
+}
+"#,
+            "division by zero",
+        ),
+        (
+            "div_intmin_m1",
+            r#"
+fn dyn_neg1(k: i64) -> i64 {
+    var x: i64 = k
+    for i in 0..2 { x -= 1 }
+    x
+}
+fn main() -> i64 {
+    let min_v: i64 = -9223372036854775807 - 1
+    let d = dyn_neg1(1)
+    min_v / d
+}
+"#,
+            "overflow",
+        ),
+    ];
+
+    for (name, src, expected_msg) in cases {
+        let fpath = tmp.join(format!("{}.zl", name));
+        fs::write(&fpath, src).unwrap();
+
+        let dev_bin = tmp.join(format!("{}_dev", name));
+        let st_dev = Command::new(&zelo)
+            .args(["build", "--dev", "--no-cache", fpath.to_str().unwrap(), "-o", dev_bin.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(
+            st_dev.status.success(),
+            "dev build failed for {}: {}",
+            name,
+            String::from_utf8_lossy(&st_dev.stderr)
+        );
+        let run_dev = Command::new(&dev_bin).output().unwrap();
+        assert!(
+            !run_dev.status.success(),
+            "Direct ARM64 MUST trap on {} (got exit 0!)",
+            name
+        );
+        let dev_err = String::from_utf8_lossy(&run_dev.stderr);
+        assert!(
+            dev_err.contains(expected_msg),
+            "Direct ARM64 stderr for {} missing `{}`: {}",
+            name,
+            expected_msg,
+            dev_err
+        );
+
+        let rel_bin = tmp.join(format!("{}_rel", name));
+        let st_rel = Command::new(&zelo)
+            .args(["build", "--release", "--no-cache", fpath.to_str().unwrap(), "-o", rel_bin.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(
+            st_rel.status.success(),
+            "release build failed for {}: {}",
+            name,
+            String::from_utf8_lossy(&st_rel.stderr)
+        );
+        let run_rel = Command::new(&rel_bin).output().unwrap();
+        assert!(
+            !run_rel.status.success(),
+            "LLVM 22 MUST trap on {} (got exit 0!)",
+            name
+        );
+        let rel_err = String::from_utf8_lossy(&run_rel.stderr);
+        assert!(
+            rel_err.contains(expected_msg),
+            "LLVM 22 stderr for {} missing `{}`: {}",
+            name,
+            expected_msg,
+            rel_err
+        );
+    }
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn security_p1_http_hardening_fs_and_gpu_bounds_trap() {
+    let tmp = std::env::temp_dir().join(format!("zelo_v11_p1_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    let zelo = env!("CARGO_BIN_EXE_zelo");
+
+    // 1. `fs.read_f16_slice` on missing file must return len == 0 (never a fake zero-filled slice!)
+    //    AND HTTP server hardening: 431 oversized header, 413 oversized Content-Length, 400 malformed CL,
+    //    CRLF injection rejection in `http.respond`, followed by healthy 200 response!
+    let srv_src = tmp.join("hardened_srv.zl");
+    fs::write(
+        &srv_src,
+        r#"
+use std.fs as fs
+use std.http as http
+
+fn main() -> i64 with io, fs.Read, net.Listen {
+    let missing = fs.read_f16_slice("/nonexistent_zelo_v11_file.bin", 0, 128)
+    assert missing.len() == 0
+
+    let srv = http.listen(0)
+    assert srv >= 0
+    let port = http.local_port(srv)
+    println(f"READY port={port}")
+
+    // Request 1: attempt CRLF injection in Content-Type -> must return -1 and refuse injection
+    let c1 = http.accept(srv)
+    let bad_rc = http.respond(c1, 200, "text/plain\r\nX-Injected: evil", "nope")
+    assert bad_rc == -1
+
+    // Request 2: clean request after malicious 431/413/400 probes were auto-rejected inside accept()
+    let c2 = http.accept(srv)
+    let p2 = http.req_path(c2)
+    let ok_rc = http.respond(c2, 200, "text/plain", f"ok:{p2}")
+    assert ok_rc > 0
+
+    http.close(srv)
+    println("HARDENED_SRV_DONE")
+    0
+}
+"#,
+    )
+    .unwrap();
+    let srv_bin = tmp.join("hardened_srv");
+    assert!(Command::new(&zelo)
+        .args(["build", "--release", "--no-cache", srv_src.to_str().unwrap(), "-o", srv_bin.to_str().unwrap()])
+        .status()
+        .unwrap()
+        .success());
+
+    let probe = Command::new("python3")
+        .args([
+            "-c",
+            r#"
+import socket, subprocess, sys
+srv_bin = sys.argv[1]
+p = subprocess.Popen([srv_bin], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+ready = p.stdout.readline().strip()
+assert ready.startswith("READY port="), f"bad ready: {ready}"
+port = int(ready.split("port=")[1])
+
+def raw_req(payload: bytes) -> bytes:
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+        try:
+            s.sendall(payload)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        chunks = []
+        while True:
+            try:
+                d = s.recv(4096)
+            except ConnectionResetError:
+                break
+            if not d:
+                break
+            chunks.append(d)
+        return b"".join(chunks)
+
+# 1. Oversized header (> 64 KiB) -> HTTP 431
+r431 = raw_req(b"GET / HTTP/1.1\r\nX-Pad: " + b"A" * 70000 + b"\r\n\r\n")
+assert b"431" in r431, f"expected 431, got {r431[:80]!r}"
+
+# 2. Oversized Content-Length -> HTTP 413
+r413 = raw_req(b"POST / HTTP/1.1\r\nContent-Length: 999999999\r\n\r\n")
+assert b"413" in r413, f"expected 413, got {r413[:80]!r}"
+
+# 3. Malformed Content-Length -> HTTP 400
+r400 = raw_req(b"POST / HTTP/1.1\r\nContent-Length: abc\r\n\r\n")
+assert b"400" in r400, f"expected 400, got {r400[:80]!r}"
+
+# 4. Connection 1 triggers CRLF respond rejection (closes without injected header)
+rcrlf = raw_req(b"GET /crlf HTTP/1.1\r\nHost: localhost\r\n\r\n")
+assert b"X-Injected" not in rcrlf, f"CRLF header leaked: {rcrlf!r}"
+
+# 5. Connection 2 succeeds cleanly with HTTP 200
+r200 = raw_req(b"GET /healthy HTTP/1.1\r\nHost: localhost\r\n\r\n")
+assert b"200 OK" in r200 and b"ok:/healthy" in r200, f"bad 200: {r200!r}"
+
+out = p.stdout.read()
+p.wait(timeout=5)
+assert p.returncode == 0 and "HARDENED_SRV_DONE" in out, f"srv failed: rc={p.returncode} out={out} err={p.stderr.read()}"
+print("HTTP_HARDENING_OK")
+"#,
+            srv_bin.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        probe.status.success(),
+        "HTTP hardening probe failed:\n{}\n{}",
+        String::from_utf8_lossy(&probe.stdout),
+        String::from_utf8_lossy(&probe.stderr)
+    );
+
+    // 2. Metal 4 GPU matmul bounds trap (runs BEFORE Metal device init, so safe even on headless CI VMs!)
+    let gpu_oob_src = tmp.join("gpu_oob.zl");
+    fs::write(
+        &gpu_oob_src,
+        r#"
+fn main() -> i64 {
+    var a = Vec<f16>::zeroed(64 * 64)
+    var b = Vec<f16>::zeroed(64 * 64)
+    var c_too_small = Vec<f32>::zeroed(16)
+    gpu_matmul_f16(c_too_small, a, b, 64, 64, 64)
+    gpu_sync()
+    0
+}
+"#,
+    )
+    .unwrap();
+    let gpu_oob_bin = tmp.join("gpu_oob");
+    assert!(Command::new(&zelo)
+        .args(["build", "--release", "--no-cache", gpu_oob_src.to_str().unwrap(), "-o", gpu_oob_bin.to_str().unwrap()])
+        .status()
+        .unwrap()
+        .success());
+    let run_gpu_oob = Command::new(&gpu_oob_bin).output().unwrap();
+    assert!(!run_gpu_oob.status.success(), "undersized GPU matmul buffer must trap");
+    let gerr = String::from_utf8_lossy(&run_gpu_oob.stderr);
+    assert!(
+        gerr.contains("zelo-gpu: buffer out of bounds"),
+        "expected GPU bounds trap message, got: {}",
+        gerr
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn security_p2_deterministic_drop_and_scoped_string_arena_flat_rss() {
+    let tmp = std::env::temp_dir().join(format!("zelo_v11_p2_drop_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    let zelo = env!("CARGO_BIN_EXE_zelo");
+
+    // Allocate 3,000 x 128 KiB Vec<f64> (= 384 MiB cumulative!) + 3,000 Map<str, i64> + temp f-strings!
+    // Without deterministic Drop + scoped string arena, peak RSS balloons > 400 MiB.
+    // With Zelo v1.1 RAII Drop + scoped string arena, peak RSS stays flat (< 64 MiB)!
+    let src = tmp.join("drop_stress.zl");
+    fs::write(
+        &src,
+        r#"
+fn main() -> i64 with io {
+    var acc: i64 = 0
+    for iter in 0..3000 {
+        var buf = Vec<f64>::zeroed(16384)
+        buf[0] = (iter as f64) + 1.0
+        buf[16383] = 2.0
+        var m = Map<str, i64>::new()
+        let key = f"req_{iter}_key_{iter * 3}"
+        m.insert(key, iter)
+        let got = m.get_or(key, -1)
+        acc += got + (buf[0] as i64) + (buf[16383] as i64)
+    }
+    println_i64(acc)
+    0
+}
+"#,
+    )
+    .unwrap();
+    let bin = tmp.join("drop_stress");
+    assert!(Command::new(&zelo)
+        .args(["build", "--release", "--no-cache", src.to_str().unwrap(), "-o", bin.to_str().unwrap()])
+        .status()
+        .unwrap()
+        .success());
+
+    let check_rss = Command::new("python3")
+        .args([
+            "-c",
+            r#"
+import resource, subprocess, sys
+r = subprocess.run([sys.argv[1]], capture_output=True, text=True)
+assert r.returncode == 0, f"stress bin failed: {r.stderr}"
+# Expected: sum_{i=0..2999} (i + (i+1) + 2) = 2 * (2999*3000/2) + 3*3000 = 8997000 + 9000 = 9006000
+assert r.stdout.strip() == "9006000", f"wrong checksum: {r.stdout.strip()}"
+ru = resource.getrusage(resource.RUSAGE_CHILDREN)
+# On macOS ru_maxrss is in bytes; on Linux it is in KiB.
+rss_mib = (ru.ru_maxrss / (1024.0 * 1024.0)) if sys.platform == "darwin" else (ru.ru_maxrss / 1024.0)
+print(f"FLAT_RSS_OK peak_rss_mib={rss_mib:.2f}")
+assert rss_mib < 64.0, f"memory leak detected! peak RSS={rss_mib:.2f} MiB (expected < 64 MiB for 384 MiB cumulative alloc)"
+"#,
+            bin.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        check_rss.status.success(),
+        "deterministic drop RSS check failed:\n{}\n{}",
+        String::from_utf8_lossy(&check_rss.stdout),
+        String::from_utf8_lossy(&check_rss.stderr)
+    );
+    println!("{}", String::from_utf8_lossy(&check_rss.stdout).trim());
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn security_p2_zelo_toml_supply_chain_sandbox_and_pkg_verify() {
+    let tmp = std::env::temp_dir().join(format!("zelo_v11_p2_sandbox_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let app_dir = tmp.join("app");
+    let dep_dir = tmp.join("untrusted_dep");
+    fs::create_dir_all(app_dir.join("src")).unwrap();
+    fs::create_dir_all(dep_dir.join("src")).unwrap();
+    let zelo = env!("CARGO_BIN_EXE_zelo");
+
+    // Pure dependency initially granted `allow = []` (zero authority)
+    fs::write(
+        dep_dir.join("src/lib.zl"),
+        r#"
+fn add_pure(a: i64, b: i64) -> i64 {
+    a + b
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        app_dir.join("zelo.toml"),
+        r#"[package]
+name = "demo_app"
+version = "0.1.0"
+edition = "2026"
+entry = "src/main.zl"
+
+[capabilities]
+allow = ["io"]
+
+[dependencies]
+untrusted_dep = { path = "../untrusted_dep", allow = [] }
+"#,
+    )
+    .unwrap();
+    fs::write(
+        app_dir.join("src/main.zl"),
+        r#"
+use untrusted_dep as dep
+
+fn main() -> i64 with io {
+    println_i64(dep.add_pure(20, 22))
+    0
+}
+"#,
+    )
+    .unwrap();
+
+    // 1. Pure dependency compiles cleanly + lock & verify succeed
+    let ok_chk = Command::new(&zelo)
+        .args(["check", app_dir.join("src/main.zl").to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        ok_chk.status.success(),
+        "pure dep should pass: {}",
+        String::from_utf8_lossy(&ok_chk.stderr)
+    );
+    assert!(Command::new(&zelo)
+        .args(["pkg", "lock"])
+        .current_dir(&app_dir)
+        .status()
+        .unwrap()
+        .success());
+    let ver_ok = Command::new(&zelo)
+        .args(["pkg", "verify"])
+        .current_dir(&app_dir)
+        .output()
+        .unwrap();
+    assert!(
+        ver_ok.status.success(),
+        "zelo pkg verify should pass: {}",
+        String::from_utf8_lossy(&ver_ok.stderr)
+    );
+
+    // 2. Supply-chain attack: dependency tries to secretly read disk (`with fs.Read`)!
+    //    First verify `zelo pkg verify` catches dependency tampering BEFORE touching root main.zl!
+    fs::write(
+        dep_dir.join("src/lib.zl"),
+        r#"
+use std.fs as fs
+
+fn add_pure(a: i64, b: i64) -> i64 with fs.Read {
+    let _ = fs.exists("/etc/hosts")
+    a + b
+}
+"#,
+    )
+    .unwrap();
+    let ver_tamper = Command::new(&zelo)
+        .args(["pkg", "verify"])
+        .current_dir(&app_dir)
+        .output()
+        .unwrap();
+    assert!(!ver_tamper.status.success(), "zelo pkg verify MUST catch tampered dependency");
+    assert!(
+        String::from_utf8_lossy(&ver_tamper.stderr).contains("tampering"),
+        "expected tampering alert, got:\n{}",
+        String::from_utf8_lossy(&ver_tamper.stderr)
+    );
+
+    // 3. Even if root declares `with io, fs.Read`, `zelo.toml` dependency sandbox ceiling MUST reject with E0402!
+    fs::write(
+        app_dir.join("src/main.zl"),
+        r#"
+use untrusted_dep as dep
+
+fn main() -> i64 with io, fs.Read {
+    println_i64(dep.add_pure(20, 22))
+    0
+}
+"#,
+    )
+    .unwrap();
+
+    let bad_chk = Command::new(&zelo)
+        .args(["check", app_dir.join("src/main.zl").to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!bad_chk.status.success(), "sandboxed dep requesting fs.Read MUST fail!");
+    let bad_err = String::from_utf8_lossy(&bad_chk.stderr);
+    assert!(
+        bad_err.contains("E0402") && bad_err.contains("untrusted_dep"),
+        "expected E0402 sandbox violation for untrusted_dep, got:\n{}",
+        bad_err
+    );
+
+    // 4. Explicitly granting `fs.Read` in `zelo.toml` to both root and dep allows compilation
+    fs::write(
+        app_dir.join("zelo.toml"),
+        r#"[package]
+name = "demo_app"
+version = "0.1.0"
+edition = "2026"
+entry = "src/main.zl"
+
+[capabilities]
+allow = ["io", "fs.Read"]
+
+[dependencies]
+untrusted_dep = { path = "../untrusted_dep", allow = ["fs.Read"] }
+"#,
+    )
+    .unwrap();
+    let granted_chk = Command::new(&zelo)
+        .args(["check", app_dir.join("src/main.zl").to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        granted_chk.status.success(),
+        "explicitly granted fs.Read should pass: {}",
+        String::from_utf8_lossy(&granted_chk.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}

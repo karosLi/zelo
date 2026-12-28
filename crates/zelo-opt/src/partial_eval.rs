@@ -316,6 +316,8 @@ fn specialize_fn(
         specialize: false,
         is_test: false,
         is_bench: false,
+        package_origin: template.package_origin.clone(),
+        allowed_caps: template.allowed_caps.clone(),
         body,
         span: template.span,
     }

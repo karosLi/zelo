@@ -132,6 +132,8 @@ pub struct HirFn {
     pub specialize: bool,
     pub is_test: bool,
     pub is_bench: bool,
+    pub package_origin: Option<String>,
+    pub allowed_caps: Option<Vec<String>>,
     pub body: HirBlock,
     pub span: Span,
 }
@@ -676,11 +678,14 @@ impl<'a> Lowerer<'a> {
                 .iter()
                 .map(|r| self.lower_expr(r, &mut env, &subst))
                 .collect();
+            env.push_scope();
+            env.define("result".to_string(), ret_ty.clone());
             let ensures: Vec<HirExpr> = decl
                 .ensures
                 .iter()
                 .map(|e| self.lower_expr(e, &mut env, &subst))
                 .collect();
+            env.pop_scope();
             let body = self.lower_block(&decl.body, &mut env, &subst);
             self.current_ret_ty = prev_ret_ty;
 
@@ -695,6 +700,8 @@ impl<'a> Lowerer<'a> {
                 specialize: decl.specialize,
                 is_test: decl.is_test,
                 is_bench: decl.is_bench,
+                package_origin: decl.package_origin.clone(),
+                allowed_caps: decl.allowed_caps.clone(),
                 body,
                 span: decl.span,
             });

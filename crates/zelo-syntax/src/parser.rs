@@ -581,6 +581,8 @@ impl Parser {
             specialize,
             is_test,
             is_bench,
+            package_origin: None,
+            allowed_caps: None,
             body,
             span,
         })

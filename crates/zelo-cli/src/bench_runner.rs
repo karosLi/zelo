@@ -364,6 +364,8 @@ fn run_single_bench(
         specialize: false,
         is_test: false,
         is_bench: false,
+        package_origin: None,
+        allowed_caps: None,
         body: main_body,
         span: sp,
     });

@@ -87,6 +87,7 @@ pub fn cmd_pkg(args: &[String]) -> i32 {
              zelo pkg init [name]\n  \
              zelo pkg add <dep_name> --path <dir> [--allow <cap>]\n  \
              zelo pkg lock\n  \
+             zelo pkg verify\n  \
              zelo pkg list\n  \
              zelo pkg std"
         );
@@ -193,6 +194,16 @@ pub fn cmd_pkg(args: &[String]) -> i32 {
             }
             Err(e) => {
                 eprintln!("zelo pkg lock: {}", e);
+                1
+            }
+        },
+        "verify" => match verify_lockfile(&cwd) {
+            Ok(n) => {
+                println!("zelo pkg verify: ok ({} package(s) match zelo.lock SHA-256 & capability allowlists)", n);
+                0
+            }
+            Err(e) => {
+                eprintln!("zelo pkg verify FAILED: {}", e);
                 1
             }
         },
@@ -335,25 +346,113 @@ pub fn write_lockfile(project_root: &Path) -> Result<usize, String> {
     Ok(count)
 }
 
+pub fn verify_lockfile(project_root: &Path) -> Result<usize, String> {
+    let manifest = parse_manifest(&project_root.join("zelo.toml"))?;
+    let lock_text = fs::read_to_string(project_root.join("zelo.lock"))
+        .map_err(|e| format!("cannot read zelo.lock: {}", e))?;
+
+    let mut locked: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
+    let mut cur_name = String::new();
+    let mut cur_sha = String::new();
+    let mut cur_caps: Vec<String> = Vec::new();
+    let flush = |locked: &mut BTreeMap<String, (String, Vec<String>)>,
+                 name: &mut String,
+                 sha: &mut String,
+                 caps: &mut Vec<String>| {
+        if !name.is_empty() {
+            locked.insert(
+                std::mem::take(name),
+                (std::mem::take(sha), std::mem::take(caps)),
+            );
+        }
+    };
+    for raw in lock_text.lines() {
+        let line = raw.trim();
+        if line == "[[package]]" {
+            flush(&mut locked, &mut cur_name, &mut cur_sha, &mut cur_caps);
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else { continue };
+        match k.trim() {
+            "name" => cur_name = unquote(v),
+            "sha256" => cur_sha = unquote(v),
+            "capabilities" | "allow_capabilities" => cur_caps = parse_str_list(v),
+            _ => {}
+        }
+    }
+    flush(&mut locked, &mut cur_name, &mut cur_sha, &mut cur_caps);
+
+    let entry_hash = hash_path_recursive(&project_root.join(&manifest.entry));
+    let Some((exp_root_sha, exp_root_caps)) = locked.get(&manifest.name) else {
+        return Err(format!("root package `{}` missing from zelo.lock", manifest.name));
+    };
+    if exp_root_sha != &entry_hash {
+        return Err(format!(
+            "SHA-256 mismatch for root package `{}` (lock {}, disk {})",
+            manifest.name, exp_root_sha, entry_hash
+        ));
+    }
+    if exp_root_caps != &manifest.capabilities {
+        return Err(format!(
+            "capability allowlist drift for root package `{}` (lock {:?}, zelo.toml {:?})",
+            manifest.name, exp_root_caps, manifest.capabilities
+        ));
+    }
+
+    let mut verified = 1usize;
+    for (dep_name, spec) in &manifest.deps {
+        let dep_root = project_root.join(&spec.path);
+        let actual_sha = hash_path_recursive(&dep_root);
+        let Some((exp_sha, exp_caps)) = locked.get(dep_name) else {
+            return Err(format!("dependency `{}` missing from zelo.lock (run `zelo pkg lock`)", dep_name));
+        };
+        if exp_sha != &actual_sha {
+            return Err(format!(
+                "SHA-256 tampering detected in dependency `{}` (lock {}, disk {})",
+                dep_name, exp_sha, actual_sha
+            ));
+        }
+        if exp_caps != &spec.allow_caps {
+            return Err(format!(
+                "capability allowlist drift in dependency `{}` (lock {:?}, zelo.toml {:?})",
+                dep_name, exp_caps, spec.allow_caps
+            ));
+        }
+        verified += 1;
+    }
+    Ok(verified)
+}
+
 fn hash_path_recursive(path: &Path) -> String {
     let mut acc = Vec::new();
-    collect_files_bytes(path, &mut acc);
+    collect_files_bytes(path, path, &mut acc);
     let digest = sha256(&acc);
     digest.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
-fn collect_files_bytes(path: &Path, acc: &mut Vec<u8>) {
+fn collect_files_bytes(root: &Path, path: &Path, acc: &mut Vec<u8>) {
     if path.is_file() {
+        let rel = path.strip_prefix(root).unwrap_or(path);
+        acc.extend_from_slice(rel.to_string_lossy().as_bytes());
+        acc.push(0);
         if let Ok(b) = fs::read(path) {
             acc.extend_from_slice(&b);
         }
+        acc.push(0xff);
     } else if path.is_dir() {
         if let Ok(rd) = fs::read_dir(path) {
             let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|x| x.path())).collect();
             entries.sort();
             for p in entries {
-                if p.extension().is_some_and(|e| e == "ks") || p.file_name().is_some_and(|n| n == "zelo.toml") {
-                    collect_files_bytes(&p, acc);
+                if p.is_dir() {
+                    let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                    if fname != ".git" && fname != "target" {
+                        collect_files_bytes(root, &p, acc);
+                    }
+                } else if p.extension().is_some_and(|e| e == "zl")
+                    || p.file_name().is_some_and(|n| n == "zelo.toml")
+                {
+                    collect_files_bytes(root, &p, acc);
                 }
             }
         }

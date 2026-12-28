@@ -17,8 +17,159 @@ pub fn load_program_from_file(entry_path: &Path) -> Result<Program, Vec<Diagnost
     Ok(prog)
 }
 
+#[derive(Debug, Clone)]
+struct DepSandbox {
+    name: String,
+    canon_dir: PathBuf,
+    allow_caps: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct ProjectSandbox {
+    manifest_path: PathBuf,
+    pkg_name: String,
+    root_caps: Option<Vec<String>>,
+    deps: Vec<DepSandbox>,
+}
+
+impl ProjectSandbox {
+    fn tag_for_file(&self, canon_file: &Path) -> (Option<String>, Option<Vec<String>>) {
+        for dep in &self.deps {
+            if canon_file == dep.canon_dir || canon_file.starts_with(&dep.canon_dir) {
+                return (Some(dep.name.clone()), Some(dep.allow_caps.clone()));
+            }
+        }
+        (Some(self.pkg_name.clone()), self.root_caps.clone())
+    }
+
+    fn resolve_dep_entry(&self, dep_name: &str) -> Option<PathBuf> {
+        let dep = self.deps.iter().find(|d| d.name == dep_name)?;
+        if dep.canon_dir.is_file() {
+            return Some(dep.canon_dir.clone());
+        }
+        for rel in [
+            "src/lib.zl",
+            "src/main.zl",
+            "lib.zl",
+            "mod.zl",
+            &format!("{}.zl", dep_name),
+        ] {
+            let cand = dep.canon_dir.join(rel);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+        None
+    }
+}
+
+fn discover_project_sandbox(entry_path: &Path) -> Option<ProjectSandbox> {
+    let start = fs::canonicalize(entry_path).unwrap_or_else(|_| entry_path.to_path_buf());
+    let mut cur = start.parent();
+    while let Some(dir) = cur {
+        let manifest_path = dir.join("zelo.toml");
+        if manifest_path.is_file() {
+            let text = fs::read_to_string(&manifest_path).ok()?;
+            let mut pkg_name = dir
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("root")
+                .to_string();
+            let mut root_caps: Option<Vec<String>> = None;
+            let mut deps = Vec::new();
+            let mut section = String::new();
+            for raw in text.lines() {
+                let line = raw.trim();
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                if line.starts_with('[') && line.ends_with(']') {
+                    section = line[1..line.len() - 1].trim().to_string();
+                    continue;
+                }
+                let Some((k, v)) = line.split_once('=') else { continue };
+                let k = k.trim();
+                let v = v.trim();
+                match section.as_str() {
+                    "package" if k == "name" => {
+                        pkg_name = v.trim_matches('"').to_string();
+                    }
+                    "capabilities" if k == "allow" => {
+                        root_caps = Some(parse_toml_str_list(v));
+                    }
+                    "dependencies" => {
+                        let path_val = extract_toml_field(v, "path")
+                            .unwrap_or_else(|| v.trim_matches('"').to_string());
+                        let allow_caps = extract_toml_list(v, "allow");
+                        let raw_dep_path = dir.join(&path_val);
+                        let canon_dir = fs::canonicalize(&raw_dep_path).unwrap_or(raw_dep_path);
+                        deps.push(DepSandbox {
+                            name: k.to_string(),
+                            canon_dir,
+                            allow_caps,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            return Some(ProjectSandbox {
+                manifest_path,
+                pkg_name,
+                root_caps,
+                deps,
+            });
+        }
+        cur = dir.parent();
+    }
+    None
+}
+
+fn parse_toml_str_list(s: &str) -> Vec<String> {
+    let inner = s.trim().trim_start_matches('[').trim_end_matches(']');
+    inner
+        .split(',')
+        .map(|x| x.trim().trim_matches('"').to_string())
+        .filter(|x| !x.is_empty())
+        .collect()
+}
+
+fn extract_toml_field(s: &str, key: &str) -> Option<String> {
+    let pos = s.find(&format!("{} =", key)).or_else(|| s.find(&format!("{}=", key)))?;
+    let rest = &s[pos + key.len()..];
+    let eq = rest.find('=')?;
+    let after = rest[eq + 1..].trim_start();
+    let stripped = after.strip_prefix('"')?;
+    let end = stripped.find('"')?;
+    Some(stripped[..end].to_string())
+}
+
+fn extract_toml_list(s: &str, key: &str) -> Vec<String> {
+    let Some(pos) = s.find(key) else { return Vec::new() };
+    let rest = &s[pos + key.len()..];
+    let Some(lb) = rest.find('[') else { return Vec::new() };
+    let Some(rb) = rest[lb..].find(']') else { return Vec::new() };
+    parse_toml_str_list(&rest[lb..lb + rb + 1])
+}
+
+fn tag_program_sandbox(prog: &mut Program, origin: Option<String>, allowed_caps: Option<Vec<String>>) {
+    for f in &mut prog.functions {
+        if f.package_origin.is_none() {
+            f.package_origin = origin.clone();
+            f.allowed_caps = allowed_caps.clone();
+        }
+    }
+    for im in &mut prog.impls {
+        for m in &mut im.methods {
+            if m.package_origin.is_none() {
+                m.package_origin = origin.clone();
+                m.allowed_caps = allowed_caps.clone();
+            }
+        }
+    }
+}
+
 /// Loads a `.zl` entry file and also returns the canonical list of all transitively loaded
-/// source files (entry + imported modules) for persistent build-cache content hashing.
+/// source files (entry + imported modules + `zelo.toml` if present) for persistent build-cache content hashing.
 pub fn load_program_with_files(entry_path: &Path) -> Result<(Program, Vec<PathBuf>), Vec<Diagnostic>> {
     let src = fs::read_to_string(entry_path).map_err(|e| {
         vec![Diagnostic::error(
@@ -32,15 +183,22 @@ pub fn load_program_with_files(entry_path: &Path) -> Result<(Program, Vec<PathBu
     let mut loaded_files = Vec::new();
     let entry_canon = fs::canonicalize(entry_path).unwrap_or_else(|_| entry_path.to_path_buf());
     visited.insert(entry_canon.clone());
-    loaded_files.push(entry_canon);
+    loaded_files.push(entry_canon.clone());
+    let sandbox = discover_project_sandbox(entry_path);
+    if let Some(ref sb) = sandbox {
+        loaded_files.push(sb.manifest_path.clone());
+        let (orig, caps) = sb.tag_for_file(&entry_canon);
+        tag_program_sandbox(&mut root, orig, caps);
+    }
     let base_dir = entry_path.parent().unwrap_or_else(|| Path::new("."));
-    resolve_local_imports(&mut root, base_dir, &mut visited, &mut loaded_files)?;
+    resolve_local_imports(&mut root, base_dir, sandbox.as_ref(), &mut visited, &mut loaded_files)?;
     Ok((root, loaded_files))
 }
 
 fn resolve_local_imports(
     prog: &mut Program,
     base_dir: &Path,
+    sandbox: Option<&ProjectSandbox>,
     visited: &mut HashSet<PathBuf>,
     loaded_files: &mut Vec<PathBuf>,
 ) -> Result<(), Vec<Diagnostic>> {
@@ -68,7 +226,13 @@ fn resolve_local_imports(
             continue;
         };
 
-        let Some(target_file) = find_module_file(base_dir, &rel_str) else {
+        let dep_resolved = if imp.local_path.is_none() && imp.path.len() == 1 {
+            sandbox.and_then(|sb| sb.resolve_dep_entry(&imp.path[0]))
+        } else {
+            None
+        };
+
+        let Some(target_file) = dep_resolved.or_else(|| find_module_file(base_dir, &rel_str)) else {
             errors.push(Diagnostic::error(
                 "E0221",
                 format!(
@@ -89,7 +253,7 @@ fn resolve_local_imports(
         if !visited.insert(canon.clone()) {
             continue;
         }
-        loaded_files.push(canon);
+        loaded_files.push(canon.clone());
 
         let mod_src = match fs::read_to_string(&target_file) {
             Ok(s) => s,
@@ -110,8 +274,13 @@ fn resolve_local_imports(
             }
         };
 
+        if let Some(sb) = sandbox {
+            let (orig, caps) = sb.tag_for_file(&canon);
+            tag_program_sandbox(&mut sub, orig, caps);
+        }
+
         let sub_dir = target_file.parent().unwrap_or(base_dir);
-        if let Err(mut d) = resolve_local_imports(&mut sub, sub_dir, visited, loaded_files) {
+        if let Err(mut d) = resolve_local_imports(&mut sub, sub_dir, sandbox, visited, loaded_files) {
             errors.append(&mut d);
             continue;
         }

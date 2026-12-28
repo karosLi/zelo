@@ -36,6 +36,37 @@ pub fn check_effects(prog: &HirProgram) -> Vec<Diagnostic> {
 
     for f in &prog.functions {
         let allowed = fn_effects.get(&f.name).cloned().unwrap_or_default();
+        // Enforce package-level capability sandbox ceiling from `zelo.toml` (`E0402`)!
+        if let Some(ref ceiling_raw) = f.allowed_caps {
+            let mut ceiling: HashSet<String> = HashSet::new();
+            for c in ceiling_raw {
+                expand_effect(c, &mut ceiling);
+            }
+            let pkg_label = f.package_origin.as_deref().unwrap_or("package");
+            for eff in &allowed {
+                if !ceiling.contains(eff) {
+                    let allow_desc = if ceiling_raw.is_empty() {
+                        "pure / none".to_string()
+                    } else {
+                        ceiling_raw.join(", ")
+                    };
+                    errors.push(
+                        Diagnostic::error(
+                            "E0402",
+                            format!(
+                                "sandbox violation: `{}` function `{}` requires capability `{}`, denied by zelo.toml allowlist [{}]",
+                                pkg_label, f.name, eff, allow_desc
+                            ),
+                            f.span,
+                        )
+                        .with_hint(format!(
+                            "grant `{}` in zelo.toml or remove `with {}` from `{}`",
+                            eff, eff, f.name
+                        )),
+                    );
+                }
+            }
+        }
         check_block_effects(&f.body, &f.name, &allowed, &fn_effects, &mut errors);
     }
 

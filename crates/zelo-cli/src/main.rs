@@ -14,7 +14,7 @@ use std::time::Instant;
 use zelo_codegen_llvm::{build_release_llvm, emit_llvm_ir};
 use zelo_codegen_native::sha256::sha256;
 use zelo_codegen_native::{
-    compile_program_arm64, emit_linux_x64_elf_stdout, emit_macos_arm64_macho,
+    compile_program_arm64_with_proofs, emit_linux_x64_elf_stdout, emit_macos_arm64_macho,
     emit_macos_arm64_supercompiled, emit_wasm32, run_arm64_jit,
 };
 use zelo_opt::optimize_program;
@@ -25,7 +25,7 @@ use zelo_syntax::{
 };
 use zelo_verify::verify_program;
 
-const VERSION: &str = "zelo 1.0.0 (direct-arm64-impl-try-map-enum-str-vec-neon, arm64-jit, metal4-fp16-q8-gemv-shared-tiles, llvm-22-inproc, octagon-dbm, egraph-pe, build-cache, modules, std-fs-http-json, test, bench, doc, fmt, lsp, pkg)";
+const VERSION: &str = "zelo 1.1.0 (memory-safe-raii-drop-arena, par-race-free, sound-contracts, hardened-http-gpu, supply-chain-sandbox, direct-arm64-neon, arm64-jit, metal4-fp16-q8, llvm-22-inproc, octagon-dbm)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BuildMode {
@@ -92,7 +92,7 @@ Usage:\n  \
   zelo fmt [path...] [--check]\n  \
   zelo emit-ir <file.zl> [-o <out.ll>]\n  \
   zelo new <project_name>\n  \
-  zelo pkg <init|add|lock|list|std> [args...]\n  \
+  zelo pkg <init|add|lock|verify|list|std> [args...]\n  \
   zelo lsp",
         VERSION
     );
@@ -376,12 +376,19 @@ fn cmd_bench_compile(args: &[String]) -> i32 {
                 return 1;
             }
         };
-        if let Err(d) = verify_program(&hir) {
-            print_diagnostics(&d, false);
-            return 1;
-        }
+        let proofs = match verify_program(&hir) {
+            Ok(p) => p,
+            Err(d) => {
+                print_diagnostics(&d, false);
+                return 1;
+            }
+        };
         let _ = optimize_program(&mut hir);
-        let compiled = match compile_program_arm64(&hir) {
+        let compiled = match compile_program_arm64_with_proofs(
+            &hir,
+            &proofs.proved_bounds_spans,
+            &proofs.proved_div0_spans,
+        ) {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("zelo: {}", e);
@@ -597,7 +604,11 @@ fn cmd_build(args: &[String]) -> i32 {
     }
 
     if mode == BuildMode::DevDirect && target == TargetKind::MacosArm64 {
-        match compile_program_arm64(&hir) {
+        match compile_program_arm64_with_proofs(
+            &hir,
+            &proofs.proved_bounds_spans,
+            &proofs.proved_div0_spans,
+        ) {
             Ok(compiled) => {
                 match emit_macos_arm64_macho(&compiled, &out) {
                     Ok(sz) => {
@@ -737,7 +748,11 @@ fn cmd_run(args: &[String]) -> i32 {
 
     // Fast path: in-process Apple Silicon ARM64 `MAP_JIT`!
     if use_jit && !release && prog_args.is_empty() && cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        if let Ok(compiled) = compile_program_arm64(&hir) {
+        if let Ok(compiled) = compile_program_arm64_with_proofs(
+            &hir,
+            &proofs.proved_bounds_spans,
+            &proofs.proved_div0_spans,
+        ) {
             match run_arm64_jit(&compiled) {
                 Ok(code) => return (code & 0xff) as i32,
                 Err(e) => {
@@ -751,7 +766,11 @@ fn cmd_run(args: &[String]) -> i32 {
     // Build temp executable and run
     let tmp_bin = cache_dir_path().join(format!("zelo_run_{}", process::id()));
     let built_ok = if !release && cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        if let Ok(compiled) = compile_program_arm64(&hir) {
+        if let Ok(compiled) = compile_program_arm64_with_proofs(
+            &hir,
+            &proofs.proved_bounds_spans,
+            &proofs.proved_div0_spans,
+        ) {
             emit_macos_arm64_macho(&compiled, &tmp_bin).is_ok()
         } else {
             false

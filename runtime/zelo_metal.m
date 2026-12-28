@@ -78,6 +78,68 @@ void zelo_gpu_register_metallib(const void *data, int64_t len) {
     }
 }
 
+extern void zelo_register_free_hook(void (*hook)(void *));
+extern void zelo_gpu_bounds_trap(const char *op, int64_t need, int64_t cap);
+void zelo_gpu_sync(void);
+
+static void zelo_metal_on_free(void *ptr) {
+    if (!ptr || !g_dev) return;
+    int found = 0;
+    for (int i = 0; i < g_num_buf_cache; i++) {
+        if (g_buf_cache[i].ptr == ptr) {
+            found = 1;
+            break;
+        }
+    }
+    if (!found) {
+        for (int i = 0; i < g_num_staged; i++) {
+            if (g_staged[i].host_ptr == ptr) {
+                found = 1;
+                break;
+            }
+        }
+    }
+    if (!found) return;
+    // Flush any in-flight GPU work referencing `ptr`, then evict from cache BEFORE `free(ptr)`!
+    zelo_gpu_sync();
+    for (int i = 0; i < g_num_buf_cache; ) {
+        if (g_buf_cache[i].ptr == ptr) {
+            g_buf_cache[i].buf = nil;
+            g_buf_cache[i] = g_buf_cache[g_num_buf_cache - 1];
+            g_buf_cache[g_num_buf_cache - 1].ptr = NULL;
+            g_buf_cache[g_num_buf_cache - 1].len = 0;
+            g_buf_cache[g_num_buf_cache - 1].buf = nil;
+            g_num_buf_cache--;
+        } else {
+            i++;
+        }
+    }
+}
+
+static void zelo_check_gpu_slice(
+    const char *op,
+    const void *ptr,
+    int64_t len,
+    int64_t off,
+    int64_t rows,
+    int64_t cols
+) {
+    if (!ptr || len < 0 || off < 0 || rows <= 0 || cols <= 0) {
+        zelo_gpu_bounds_trap(op, -1, len);
+    }
+    if (rows > INT64_MAX / cols) {
+        zelo_gpu_bounds_trap(op, INT64_MAX, len);
+    }
+    int64_t count = rows * cols;
+    if (off > INT64_MAX - count) {
+        zelo_gpu_bounds_trap(op, INT64_MAX, len);
+    }
+    int64_t need = off + count;
+    if (need > len) {
+        zelo_gpu_bounds_trap(op, need, len);
+    }
+}
+
 static void zelo_metal_init(void) {
     if (g_dev) return;
     @autoreleasepool {
@@ -94,6 +156,7 @@ static void zelo_metal_init(void) {
         }
         g_reduce_out_buf = [g_dev newBufferWithLength:GPU_REDUCE_GROUPS * 8
                                               options:MTLResourceStorageModeShared];
+        zelo_register_free_hook(zelo_metal_on_free);
     }
 }
 
@@ -308,6 +371,9 @@ void zelo_gpu_for(
         [g_active_enc setBytes:range length:sizeof(range) atIndex:0];
 
         for (int32_t i = 0; i < n_ptrs; i++) {
+            if (!ptrs[i] || byte_lens[i] < 0) {
+                zelo_gpu_bounds_trap("gpu_for", byte_lens[i], 0);
+            }
             id<MTLBuffer> b = zelo_wrap_buffer(ptrs[i], (size_t)byte_lens[i]);
             [g_active_enc setBuffer:b offset:0 atIndex:(NSUInteger)(1 + i)];
         }
@@ -353,6 +419,9 @@ void zelo_gpu_for_2d(
         [g_active_enc setBytes:bounds length:sizeof(bounds) atIndex:0];
 
         for (int32_t i = 0; i < n_ptrs; i++) {
+            if (!ptrs[i] || byte_lens[i] < 0) {
+                zelo_gpu_bounds_trap("gpu_for", byte_lens[i], 0);
+            }
             id<MTLBuffer> b = zelo_wrap_buffer(ptrs[i], (size_t)byte_lens[i]);
             [g_active_enc setBuffer:b offset:0 atIndex:(NSUInteger)(1 + i)];
         }
@@ -689,14 +758,17 @@ static const char *ZELO_MPP_GEMM_MSL =
 #endif
 
 void zelo_gpu_matmul_f32(
-    void *c_ptr,
-    void *a_ptr,
-    void *b_ptr,
+    void *c_ptr, int64_t c_len,
+    void *a_ptr, int64_t a_len,
+    void *b_ptr, int64_t b_len,
     int64_t M,
     int64_t N,
     int64_t K
 ) {
     if (M <= 0 || N <= 0 || K <= 0) return;
+    zelo_check_gpu_slice("gpu_matmul_f32.C", c_ptr, c_len, 0, M, N);
+    zelo_check_gpu_slice("gpu_matmul_f32.A", a_ptr, a_len, 0, M, K);
+    zelo_check_gpu_slice("gpu_matmul_f32.B", b_ptr, b_len, 0, K, N);
     zelo_metal_init();
 
 #if defined(__MAC_26_0)
@@ -768,6 +840,9 @@ void zelo_gpu_matmul_f16_off(
     int64_t K
 ) {
     if (M <= 0 || N <= 0 || K <= 0) return;
+    zelo_check_gpu_slice("gpu_matmul_f16.C", c_f32_ptr, c_len, c_off, M, N);
+    zelo_check_gpu_slice("gpu_matmul_f16.A", a_f16_ptr, a_len, a_off, M, K);
+    zelo_check_gpu_slice("gpu_matmul_f16.B", b_f16_ptr, b_len, b_off, K, N);
     zelo_metal_init();
     uint32_t dims[8] = {
         (uint32_t)M, (uint32_t)N, (uint32_t)K,
@@ -845,14 +920,14 @@ void zelo_gpu_matmul_f16_off(
 }
 
 void zelo_gpu_matmul_f16(
-    void *c_f32_ptr,
-    void *a_f16_ptr,
-    void *b_f16_ptr,
+    void *c_f32_ptr, int64_t c_len,
+    void *a_f16_ptr, int64_t a_len,
+    void *b_f16_ptr, int64_t b_len,
     int64_t M,
     int64_t N,
     int64_t K
 ) {
-    zelo_gpu_matmul_f16_off(c_f32_ptr, M * N, 0, a_f16_ptr, M * K, 0, b_f16_ptr, K * N, 0, M, N, K);
+    zelo_gpu_matmul_f16_off(c_f32_ptr, c_len, 0, a_f16_ptr, a_len, 0, b_f16_ptr, b_len, 0, M, N, K);
 }
 
 void zelo_gpu_matmul_q8_off(
@@ -865,6 +940,13 @@ void zelo_gpu_matmul_q8_off(
     int64_t K
 ) {
     if (M <= 0 || N <= 0 || K <= 0) return;
+    if ((N & 31) != 0) {
+        zelo_gpu_bounds_trap("gpu_matmul_q8_off.N_align32", N, 32);
+    }
+    zelo_check_gpu_slice("gpu_matmul_q8.C", c_f32_ptr, c_len, c_off, M, N);
+    zelo_check_gpu_slice("gpu_matmul_q8.A", a_f16_ptr, a_len, a_off, M, K);
+    zelo_check_gpu_slice("gpu_matmul_q8.Q", q_i8_ptr,  q_len, q_off, K, N);
+    zelo_check_gpu_slice("gpu_matmul_q8.S", s_f16_ptr, s_len, s_off, K, N >> 5);
     zelo_metal_init();
     uint32_t dims[8] = {
         (uint32_t)M, (uint32_t)N, (uint32_t)K,

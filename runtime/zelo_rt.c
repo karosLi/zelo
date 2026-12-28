@@ -15,6 +15,10 @@
 #include <arpa/inet.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <limits.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/time.h>
 
 #if defined(__aarch64__)
 #include <arm_neon.h>
@@ -65,7 +69,10 @@ void zelo_print_f64(double v) {
 }
 
 void zelo_println_str(const char *s) {
-    if (s) puts(s);
+    if (s) {
+        puts(s);
+        fflush(stdout);
+    }
 }
 
 void zelo_assert_fail(int64_t line) {
@@ -77,6 +84,52 @@ void zelo_bounds_trap(int64_t idx, int64_t len) {
     fprintf(stderr, "zelo: index out of bounds (index %lld, len %lld)\n",
             (long long)idx, (long long)len);
     abort();
+}
+
+void zelo_div0_trap(int64_t line) {
+    fprintf(stderr, "zelo: integer division by zero or signed overflow at line %lld\n",
+            (long long)line);
+    abort();
+}
+
+void zelo_contract_trap(int64_t line) {
+    fprintf(stderr, "zelo: contract violation (`requires`/`ensures`) at line %lld\n",
+            (long long)line);
+    abort();
+}
+
+void zelo_alloc_trap(int64_t line) {
+    fprintf(stderr, "zelo: invalid allocation size at line %lld\n",
+            (long long)line);
+    abort();
+}
+
+void zelo_gpu_bounds_trap(const char *op, int64_t need, int64_t cap) {
+    fprintf(stderr, "zelo-gpu: buffer out of bounds in %s (required %lld > len %lld)\n",
+            op ? op : "gpu_op", (long long)need, (long long)cap);
+    abort();
+}
+
+static inline size_t zelo_checked_mul_size(size_t a, size_t b) {
+    if (a != 0 && b > SIZE_MAX / a) {
+        fprintf(stderr, "zelo: allocation size multiplication overflow (%zu * %zu)\n", a, b);
+        abort();
+    }
+    return a * b;
+}
+
+static inline size_t zelo_checked_add_size(size_t a, size_t b) {
+    if (b > SIZE_MAX - a) {
+        fprintf(stderr, "zelo: allocation size addition overflow (%zu + %zu)\n", a, b);
+        abort();
+    }
+    return a + b;
+}
+
+static inline int zelo_checked_i64_range(int64_t off, int64_t count, int64_t limit) {
+    if (off < 0 || count < 0 || limit < 0) return 0;
+    if (off > limit) return 0;
+    return count <= (limit - off);
 }
 
 int64_t zelo_clock_ns(void) {
@@ -94,27 +147,32 @@ int64_t zelo_clock_ns(void) {
 // ---------------------------------------------------------------------------
 static void *g_recycle_ptr = NULL;
 static size_t g_recycle_cap = 0;
+static void (*g_zelo_free_hook)(void *) = NULL;
+
+void zelo_register_free_hook(void (*hook)(void *)) {
+    g_zelo_free_hook = hook;
+}
 
 void *zelo_alloc_aligned(size_t bytes) {
     if (bytes == 0) bytes = 64;
     if (bytes >= 256) {
         // Align to 16 KiB Apple Silicon VM page boundary so Metal `newBufferWithBytesNoCopy:`
         // wraps table/Vec buffers (including single-token LLM decode activations!) with ZERO copy!
-        size_t page_bytes = (bytes + 16383) & ~(size_t)16383;
+        size_t page_bytes = zelo_checked_add_size(bytes, 16383) & ~(size_t)16383;
         void *p = NULL;
-        if (posix_memalign(&p, 16384, page_bytes) != 0) abort();
+        if (posix_memalign(&p, 16384, page_bytes) != 0 || !p) abort();
         return p;
     }
-    bytes = (bytes + 63) & ~(size_t)63;
+    bytes = zelo_checked_add_size(bytes, 63) & ~(size_t)63;
     void *p = NULL;
-    if (posix_memalign(&p, 64, bytes) != 0) abort();
+    if (posix_memalign(&p, 64, bytes) != 0 || !p) abort();
     return p;
 }
 
 void *zelo_alloc_zeroed(size_t bytes) {
     if (bytes == 0) bytes = 64;
     if (bytes >= 256) {
-        size_t page_bytes = (bytes + 16383) & ~(size_t)16383;
+        size_t page_bytes = zelo_checked_add_size(bytes, 16383) & ~(size_t)16383;
         void *p = calloc(1, page_bytes);
         if (!p) abort();
         if (((uintptr_t)p & 16383) == 0) return p;
@@ -123,7 +181,7 @@ void *zelo_alloc_zeroed(size_t bytes) {
         memset(q, 0, page_bytes);
         return q;
     }
-    bytes = (bytes + 63) & ~(size_t)63;
+    bytes = zelo_checked_add_size(bytes, 63) & ~(size_t)63;
     void *p = zelo_alloc_aligned(bytes);
     memset(p, 0, bytes);
     return p;
@@ -134,13 +192,60 @@ void *zelo_realloc_aligned(void *old_ptr, size_t old_bytes, size_t new_bytes) {
     if (old_ptr && old_bytes > 0) {
         size_t cp = old_bytes < new_bytes ? old_bytes : new_bytes;
         memcpy(p, old_ptr, cp);
+        if (g_zelo_free_hook) g_zelo_free_hook(old_ptr);
+        free(old_ptr);
+    } else if (old_ptr) {
+        if (g_zelo_free_hook) g_zelo_free_hook(old_ptr);
         free(old_ptr);
     }
     return p;
 }
 
 void zelo_free_aligned(void *ptr) {
+    if (!ptr) return;
+    if (g_zelo_free_hook) g_zelo_free_hook(ptr);
     free(ptr);
+}
+
+// ---------------------------------------------------------------------------
+// 2b. Thread-Local Scoped String Arena (`zelo_str_mark` / `zelo_str_release`)
+// ---------------------------------------------------------------------------
+static _Thread_local char **tls_str_ptrs = NULL;
+static _Thread_local size_t tls_str_len = 0;
+static _Thread_local size_t tls_str_cap = 0;
+
+static char *zelo_str_alloc(size_t bytes) {
+    char *p = (char *)malloc(bytes);
+    if (!p) abort();
+    if (tls_str_len >= tls_str_cap) {
+        size_t ncap = tls_str_cap == 0 ? 128 : zelo_checked_mul_size(tls_str_cap, 2);
+        char **np = (char **)realloc(tls_str_ptrs, zelo_checked_mul_size(ncap, sizeof(char *)));
+        if (!np) abort();
+        tls_str_ptrs = np;
+        tls_str_cap = ncap;
+    }
+    tls_str_ptrs[tls_str_len++] = p;
+    return p;
+}
+
+static char *zelo_str_empty(void) {
+    char *p = zelo_str_alloc(1);
+    p[0] = '\0';
+    return p;
+}
+
+int64_t zelo_str_mark(void) {
+    return (int64_t)tls_str_len;
+}
+
+void zelo_str_release(int64_t mark) {
+    if (mark < 0) return;
+    size_t target = (size_t)mark;
+    if (target >= tls_str_len) return;
+    for (size_t i = target; i < tls_str_len; i++) {
+        free(tls_str_ptrs[i]);
+    }
+    tls_str_len = target;
 }
 
 // ---------------------------------------------------------------------------
@@ -627,8 +732,8 @@ int8_t zelo_str_eq(const char *a, const char *b) {
 char *zelo_str_concat(const char *a, const char *b) {
     size_t la = a ? strlen(a) : 0;
     size_t lb = b ? strlen(b) : 0;
-    char *out = (char *)malloc(la + lb + 1);
-    if (!out) abort();
+    size_t total = zelo_checked_add_size(zelo_checked_add_size(la, lb), 1);
+    char *out = zelo_str_alloc(total);
     if (la > 0) memcpy(out, a, la);
     if (lb > 0) memcpy(out + la, b, lb);
     out[la + lb] = '\0';
@@ -642,8 +747,7 @@ char *zelo_str_slice(const char *s, int64_t start, int64_t end) {
     if ((size_t)start > len) start = (int64_t)len;
     if ((size_t)end > len) end = (int64_t)len;
     size_t n = (size_t)(end - start);
-    char *out = (char *)malloc(n + 1);
-    if (!out) abort();
+    char *out = zelo_str_alloc(zelo_checked_add_size(n, 1));
     if (n > 0) memcpy(out, s + start, n);
     out[n] = '\0';
     return out;
@@ -653,8 +757,7 @@ char *zelo_i64_to_str(int64_t v) {
     char buf[32];
     int n = snprintf(buf, sizeof(buf), "%lld", (long long)v);
     if (n < 0) n = 0;
-    char *out = (char *)malloc((size_t)n + 1);
-    if (!out) abort();
+    char *out = zelo_str_alloc((size_t)n + 1);
     memcpy(out, buf, (size_t)n + 1);
     return out;
 }
@@ -663,8 +766,7 @@ char *zelo_f64_to_str(double v) {
     char buf[64];
     int n = snprintf(buf, sizeof(buf), "%.6f", v);
     if (n < 0) n = 0;
-    char *out = (char *)malloc((size_t)n + 1);
-    if (!out) abort();
+    char *out = zelo_str_alloc((size_t)n + 1);
     memcpy(out, buf, (size_t)n + 1);
     return out;
 }
@@ -672,8 +774,7 @@ char *zelo_f64_to_str(double v) {
 char *zelo_bool_to_str(int8_t b) {
     const char *s = b ? "true" : "false";
     size_t n = strlen(s);
-    char *out = (char *)malloc(n + 1);
-    if (!out) abort();
+    char *out = zelo_str_alloc(n + 1);
     memcpy(out, s, n + 1);
     return out;
 }
@@ -756,8 +857,7 @@ int64_t zelo_str_byte_at(const char *s, int64_t idx) {
 }
 
 char *zelo_str_from_byte(int64_t b) {
-    char *out = (char *)malloc(2);
-    if (!out) abort();
+    char *out = zelo_str_alloc(2);
     out[0] = (char)(b & 0xff);
     out[1] = '\0';
     return out;
@@ -792,7 +892,7 @@ int64_t zelo_str_hash(const char *s) {
 }
 
 // ---------------------------------------------------------------------------
-// 7. Generic Polymorphic Open-Addressing Hash Map (Map<K, V>)
+// 7. Generic Polymorphic Open-Addressing Hash Map (Map<K, V>) + Anti-HashDoS
 // ---------------------------------------------------------------------------
 typedef struct {
     int64_t state; // 0 = empty, 1 = occupied, 2 = tombstone
@@ -807,14 +907,49 @@ typedef struct {
     int64_t used;
 } ZeloMap;
 
-static inline uint64_t zelo_map_hash_key(int64_t key, int64_t key_is_str) {
-    if (key_is_str) {
-        return (uint64_t)zelo_str_hash((const char *)(uintptr_t)key);
+static pthread_once_t g_map_seed_once = PTHREAD_ONCE_INIT;
+static uint64_t g_map_seed_k0 = 0x736f6d6570736575ULL;
+static uint64_t g_map_seed_k1 = 0x646f72616e646f6dULL;
+
+static void zelo_init_map_seed(void) {
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__)
+    arc4random_buf(&g_map_seed_k0, sizeof(g_map_seed_k0));
+    arc4random_buf(&g_map_seed_k1, sizeof(g_map_seed_k1));
+#else
+    int fd = open("/dev/urandom", O_RDONLY);
+    if (fd >= 0) {
+        (void)read(fd, &g_map_seed_k0, sizeof(g_map_seed_k0));
+        (void)read(fd, &g_map_seed_k1, sizeof(g_map_seed_k1));
+        close(fd);
+    } else {
+        uint64_t t = (uint64_t)zelo_clock_ns() ^ (uint64_t)(uintptr_t)&g_map_seed_k0;
+        g_map_seed_k0 ^= t;
+        g_map_seed_k1 ^= (t * 0x9e3779b97f4a7c15ULL);
     }
-    uint64_t z = (uint64_t)key + 0x9e3779b97f4a7c15ULL;
+#endif
+}
+
+static inline uint64_t zelo_map_hash_key(int64_t key, int64_t key_is_str) {
+    pthread_once(&g_map_seed_once, zelo_init_map_seed);
+    if (key_is_str) {
+        const unsigned char *p = (const unsigned char *)(uintptr_t)key;
+        uint64_t h = g_map_seed_k0 ^ 0xcbf29ce484222325ULL;
+        if (p) {
+            for (; *p; p++) {
+                h ^= (uint64_t)(*p);
+                h *= 0x100000001b3ULL;
+                h = (h << 17) | (h >> 47);
+            }
+        }
+        h ^= g_map_seed_k1;
+        h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9ULL;
+        h = (h ^ (h >> 27)) * 0x94d049bb133111ebULL;
+        return h ^ (h >> 31);
+    }
+    uint64_t z = ((uint64_t)key ^ g_map_seed_k0) + 0x9e3779b97f4a7c15ULL;
     z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
     z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
-    return z ^ (z >> 31);
+    return (z ^ (z >> 31)) ^ g_map_seed_k1;
 }
 
 static inline int zelo_map_keys_eq(int64_t a, int64_t b, int64_t key_is_str) {
@@ -949,6 +1084,14 @@ int64_t zelo_map_len(void *mp) {
     return m ? m->len : 0;
 }
 
+void zelo_map_free(void *mp) {
+    ZeloMap *m = (ZeloMap *)mp;
+    if (!m) return;
+    free(m->entries);
+    m->entries = NULL;
+    free(m);
+}
+
 // ---------------------------------------------------------------------------
 // 8. Capability-Sandboxed Filesystem & Page-Aligned Tensor I/O (std.fs)
 // ---------------------------------------------------------------------------
@@ -971,21 +1114,14 @@ int64_t zelo_fs_file_size(const char *path) {
 }
 
 char *zelo_fs_read_str(const char *path) {
-    if (!path) {
-        char *empty = (char *)calloc(1, 1);
-        return empty;
-    }
+    if (!path) return zelo_str_empty();
     FILE *f = fopen(path, "rb");
-    if (!f) {
-        char *empty = (char *)calloc(1, 1);
-        return empty;
-    }
-    if (fseeko(f, 0, SEEK_END) != 0) { fclose(f); return (char *)calloc(1, 1); }
+    if (!f) return zelo_str_empty();
+    if (fseeko(f, 0, SEEK_END) != 0) { fclose(f); return zelo_str_empty(); }
     off_t sz = ftello(f);
     if (sz < 0) sz = 0;
     fseeko(f, 0, SEEK_SET);
-    char *buf = (char *)malloc((size_t)sz + 1);
-    if (!buf) abort();
+    char *buf = zelo_str_alloc(zelo_checked_add_size((size_t)sz, 1));
     size_t got = (sz > 0) ? fread(buf, 1, (size_t)sz, f) : 0;
     buf[got] = '\0';
     fclose(f);
@@ -993,15 +1129,14 @@ char *zelo_fs_read_str(const char *path) {
 }
 
 char *zelo_fs_read_str_range(const char *path, int64_t offset, int64_t len) {
-    if (!path || offset < 0 || len <= 0) return (char *)calloc(1, 1);
+    if (!path || offset < 0 || len <= 0) return zelo_str_empty();
     FILE *f = fopen(path, "rb");
-    if (!f) return (char *)calloc(1, 1);
+    if (!f) return zelo_str_empty();
     if (fseeko(f, (off_t)offset, SEEK_SET) != 0) {
         fclose(f);
-        return (char *)calloc(1, 1);
+        return zelo_str_empty();
     }
-    char *buf = (char *)malloc((size_t)len + 1);
-    if (!buf) abort();
+    char *buf = zelo_str_alloc(zelo_checked_add_size((size_t)len, 1));
     size_t got = fread(buf, 1, (size_t)len, f);
     buf[got] = '\0';
     fclose(f);
@@ -1054,15 +1189,10 @@ void zelo_fs_read_f16_slice(ZeloVecRT *out, const char *path, int64_t byte_offse
     out->cap = 0;
     out->data = NULL;
     if (!path || byte_offset < 0 || count <= 0) return;
-    size_t bytes = (size_t)count * 2;
-    void *dst = zelo_alloc_zeroed(bytes);
     FILE *f = fopen(path, "rb");
-    if (!f) {
-        out->len = count;
-        out->cap = count;
-        out->data = dst;
-        return;
-    }
+    if (!f) return;
+    size_t bytes = zelo_checked_mul_size((size_t)count, 2);
+    void *dst = zelo_alloc_zeroed(bytes);
     if (fseeko(f, (off_t)byte_offset, SEEK_SET) == 0) {
         size_t got = fread(dst, 2, (size_t)count, f);
         out->len = (int64_t)got;
@@ -1077,15 +1207,10 @@ void zelo_fs_read_f32_slice(ZeloVecRT *out, const char *path, int64_t byte_offse
     out->cap = 0;
     out->data = NULL;
     if (!path || byte_offset < 0 || count <= 0) return;
-    size_t bytes = (size_t)count * 4;
-    void *dst = zelo_alloc_zeroed(bytes);
     FILE *f = fopen(path, "rb");
-    if (!f) {
-        out->len = count;
-        out->cap = count;
-        out->data = dst;
-        return;
-    }
+    if (!f) return;
+    size_t bytes = zelo_checked_mul_size((size_t)count, 4);
+    void *dst = zelo_alloc_zeroed(bytes);
     if (fseeko(f, (off_t)byte_offset, SEEK_SET) == 0) {
         size_t got = fread(dst, 4, (size_t)count, f);
         out->len = (int64_t)got;
@@ -1100,14 +1225,9 @@ void zelo_fs_read_u8_slice(ZeloVecRT *out, const char *path, int64_t byte_offset
     out->cap = 0;
     out->data = NULL;
     if (!path || byte_offset < 0 || count <= 0) return;
-    void *dst = zelo_alloc_zeroed((size_t)count);
     FILE *f = fopen(path, "rb");
-    if (!f) {
-        out->len = count;
-        out->cap = count;
-        out->data = dst;
-        return;
-    }
+    if (!f) return;
+    void *dst = zelo_alloc_zeroed((size_t)count);
     if (fseeko(f, (off_t)byte_offset, SEEK_SET) == 0) {
         size_t got = fread(dst, 1, (size_t)count, f);
         out->len = (int64_t)got;
@@ -1118,8 +1238,8 @@ void zelo_fs_read_u8_slice(ZeloVecRT *out, const char *path, int64_t byte_offset
 }
 
 int64_t zelo_fs_read_u8_into(ZeloVecRT *dst, int64_t dst_offset, const char *path, int64_t byte_offset, int64_t count) {
-    if (!dst || !dst->data || !path || dst_offset < 0 || byte_offset < 0 || count <= 0) return -1;
-    if (dst_offset + count > dst->len) return -1;
+    if (!dst || !dst->data || !path || byte_offset < 0 || count <= 0) return -1;
+    if (!zelo_checked_i64_range(dst_offset, count, dst->len)) return -1;
     FILE *f = fopen(path, "rb");
     if (!f) return -1;
     if (fseeko(f, (off_t)byte_offset, SEEK_SET) != 0) { fclose(f); return -1; }
@@ -1129,8 +1249,8 @@ int64_t zelo_fs_read_u8_into(ZeloVecRT *dst, int64_t dst_offset, const char *pat
 }
 
 int64_t zelo_fs_read_f16_into(ZeloVecRT *dst, int64_t dst_offset, const char *path, int64_t byte_offset, int64_t count) {
-    if (!dst || !dst->data || !path || dst_offset < 0 || byte_offset < 0 || count <= 0) return -1;
-    if (dst_offset + count > dst->len) return -1;
+    if (!dst || !dst->data || !path || byte_offset < 0 || count <= 0) return -1;
+    if (!zelo_checked_i64_range(dst_offset, count, dst->len)) return -1;
     FILE *f = fopen(path, "rb");
     if (!f) return -1;
     if (fseeko(f, (off_t)byte_offset, SEEK_SET) != 0) { fclose(f); return -1; }
@@ -1140,8 +1260,8 @@ int64_t zelo_fs_read_f16_into(ZeloVecRT *dst, int64_t dst_offset, const char *pa
 }
 
 int64_t zelo_fs_read_f32_into(ZeloVecRT *dst, int64_t dst_offset, const char *path, int64_t byte_offset, int64_t count) {
-    if (!dst || !dst->data || !path || dst_offset < 0 || byte_offset < 0 || count <= 0) return -1;
-    if (dst_offset + count > dst->len) return -1;
+    if (!dst || !dst->data || !path || byte_offset < 0 || count <= 0) return -1;
+    if (!zelo_checked_i64_range(dst_offset, count, dst->len)) return -1;
     FILE *f = fopen(path, "rb");
     if (!f) return -1;
     if (fseeko(f, (off_t)byte_offset, SEEK_SET) != 0) { fclose(f); return -1; }
@@ -1243,11 +1363,11 @@ static const char *zelo_json_find_value(const char *json, const char *key) {
 
 char *zelo_json_get_str(const char *json, const char *key) {
     const char *v = zelo_json_find_value(json, key);
-    if (!v || *v != '"') return (char *)calloc(1, 1);
+    if (!v || *v != '"') return zelo_str_empty();
     v++;
     size_t cap = 64, len = 0;
-    char *out = (char *)malloc(cap);
-    if (!out) abort();
+    char *tmp = (char *)malloc(cap);
+    if (!tmp) abort();
     while (*v && *v != '"') {
         char ch = *v++;
         if (ch == '\\' && *v) {
@@ -1263,13 +1383,16 @@ char *zelo_json_get_str(const char *json, const char *key) {
             }
         }
         if (len + 2 >= cap) {
-            cap *= 2;
-            out = (char *)realloc(out, cap);
-            if (!out) abort();
+            cap = zelo_checked_mul_size(cap, 2);
+            tmp = (char *)realloc(tmp, cap);
+            if (!tmp) abort();
         }
-        out[len++] = ch;
+        tmp[len++] = ch;
     }
+    char *out = zelo_str_alloc(zelo_checked_add_size(len, 1));
+    if (len > 0) memcpy(out, tmp, len);
     out[len] = '\0';
+    free(tmp);
     return out;
 }
 
@@ -1284,10 +1407,10 @@ int64_t zelo_json_get_i64(const char *json, const char *key, int64_t def_val) {
 }
 
 char *zelo_json_escape(const char *s) {
-    if (!s) return (char *)calloc(1, 1);
+    if (!s) return zelo_str_empty();
     size_t n = strlen(s);
-    char *out = (char *)malloc(n * 6 + 1);
-    if (!out) abort();
+    size_t out_bytes = zelo_checked_add_size(zelo_checked_mul_size(n, 6), 1);
+    char *out = zelo_str_alloc(out_bytes);
     size_t o = 0;
     for (size_t i = 0; i < n; i++) {
         unsigned char c = (unsigned char)s[i];
@@ -1311,9 +1434,13 @@ char *zelo_json_escape(const char *s) {
 }
 
 // ---------------------------------------------------------------------------
-// 10. Capability-Sandboxed POSIX HTTP/1.1 Server & Local Client (std.http)
+// 10. Hardened Capability-Sandboxed POSIX HTTP/1.1 Server & Local Client (std.http)
 // ---------------------------------------------------------------------------
 #define ZELO_MAX_HTTP_CONNS 64
+#define ZELO_HTTP_MAX_HEADER_BYTES (64 * 1024)
+#define ZELO_HTTP_MAX_BODY_BYTES   (16 * 1024 * 1024)
+#define ZELO_HTTP_MAX_RESP_BYTES   (32 * 1024 * 1024)
+
 typedef struct {
     int fd;
     char *method;
@@ -1322,8 +1449,61 @@ typedef struct {
 } ZeloHttpConn;
 
 static ZeloHttpConn g_http_conns[ZELO_MAX_HTTP_CONNS];
+static pthread_mutex_t g_http_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static int zelo_has_crlf_or_ctl(const char *s) {
+    if (!s) return 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (*p < 0x20 || *p == 0x7f) return 1;
+    }
+    return 0;
+}
+
+static int zelo_send_all(int fd, const void *buf, size_t len) {
+    const uint8_t *p = (const uint8_t *)buf;
+    size_t sent = 0;
+    while (sent < len) {
+        ssize_t n = send(fd, p + sent, len - sent, 0);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) return -1;
+        sent += (size_t)n;
+    }
+    return 0;
+}
+
+static void zelo_set_socket_timeouts(int fd) {
+    int sec = 15;
+    const char *env_to = getenv("ZELO_HTTP_TIMEOUT_SEC");
+    if (env_to) {
+        int v = atoi(env_to);
+        if (v > 0 && v <= 300) sec = v;
+    }
+    struct timeval tv;
+    tv.tv_sec = sec;
+    tv.tv_usec = 0;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+}
+
+static void zelo_send_error_and_close(int fd, int status, const char *reason) {
+    char resp[256];
+    int n = snprintf(
+        resp, sizeof(resp),
+        "HTTP/1.1 %d %s\r\nContent-Type: text/plain\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n%s",
+        status, reason, strlen(reason), reason
+    );
+    if (n > 0 && (size_t)n < sizeof(resp)) {
+        (void)zelo_send_all(fd, resp, (size_t)n);
+    }
+    shutdown(fd, SHUT_WR);
+    close(fd);
+}
 
 int64_t zelo_http_listen(int64_t port) {
+    if (port < 0 || port > 65535) return -1;
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;
     int one = 1;
@@ -1352,133 +1532,247 @@ int64_t zelo_http_local_port(int64_t server_fd) {
     return (int64_t)ntohs(addr.sin_port);
 }
 
-static size_t zelo_parse_content_length(const char *hdr, size_t hdr_len) {
+/// Returns: 1 on valid Content-Length (sets *out), 0 if absent, -1 on malformed/overflow/too-large.
+static int zelo_parse_content_length(const char *hdr, size_t hdr_len, size_t *out) {
+    *out = 0;
     for (size_t i = 0; i + 15 < hdr_len; i++) {
-        if ((hdr[i] == 'C' || hdr[i] == 'c') && strncasecmp(hdr + i, "Content-Length:", 15) == 0) {
+        if ((i == 0 || hdr[i - 1] == '\n') &&
+            (hdr[i] == 'C' || hdr[i] == 'c') &&
+            strncasecmp(hdr + i, "Content-Length:", 15) == 0) {
             const char *p = hdr + i + 15;
-            while (*p == ' ' || *p == '\t') p++;
-            long long v = strtoll(p, NULL, 10);
-            return v > 0 ? (size_t)v : 0;
+            while (p < hdr + hdr_len && (*p == ' ' || *p == '\t')) p++;
+            if (p >= hdr + hdr_len || *p < '0' || *p > '9') return -1;
+            size_t val = 0;
+            while (p < hdr + hdr_len && *p >= '0' && *p <= '9') {
+                size_t d = (size_t)(*p - '0');
+                if (val > (ZELO_HTTP_MAX_BODY_BYTES - d) / 10) return -2; // 413 too large
+                val = val * 10 + d;
+                p++;
+            }
+            while (p < hdr + hdr_len && (*p == ' ' || *p == '\t')) p++;
+            if (p < hdr + hdr_len && *p != '\r' && *p != '\n') return -1;
+            *out = val;
+            return 1;
         }
     }
     return 0;
 }
 
 int64_t zelo_http_accept(int64_t server_fd) {
-    int cfd = accept((int)server_fd, NULL, NULL);
-    if (cfd < 0) return -1;
-
-    int slot = -1;
-    for (int i = 0; i < ZELO_MAX_HTTP_CONNS; i++) {
-        if (g_http_conns[i].fd <= 0) {
-            slot = i;
-            break;
-        }
-    }
-    if (slot < 0) {
-        close(cfd);
-        return -1;
-    }
-
-    size_t cap = 8192, used = 0;
-    char *buf = (char *)malloc(cap);
-    if (!buf) abort();
-    size_t hdr_end = 0;
-    size_t content_len = 0;
-
     for (;;) {
-        if (used + 4096 >= cap) {
-            cap *= 2;
-            buf = (char *)realloc(buf, cap);
-            if (!buf) abort();
+        int cfd = accept((int)server_fd, NULL, NULL);
+        if (cfd < 0) {
+            if (errno == EINTR) continue;
+            return -1;
         }
-        ssize_t n = recv(cfd, buf + used, 4096, 0);
-        if (n <= 0) break;
-        used += (size_t)n;
-        buf[used] = '\0';
-        if (hdr_end == 0) {
-            char *sep = strstr(buf, "\r\n\r\n");
-            if (sep) {
-                hdr_end = (size_t)(sep - buf) + 4;
-                content_len = zelo_parse_content_length(buf, hdr_end);
+        zelo_set_socket_timeouts(cfd);
+
+        int slot = -1;
+        pthread_mutex_lock(&g_http_mu);
+        for (int i = 0; i < ZELO_MAX_HTTP_CONNS; i++) {
+            if (g_http_conns[i].fd <= 0) {
+                g_http_conns[i].fd = cfd; // reserve slot atomically
+                slot = i;
+                break;
             }
         }
-        if (hdr_end > 0 && used >= hdr_end + content_len) break;
-    }
-
-    // Parse request line: `<METHOD> <PATH> HTTP/1.1`
-    char *method = (char *)calloc(1, 1);
-    char *path = (char *)calloc(1, 1);
-    char *sp1 = strchr(buf, ' ');
-    if (sp1) {
-        size_t ml = (size_t)(sp1 - buf);
-        free(method);
-        method = (char *)malloc(ml + 1);
-        memcpy(method, buf, ml);
-        method[ml] = '\0';
-        char *sp2 = strchr(sp1 + 1, ' ');
-        if (sp2) {
-            size_t pl = (size_t)(sp2 - (sp1 + 1));
-            free(path);
-            path = (char *)malloc(pl + 1);
-            memcpy(path, sp1 + 1, pl);
-            path[pl] = '\0';
+        pthread_mutex_unlock(&g_http_mu);
+        if (slot < 0) {
+            zelo_send_error_and_close(cfd, 503, "Service Unavailable");
+            continue;
         }
-    }
-    size_t blen = (hdr_end > 0 && used >= hdr_end) ? (used - hdr_end) : 0;
-    if (content_len > 0 && blen > content_len) blen = content_len;
-    char *body = (char *)malloc(blen + 1);
-    if (blen > 0) memcpy(body, buf + hdr_end, blen);
-    body[blen] = '\0';
-    free(buf);
 
-    g_http_conns[slot].fd = cfd;
-    g_http_conns[slot].method = method;
-    g_http_conns[slot].path = path;
-    g_http_conns[slot].body = body;
-    return (int64_t)(slot + 1);
+        size_t cap = 8192, used = 0;
+        char *buf = (char *)malloc(cap);
+        if (!buf) abort();
+        size_t hdr_end = 0;
+        size_t content_len = 0;
+        int reject_status = 0;
+        const char *reject_reason = NULL;
+
+        for (;;) {
+            size_t max_allowed = hdr_end == 0
+                ? (size_t)ZELO_HTTP_MAX_HEADER_BYTES
+                : (hdr_end + content_len);
+            if (used >= max_allowed) {
+                if (hdr_end == 0) {
+                    reject_status = 431;
+                    reject_reason = "Request Header Fields Too Large";
+                }
+                break;
+            }
+            if (used + 4096 + 1 >= cap) {
+                size_t next_cap = cap * 2;
+                size_t hard_cap = (size_t)ZELO_HTTP_MAX_HEADER_BYTES + (size_t)ZELO_HTTP_MAX_BODY_BYTES + 4096;
+                if (next_cap > hard_cap) next_cap = hard_cap;
+                if (used + 1 >= next_cap) {
+                    reject_status = 413;
+                    reject_reason = "Payload Too Large";
+                    break;
+                }
+                cap = next_cap;
+                buf = (char *)realloc(buf, cap);
+                if (!buf) abort();
+            }
+            size_t to_read = cap - used - 1;
+            if (to_read > 4096) to_read = 4096;
+            ssize_t n = recv(cfd, buf + used, to_read, 0);
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                reject_status = 408;
+                reject_reason = "Request Timeout";
+                break;
+            }
+            if (n == 0) break;
+            used += (size_t)n;
+            buf[used] = '\0';
+            if (hdr_end == 0) {
+                char *sep = strstr(buf, "\r\n\r\n");
+                if (sep) {
+                    hdr_end = (size_t)(sep - buf) + 4;
+                    if (hdr_end > ZELO_HTTP_MAX_HEADER_BYTES) {
+                        reject_status = 431;
+                        reject_reason = "Request Header Fields Too Large";
+                        break;
+                    }
+                    int cl_rc = zelo_parse_content_length(buf, hdr_end, &content_len);
+                    if (cl_rc == -2) {
+                        reject_status = 413;
+                        reject_reason = "Payload Too Large";
+                        break;
+                    }
+                    if (cl_rc == -1) {
+                        reject_status = 400;
+                        reject_reason = "Bad Request";
+                        break;
+                    }
+                } else if (used >= ZELO_HTTP_MAX_HEADER_BYTES) {
+                    reject_status = 431;
+                    reject_reason = "Request Header Fields Too Large";
+                    break;
+                }
+            }
+            if (hdr_end > 0 && used >= hdr_end + content_len) break;
+        }
+
+        if (reject_status != 0 || hdr_end == 0) {
+            free(buf);
+            pthread_mutex_lock(&g_http_mu);
+            memset(&g_http_conns[slot], 0, sizeof(ZeloHttpConn));
+            pthread_mutex_unlock(&g_http_mu);
+            if (reject_status != 0) {
+                zelo_send_error_and_close(cfd, reject_status, reject_reason);
+            } else {
+                close(cfd);
+            }
+            continue;
+        }
+
+        // Parse request line: `<METHOD> <PATH> HTTP/1.1`
+        char *method = (char *)calloc(1, 1);
+        char *path = (char *)calloc(1, 1);
+        char *line_end = strstr(buf, "\r\n");
+        char *sp1 = strchr(buf, ' ');
+        if (sp1 && (!line_end || sp1 < line_end)) {
+            size_t ml = (size_t)(sp1 - buf);
+            free(method);
+            method = (char *)malloc(ml + 1);
+            if (!method) abort();
+            memcpy(method, buf, ml);
+            method[ml] = '\0';
+            char *sp2 = strchr(sp1 + 1, ' ');
+            if (sp2 && (!line_end || sp2 < line_end)) {
+                size_t pl = (size_t)(sp2 - (sp1 + 1));
+                free(path);
+                path = (char *)malloc(pl + 1);
+                if (!path) abort();
+                memcpy(path, sp1 + 1, pl);
+                path[pl] = '\0';
+            }
+        }
+        size_t blen = (used >= hdr_end) ? (used - hdr_end) : 0;
+        if (content_len > 0 && blen > content_len) blen = content_len;
+        char *body = (char *)malloc(blen + 1);
+        if (!body) abort();
+        if (blen > 0) memcpy(body, buf + hdr_end, blen);
+        body[blen] = '\0';
+        free(buf);
+
+        pthread_mutex_lock(&g_http_mu);
+        g_http_conns[slot].method = method;
+        g_http_conns[slot].path = path;
+        g_http_conns[slot].body = body;
+        pthread_mutex_unlock(&g_http_mu);
+        return (int64_t)(slot + 1);
+    }
 }
 
 const char *zelo_http_req_method(int64_t cid) {
     int slot = (int)cid - 1;
-    if (slot < 0 || slot >= ZELO_MAX_HTTP_CONNS || !g_http_conns[slot].method) return "";
-    return g_http_conns[slot].method;
+    if (slot < 0 || slot >= ZELO_MAX_HTTP_CONNS) return "";
+    pthread_mutex_lock(&g_http_mu);
+    const char *res = g_http_conns[slot].method ? g_http_conns[slot].method : "";
+    pthread_mutex_unlock(&g_http_mu);
+    return res;
 }
 
 const char *zelo_http_req_path(int64_t cid) {
     int slot = (int)cid - 1;
-    if (slot < 0 || slot >= ZELO_MAX_HTTP_CONNS || !g_http_conns[slot].path) return "";
-    return g_http_conns[slot].path;
+    if (slot < 0 || slot >= ZELO_MAX_HTTP_CONNS) return "";
+    pthread_mutex_lock(&g_http_mu);
+    const char *res = g_http_conns[slot].path ? g_http_conns[slot].path : "";
+    pthread_mutex_unlock(&g_http_mu);
+    return res;
 }
 
 const char *zelo_http_req_body(int64_t cid) {
     int slot = (int)cid - 1;
-    if (slot < 0 || slot >= ZELO_MAX_HTTP_CONNS || !g_http_conns[slot].body) return "";
-    return g_http_conns[slot].body;
+    if (slot < 0 || slot >= ZELO_MAX_HTTP_CONNS) return "";
+    pthread_mutex_lock(&g_http_mu);
+    const char *res = g_http_conns[slot].body ? g_http_conns[slot].body : "";
+    pthread_mutex_unlock(&g_http_mu);
+    return res;
 }
 
 int64_t zelo_http_respond(int64_t cid, int64_t status, const char *ctype, const char *body) {
     int slot = (int)cid - 1;
-    if (slot < 0 || slot >= ZELO_MAX_HTTP_CONNS || g_http_conns[slot].fd <= 0) return -1;
+    if (slot < 0 || slot >= ZELO_MAX_HTTP_CONNS) return -1;
+    pthread_mutex_lock(&g_http_mu);
     int cfd = g_http_conns[slot].fd;
-    const char *reason = (status == 200) ? "OK" : (status == 404 ? "Not Found" : "Error");
-    const char *ct = ctype ? ctype : "application/json";
-    const char *bd = body ? body : "";
-    size_t blen = strlen(bd);
-    char hdr[512];
-    int hlen = snprintf(
-        hdr, sizeof(hdr),
-        "HTTP/1.1 %lld %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
-        (long long)status, reason, ct, blen
-    );
-    ssize_t w1 = send(cfd, hdr, (size_t)hlen, 0);
-    ssize_t w2 = (blen > 0) ? send(cfd, bd, blen, 0) : 0;
-    close(cfd);
-    free(g_http_conns[slot].method);
-    free(g_http_conns[slot].path);
-    free(g_http_conns[slot].body);
+    if (cfd <= 0) {
+        pthread_mutex_unlock(&g_http_mu);
+        return -1;
+    }
+    char *old_m = g_http_conns[slot].method;
+    char *old_p = g_http_conns[slot].path;
+    char *old_b = g_http_conns[slot].body;
     memset(&g_http_conns[slot], 0, sizeof(ZeloHttpConn));
-    return (w1 >= 0 && w2 >= 0) ? (int64_t)blen : -1;
+    pthread_mutex_unlock(&g_http_mu);
+
+    const char *ct = (ctype && !zelo_has_crlf_or_ctl(ctype)) ? ctype : "application/octet-stream";
+    int rejected_crlf = (ctype && zelo_has_crlf_or_ctl(ctype));
+    int64_t rc = -1;
+    if (!rejected_crlf && status >= 100 && status <= 599) {
+        const char *reason = (status == 200) ? "OK" : (status == 400 ? "Bad Request" : (status == 404 ? "Not Found" : "Error"));
+        const char *bd = body ? body : "";
+        size_t blen = strlen(bd);
+        char hdr[512];
+        int hlen = snprintf(
+            hdr, sizeof(hdr),
+            "HTTP/1.1 %lld %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
+            (long long)status, reason, ct, blen
+        );
+        if (hlen > 0 && (size_t)hlen < sizeof(hdr)) {
+            int ok1 = zelo_send_all(cfd, hdr, (size_t)hlen);
+            int ok2 = (ok1 == 0 && blen > 0) ? zelo_send_all(cfd, bd, blen) : ok1;
+            if (ok2 == 0) rc = (int64_t)blen;
+        }
+    }
+    close(cfd);
+    free(old_m);
+    free(old_p);
+    free(old_b);
+    return rc;
 }
 
 int64_t zelo_http_close(int64_t server_fd) {
@@ -1487,8 +1781,12 @@ int64_t zelo_http_close(int64_t server_fd) {
 }
 
 char *zelo_http_post_local(int64_t port, const char *path, const char *body) {
+    if (port <= 0 || port > 65535) return zelo_str_empty();
+    const char *p = path ? path : "/";
+    if (zelo_has_crlf_or_ctl(p) || p[0] != '/') return zelo_str_empty();
     int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) return (char *)calloc(1, 1);
+    if (fd < 0) return zelo_str_empty();
+    zelo_set_socket_timeouts(fd);
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
@@ -1496,9 +1794,8 @@ char *zelo_http_post_local(int64_t port, const char *path, const char *body) {
     addr.sin_port = htons((uint16_t)port);
     if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
         close(fd);
-        return (char *)calloc(1, 1);
+        return zelo_str_empty();
     }
-    const char *p = path ? path : "/";
     const char *b = body ? body : "";
     size_t blen = strlen(b);
     char hdr[512];
@@ -1507,29 +1804,47 @@ char *zelo_http_post_local(int64_t port, const char *path, const char *body) {
         "POST %s HTTP/1.1\r\nHost: 127.0.0.1:%lld\r\nContent-Type: application/json\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
         p, (long long)port, blen
     );
-    (void)send(fd, hdr, (size_t)hlen, 0);
-    if (blen > 0) (void)send(fd, b, blen, 0);
+    if (hlen <= 0 || (size_t)hlen >= sizeof(hdr) ||
+        zelo_send_all(fd, hdr, (size_t)hlen) != 0 ||
+        (blen > 0 && zelo_send_all(fd, b, blen) != 0)) {
+        close(fd);
+        return zelo_str_empty();
+    }
 
     size_t cap = 4096, used = 0;
     char *resp = (char *)malloc(cap);
     if (!resp) abort();
     for (;;) {
-        if (used + 2048 >= cap) {
-            cap *= 2;
+        if (used >= ZELO_HTTP_MAX_RESP_BYTES) break;
+        if (used + 2048 + 1 >= cap) {
+            size_t next_cap = cap * 2;
+            if (next_cap > ZELO_HTTP_MAX_RESP_BYTES + 2048) next_cap = ZELO_HTTP_MAX_RESP_BYTES + 2048;
+            cap = next_cap;
             resp = (char *)realloc(resp, cap);
             if (!resp) abort();
         }
-        ssize_t n = recv(fd, resp + used, 2048, 0);
-        if (n <= 0) break;
+        size_t to_read = cap - used - 1;
+        if (to_read > 2048) to_read = 2048;
+        ssize_t n = recv(fd, resp + used, to_read, 0);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
         used += (size_t)n;
     }
     close(fd);
     resp[used] = '\0';
     char *sep = strstr(resp, "\r\n\r\n");
-    if (!sep) return resp;
+    if (!sep) {
+        char *out = zelo_str_alloc(used + 1);
+        memcpy(out, resp, used + 1);
+        free(resp);
+        return out;
+    }
     size_t rblen = used - (size_t)(sep - resp) - 4;
-    char *out = (char *)malloc(rblen + 1);
-    memcpy(out, sep + 4, rblen);
+    char *out = zelo_str_alloc(rblen + 1);
+    if (rblen > 0) memcpy(out, sep + 4, rblen);
     out[rblen] = '\0';
     free(resp);
     return out;

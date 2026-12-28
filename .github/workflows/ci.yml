@@ -61,7 +61,9 @@ jobs:
             rejects_oob_div0_capabilities_ownership_and_aliasing \
             function_level_incremental_early_cutoff \
             embedded_stdlib_and_gpu_effect_purity_firewall \
-            lsp_protocol_and_pkg_manager_end_to_end
+            lsp_protocol_and_pkg_manager_end_to_end \
+            security_p0_par_data_race_and_contract_soundness \
+            security_p2_zelo_toml_supply_chain_sandbox_and_pkg_verify
           ./target/release/zelo --version
           ./target/release/zelo fmt --check examples tests benches
           ./target/release/zelo doc examples tests benches --std -o /tmp/zelo_ci_docs

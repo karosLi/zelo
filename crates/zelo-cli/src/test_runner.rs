@@ -4,7 +4,7 @@ use std::process::Command;
 use std::time::Instant;
 
 use zelo_codegen_llvm::build_release_llvm;
-use zelo_codegen_native::{compile_program_arm64, emit_macos_arm64_macho};
+use zelo_codegen_native::{compile_program_arm64_with_proofs, emit_macos_arm64_macho};
 use zelo_opt::optimize_program;
 use zelo_syntax::ast::*;
 use zelo_syntax::diag::Span;
@@ -210,6 +210,8 @@ fn run_single_test(
             specialize: false,
             is_test: false,
             is_bench: false,
+            package_origin: None,
+            allowed_caps: None,
             body: Block {
                 stmts: vec![Stmt::Expr(Expr {
                     kind: ExprKind::Call {
@@ -266,7 +268,11 @@ fn run_single_test(
 
     let backend: &'static str;
     if !force_release && cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        if let Ok(compiled) = compile_program_arm64(&hir) {
+        if let Ok(compiled) = compile_program_arm64_with_proofs(
+            &hir,
+            &proofs.proved_bounds_spans,
+            &proofs.proved_div0_spans,
+        ) {
             if emit_macos_arm64_macho(&compiled, &bin_path).is_ok() {
                 backend = "direct-arm64";
             } else {

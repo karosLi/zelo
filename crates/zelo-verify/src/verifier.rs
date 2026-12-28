@@ -30,6 +30,7 @@ pub struct ProofReport {
     pub certificates: Vec<ProofCertificate>,
     pub proved_bounds_spans: HashSet<usize>,
     pub proved_div0_spans: HashSet<usize>,
+    pub proved_ensures_spans: HashSet<usize>,
     pub total_bounds_sites: usize,
     pub total_div_sites: usize,
     pub verify_time_us: u64,
@@ -90,14 +91,28 @@ pub fn verify_program(prog: &HirProgram) -> Result<ProofReport, Vec<Diagnostic>>
         }
     }
 
+    // Collect `requires` contracts for caller-side precondition checking (`E0503`)
+    let mut fn_requires: HashMap<String, (Vec<HirParam>, Vec<HirExpr>)> = HashMap::new();
+    for func in &prog.functions {
+        if !func.requires.is_empty() {
+            fn_requires.insert(func.name.clone(), (func.params.clone(), func.requires.clone()));
+        }
+    }
+
     for func in &prog.functions {
         let mut verifier = FnVerifier {
             fn_name: func.name.clone(),
             const_vals: &const_vals,
+            fn_requires: &fn_requires,
+            current_ensures: &func.ensures,
+            unproved_ensures_spans: HashSet::new(),
             report: &mut report,
             errors: &mut errors,
         };
         verifier.verify_fn(func);
+        for sp in &verifier.unproved_ensures_spans {
+            verifier.report.proved_ensures_spans.remove(sp);
+        }
     }
 
     report.verify_time_us = t0.elapsed().as_micros() as u64;
@@ -112,6 +127,9 @@ pub fn verify_program(prog: &HirProgram) -> Result<ProofReport, Vec<Diagnostic>>
 struct FnVerifier<'a> {
     fn_name: String,
     const_vals: &'a HashMap<String, i64>,
+    fn_requires: &'a HashMap<String, (Vec<HirParam>, Vec<HirExpr>)>,
+    current_ensures: &'a [HirExpr],
+    unproved_ensures_spans: HashSet<usize>,
     report: &'a mut ProofReport,
     errors: &'a mut Vec<Diagnostic>,
 }
@@ -134,7 +152,7 @@ impl<'a> FnVerifier<'a> {
                 _ => {}
             }
         }
-        // Apply `requires` contracts to entry Octagon!
+        // Apply `requires` contracts to entry Octagon (enforced by O(1) runtime entry check + caller static check!)
         for req in &func.requires {
             self.assume_cond(req, true, &mut oct);
             self.report.certificates.push(ProofCertificate {
@@ -142,11 +160,16 @@ impl<'a> FnVerifier<'a> {
                 kind: ProofKind::ContractProved,
                 span: req.span,
                 target: "requires".into(),
-                witness: "assumed into Octagon entry domain".into(),
+                witness: "enforced at entry & assumed into Octagon domain".into(),
             });
         }
         oct.close();
         self.verify_block(&func.body, &mut oct);
+        if !oct.bottom {
+            if let Some(ref tail) = func.body.tail_expr {
+                self.check_ensures_for_value(tail, tail.span, &oct);
+            }
+        }
     }
 
     fn verify_block(&mut self, blk: &HirBlock, oct: &mut Octagon) {
@@ -330,15 +353,17 @@ impl<'a> FnVerifier<'a> {
                 loop_oct.close();
                 self.verify_block(body, &mut loop_oct);
             }
-            HirStmt::Return { value, .. } => {
+            HirStmt::Return { value, span } => {
                 if let Some(v) = value {
                     self.verify_expr(v, oct);
+                    self.check_ensures_for_value(v, *span, oct);
                 }
             }
-            HirStmt::Become { args, .. } => {
+            HirStmt::Become { callee, args, span } => {
                 for (_, a) in args {
                     self.verify_expr(a, oct);
                 }
+                self.check_call_requires(callee, args, *span, oct);
             }
             HirStmt::Assert { cond, .. } => {
                 self.verify_expr(cond, oct);
@@ -469,10 +494,11 @@ impl<'a> FnVerifier<'a> {
             HirExprKind::Unary { operand, .. } | HirExprKind::Cast { expr: operand, .. } => {
                 self.verify_expr(operand, oct);
             }
-            HirExprKind::Call { args, .. } => {
+            HirExprKind::Call { callee, args } => {
                 for (_, a) in args {
                     self.verify_expr(a, oct);
                 }
+                self.check_call_requires(callee, args, expr.span, oct);
             }
             HirExprKind::StructLit { fields, .. } => {
                 for (_, f) in fields {
@@ -1002,6 +1028,135 @@ impl<'a> FnVerifier<'a> {
         }
     }
 
+    fn check_call_requires(
+        &mut self,
+        callee: &str,
+        args: &[(zelo_syntax::ast::ParamMode, HirExpr)],
+        call_span: Span,
+        oct: &Octagon,
+    ) {
+        let Some((params, reqs)) = self.fn_requires.get(callee) else {
+            return;
+        };
+        if params.len() != args.len() {
+            return;
+        }
+        let mut arg_map: HashMap<String, HirExpr> = HashMap::new();
+        for (p, (_, a)) in params.iter().zip(args.iter()) {
+            arg_map.insert(p.name.clone(), a.clone());
+        }
+        for req in reqs {
+            let subst = subst_hir_expr(req, &arg_map);
+            if self.oct_disproves_cond(&subst, oct) {
+                self.errors.push(
+                    Diagnostic::error(
+                        "E0503",
+                        format!("statically proved precondition violation calling `{}` (`requires` fails)", callee),
+                        call_span,
+                    )
+                    .with_hint(format!("ensure caller satisfies `requires` contract of `{}`", callee)),
+                );
+            }
+        }
+    }
+
+    fn check_ensures_for_value(&mut self, val: &HirExpr, ret_span: Span, oct: &Octagon) {
+        if self.current_ensures.is_empty() {
+            return;
+        }
+        let mut ret_oct = oct.clone();
+        self.assign_var_from_expr("result", val, &mut ret_oct);
+        for ens in self.current_ensures {
+            if self.oct_disproves_cond(ens, &ret_oct) {
+                self.errors.push(Diagnostic::error(
+                    "E0504",
+                    format!("statically proved postcondition violation in `{}` (`ensures` fails)", self.fn_name),
+                    ret_span,
+                ));
+            } else if self.oct_proves_cond(ens, &ret_oct) {
+                self.report.proved_ensures_spans.insert(ens.span.start);
+                self.report.certificates.push(ProofCertificate {
+                    fn_name: self.fn_name.clone(),
+                    kind: ProofKind::ContractProved,
+                    span: ens.span,
+                    target: "ensures".into(),
+                    witness: "Octagon DBM proved postcondition on return".into(),
+                });
+            } else {
+                self.unproved_ensures_spans.insert(ens.span.start);
+            }
+        }
+    }
+
+    fn oct_disproves_cond(&self, cond: &HirExpr, oct: &Octagon) -> bool {
+        match &cond.kind {
+            HirExprKind::BoolLit(false) => true,
+            HirExprKind::BoolLit(true) => false,
+            HirExprKind::Binary { op: BinOp::And, lhs, rhs } => {
+                self.oct_disproves_cond(lhs, oct) || self.oct_disproves_cond(rhs, oct)
+            }
+            HirExprKind::Binary { op: BinOp::Or, lhs, rhs } => {
+                self.oct_disproves_cond(lhs, oct) && self.oct_disproves_cond(rhs, oct)
+            }
+            HirExprKind::Unary { op: UnaryOp::Not, operand } => self.oct_proves_cond(operand, oct),
+            HirExprKind::Binary { op, lhs, rhs }
+                if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne) =>
+            {
+                if let (Some(l), Some(r)) = (eval_const_i64(lhs, self.const_vals), eval_const_i64(rhs, self.const_vals)) {
+                    let holds = match op {
+                        BinOp::Lt => l < r,
+                        BinOp::Le => l <= r,
+                        BinOp::Gt => l > r,
+                        BinOp::Ge => l >= r,
+                        BinOp::Eq => l == r,
+                        BinOp::Ne => l != r,
+                        _ => true,
+                    };
+                    return !holds;
+                }
+                let mut pos = oct.clone();
+                self.assume_cond(cond, true, &mut pos);
+                pos.close();
+                pos.bottom
+            }
+            _ => false,
+        }
+    }
+
+    fn oct_proves_cond(&self, cond: &HirExpr, oct: &Octagon) -> bool {
+        match &cond.kind {
+            HirExprKind::BoolLit(true) => true,
+            HirExprKind::BoolLit(false) => false,
+            HirExprKind::Binary { op: BinOp::And, lhs, rhs } => {
+                self.oct_proves_cond(lhs, oct) && self.oct_proves_cond(rhs, oct)
+            }
+            HirExprKind::Binary { op: BinOp::Or, lhs, rhs } => {
+                self.oct_proves_cond(lhs, oct) || self.oct_proves_cond(rhs, oct)
+            }
+            HirExprKind::Unary { op: UnaryOp::Not, operand } => self.oct_disproves_cond(operand, oct),
+            HirExprKind::Binary { op, lhs, rhs }
+                if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne) =>
+            {
+                if let (Some(l), Some(r)) = (eval_const_i64(lhs, self.const_vals), eval_const_i64(rhs, self.const_vals)) {
+                    return match op {
+                        BinOp::Lt => l < r,
+                        BinOp::Le => l <= r,
+                        BinOp::Gt => l > r,
+                        BinOp::Ge => l >= r,
+                        BinOp::Eq => l == r,
+                        BinOp::Ne => l != r,
+                        _ => false,
+                    };
+                }
+                let mut neg = oct.clone();
+                self.assume_cond(cond, false, &mut neg);
+                neg.close();
+                neg.bottom
+            }
+            _ => false,
+        }
+    }
+
     fn record_bounds_proof(&mut self, span: Span, container: &str, witness: String) {
         self.report.proved_bounds_spans.insert(span.start);
         self.report.certificates.push(ProofCertificate {
@@ -1083,6 +1238,43 @@ impl<'a> FnVerifier<'a> {
                 }
             }
         }
+    }
+}
+
+fn subst_hir_expr(expr: &HirExpr, map: &HashMap<String, HirExpr>) -> HirExpr {
+    let kind = match &expr.kind {
+        HirExprKind::Var(n) => {
+            if let Some(rep) = map.get(n) {
+                return rep.clone();
+            }
+            HirExprKind::Var(n.clone())
+        }
+        HirExprKind::Binary { op, lhs, rhs } => HirExprKind::Binary {
+            op: *op,
+            lhs: Box::new(subst_hir_expr(lhs, map)),
+            rhs: Box::new(subst_hir_expr(rhs, map)),
+        },
+        HirExprKind::Unary { op, operand } => HirExprKind::Unary {
+            op: *op,
+            operand: Box::new(subst_hir_expr(operand, map)),
+        },
+        HirExprKind::Cast { expr: inner, to } => HirExprKind::Cast {
+            expr: Box::new(subst_hir_expr(inner, map)),
+            to: to.clone(),
+        },
+        HirExprKind::VecLen { vec } => HirExprKind::VecLen {
+            vec: Box::new(subst_hir_expr(vec, map)),
+        },
+        HirExprKind::TableLen { table, table_name } => HirExprKind::TableLen {
+            table: Box::new(subst_hir_expr(table, map)),
+            table_name: table_name.clone(),
+        },
+        other => other.clone(),
+    };
+    HirExpr {
+        kind,
+        ty: expr.ty.clone(),
+        span: expr.span,
     }
 }
 

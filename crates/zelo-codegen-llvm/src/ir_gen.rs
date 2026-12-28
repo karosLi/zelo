@@ -1,7 +1,8 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 
 use zelo_syntax::ast::{AssignOp, BinOp, ExecSpace, ParamMode, ReduceOp, UnaryOp};
+use zelo_syntax::diag::Span;
 use zelo_syntax::hir::*;
 use zelo_verify::ProofReport;
 
@@ -43,8 +44,10 @@ struct ModuleCtx<'a> {
     proofs: &'a ProofReport,
     table_map: HashMap<String, &'a HirTable>,
     struct_map: HashMap<String, &'a HirStruct>,
+    enum_map: HashMap<String, &'a HirEnum>,
     fn_map: HashMap<String, &'a HirFn>,
     tail_fns: BTreeSet<String>,
+    fresh_return_fns: HashSet<String>,
     consts_i64: HashMap<String, i64>,
     consts_f64: HashMap<String, f64>,
 
@@ -67,12 +70,20 @@ impl<'a> ModuleCtx<'a> {
         for s in &prog.structs {
             struct_map.insert(s.name.clone(), s);
         }
+        let mut enum_map = HashMap::new();
+        for e in &prog.enums {
+            enum_map.insert(e.name.clone(), e);
+        }
         let mut fn_map = HashMap::new();
         let mut tail_fns = BTreeSet::new();
+        let mut fresh_return_fns = HashSet::new();
         for f in &prog.functions {
             fn_map.insert(f.name.clone(), f);
             if block_has_become(&f.body) {
                 tail_fns.insert(f.name.clone());
+            }
+            if fn_returns_fresh_owned_handle(f) {
+                fresh_return_fns.insert(f.name.clone());
             }
         }
         let mut consts_i64 = HashMap::new();
@@ -93,8 +104,10 @@ impl<'a> ModuleCtx<'a> {
             proofs,
             table_map,
             struct_map,
+            enum_map,
             fn_map,
             tail_fns,
+            fresh_return_fns,
             consts_i64,
             consts_f64,
             globals: String::new(),
@@ -210,11 +223,17 @@ declare ptr @zelo_f64_to_str(double)
 declare ptr @zelo_bool_to_str(i8)
 declare void @zelo_assert_fail(i64) noreturn
 declare void @zelo_bounds_trap(i64, i64) noreturn
+declare void @zelo_div0_trap(i64) noreturn
+declare void @zelo_contract_trap(i64) noreturn
+declare void @zelo_alloc_trap(i64) noreturn
 declare i64 @zelo_clock_ns()
 declare noalias align 64 ptr @zelo_alloc_aligned(i64)
 declare noalias align 64 ptr @zelo_alloc_zeroed(i64)
 declare noalias align 64 ptr @zelo_realloc_aligned(ptr, i64, i64)
 declare void @zelo_free_aligned(ptr)
+declare void @zelo_map_free(ptr)
+declare i64 @zelo_str_mark()
+declare void @zelo_str_release(i64)
 declare void @zelo_par_for(i64, i64, ptr, ptr)
 declare double @zelo_par_reduce_f64(i64, i64, i32, double, ptr, ptr)
 declare i64 @zelo_par_reduce_i64(i64, i64, i32, i64, ptr, ptr)
@@ -269,8 +288,8 @@ declare void @zelo_gpu_register_metallib(ptr, i64)
 declare void @zelo_gpu_sync()
 declare void @zelo_gpu_for(ptr, ptr, i64, i64, ptr, ptr, i32, ptr, i32)
 declare void @zelo_gpu_for_2d(ptr, ptr, i64, i64, i64, i64, ptr, ptr, i32, ptr, i32, i32)
-declare void @zelo_gpu_matmul_f32(ptr, ptr, ptr, i64, i64, i64)
-declare void @zelo_gpu_matmul_f16(ptr, ptr, ptr, i64, i64, i64)
+declare void @zelo_gpu_matmul_f32(ptr, i64, ptr, i64, ptr, i64, i64, i64, i64)
+declare void @zelo_gpu_matmul_f16(ptr, i64, ptr, i64, ptr, i64, i64, i64, i64)
 declare void @zelo_gpu_matmul_f16_off(ptr, i64, i64, ptr, i64, i64, ptr, i64, i64, i64, i64, i64)
 declare void @zelo_gpu_matmul_q8_off(ptr, i64, i64, ptr, i64, i64, ptr, i64, i64, ptr, i64, i64, i64, i64, i64)
 declare double @zelo_gpu_reduce_f64(ptr, ptr, i64, i64, i32, double, ptr, ptr, i32, ptr, i32)
@@ -364,6 +383,7 @@ entry:
             param_strs.push(format!("{} %arg_{}", pty, p.name));
         }
 
+        let escaped_vars = collect_escaped_vars(func);
         let mut fg = FnGen {
             mctx: self,
             fn_name: func.name.clone(),
@@ -378,6 +398,9 @@ entry:
             pinned_table_cols: HashMap::new(),
             pinned_vec_ptrs: HashMap::new(),
             pinned_scalars: HashMap::new(),
+            current_ensures: func.ensures.clone(),
+            escaped_vars,
+            drop_scopes: Vec::new(),
         };
 
         for p in &func.params {
@@ -409,20 +432,39 @@ entry:
             }
         }
 
-        let tail_val = fg.emit_block(&func.body);
+        // Guaranteed O(1) runtime entry check for `requires` contracts (eliminates Octagon soundness bypass!)
+        for req in &func.requires {
+            let ok = fg.emit_expr(req);
+            let l_ok = fg.fresh_lbl("req_ok");
+            let l_fail = fg.fresh_lbl("req_fail");
+            let _ = writeln!(fg.body, "  br i1 {}, label %{}, label %{}", ok, l_ok, l_fail);
+            let _ = writeln!(fg.body, "{}:", l_fail);
+            let _ = writeln!(fg.body, "  call void @zelo_contract_trap(i64 {})", req.span.line);
+            let _ = writeln!(fg.body, "  unreachable");
+            let _ = writeln!(fg.body, "{}:", l_ok);
+        }
+
+        let use_fn_str_arena = !ty_may_contain_str(&func.ret_ty, &fg.mctx.struct_map, &fg.mctx.enum_map)
+            && !block_may_escape_str(&func.body, &HashSet::new());
+        fg.push_drop_scope(false, use_fn_str_arena);
+
+        let tail_val = fg.emit_block_raw(&func.body);
         if !fg.terminated {
             if func.ret_ty == Ty::Void {
+                fg.pop_and_emit_drop_scope();
                 fg.body.push_str("  ret void\n");
             } else if let Some(v) = tail_val {
+                fg.emit_ensures_check(&v);
+                fg.pop_and_emit_drop_scope();
                 let _ = writeln!(fg.body, "  ret {} {}", llvm_ty(&func.ret_ty), v);
             } else {
-                let _ = writeln!(
-                    fg.body,
-                    "  ret {} {}",
-                    llvm_ty(&func.ret_ty),
-                    zero_literal(&func.ret_ty)
-                );
+                let z = zero_literal(&func.ret_ty);
+                fg.emit_ensures_check(&z);
+                fg.pop_and_emit_drop_scope();
+                let _ = writeln!(fg.body, "  ret {} {}", llvm_ty(&func.ret_ty), z);
             }
+        } else {
+            fg.drop_scopes.pop();
         }
 
         let mut res = String::new();
@@ -456,6 +498,13 @@ struct LocalSlot {
     ty: Ty,
 }
 
+#[derive(Clone)]
+struct DropScope {
+    is_loop_scope: bool,
+    owned_drops: Vec<(String, Ty)>,
+    str_mark_slot: Option<String>,
+}
+
 struct FnGen<'a, 'b> {
     mctx: &'a mut ModuleCtx<'b>,
     fn_name: String,
@@ -473,9 +522,216 @@ struct FnGen<'a, 'b> {
     pinned_vec_ptrs: HashMap<String, String>,
     /// Read-only scalar captures passed directly by value into SIMD kernels!
     pinned_scalars: HashMap<String, (String, Ty)>,
+    current_ensures: Vec<HirExpr>,
+    /// Variables whose heap handles escape or alias and must not be deterministically dropped.
+    escaped_vars: HashSet<String>,
+    /// LIFO stack of deterministic RAII drop scopes + thread-local scoped string arenas.
+    drop_scopes: Vec<DropScope>,
 }
 
 impl<'a, 'b> FnGen<'a, 'b> {
+    fn is_in_outlined_kernel(&self) -> bool {
+        !self.pinned_table_cols.is_empty() || !self.pinned_vec_ptrs.is_empty()
+    }
+
+    fn push_drop_scope(&mut self, is_loop_scope: bool, enable_str_arena: bool) {
+        let str_mark_slot = if enable_str_arena && !self.is_in_outlined_kernel() {
+            let slot = self.alloca_entry("str_mark", &Ty::I64);
+            let m = self.fresh_tmp();
+            let _ = writeln!(self.body, "  {} = call i64 @zelo_str_mark()", m);
+            let _ = writeln!(self.body, "  store i64 {}, ptr {}", m, slot);
+            Some(slot)
+        } else {
+            None
+        };
+        self.drop_scopes.push(DropScope {
+            is_loop_scope,
+            owned_drops: Vec::new(),
+            str_mark_slot,
+        });
+    }
+
+    fn emit_single_drop(&mut self, slot_ptr: &str, ty: &Ty) {
+        match ty {
+            Ty::Vec(_) => {
+                let dp = self.fresh_tmp();
+                let data = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 2", dp, slot_ptr);
+                let _ = writeln!(self.body, "  {} = load ptr, ptr {}", data, dp);
+                let _ = writeln!(self.body, "  call void @zelo_free_aligned(ptr {})", data);
+            }
+            Ty::Table(tname) => {
+                let ncols = self.mctx.table_map.get(tname).map(|t| t.columns.len()).unwrap_or(0);
+                for ci in 0..ncols {
+                    let cp = self.fresh_tmp();
+                    let col = self.fresh_tmp();
+                    let _ = writeln!(
+                        self.body,
+                        "  {} = getelementptr inbounds %table.{}, ptr {}, i32 0, i32 {}",
+                        cp, tname, slot_ptr, ci + 2
+                    );
+                    let _ = writeln!(self.body, "  {} = load ptr, ptr {}", col, cp);
+                    let _ = writeln!(self.body, "  call void @zelo_free_aligned(ptr {})", col);
+                }
+            }
+            Ty::Map(_, _) => {
+                let mp = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = load ptr, ptr {}", mp, slot_ptr);
+                let _ = writeln!(self.body, "  call void @zelo_map_free(ptr {})", mp);
+            }
+            _ => {}
+        }
+    }
+
+    fn emit_scope_cleanup(&mut self, scope: &DropScope) {
+        for (slot_ptr, ty) in scope.owned_drops.iter().rev() {
+            self.emit_single_drop(slot_ptr, ty);
+        }
+        if let Some(ref mark_slot) = scope.str_mark_slot {
+            let m = self.fresh_tmp();
+            let _ = writeln!(self.body, "  {} = load i64, ptr {}", m, mark_slot);
+            let _ = writeln!(self.body, "  call void @zelo_str_release(i64 {})", m);
+        }
+    }
+
+    fn pop_and_emit_drop_scope(&mut self) {
+        if let Some(scope) = self.drop_scopes.pop() {
+            if !self.terminated {
+                self.emit_scope_cleanup(&scope);
+            }
+        }
+    }
+
+    fn emit_all_active_drops(&mut self) {
+        let scopes: Vec<DropScope> = self.drop_scopes.iter().rev().cloned().collect();
+        for s in &scopes {
+            self.emit_scope_cleanup(s);
+        }
+    }
+
+    fn emit_loop_break_drops(&mut self) {
+        let mut to_clean = Vec::new();
+        for s in self.drop_scopes.iter().rev() {
+            to_clean.push(s.clone());
+            if s.is_loop_scope {
+                break;
+            }
+        }
+        for s in &to_clean {
+            self.emit_scope_cleanup(s);
+        }
+    }
+
+    fn emit_block_raw(&mut self, blk: &HirBlock) -> Option<String> {
+        for stmt in &blk.stmts {
+            if self.terminated {
+                break;
+            }
+            self.emit_stmt(stmt);
+        }
+        if !self.terminated {
+            if let Some(t) = &blk.tail_expr {
+                return Some(self.emit_expr(t));
+            }
+        }
+        None
+    }
+    fn emit_ensures_check(&mut self, ret_val: &str) {
+        if self.current_ensures.is_empty() || self.ret_ty == Ty::Void {
+            return;
+        }
+        let unproved: Vec<HirExpr> = self
+            .current_ensures
+            .iter()
+            .filter(|e| !self.mctx.proofs.proved_ensures_spans.contains(&e.span.start))
+            .cloned()
+            .collect();
+        if unproved.is_empty() {
+            return;
+        }
+        let ret_ty = self.ret_ty.clone();
+        let slot = self.alloca_entry("ens_result", &ret_ty);
+        let _ = writeln!(self.body, "  store {} {}, ptr {}", llvm_ty(&ret_ty), ret_val, slot);
+        let prev = self.locals.insert(
+            "result".to_string(),
+            LocalSlot {
+                ptr: slot,
+                ty: ret_ty,
+            },
+        );
+        for ens in &unproved {
+            let ok = self.emit_expr(ens);
+            let l_ok = self.fresh_lbl("ens_ok");
+            let l_fail = self.fresh_lbl("ens_fail");
+            let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}", ok, l_ok, l_fail);
+            let _ = writeln!(self.body, "{}:", l_fail);
+            let _ = writeln!(self.body, "  call void @zelo_contract_trap(i64 {})", ens.span.line);
+            let _ = writeln!(self.body, "  unreachable");
+            let _ = writeln!(self.body, "{}:", l_ok);
+        }
+        if let Some(p) = prev {
+            self.locals.insert("result".to_string(), p);
+        } else {
+            self.locals.remove("result");
+        }
+    }
+
+    fn emit_safe_int_div_rem(
+        &mut self,
+        is_rem: bool,
+        lty: &str,
+        lv: &str,
+        rv: &str,
+        span: Span,
+        rhs_const: Option<i64>,
+    ) -> String {
+        let proved_nz = self.mctx.proofs.proved_div0_spans.contains(&span.start);
+        if !proved_nz {
+            let is_zero = self.fresh_tmp();
+            let l_ok = self.fresh_lbl("div_nz");
+            let l_trap = self.fresh_lbl("div_zero");
+            let _ = writeln!(self.body, "  {} = icmp eq {} {}, 0", is_zero, lty, rv);
+            let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}", is_zero, l_trap, l_ok);
+            let _ = writeln!(self.body, "{}:", l_trap);
+            let _ = writeln!(self.body, "  call void @zelo_div0_trap(i64 {})", span.line);
+            let _ = writeln!(self.body, "  unreachable");
+            let _ = writeln!(self.body, "{}:", l_ok);
+        }
+        let need_ovf = matches!(lty, "i64" | "i32")
+            && !matches!(rhs_const, Some(c) if c != 0 && c != -1);
+        if need_ovf {
+            let min_val = if lty == "i32" { "-2147483648" } else { "-9223372036854775808" };
+            let is_m1 = self.fresh_tmp();
+            let is_min = self.fresh_tmp();
+            let ovf = self.fresh_tmp();
+            let l_ok = self.fresh_lbl("div_noovf");
+            let l_trap = self.fresh_lbl("div_ovf");
+            let _ = writeln!(self.body, "  {} = icmp eq {} {}, -1", is_m1, lty, rv);
+            let _ = writeln!(self.body, "  {} = icmp eq {} {}, {}", is_min, lty, lv, min_val);
+            let _ = writeln!(self.body, "  {} = and i1 {}, {}", ovf, is_m1, is_min);
+            let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}", ovf, l_trap, l_ok);
+            let _ = writeln!(self.body, "{}:", l_trap);
+            let _ = writeln!(self.body, "  call void @zelo_div0_trap(i64 {})", span.line);
+            let _ = writeln!(self.body, "  unreachable");
+            let _ = writeln!(self.body, "{}:", l_ok);
+        }
+        let res = self.fresh_tmp();
+        let inst = if is_rem { "srem" } else { "sdiv" };
+        let _ = writeln!(self.body, "  {} = {} {} {}, {}", res, inst, lty, lv, rv);
+        res
+    }
+
+    fn emit_nonneg_alloc_check(&mut self, cap_v: &str, line: u32) {
+        let neg = self.fresh_tmp();
+        let l_ok = self.fresh_lbl("alloc_ok");
+        let l_trap = self.fresh_lbl("alloc_neg");
+        let _ = writeln!(self.body, "  {} = icmp slt i64 {}, 0", neg, cap_v);
+        let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}", neg, l_trap, l_ok);
+        let _ = writeln!(self.body, "{}:", l_trap);
+        let _ = writeln!(self.body, "  call void @zelo_alloc_trap(i64 {})", line);
+        let _ = writeln!(self.body, "  unreachable");
+        let _ = writeln!(self.body, "{}:", l_ok);
+    }
     fn fresh_tmp(&mut self) -> String {
         let id = self.tmp_seq;
         self.tmp_seq += 1;
@@ -497,18 +753,19 @@ impl<'a, 'b> FnGen<'a, 'b> {
     }
 
     fn emit_block(&mut self, blk: &HirBlock) -> Option<String> {
-        for stmt in &blk.stmts {
-            if self.terminated {
-                break;
-            }
-            self.emit_stmt(stmt);
-        }
-        if !self.terminated {
-            if let Some(t) = &blk.tail_expr {
-                return Some(self.emit_expr(t));
-            }
-        }
-        None
+        self.push_drop_scope(false, false);
+        let tail = self.emit_block_raw(blk);
+        self.pop_and_emit_drop_scope();
+        tail
+    }
+
+    fn emit_loop_body_scoped(&mut self, body: &HirBlock) {
+        let can_str_arena = !self.is_in_outlined_kernel()
+            && !ty_may_contain_str(&self.ret_ty, &self.mctx.struct_map, &self.mctx.enum_map)
+            && !block_may_escape_str(body, &collect_block_local_names(body));
+        self.push_drop_scope(true, can_str_arena);
+        let _ = self.emit_block_raw(body);
+        self.pop_and_emit_drop_scope();
     }
 
     fn emit_stmt(&mut self, stmt: &HirStmt) {
@@ -517,7 +774,16 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let v = self.emit_expr(value);
                 let slot = self.alloca_entry(name, ty);
                 let _ = writeln!(self.body, "  store {} {}, ptr {}", llvm_ty(ty), v, slot);
-                self.locals.insert(name.clone(), LocalSlot { ptr: slot, ty: ty.clone() });
+                self.locals.insert(name.clone(), LocalSlot { ptr: slot.clone(), ty: ty.clone() });
+                if !self.is_in_outlined_kernel()
+                    && matches!(ty, Ty::Vec(_) | Ty::Table(_) | Ty::Map(_, _))
+                    && !self.escaped_vars.contains(name)
+                    && is_fresh_owning_expr(value, &self.mctx.fresh_return_fns)
+                {
+                    if let Some(scope) = self.drop_scopes.last_mut() {
+                        scope.owned_drops.push((slot, ty.clone()));
+                    }
+                }
             }
             HirStmt::Assign { target, op, value, .. } => {
                 let rhs = self.emit_expr(value);
@@ -668,7 +934,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let _ = writeln!(self.body, "{}:", l_body);
                 self.loop_stack.push((l_cond.clone(), l_end.clone()));
                 self.terminated = false;
-                self.emit_block(body);
+                self.emit_loop_body_scoped(body);
                 if !self.terminated {
                     let _ = writeln!(self.body, "  br label %{}", l_cond);
                 }
@@ -714,7 +980,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let _ = writeln!(self.body, "{}:", l_body);
                 self.loop_stack.push((l_step.clone(), l_end.clone()));
                 self.terminated = false;
-                self.emit_block(body);
+                self.emit_loop_body_scoped(body);
                 if !self.terminated {
                     let _ = writeln!(self.body, "  br label %{}", l_step);
                 }
@@ -742,8 +1008,11 @@ impl<'a, 'b> FnGen<'a, 'b> {
             HirStmt::Return { value, .. } => {
                 if let Some(v) = value {
                     let rv = self.emit_expr(v);
+                    self.emit_ensures_check(&rv);
+                    self.emit_all_active_drops();
                     let _ = writeln!(self.body, "  ret {} {}", llvm_ty(&self.ret_ty), rv);
                 } else {
+                    self.emit_all_active_drops();
                     self.body.push_str("  ret void\n");
                 }
                 self.terminated = true;
@@ -798,12 +1067,14 @@ impl<'a, 'b> FnGen<'a, 'b> {
             }
             HirStmt::Break(_) => {
                 if let Some((_, brk)) = self.loop_stack.last().cloned() {
+                    self.emit_loop_break_drops();
                     let _ = writeln!(self.body, "  br label %{}", brk);
                     self.terminated = true;
                 }
             }
             HirStmt::Continue(_) => {
                 if let Some((cont, _)) = self.loop_stack.last().cloned() {
+                    self.emit_loop_break_drops();
                     let _ = writeln!(self.body, "  br label %{}", cont);
                     self.terminated = true;
                 }
@@ -1144,6 +1415,9 @@ impl<'a, 'b> FnGen<'a, 'b> {
             pinned_table_cols: pinned_t,
             pinned_vec_ptrs: pinned_v,
             pinned_scalars: pinned_s,
+            current_ensures: Vec::new(),
+            escaped_vars: HashSet::new(),
+            drop_scopes: Vec::new(),
         };
 
         let iv_slot = inner_fg.alloca_entry(var, &Ty::I64);
@@ -1273,6 +1547,9 @@ impl<'a, 'b> FnGen<'a, 'b> {
             pinned_table_cols: pinned_t,
             pinned_vec_ptrs: pinned_v,
             pinned_scalars: pinned_s,
+            current_ensures: Vec::new(),
+            escaped_vars: HashSet::new(),
+            drop_scopes: Vec::new(),
         };
 
         let neutral = if is_fp {
@@ -1598,9 +1875,12 @@ impl<'a, 'b> FnGen<'a, 'b> {
     }
 
     fn emit_assign_arith(&mut self, op: AssignOp, ty: &Ty, lhs: &str, rhs: &str) -> String {
-        let res = self.fresh_tmp();
         let is_fp = ty.is_float();
         let lty = llvm_ty(ty);
+        if !is_fp && matches!(op, AssignOp::DivAssign) {
+            return self.emit_safe_int_div_rem(false, &lty, lhs, rhs, Span::default(), None);
+        }
+        let res = self.fresh_tmp();
         let inst = if is_fp {
             match op {
                 AssignOp::AddAssign => "fadd fast",
@@ -1614,7 +1894,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 AssignOp::AddAssign => "add",
                 AssignOp::SubAssign => "sub",
                 AssignOp::MulAssign => "mul",
-                AssignOp::DivAssign => "sdiv",
+                AssignOp::DivAssign => unreachable!(),
                 AssignOp::Assign => unreachable!(),
             }
         };
@@ -1786,8 +2066,14 @@ impl<'a, 'b> FnGen<'a, 'b> {
                         BinOp::Add => writeln!(self.body, "  {} = add {} {}, {}", res, lty, lv, rv).unwrap(),
                         BinOp::Sub => writeln!(self.body, "  {} = sub {} {}, {}", res, lty, lv, rv).unwrap(),
                         BinOp::Mul => writeln!(self.body, "  {} = mul {} {}, {}", res, lty, lv, rv).unwrap(),
-                        BinOp::Div => writeln!(self.body, "  {} = sdiv {} {}, {}", res, lty, lv, rv).unwrap(),
-                        BinOp::Rem => writeln!(self.body, "  {} = srem {} {}, {}", res, lty, lv, rv).unwrap(),
+                        BinOp::Div => {
+                            let rc = if let HirExprKind::IntLit(v) = rhs.kind { Some(v) } else { None };
+                            return self.emit_safe_int_div_rem(false, lty, &lv, &rv, expr.span, rc);
+                        }
+                        BinOp::Rem => {
+                            let rc = if let HirExprKind::IntLit(v) = rhs.kind { Some(v) } else { None };
+                            return self.emit_safe_int_div_rem(true, lty, &lv, &rv, expr.span, rc);
+                        }
                         BinOp::BitAnd | BinOp::And => writeln!(self.body, "  {} = and {} {}, {}", res, lty, lv, rv).unwrap(),
                         BinOp::BitOr | BinOp::Or => writeln!(self.body, "  {} = or {} {}, {}", res, lty, lv, rv).unwrap(),
                         BinOp::BitXor => writeln!(self.body, "  {} = xor {} {}, {}", res, lty, lv, rv).unwrap(),
@@ -1842,7 +2128,11 @@ impl<'a, 'b> FnGen<'a, 'b> {
             }
             HirExprKind::VecNew { elem_ty, capacity, zeroed } => {
                 let cap_v = match capacity {
-                    Some(c) => self.emit_expr(c),
+                    Some(c) => {
+                        let cv = self.emit_expr(c);
+                        self.emit_nonneg_alloc_check(&cv, expr.span.line);
+                        cv
+                    }
                     None => "8".to_string(),
                 };
                 let esize = elem_ty.byte_size().max(1) as i64;
@@ -1959,6 +2249,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
             }
             HirExprKind::TableNew { table_name, capacity, zeroed } => {
                 let cap_v = self.emit_expr(capacity);
+                self.emit_nonneg_alloc_check(&cap_v, expr.span.line);
                 let cols: Vec<Ty> = self.mctx.table_map[table_name]
                     .columns
                     .iter()
@@ -2019,13 +2310,30 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 if let HirExprKind::Var(n) = &table.kind {
                     let slot = self.locals[n].ptr.clone();
                     let len_p = self.fresh_tmp();
+                    let cap_p = self.fresh_tmp();
                     let len_v = self.fresh_tmp();
+                    let cap_v = self.fresh_tmp();
+                    let oob = self.fresh_tmp();
+                    let l_ok = self.fresh_lbl("tpush_ok");
+                    let l_trap = self.fresh_lbl("tpush_oob");
                     let _ = writeln!(
                         self.body,
                         "  {} = getelementptr inbounds %table.{}, ptr {}, i32 0, i32 0",
                         len_p, table_name, slot
                     );
+                    let _ = writeln!(
+                        self.body,
+                        "  {} = getelementptr inbounds %table.{}, ptr {}, i32 0, i32 1",
+                        cap_p, table_name, slot
+                    );
                     let _ = writeln!(self.body, "  {} = load i64, ptr {}", len_v, len_p);
+                    let _ = writeln!(self.body, "  {} = load i64, ptr {}", cap_v, cap_p);
+                    let _ = writeln!(self.body, "  {} = icmp sge i64 {}, {}", oob, len_v, cap_v);
+                    let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}", oob, l_trap, l_ok);
+                    let _ = writeln!(self.body, "{}:", l_trap);
+                    let _ = writeln!(self.body, "  call void @zelo_bounds_trap(i64 {}, i64 {})", len_v, cap_v);
+                    let _ = writeln!(self.body, "  unreachable");
+                    let _ = writeln!(self.body, "{}:", l_ok);
                     for (ci, (v, ty)) in evals.into_iter().enumerate() {
                         let cp = self.load_table_col_ptr(n, table_name, ci);
                         let ep = self.fresh_tmp();
@@ -2844,21 +3152,21 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 return "0".to_string();
             }
             "gpu_matmul_f32" | "gpu_matmul_f16" if args.len() == 6 => {
-                let c_ptr = if let HirExprKind::Var(n) = &args[0].1.kind {
-                    self.load_vec_data_ptr(n)
-                } else {
-                    "null".to_string()
+                let extract_vec = |this: &mut Self, e: &HirExpr| -> (String, String) {
+                    if let HirExprKind::Var(n) = &e.kind {
+                        let slot = this.locals[n].ptr.clone();
+                        let lp = this.fresh_tmp();
+                        let lv = this.fresh_tmp();
+                        let _ = writeln!(this.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 0", lp, slot);
+                        let _ = writeln!(this.body, "  {} = load i64, ptr {}", lv, lp);
+                        (this.load_vec_data_ptr(n), lv)
+                    } else {
+                        ("null".to_string(), "0".to_string())
+                    }
                 };
-                let a_ptr = if let HirExprKind::Var(n) = &args[1].1.kind {
-                    self.load_vec_data_ptr(n)
-                } else {
-                    "null".to_string()
-                };
-                let b_ptr = if let HirExprKind::Var(n) = &args[2].1.kind {
-                    self.load_vec_data_ptr(n)
-                } else {
-                    "null".to_string()
-                };
+                let (c_ptr, c_len) = extract_vec(self, &args[0].1);
+                let (a_ptr, a_len) = extract_vec(self, &args[1].1);
+                let (b_ptr, b_len) = extract_vec(self, &args[2].1);
                 let m = self.emit_expr(&args[3].1);
                 let n = self.emit_expr(&args[4].1);
                 let k = self.emit_expr(&args[5].1);
@@ -2869,8 +3177,8 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 };
                 let _ = writeln!(
                     self.body,
-                    "  call void {}(ptr {}, ptr {}, ptr {}, i64 {}, i64 {}, i64 {})",
-                    rt_fn, c_ptr, a_ptr, b_ptr, m, n, k
+                    "  call void {}(ptr {}, i64 {}, ptr {}, i64 {}, ptr {}, i64 {}, i64 {}, i64 {}, i64 {})",
+                    rt_fn, c_ptr, c_len, a_ptr, a_len, b_ptr, b_len, m, n, k
                 );
                 return "0".to_string();
             }
@@ -3340,4 +3648,392 @@ fn sanitize(s: &str) -> String {
     s.chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
         .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Conservative Escape Analysis & Fresh-Ownership Helpers (Deterministic Drop)
+// ---------------------------------------------------------------------------
+
+fn is_fresh_owning_expr(expr: &HirExpr, fresh_return_fns: &HashSet<String>) -> bool {
+    match &expr.kind {
+        HirExprKind::VecNew { .. } | HirExprKind::TableNew { .. } => true,
+        HirExprKind::Call { callee, .. } => {
+            matches!(
+                callee.as_str(),
+                "__map_new"
+                    | "fs_read_bytes"
+                    | "fs_read_u8_slice"
+                    | "fs_read_f16_slice"
+                    | "fs_read_f32_slice"
+            ) || fresh_return_fns.contains(callee)
+        }
+        _ => false,
+    }
+}
+
+fn fn_returns_fresh_owned_handle(f: &HirFn) -> bool {
+    if !matches!(f.ret_ty, Ty::Vec(_) | Ty::Table(_) | Ty::Map(_, _)) {
+        return false;
+    }
+    let borrowed_params: HashSet<&str> = f
+        .params
+        .iter()
+        .filter(|p| !matches!(p.mode, ParamMode::Take))
+        .map(|p| p.name.as_str())
+        .collect();
+    !block_may_return_param(&f.body, &borrowed_params)
+}
+
+fn block_may_return_param(blk: &HirBlock, params: &HashSet<&str>) -> bool {
+    for s in &blk.stmts {
+        match s {
+            HirStmt::Return { value: Some(v), .. } => {
+                if expr_references_any(v, params) {
+                    return true;
+                }
+            }
+            HirStmt::If { then_block, else_block, .. } => {
+                if block_may_return_param(then_block, params)
+                    || else_block.as_ref().is_some_and(|e| block_may_return_param(e, params))
+                {
+                    return true;
+                }
+            }
+            HirStmt::While { body, .. } | HirStmt::ForRange { body, .. } | HirStmt::GpuFor2D { body, .. } => {
+                if block_may_return_param(body, params) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    blk.tail_expr.as_ref().is_some_and(|t| expr_references_any(t, params))
+}
+
+fn expr_references_any(expr: &HirExpr, names: &HashSet<&str>) -> bool {
+    match &expr.kind {
+        HirExprKind::Var(n) => names.contains(n.as_str()),
+        HirExprKind::IfExpr { then_block, else_block, .. } => {
+            block_may_return_param(then_block, names) || block_may_return_param(else_block, names)
+        }
+        HirExprKind::Match { arms, .. } => arms.iter().any(|a| block_may_return_param(&a.body, names)),
+        _ => false,
+    }
+}
+
+fn collect_escaped_vars(func: &HirFn) -> HashSet<String> {
+    let mut escaped = HashSet::new();
+    let mut seen_decls = HashSet::new();
+    for p in &func.params {
+        escaped.insert(p.name.clone());
+        seen_decls.insert(p.name.clone());
+    }
+    collect_escaped_block(&func.body, true, &mut seen_decls, &mut escaped);
+    escaped
+}
+
+fn mark_direct_vars_escaped(expr: &HirExpr, escaped: &mut HashSet<String>) {
+    match &expr.kind {
+        HirExprKind::Var(n) => {
+            escaped.insert(n.clone());
+        }
+        HirExprKind::Field { base, .. } => mark_direct_vars_escaped(base, escaped),
+        HirExprKind::StructLit { fields, .. } => {
+            for (_, f) in fields {
+                mark_direct_vars_escaped(f, escaped);
+            }
+        }
+        HirExprKind::EnumLit { payload, .. } => {
+            for p in payload {
+                mark_direct_vars_escaped(p, escaped);
+            }
+        }
+        HirExprKind::IfExpr { then_block, else_block, .. } => {
+            if let Some(t) = &then_block.tail_expr {
+                mark_direct_vars_escaped(t, escaped);
+            }
+            if let Some(e) = &else_block.tail_expr {
+                mark_direct_vars_escaped(e, escaped);
+            }
+        }
+        HirExprKind::Match { arms, .. } => {
+            for a in arms {
+                if let Some(t) = &a.body.tail_expr {
+                    mark_direct_vars_escaped(t, escaped);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_escaped_block(
+    blk: &HirBlock,
+    tail_escapes: bool,
+    seen_decls: &mut HashSet<String>,
+    escaped: &mut HashSet<String>,
+) {
+    for stmt in &blk.stmts {
+        match stmt {
+            HirStmt::Let { name, value, .. } => {
+                // Shadowing an already-declared variable name disables drop conservatively
+                if !seen_decls.insert(name.clone()) {
+                    escaped.insert(name.clone());
+                }
+                // `let b = a` or `let b = if ... { a } else { ... }` aliases `a`
+                mark_direct_vars_escaped(value, escaped);
+                collect_escaped_expr(value, seen_decls, escaped);
+            }
+            HirStmt::Assign { target, value, .. } => {
+                if let HirLValue::Var { name, .. } = target {
+                    // Whole-variable reassignment would overwrite previous handle without dropping it
+                    escaped.insert(name.clone());
+                }
+                mark_direct_vars_escaped(value, escaped);
+                collect_escaped_expr(value, seen_decls, escaped);
+            }
+            HirStmt::If { cond, then_block, else_block, .. } => {
+                collect_escaped_expr(cond, seen_decls, escaped);
+                collect_escaped_block(then_block, false, seen_decls, escaped);
+                if let Some(eb) = else_block {
+                    collect_escaped_block(eb, false, seen_decls, escaped);
+                }
+            }
+            HirStmt::While { cond, body, .. } => {
+                collect_escaped_expr(cond, seen_decls, escaped);
+                collect_escaped_block(body, false, seen_decls, escaped);
+            }
+            HirStmt::ForRange { start, end, body, .. } => {
+                collect_escaped_expr(start, seen_decls, escaped);
+                collect_escaped_expr(end, seen_decls, escaped);
+                collect_escaped_block(body, false, seen_decls, escaped);
+            }
+            HirStmt::GpuFor2D { r_start, r_end, c_start, c_end, body, .. } => {
+                collect_escaped_expr(r_start, seen_decls, escaped);
+                collect_escaped_expr(r_end, seen_decls, escaped);
+                collect_escaped_expr(c_start, seen_decls, escaped);
+                collect_escaped_expr(c_end, seen_decls, escaped);
+                collect_escaped_block(body, false, seen_decls, escaped);
+            }
+            HirStmt::Return { value: Some(v), .. } => {
+                mark_direct_vars_escaped(v, escaped);
+                collect_escaped_expr(v, seen_decls, escaped);
+            }
+            HirStmt::Become { args, .. } => {
+                for (_, a) in args {
+                    mark_direct_vars_escaped(a, escaped);
+                    collect_escaped_expr(a, seen_decls, escaped);
+                }
+            }
+            HirStmt::Assert { cond, .. } | HirStmt::Expr(cond) => {
+                collect_escaped_expr(cond, seen_decls, escaped);
+            }
+            _ => {}
+        }
+    }
+    if let Some(t) = &blk.tail_expr {
+        if tail_escapes {
+            mark_direct_vars_escaped(t, escaped);
+        }
+        collect_escaped_expr(t, seen_decls, escaped);
+    }
+}
+
+fn collect_escaped_expr(
+    expr: &HirExpr,
+    seen_decls: &mut HashSet<String>,
+    escaped: &mut HashSet<String>,
+) {
+    match &expr.kind {
+        HirExprKind::Binary { lhs, rhs, .. } => {
+            collect_escaped_expr(lhs, seen_decls, escaped);
+            collect_escaped_expr(rhs, seen_decls, escaped);
+        }
+        HirExprKind::Unary { operand, .. } | HirExprKind::Cast { expr: operand, .. } => {
+            collect_escaped_expr(operand, seen_decls, escaped);
+        }
+        HirExprKind::Call { callee, args } => {
+            for (idx, (mode, a)) in args.iter().enumerate() {
+                if matches!(mode, ParamMode::Take)
+                    || (callee == "__map_insert" && (idx == 1 || idx == 2))
+                {
+                    mark_direct_vars_escaped(a, escaped);
+                }
+                collect_escaped_expr(a, seen_decls, escaped);
+            }
+        }
+        HirExprKind::StructLit { fields, .. } => {
+            for (_, f) in fields {
+                mark_direct_vars_escaped(f, escaped);
+                collect_escaped_expr(f, seen_decls, escaped);
+            }
+        }
+        HirExprKind::EnumLit { payload, .. } => {
+            for p in payload {
+                mark_direct_vars_escaped(p, escaped);
+                collect_escaped_expr(p, seen_decls, escaped);
+            }
+        }
+        HirExprKind::VecPush { vec, value } => {
+            mark_direct_vars_escaped(value, escaped);
+            collect_escaped_expr(vec, seen_decls, escaped);
+            collect_escaped_expr(value, seen_decls, escaped);
+        }
+        HirExprKind::TablePush { table, values, .. } => {
+            collect_escaped_expr(table, seen_decls, escaped);
+            for v in values {
+                mark_direct_vars_escaped(v, escaped);
+                collect_escaped_expr(v, seen_decls, escaped);
+            }
+        }
+        HirExprKind::Match { scrutinee, arms } => {
+            collect_escaped_expr(scrutinee, seen_decls, escaped);
+            for a in arms {
+                collect_escaped_block(&a.body, true, seen_decls, escaped);
+            }
+        }
+        HirExprKind::IfExpr { cond, then_block, else_block } => {
+            collect_escaped_expr(cond, seen_decls, escaped);
+            collect_escaped_block(then_block, true, seen_decls, escaped);
+            collect_escaped_block(else_block, true, seen_decls, escaped);
+        }
+        HirExprKind::ParReduce { init, start, end, body, .. } => {
+            collect_escaped_expr(init, seen_decls, escaped);
+            collect_escaped_expr(start, seen_decls, escaped);
+            collect_escaped_expr(end, seen_decls, escaped);
+            collect_escaped_block(body, false, seen_decls, escaped);
+        }
+        _ => {}
+    }
+}
+
+fn ty_may_contain_str(
+    ty: &Ty,
+    structs: &HashMap<String, &HirStruct>,
+    enums: &HashMap<String, &HirEnum>,
+) -> bool {
+    match ty {
+        Ty::Str => true,
+        Ty::Vec(t) | Ty::Slice(t) | Ty::Ref { inner: t, .. } => ty_may_contain_str(t, structs, enums),
+        Ty::Map(k, v) => ty_may_contain_str(k, structs, enums) || ty_may_contain_str(v, structs, enums),
+        Ty::Struct(s) => structs
+            .get(s)
+            .is_some_and(|sd| sd.fields.iter().any(|(_, ft)| ty_may_contain_str(ft, structs, enums))),
+        Ty::Enum(e) => enums
+            .get(e)
+            .is_some_and(|ed| ed.variants.iter().any(|(_, ps)| ps.iter().any(|pt| ty_may_contain_str(pt, structs, enums)))),
+        _ => false,
+    }
+}
+
+fn collect_block_local_names(blk: &HirBlock) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for s in &blk.stmts {
+        if let HirStmt::Let { name, .. } = s {
+            out.insert(name.clone());
+        }
+    }
+    out
+}
+
+/// Returns `true` if any statement inside `blk` might store a heap `str` into a binding
+/// or container declared outside `local_names` (so a loop-scoped string arena must not free it).
+fn block_may_escape_str(blk: &HirBlock, local_names: &HashSet<String>) -> bool {
+    for stmt in &blk.stmts {
+        match stmt {
+            HirStmt::Assign { target, value, .. } => {
+                if value.ty == Ty::Str {
+                    let root = lvalue_root_name(target);
+                    if root.is_none_or(|r| !local_names.contains(r)) {
+                        return true;
+                    }
+                }
+            }
+            HirStmt::If { then_block, else_block, .. } => {
+                if block_may_escape_str(then_block, local_names)
+                    || else_block.as_ref().is_some_and(|e| block_may_escape_str(e, local_names))
+                {
+                    return true;
+                }
+            }
+            HirStmt::While { body, .. } | HirStmt::ForRange { body, .. } | HirStmt::GpuFor2D { body, .. } => {
+                if block_may_escape_str(body, local_names) {
+                    return true;
+                }
+            }
+            HirStmt::Let { value, .. } | HirStmt::Expr(value) | HirStmt::Assert { cond: value, .. } => {
+                if expr_may_escape_str(value, local_names) {
+                    return true;
+                }
+            }
+            HirStmt::Return { value: Some(v), .. } => {
+                if expr_may_escape_str(v, local_names) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    blk.tail_expr
+        .as_ref()
+        .is_some_and(|t| expr_may_escape_str(t, local_names))
+}
+
+fn lvalue_root_name(lv: &HirLValue) -> Option<&str> {
+    match lv {
+        HirLValue::Var { name, .. } => Some(name.as_str()),
+        HirLValue::Field { base, .. } | HirLValue::VecIndex { base, .. } => lvalue_root_name(base),
+        HirLValue::TableColIndex { table_var, .. } => Some(table_var.as_str()),
+        HirLValue::SharedIndex { .. } => None,
+    }
+}
+
+fn expr_may_escape_str(expr: &HirExpr, local_names: &HashSet<String>) -> bool {
+    match &expr.kind {
+        HirExprKind::VecPush { vec, value } => {
+            if value.ty == Ty::Str {
+                if let HirExprKind::Var(n) = &vec.kind {
+                    if !local_names.contains(n) {
+                        return true;
+                    }
+                } else {
+                    return true;
+                }
+            }
+            expr_may_escape_str(value, local_names)
+        }
+        HirExprKind::Call { callee, args } => {
+            if callee == "__map_insert" && args.len() >= 3 {
+                if args[1].1.ty == Ty::Str || args[2].1.ty == Ty::Str {
+                    if let HirExprKind::Var(n) = &args[0].1.kind {
+                        if !local_names.contains(n) {
+                            return true;
+                        }
+                    } else {
+                        return true;
+                    }
+                }
+            }
+            // Conservative: if calling a mutating function with an outer `mut` container + a `str` arg
+            let has_outer_mut = args.iter().any(|(m, a)| {
+                matches!(m, ParamMode::Mut)
+                    && matches!(&a.kind, HirExprKind::Var(n) if !local_names.contains(n))
+            });
+            let has_str_arg = args.iter().any(|(_, a)| a.ty == Ty::Str);
+            if has_outer_mut && has_str_arg {
+                return true;
+            }
+            args.iter().any(|(_, a)| expr_may_escape_str(a, local_names))
+        }
+        HirExprKind::Match { scrutinee, arms } => {
+            expr_may_escape_str(scrutinee, local_names)
+                || arms.iter().any(|a| block_may_escape_str(&a.body, local_names))
+        }
+        HirExprKind::IfExpr { cond, then_block, else_block } => {
+            expr_may_escape_str(cond, local_names)
+                || block_may_escape_str(then_block, local_names)
+                || block_may_escape_str(else_block, local_names)
+        }
+        _ => false,
+    }
 }

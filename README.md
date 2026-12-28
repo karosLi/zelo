@@ -1,8 +1,8 @@
-# Zelo v1.0
+# Zelo v1.1
 
-**199× faster direct ARM64 compilation. 1,598× Apple Silicon Metal 4 Neural Accelerator GPU compute. True Octagon static proofs.**
+**Memory-safe. Data-race-free. Capability-sandboxed. 199× faster direct ARM64 compilation & 1,598× Apple Silicon Metal 4 GPU compute.**
 
-Repository: [`https://github.com/kiln-sh/Zelo`](https://github.com/kiln-sh/Zelo) · [15-Minute Tour](docs/TOUR.md) · [Architecture](docs/ARCHITECTURE.md) · [Changelog](CHANGELOG.md)
+Repository: [`https://github.com/kiln-sh/Zelo`](https://github.com/kiln-sh/Zelo) · [15-Minute Tour](docs/TOUR.md) · [Architecture](docs/ARCHITECTURE.md) · [Security Model](SECURITY.md) · [Changelog](CHANGELOG.md)
 
 Zelo (`.zl`, CLI `zelo`) is a compiled, zero-GC, capability-tracked, data-oriented systems & GPU programming language written in Rust (**zero external Cargo dependencies**) with a dual-tier Direct ARM64 + Apple Silicon Metal 4 GPU architecture:
 
@@ -102,7 +102,8 @@ code --install-extension zelo-vscode-v1.0.0.vsix
 
 - [**15-Minute Tour (`docs/TOUR.md`)**](docs/TOUR.md) — syntax, `impl`, `Option`/`Result`/`?`, `Vec`/`Map`/`table`, Octagon proofs, capabilities, Metal 4 GPU, and CLI workflows.
 - [**Compiler & Runtime Architecture (`docs/ARCHITECTURE.md`)**](docs/ARCHITECTURE.md) — 6-crate workspace, Dual-Tier Direct ARM64 + LLVM 22, Miné Octagon DBM, Metal 4 Neural Accelerator + Q8_0 Split-K=8 GEMV, and SHA-256 build cache.
-- [**Changelog (`CHANGELOG.md`)**](CHANGELOG.md) — complete release notes from `v0.4.0` to `v1.0.0`.
+- [**Security Model & Hardening (`SECURITY.md`)**](SECURITY.md) — P0/P1/P2 memory safety, race-free `par`, sound contracts, deterministic RAII Drop + scoped string arena, Metal 4 GPU bounds, hardened HTTP/HashDoS, and `zelo.toml` supply-chain sandboxing.
+- [**Changelog (`CHANGELOG.md`)**](CHANGELOG.md) — complete release notes from `v0.4.0` to `v1.1.0`.
 
 ## Quick Start
 

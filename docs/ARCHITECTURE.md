@@ -84,8 +84,12 @@ Each integer variable `v` is represented by two signed nodes (`2v` for `+v`, `2v
 - **Artifact Cache**: `zelo build` hashes compiler version, build mode, target, all transitively loaded `.zl` files, and (`--release`) `zelo_rt.c` + `zelo_metal.m` with SHA-256. Cache hits restore binaries in **~1.5 ms** (`--no-cache` bypasses).
 - **Incremental Front-End Cache (`--incremental`)**: Tracks per-function signature & body hashes so body-only edits trigger early cutoff and avoid re-checking unaffected callers.
 
-### 5. Capability & Security Model
+### 5. Security, Deterministic Memory Reclamation & Supply-Chain Sandbox (`SECURITY.md`)
 
-- Function signatures declare capabilities (`with io`, `with env`, `with clock`, `with fs.Read`, `with fs.Write`, `with net.Listen`, `with net.Connect`).
-- `zelo.toml` supports per-dependency capability allowlists enforced during module loading so third-party packages cannot silently acquire filesystem or network permissions.
-- `runtime/zelo_rt.c` exposes bounded POSIX TCP HTTP/1.1 primitives behind `std.http` (`with net.Listen` / `with net.Connect`) and structured file I/O behind `std.fs` (`with fs.Read` / `with fs.Write`).
+- **Sound Contracts & Dual-Backend Traps**: `requires` preconditions are checked statically at call sites (`E0503`) and enforced via O(1) runtime checks at callee entry on BOTH Direct ARM64 and LLVM 22; `ensures` postconditions are verified on every return path (`E0504`). Unproved bounds, `div/rem` by zero, `i64::MIN / -1`, negative allocations, and Metal 4 matmul buffer dimensions all trap deterministically.
+- **Race-Free Parallelism (`E0304`)**: `ownership.rs` rejects outer scalar mutation, container resizing, Map mutation, and non-disjoint writes inside `par for` / `par reduce` at compile time.
+- **Deterministic Drop + Scoped String Arena**: Conservative escape analysis in `ir_gen.rs` emits LIFO RAII cleanup for non-escaping local `Vec<T>`, `table`, and `Map<K, V>` across all control-flow exits (`return`, `break`, `continue`, fallthrough), coordinated with Metal's `zelo_metal_on_free` cache-eviction hook (zero GPU UAF), while non-escaping loops reclaim temporary heap strings in O(k) via thread-local `zelo_str_mark` / `zelo_str_release`.
+- **Hardened Runtime & Anti-HashDoS**: `Map<K, V>` uses a per-process 128-bit random seed (`arc4random_buf` / `/dev/urandom`); `std.http` enforces loopback bind, mutex-protected slots, socket timeouts, 64 KiB header (`431`) / 16 MiB body (`413`) limits, strict `Content-Length` (`400`), and CRLF injection rejection.
+- **Compile-Time Supply-Chain Sandbox (`E0402`)**: `loader.rs` discovers `zelo.toml` `[capabilities]` and `[dependencies] allow = [...]`, tagging every imported function so `effects.rs` rejects unauthorized capability requests at compile time; `zelo pkg verify` validates recursive `.zl` SHA-256 digests against `zelo.lock`.
+
+See [`SECURITY.md`](../SECURITY.md) for the complete security specification.

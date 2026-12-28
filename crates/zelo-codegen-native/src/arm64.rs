@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use zelo_syntax::ast::{AssignOp, BinOp, ExecSpace, UnaryOp};
 use zelo_syntax::hir::*;
@@ -1483,7 +1483,38 @@ fn emit_map_helpers(asm: &mut Arm64Asm) {
 /// - Monomorphized `Vec<T>` (`::new()`, `::with_capacity(n)`, `::zeroed(n)`, `.len()`, `.push(v)`, `v[i]` r/w, pass-by-ptr)
 /// - First-class SoA `table` (`::zeroed(n)`, `.len()`, `p.col[i]` r/w) backed by zero-libc `SYS_mmap`
 /// - **Auto-NEON 128-bit SIMD vectorization** (`V.2D` & `V.4S`, hardware `FMLA`) on BOTH `table` AND `Vec<T>` loops!
+/// Zero-libc Darwin trap stubs for runtime bounds, div0/overflow, contract, and allocation safety.
+fn emit_trap_helpers(asm: &mut Arm64Asm) {
+    let traps = [
+        ("__zelo_trap_bounds", b"zelo: index out of bounds\n".as_slice(), 101u16),
+        ("__zelo_trap_div0", b"zelo: integer division by zero or overflow\n".as_slice(), 102u16),
+        ("__zelo_trap_contract", b"zelo: contract violation\n".as_slice(), 103u16),
+        ("__zelo_trap_alloc", b"zelo: invalid negative allocation size\n".as_slice(), 104u16),
+    ];
+    for (lbl, msg, code) in traps {
+        let ro = asm.add_rodata(msg);
+        asm.bind_label(lbl);
+        asm.movz(0, 2, 0);
+        asm.adr_rodata(1, ro);
+        asm.movz(2, msg.len() as u16, 0);
+        asm.movz(16, 4, 0);
+        asm.svc_darwin();
+        asm.movz(0, code, 0);
+        asm.movz(16, 1, 0);
+        asm.svc_darwin();
+    }
+}
+
 pub fn compile_program_arm64(prog: &HirProgram) -> Result<CompiledArm64, String> {
+    let empty = HashSet::new();
+    compile_program_arm64_with_proofs(prog, &empty, &empty)
+}
+
+pub fn compile_program_arm64_with_proofs(
+    prog: &HirProgram,
+    proved_bounds: &HashSet<usize>,
+    proved_div0: &HashSet<usize>,
+) -> Result<CompiledArm64, String> {
     let mut asm = Arm64Asm::new();
     let mut consts = HashMap::new();
     for c in &prog.consts {
@@ -1509,6 +1540,7 @@ pub fn compile_program_arm64(prog: &HirProgram) -> Result<CompiledArm64, String>
     }
 
     asm.b("fn__main");
+    emit_trap_helpers(&mut asm);
     emit_mmap_zero_helper(&mut asm);
     emit_memcpy_helper(&mut asm);
     emit_strlen_helper(&mut asm);
@@ -1546,6 +1578,10 @@ pub fn compile_program_arm64(prog: &HirProgram) -> Result<CompiledArm64, String>
             frame_size: 0,
             lbl_seq: &mut lbl_seq,
             loop_stack: Vec::new(),
+            proved_bounds,
+            proved_div0,
+            current_ensures: &func.ensures,
+            ret_ty: &func.ret_ty,
         };
         cg.compile_fn(func)?;
     }
@@ -1591,9 +1627,75 @@ struct FnCodegen<'a> {
     frame_size: u32,
     lbl_seq: &'a mut usize,
     loop_stack: Vec<(String, String)>,
+    proved_bounds: &'a HashSet<usize>,
+    proved_div0: &'a HashSet<usize>,
+    current_ensures: &'a [HirExpr],
+    ret_ty: &'a Ty,
 }
 
 impl<'a> FnCodegen<'a> {
+    /// Emits a zero-overhead-when-proved runtime bounds check on `[hdr_reg]` (`len` at offset 0).
+    /// Preserves `hdr_reg` and `idx_reg`; clobbers `x13`.
+    fn emit_bounds_check(&mut self, hdr_reg: u32, idx_reg: u32, span_start: usize) {
+        if self.proved_bounds.contains(&span_start) {
+            return;
+        }
+        self.asm.cmp_imm(idx_reg, 0);
+        self.asm.b_cond(COND_LT, "__zelo_trap_bounds");
+        self.asm.ldr_uoff(13, hdr_reg, 0);
+        self.asm.cmp_reg(idx_reg, 13);
+        self.asm.b_cond(COND_GE, "__zelo_trap_bounds");
+    }
+
+    /// Emits a runtime division-by-zero & `i64::MIN / -1` guard. Clobbers `x13`, `x14`.
+    fn emit_div_guard(&mut self, lhs_reg: u32, rhs_reg: u32, span_start: usize, rhs_const: Option<i64>) {
+        if let Some(c) = rhs_const {
+            if c != 0 && c != -1 {
+                return;
+            }
+        }
+        if !self.proved_div0.contains(&span_start) {
+            self.asm.cbz(rhs_reg, "__zelo_trap_div0");
+        }
+        // Guard signed `i64::MIN / -1` overflow trap
+        let l_div_ok = self.fresh_label("div_ok");
+        self.asm.mov_imm64(13, -1);
+        self.asm.cmp_reg(rhs_reg, 13);
+        self.asm.b_cond(COND_NE, &l_div_ok);
+        self.asm.mov_imm64(14, i64::MIN);
+        self.asm.cmp_reg(lhs_reg, 14);
+        self.asm.b_cond(COND_EQ, "__zelo_trap_div0");
+        self.asm.bind_label(&l_div_ok);
+    }
+
+    fn emit_ensures_checks(&mut self, ret_ty: &Ty) -> Result<(), String> {
+        if self.current_ensures.is_empty() || *ret_ty == Ty::Void {
+            return Ok(());
+        }
+        let ret_spill = self.alloc_slots(1);
+        if ret_ty.is_float() {
+            self.asm.fmov_x_from_d(9, 0);
+            self.asm.str_uoff(9, 31, ret_spill);
+        } else {
+            self.asm.str_uoff(0, 31, ret_spill);
+        }
+        let prev = self.locals.insert("result".to_string(), (ret_spill, ret_ty.clone()));
+        for ens in self.current_ensures.to_vec() {
+            self.compile_expr(&ens)?;
+            self.asm.cbz(0, "__zelo_trap_contract");
+        }
+        if let Some(p) = prev {
+            self.locals.insert("result".to_string(), p);
+        } else {
+            self.locals.remove("result");
+        }
+        self.asm.ldr_uoff(0, 31, ret_spill);
+        if ret_ty.is_float() {
+            self.asm.fmov_d_from_x(0, 0);
+        }
+        self.next_slot -= 1;
+        Ok(())
+    }
     fn fresh_label(&mut self, prefix: &str) -> String {
         let id = *self.lbl_seq;
         *self.lbl_seq += 1;
@@ -1776,7 +1878,14 @@ impl<'a> FnCodegen<'a> {
             }
         }
 
+        // Guaranteed O(1) runtime entry check for `requires` contracts (eliminates Octagon soundness bypass!)
+        for req in &func.requires {
+            self.compile_expr(req)?;
+            self.asm.cbz(0, "__zelo_trap_contract");
+        }
+
         self.compile_block(&func.body)?;
+        self.emit_ensures_checks(&func.ret_ty)?;
 
         self.asm.bind_label(format!("fn_ret__{}", func.name));
         self.asm.ldr_uoff(29, 31, 0);
@@ -1811,6 +1920,8 @@ impl<'a> FnCodegen<'a> {
                 let base_off = self.alloc_slots(2 + col_types.len() as u32);
 
                 self.compile_expr(capacity)?;
+                self.asm.cmp_imm(0, 0);
+                self.asm.b_cond(COND_LT, "__zelo_trap_alloc");
                 self.asm.str_uoff(0, 31, base_off + 8);
                 if *zeroed {
                     self.asm.str_uoff(0, 31, base_off);
@@ -1843,7 +1954,11 @@ impl<'a> FnCodegen<'a> {
                 };
                 let base_off = self.alloc_slots(3); // [len, cap, data_ptr]
                 match capacity {
-                    Some(cap_expr) => self.compile_expr(cap_expr)?,
+                    Some(cap_expr) => {
+                        self.compile_expr(cap_expr)?;
+                        self.asm.cmp_imm(0, 0);
+                        self.asm.b_cond(COND_LT, "__zelo_trap_alloc");
+                    }
                     None => self.asm.movz(0, 8, 0),
                 }
                 self.asm.str_uoff(0, 31, base_off + 8); // cap
@@ -1947,7 +2062,11 @@ impl<'a> FnCodegen<'a> {
                                 AssignOp::AddAssign => self.asm.add_reg(0, 9, 0),
                                 AssignOp::SubAssign => self.asm.sub_reg(0, 9, 0),
                                 AssignOp::MulAssign => self.asm.mul_reg(0, 9, 0),
-                                AssignOp::DivAssign => self.asm.sdiv_reg(0, 9, 0),
+                                AssignOp::DivAssign => {
+                                    let rc = if let HirExprKind::IntLit(v) = value.kind { Some(v) } else { None };
+                                    self.emit_div_guard(9, 0, value.span.start, rc);
+                                    self.asm.sdiv_reg(0, 9, 0);
+                                }
                                 AssignOp::Assign => {}
                             }
                         }
@@ -1992,14 +2111,18 @@ impl<'a> FnCodegen<'a> {
                                 AssignOp::AddAssign => self.asm.add_reg(0, 9, 0),
                                 AssignOp::SubAssign => self.asm.sub_reg(0, 9, 0),
                                 AssignOp::MulAssign => self.asm.mul_reg(0, 9, 0),
-                                AssignOp::DivAssign => self.asm.sdiv_reg(0, 9, 0),
+                                AssignOp::DivAssign => {
+                                    let rc = if let HirExprKind::IntLit(v) = value.kind { Some(v) } else { None };
+                                    self.emit_div_guard(9, 0, value.span.start, rc);
+                                    self.asm.sdiv_reg(0, 9, 0);
+                                }
                                 AssignOp::Assign => {}
                             }
                         }
                         self.asm.str_uoff(0, 11, foff);
                     }
                 }
-                HirLValue::TableColIndex { table_var, col_idx, elem_ty, index, .. } => {
+                HirLValue::TableColIndex { table_var, col_idx, elem_ty, index, span, .. } => {
                     let layout = self
                         .table_locals
                         .get(table_var)
@@ -2017,10 +2140,11 @@ impl<'a> FnCodegen<'a> {
                     self.next_slot -= 1;
 
                     self.load_table_hdr_ptr(12, &layout);
+                    self.emit_bounds_check(12, 0, span.start);
                     self.asm.ldr_uoff(11, 12, 16 + (*col_idx as u32) * 8);
                     self.emit_indexed_store(11, 0, v_spill, elem_ty, *op);
                 }
-                HirLValue::VecIndex { base, elem_ty, index, .. } => {
+                HirLValue::VecIndex { base, elem_ty, index, span } => {
                     let HirLValue::Var { name, .. } = base.as_ref() else {
                         return Err("direct ARM64 supports direct Vec var indexing".into());
                     };
@@ -2041,6 +2165,7 @@ impl<'a> FnCodegen<'a> {
                     self.next_slot -= 1;
 
                     self.load_vec_hdr_ptr(12, &layout);
+                    self.emit_bounds_check(12, 0, span.start);
                     self.asm.ldr_uoff(11, 12, 16); // data_ptr
                     self.emit_indexed_store(11, 0, v_spill, elem_ty, *op);
                 }
@@ -2119,6 +2244,7 @@ impl<'a> FnCodegen<'a> {
             HirStmt::Return { value, .. } => {
                 if let Some(v) = value {
                     self.compile_expr(v)?;
+                    self.emit_ensures_checks(self.ret_ty)?;
                 }
                 let ret_lbl = format!("fn_ret__{}", self.fn_name);
                 self.asm.b(&ret_lbl);
@@ -2219,7 +2345,10 @@ impl<'a> FnCodegen<'a> {
                         AssignOp::AddAssign => self.asm.add_reg(9, 10, 9),
                         AssignOp::SubAssign => self.asm.sub_reg(9, 10, 9),
                         AssignOp::MulAssign => self.asm.mul_reg(9, 10, 9),
-                        AssignOp::DivAssign => self.asm.sdiv_reg(9, 10, 9),
+                        AssignOp::DivAssign => {
+                            self.emit_div_guard(10, 9, usize::MAX, None);
+                            self.asm.sdiv_reg(9, 10, 9);
+                        }
                         AssignOp::Assign => {}
                     }
                 }
@@ -2291,6 +2420,51 @@ impl<'a> FnCodegen<'a> {
         let end_name = format!("__nend_{}", self.next_slot);
         let end_off = self.alloc_local(&end_name, Ty::I64);
         self.asm.str_uoff(0, 31, end_off);
+
+        // O(1) hoisted loop-entry bounds check for every container touched by this NEON SIMD loop!
+        // Preserves 100% SIMD throughput while guaranteeing zero out-of-bounds memory access.
+        let mut checked_tables: HashSet<String> = HashSet::new();
+        let mut checked_vecs: HashSet<String> = HashSet::new();
+        for stmt in &body.stmts {
+            if let HirStmt::Assign { target, value, .. } = stmt {
+                match target {
+                    HirLValue::TableColIndex { table_var, .. } => {
+                        checked_tables.insert(table_var.clone());
+                    }
+                    HirLValue::VecIndex { base, .. } => {
+                        if let HirLValue::Var { name, .. } = base.as_ref() {
+                            checked_vecs.insert(name.clone());
+                        }
+                    }
+                    _ => {}
+                }
+                collect_neon_containers(value, &mut checked_tables, &mut checked_vecs);
+            }
+        }
+        let l_neon_empty = self.fresh_label("neon_empty");
+        self.asm.ldr_uoff(9, 31, var_off);
+        self.asm.ldr_uoff(10, 31, end_off);
+        self.asm.cmp_reg(9, 10);
+        self.asm.b_cond(COND_GE, &l_neon_empty);
+        self.asm.cmp_imm(9, 0);
+        self.asm.b_cond(COND_LT, "__zelo_trap_bounds");
+        for tv in &checked_tables {
+            if let Some(layout) = self.table_locals.get(tv).cloned() {
+                self.load_table_hdr_ptr(12, &layout);
+                self.asm.ldr_uoff(13, 12, 0);
+                self.asm.cmp_reg(10, 13);
+                self.asm.b_cond(COND_GT, "__zelo_trap_bounds");
+            }
+        }
+        for vv in &checked_vecs {
+            if let Some(layout) = self.vec_locals.get(vv).cloned() {
+                self.load_vec_hdr_ptr(12, &layout);
+                self.asm.ldr_uoff(13, 12, 0);
+                self.asm.cmp_reg(10, 13);
+                self.asm.b_cond(COND_GT, "__zelo_trap_bounds");
+            }
+        }
+        self.asm.bind_label(&l_neon_empty);
 
         let l_vec_head = self.fresh_label("neon_head");
         let l_tail_head = self.fresh_label("neon_tail");
@@ -2559,6 +2733,7 @@ impl<'a> FnCodegen<'a> {
                     .ok_or_else(|| format!("unknown Vec `{}`", vname))?;
                 self.compile_expr(index)?; // x0 = idx
                 self.load_vec_hdr_ptr(12, &layout);
+                self.emit_bounds_check(12, 0, expr.span.start);
                 self.asm.ldr_uoff(11, 12, 16); // data_ptr
                 if layout.elem_ty == Ty::F32 {
                     self.asm.add_reg_lsl(11, 11, 0, 2);
@@ -2662,6 +2837,7 @@ impl<'a> FnCodegen<'a> {
                 let elem_ty = layout.col_types[*col_idx].clone();
                 self.compile_expr(index)?;
                 self.load_table_hdr_ptr(12, &layout);
+                self.emit_bounds_check(12, 0, expr.span.start);
                 self.asm.ldr_uoff(11, 12, 16 + (*col_idx as u32) * 8);
                 if elem_ty == Ty::F32 {
                     self.asm.add_reg_lsl(11, 11, 0, 2);
@@ -2795,8 +2971,14 @@ impl<'a> FnCodegen<'a> {
                         BinOp::Add => self.asm.add_reg(0, 0, 1),
                         BinOp::Sub => self.asm.sub_reg(0, 0, 1),
                         BinOp::Mul => self.asm.mul_reg(0, 0, 1),
-                        BinOp::Div => self.asm.sdiv_reg(0, 0, 1),
+                        BinOp::Div => {
+                            let rc = if let HirExprKind::IntLit(v) = rhs.kind { Some(v) } else { None };
+                            self.emit_div_guard(0, 1, expr.span.start, rc);
+                            self.asm.sdiv_reg(0, 0, 1);
+                        }
                         BinOp::Rem => {
+                            let rc = if let HirExprKind::IntLit(v) = rhs.kind { Some(v) } else { None };
+                            self.emit_div_guard(0, 1, expr.span.start, rc);
                             self.asm.sdiv_reg(2, 0, 1);
                             self.asm.msub_reg(0, 2, 1, 0);
                         }
@@ -3227,5 +3409,32 @@ impl<'a> FnCodegen<'a> {
         let target = format!("fn__{}", callee);
         self.asm.bl(&target);
         Ok(())
+    }
+}
+
+fn collect_neon_containers(
+    expr: &HirExpr,
+    tables: &mut HashSet<String>,
+    vecs: &mut HashSet<String>,
+) {
+    match &expr.kind {
+        HirExprKind::TableColIndex { table, .. } => {
+            if let HirExprKind::Var(n) = &table.kind {
+                tables.insert(n.clone());
+            }
+        }
+        HirExprKind::VecIndex { vec, .. } => {
+            if let HirExprKind::Var(n) = &vec.kind {
+                vecs.insert(n.clone());
+            }
+        }
+        HirExprKind::Binary { lhs, rhs, .. } => {
+            collect_neon_containers(lhs, tables, vecs);
+            collect_neon_containers(rhs, tables, vecs);
+        }
+        HirExprKind::Unary { operand, .. } | HirExprKind::Cast { expr: operand, .. } => {
+            collect_neon_containers(operand, tables, vecs);
+        }
+        _ => {}
     }
 }

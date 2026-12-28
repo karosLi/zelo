@@ -4,6 +4,29 @@ All notable changes to **Zelo** (`kiln-sh/Zelo`) are documented in this file.
 
 ---
 
+## [1.1.0] - 2026-12-29
+
+### Security & Safety Hardening (P0 + P1 + P2)
+
+#### P0 — Language & Dual-Backend Soundness
+- **Static Parallel Data-Race Prevention (`E0304`)**: `crates/zelo-verify/src/ownership.rs` rejects mutating outer scalars/fields, pushing to outer `Vec`/`table`, mutating outer `Map`, passing outer `mut`/`take` bindings, writing non-loop-indexed outer slots, or issuing conflicting cross-iteration indices inside `par for` / `par reduce`. Also rejects use-after-move across loop iterations (`E0301`).
+- **Sound `requires` & `ensures` Contracts**: `crates/zelo-verify/src/verifier.rs` checks `requires` statically against caller Octagon domains (`E0503`) and verifies `ensures` across all return paths (`E0504`); both Direct ARM64 and LLVM 22 emit O(1) runtime entry/exit contract traps (`zelo_contract_trap` / `__zelo_trap_contract`), closing the precondition soundness bypass.
+- **Dual-Backend Runtime Bounds, Div0 & `INT_MIN / -1` Traps**: Direct ARM64 (`crates/zelo-codegen-native/src/arm64.rs`) now emits runtime bounds traps on all unproved `Vec`/`table` accesses, O(1) hoisted loop-entry bounds checks on auto-NEON SIMD loops, negative allocation guards, and zero-UB integer div/rem/`i64::MIN / -1` traps (`compile_program_arm64_with_proofs`). LLVM 22 (`crates/zelo-codegen-llvm/src/ir_gen.rs`) adds runtime div0 & `INT_MIN / -1` traps, negative `Vec`/`table` allocation checks, and `table.push` capacity checks.
+
+#### P1 — C Runtime, HTTP, HashMap & Metal 4 GPU Hardening
+- **Metal 4 GPU Buffer Bounds Validation**: `runtime/zelo_metal.m` validates non-null pointers, checked dimensions, 32-element Q8_0 alignment, and `offset + rows * cols <= len` before dispatching `gpu_matmul_f16`, `f16_off`, `q8_off`, `f32`, or `gpu_for*` (`zelo_gpu_bounds_trap`).
+- **Checked Size Arithmetic & Correct FS Errors**: `runtime/zelo_rt.c` eliminates allocation/slice integer wraparounds (`zelo_checked_mul_size`, `zelo_checked_add_size`, `zelo_checked_i64_range`) and fixes `fs_read_*_slice` to return `len == 0` when `fopen` fails.
+- **Anti-HashDoS `Map<K, V>`**: Per-process randomized 128-bit hash seed (`arc4random_buf` / `/dev/urandom`) protects `Map<str, V>` and `Map<i64, V>` against collision DoS while keeping `std.str.hash` deterministic.
+- **Hardened `std.http`**: Mutex-protected connection slots, `SO_RCVTIMEO`/`SO_SNDTIMEO` timeouts, strict 64 KiB header (`431`) & 16 MiB body (`413`) limits, strict `Content-Length` parsing (`400`), CRLF/control-byte header injection rejection, and full-write `zelo_send_all`.
+
+#### P2 — Deterministic Memory Reclamation & Supply-Chain Sandboxing
+- **Escape-Aware Deterministic Drop & Zero-GPU-UAF Hook**: Non-escaping local `Vec<T>`, `table`, and `Map<K, V>` handles are freed automatically at block/loop/function exits (`return`, `break`, `continue`, fallthrough). `zelo_free_aligned` notifies Metal (`zelo_metal_on_free`) to synchronize GPU work and evict cached `MTLBuffer` entries before `free()`.
+- **Thread-Local Scoped String Arena (`zelo_str_mark` / `zelo_str_release`)**: Non-escaping loop/function string temporaries are released in O(k) without GC or touching `.rodata` literals (verified flat `< 64 MiB` peak RSS across `384 MiB` cumulative loop allocations).
+- **`zelo.toml` Compile-Time Capability Sandbox (`E0402`) & `zelo pkg verify`**: `crates/zelo-syntax/src/loader.rs` resolves declared dependencies and enforces `[capabilities]` & `[dependencies] allow = [...]` ceilings in `zelo-verify/src/effects.rs`. Fixed recursive `.zl` SHA-256 lockfile hashing and added `zelo pkg verify` tamper detection.
+- Added [`SECURITY.md`](SECURITY.md) and 5 new adversarial security integration tests (31/31 passing).
+
+---
+
 ## [1.0.0] - 2026-12-29
 
 ### Added

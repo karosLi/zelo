@@ -146,6 +146,8 @@ pub struct FnDecl {
     pub specialize: bool,
     pub is_test: bool,
     pub is_bench: bool,
+    pub package_origin: Option<String>,
+    pub allowed_caps: Option<Vec<String>>,
     pub body: Block,
     pub span: Span,
 }
