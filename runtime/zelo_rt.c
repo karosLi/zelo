@@ -9,6 +9,7 @@
 #include <math.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/stat.h>
 #include <pthread.h>
 #include <stdatomic.h>
 
@@ -37,6 +38,11 @@ int64_t zelo_arg_count(void) {
 int64_t zelo_arg_i64(int64_t idx) {
     if (idx < 0 || idx >= g_zelo_argc || !g_zelo_argv) return 0;
     return (int64_t)strtoll(g_zelo_argv[idx], NULL, 10);
+}
+
+const char *zelo_arg_str(int64_t idx) {
+    if (idx < 0 || idx >= g_zelo_argc || !g_zelo_argv || !g_zelo_argv[idx]) return "";
+    return g_zelo_argv[idx];
 }
 
 void zelo_println_i64(int64_t v) {
@@ -731,4 +737,401 @@ int64_t zelo_sha256_bench(int64_t len, int64_t seed) {
         h *= 0xbf58476d1ce4e5b9ULL;
     }
     return (int64_t)h;
+}
+
+// ---------------------------------------------------------------------------
+// 6. Extended String Primitives (std.str v0.6)
+// ---------------------------------------------------------------------------
+int64_t zelo_str_byte_at(const char *s, int64_t idx) {
+    if (!s || idx < 0) return -1;
+    size_t n = strlen(s);
+    if ((size_t)idx >= n) return -1;
+    return (int64_t)(unsigned char)s[idx];
+}
+
+char *zelo_str_from_byte(int64_t b) {
+    char *out = (char *)malloc(2);
+    if (!out) abort();
+    out[0] = (char)(b & 0xff);
+    out[1] = '\0';
+    return out;
+}
+
+int64_t zelo_str_find(const char *haystack, const char *needle, int64_t start) {
+    if (!haystack || !needle) return -1;
+    size_t hlen = strlen(haystack);
+    size_t nlen = strlen(needle);
+    if (start < 0) start = 0;
+    if ((size_t)start > hlen) return -1;
+    if (nlen == 0) return start;
+    const char *p = strstr(haystack + start, needle);
+    if (!p) return -1;
+    return (int64_t)(p - haystack);
+}
+
+int64_t zelo_str_to_i64(const char *s) {
+    if (!s) return 0;
+    return (int64_t)strtoll(s, NULL, 10);
+}
+
+int64_t zelo_str_hash(const char *s) {
+    uint64_t h = 0xcbf29ce484222325ULL;
+    if (s) {
+        for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+            h ^= (uint64_t)(*p);
+            h *= 0x100000001b3ULL;
+        }
+    }
+    return (int64_t)h;
+}
+
+// ---------------------------------------------------------------------------
+// 7. Generic Polymorphic Open-Addressing Hash Map (Map<K, V>)
+// ---------------------------------------------------------------------------
+typedef struct {
+    int64_t state; // 0 = empty, 1 = occupied, 2 = tombstone
+    int64_t key;
+    int64_t val;
+} ZeloMapEntry;
+
+typedef struct {
+    int64_t len;
+    int64_t cap;
+    ZeloMapEntry *entries;
+    int64_t used;
+} ZeloMap;
+
+static inline uint64_t zelo_map_hash_key(int64_t key, int64_t key_is_str) {
+    if (key_is_str) {
+        return (uint64_t)zelo_str_hash((const char *)(uintptr_t)key);
+    }
+    uint64_t z = (uint64_t)key + 0x9e3779b97f4a7c15ULL;
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    return z ^ (z >> 31);
+}
+
+static inline int zelo_map_keys_eq(int64_t a, int64_t b, int64_t key_is_str) {
+    if (key_is_str) {
+        const char *sa = (const char *)(uintptr_t)a;
+        const char *sb = (const char *)(uintptr_t)b;
+        if (!sa || !sb) return sa == sb;
+        return strcmp(sa, sb) == 0;
+    }
+    return a == b;
+}
+
+void *zelo_map_new(int64_t init_cap, int64_t key_is_str) {
+    (void)key_is_str;
+    int64_t cap = 16;
+    while (cap < init_cap && cap < (1LL << 30)) cap <<= 1;
+    ZeloMap *m = (ZeloMap *)calloc(1, sizeof(ZeloMap));
+    if (!m) abort();
+    m->len = 0;
+    m->cap = cap;
+    m->used = 0;
+    m->entries = (ZeloMapEntry *)calloc((size_t)cap, sizeof(ZeloMapEntry));
+    if (!m->entries) abort();
+    return m;
+}
+
+static void zelo_map_rehash(ZeloMap *m, int64_t new_cap, int64_t key_is_str) {
+    ZeloMapEntry *old_entries = m->entries;
+    int64_t old_cap = m->cap;
+    ZeloMapEntry *ne = (ZeloMapEntry *)calloc((size_t)new_cap, sizeof(ZeloMapEntry));
+    if (!ne) abort();
+    uint64_t mask = (uint64_t)(new_cap - 1);
+    int64_t new_len = 0;
+    for (int64_t i = 0; i < old_cap; i++) {
+        if (old_entries[i].state == 1) {
+            uint64_t slot = zelo_map_hash_key(old_entries[i].key, key_is_str) & mask;
+            while (ne[slot].state == 1) {
+                slot = (slot + 1) & mask;
+            }
+            ne[slot] = old_entries[i];
+            new_len++;
+        }
+    }
+    free(old_entries);
+    m->entries = ne;
+    m->cap = new_cap;
+    m->len = new_len;
+    m->used = new_len;
+}
+
+void zelo_map_insert(void *mp, int64_t key, int64_t val, int64_t key_is_str) {
+    ZeloMap *m = (ZeloMap *)mp;
+    if (!m) return;
+    if ((m->used + 1) * 10 >= m->cap * 7) {
+        int64_t target = (m->len * 2 >= m->cap) ? (m->cap * 2) : m->cap;
+        if (target < 16) target = 16;
+        zelo_map_rehash(m, target, key_is_str);
+    }
+    uint64_t mask = (uint64_t)(m->cap - 1);
+    uint64_t slot = zelo_map_hash_key(key, key_is_str) & mask;
+    int64_t first_tomb = -1;
+    for (;;) {
+        ZeloMapEntry *e = &m->entries[slot];
+        if (e->state == 0) {
+            int64_t dst = (first_tomb >= 0) ? first_tomb : (int64_t)slot;
+            if (m->entries[dst].state == 0) m->used++;
+            m->entries[dst].state = 1;
+            m->entries[dst].key = key;
+            m->entries[dst].val = val;
+            m->len++;
+            return;
+        }
+        if (e->state == 1 && zelo_map_keys_eq(e->key, key, key_is_str)) {
+            e->val = val;
+            return;
+        }
+        if (e->state == 2 && first_tomb < 0) {
+            first_tomb = (int64_t)slot;
+        }
+        slot = (slot + 1) & mask;
+    }
+}
+
+int64_t zelo_map_get_or(void *mp, int64_t key, int64_t def_val, int64_t key_is_str) {
+    ZeloMap *m = (ZeloMap *)mp;
+    if (!m || m->len == 0) return def_val;
+    uint64_t mask = (uint64_t)(m->cap - 1);
+    uint64_t slot = zelo_map_hash_key(key, key_is_str) & mask;
+    for (int64_t probes = 0; probes < m->cap; probes++) {
+        ZeloMapEntry *e = &m->entries[slot];
+        if (e->state == 0) return def_val;
+        if (e->state == 1 && zelo_map_keys_eq(e->key, key, key_is_str)) return e->val;
+        slot = (slot + 1) & mask;
+    }
+    return def_val;
+}
+
+int8_t zelo_map_contains(void *mp, int64_t key, int64_t key_is_str) {
+    ZeloMap *m = (ZeloMap *)mp;
+    if (!m || m->len == 0) return 0;
+    uint64_t mask = (uint64_t)(m->cap - 1);
+    uint64_t slot = zelo_map_hash_key(key, key_is_str) & mask;
+    for (int64_t probes = 0; probes < m->cap; probes++) {
+        ZeloMapEntry *e = &m->entries[slot];
+        if (e->state == 0) return 0;
+        if (e->state == 1 && zelo_map_keys_eq(e->key, key, key_is_str)) return 1;
+        slot = (slot + 1) & mask;
+    }
+    return 0;
+}
+
+int8_t zelo_map_remove(void *mp, int64_t key, int64_t key_is_str) {
+    ZeloMap *m = (ZeloMap *)mp;
+    if (!m || m->len == 0) return 0;
+    uint64_t mask = (uint64_t)(m->cap - 1);
+    uint64_t slot = zelo_map_hash_key(key, key_is_str) & mask;
+    for (int64_t probes = 0; probes < m->cap; probes++) {
+        ZeloMapEntry *e = &m->entries[slot];
+        if (e->state == 0) return 0;
+        if (e->state == 1 && zelo_map_keys_eq(e->key, key, key_is_str)) {
+            e->state = 2;
+            m->len--;
+            return 1;
+        }
+        slot = (slot + 1) & mask;
+    }
+    return 0;
+}
+
+int64_t zelo_map_len(void *mp) {
+    ZeloMap *m = (ZeloMap *)mp;
+    return m ? m->len : 0;
+}
+
+// ---------------------------------------------------------------------------
+// 8. Capability-Sandboxed Filesystem & Page-Aligned Tensor I/O (std.fs)
+// ---------------------------------------------------------------------------
+typedef struct {
+    int64_t len;
+    int64_t cap;
+    void *data;
+} ZeloVecRT;
+
+int8_t zelo_fs_exists(const char *path) {
+    if (!path) return 0;
+    return access(path, F_OK) == 0 ? 1 : 0;
+}
+
+int64_t zelo_fs_file_size(const char *path) {
+    if (!path) return -1;
+    struct stat st;
+    if (stat(path, &st) != 0) return -1;
+    return (int64_t)st.st_size;
+}
+
+char *zelo_fs_read_str(const char *path) {
+    if (!path) {
+        char *empty = (char *)calloc(1, 1);
+        return empty;
+    }
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        char *empty = (char *)calloc(1, 1);
+        return empty;
+    }
+    if (fseeko(f, 0, SEEK_END) != 0) { fclose(f); return (char *)calloc(1, 1); }
+    off_t sz = ftello(f);
+    if (sz < 0) sz = 0;
+    fseeko(f, 0, SEEK_SET);
+    char *buf = (char *)malloc((size_t)sz + 1);
+    if (!buf) abort();
+    size_t got = (sz > 0) ? fread(buf, 1, (size_t)sz, f) : 0;
+    buf[got] = '\0';
+    fclose(f);
+    return buf;
+}
+
+char *zelo_fs_read_str_range(const char *path, int64_t offset, int64_t len) {
+    if (!path || offset < 0 || len <= 0) return (char *)calloc(1, 1);
+    FILE *f = fopen(path, "rb");
+    if (!f) return (char *)calloc(1, 1);
+    if (fseeko(f, (off_t)offset, SEEK_SET) != 0) {
+        fclose(f);
+        return (char *)calloc(1, 1);
+    }
+    char *buf = (char *)malloc((size_t)len + 1);
+    if (!buf) abort();
+    size_t got = fread(buf, 1, (size_t)len, f);
+    buf[got] = '\0';
+    fclose(f);
+    return buf;
+}
+
+int64_t zelo_fs_read_u64_le(const char *path, int64_t offset) {
+    if (!path || offset < 0) return -1;
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    if (fseeko(f, (off_t)offset, SEEK_SET) != 0) { fclose(f); return -1; }
+    uint8_t b[8];
+    if (fread(b, 1, 8, f) != 8) { fclose(f); return -1; }
+    fclose(f);
+    uint64_t v = 0;
+    for (int i = 0; i < 8; i++) v |= ((uint64_t)b[i]) << (i * 8);
+    return (int64_t)v;
+}
+
+void zelo_fs_read_bytes(ZeloVecRT *out, const char *path) {
+    out->len = 0;
+    out->cap = 0;
+    out->data = NULL;
+    if (!path) return;
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    fseeko(f, 0, SEEK_END);
+    off_t sz = ftello(f);
+    if (sz < 0) sz = 0;
+    fseeko(f, 0, SEEK_SET);
+    int64_t n = (int64_t)sz;
+    int64_t cap = n > 0 ? n : 8;
+    int64_t *dst = (int64_t *)zelo_alloc_zeroed((size_t)cap * sizeof(int64_t));
+    if (n > 0) {
+        uint8_t *tmp = (uint8_t *)malloc((size_t)n);
+        if (!tmp) abort();
+        size_t got = fread(tmp, 1, (size_t)n, f);
+        for (size_t i = 0; i < got; i++) dst[i] = (int64_t)tmp[i];
+        free(tmp);
+        n = (int64_t)got;
+    }
+    fclose(f);
+    out->len = n;
+    out->cap = cap;
+    out->data = dst;
+}
+
+void zelo_fs_read_f16_slice(ZeloVecRT *out, const char *path, int64_t byte_offset, int64_t count) {
+    out->len = 0;
+    out->cap = 0;
+    out->data = NULL;
+    if (!path || byte_offset < 0 || count <= 0) return;
+    size_t bytes = (size_t)count * 2;
+    void *dst = zelo_alloc_zeroed(bytes);
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        out->len = count;
+        out->cap = count;
+        out->data = dst;
+        return;
+    }
+    if (fseeko(f, (off_t)byte_offset, SEEK_SET) == 0) {
+        size_t got = fread(dst, 2, (size_t)count, f);
+        out->len = (int64_t)got;
+    }
+    fclose(f);
+    out->cap = count;
+    out->data = dst;
+}
+
+void zelo_fs_read_f32_slice(ZeloVecRT *out, const char *path, int64_t byte_offset, int64_t count) {
+    out->len = 0;
+    out->cap = 0;
+    out->data = NULL;
+    if (!path || byte_offset < 0 || count <= 0) return;
+    size_t bytes = (size_t)count * 4;
+    void *dst = zelo_alloc_zeroed(bytes);
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        out->len = count;
+        out->cap = count;
+        out->data = dst;
+        return;
+    }
+    if (fseeko(f, (off_t)byte_offset, SEEK_SET) == 0) {
+        size_t got = fread(dst, 4, (size_t)count, f);
+        out->len = (int64_t)got;
+    }
+    fclose(f);
+    out->cap = count;
+    out->data = dst;
+}
+
+int64_t zelo_fs_write_str(const char *path, const char *content) {
+    if (!path || !content) return -1;
+    FILE *f = fopen(path, "wb");
+    if (!f) return -1;
+    size_t n = strlen(content);
+    size_t wrote = (n > 0) ? fwrite(content, 1, n, f) : 0;
+    fclose(f);
+    return (int64_t)wrote;
+}
+
+int64_t zelo_fs_write_bytes(const char *path, const ZeloVecRT *v) {
+    if (!path || !v) return -1;
+    FILE *f = fopen(path, "wb");
+    if (!f) return -1;
+    int64_t n = v->len;
+    if (n > 0 && v->data) {
+        const int64_t *src = (const int64_t *)v->data;
+        uint8_t *tmp = (uint8_t *)malloc((size_t)n);
+        if (!tmp) abort();
+        for (int64_t i = 0; i < n; i++) tmp[i] = (uint8_t)(src[i] & 0xff);
+        size_t wrote = fwrite(tmp, 1, (size_t)n, f);
+        free(tmp);
+        fclose(f);
+        return (int64_t)wrote;
+    }
+    fclose(f);
+    return 0;
+}
+
+int64_t zelo_fs_write_f16_vec(const char *path, const ZeloVecRT *v) {
+    if (!path || !v) return -1;
+    FILE *f = fopen(path, "wb");
+    if (!f) return -1;
+    size_t wrote = (v->len > 0 && v->data) ? fwrite(v->data, 2, (size_t)v->len, f) : 0;
+    fclose(f);
+    return (int64_t)(wrote * 2);
+}
+
+int64_t zelo_fs_write_f32_vec(const char *path, const ZeloVecRT *v) {
+    if (!path || !v) return -1;
+    FILE *f = fopen(path, "wb");
+    if (!f) return -1;
+    size_t wrote = (v->len > 0 && v->data) ? fwrite(v->data, 4, (size_t)v->len, f) : 0;
+    fclose(f);
+    return (int64_t)(wrote * 4);
 }

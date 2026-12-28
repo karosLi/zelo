@@ -2,6 +2,7 @@
 // Native `zelo test` smoke suite (runs via sub-millisecond Direct ARM64 Mach-O, zero LLVM).
 
 use ./math_helpers as mh
+use std.str
 
 enum Outcome<T> {
     Ok(T),
@@ -45,4 +46,22 @@ fn test_enum_match_and_fstring_slice() {
     assert(msg == "Zelo:42:-1")
     assert(msg[0..4] == "Zelo")
     assert(msg.len() == 10)
+}
+
+@test
+fn test_map_and_str_primitives() {
+    let m = Map<str, i64>::new()
+    for i in 0..24 {
+        m.insert(f"tok_{i}", i * 3 + 1)
+    }
+    assert(m.len() == 24)
+    assert(m.contains("tok_10"))
+    assert(m.get_or("tok_10", -1) == 31)
+    assert(m.remove("tok_10"))
+    assert(!m.contains("tok_10"))
+    assert(m.len() == 23)
+    assert(str.byte_at("Zelo", 0) == 90)
+    assert(str.from_byte(90) == "Z")
+    assert(str.find("abc_zelo_xyz", "zelo", 0) == 4)
+    assert(str.to_i64("-2048") == -2048)
 }

@@ -110,12 +110,15 @@ impl Parser {
         while !self.at(&TokenKind::Eof) {
             let mut specialize = false;
             let mut is_test = false;
+            let mut is_bench = false;
             while self.eat(&TokenKind::At) {
                 if let Ok((attr, _)) = self.expect_ident("attribute") {
                     if attr == "specialize" {
                         specialize = true;
                     } else if attr == "test" {
                         is_test = true;
+                    } else if attr == "bench" {
+                        is_bench = true;
                     }
                 }
             }
@@ -158,7 +161,7 @@ impl Parser {
                     }
                 }
                 TokenKind::Fn => {
-                    if let Ok(f) = self.parse_fn(specialize, is_test) {
+                    if let Ok(f) = self.parse_fn(specialize, is_test, is_bench) {
                         functions.push(f);
                     } else {
                         self.sync_top();
@@ -394,7 +397,7 @@ impl Parser {
         })
     }
 
-    fn parse_fn(&mut self, specialize: bool, is_test: bool) -> Result<FnDecl, ()> {
+    fn parse_fn(&mut self, specialize: bool, is_test: bool, is_bench: bool) -> Result<FnDecl, ()> {
         let start = self.bump().span;
         let (name, _) = self.expect_ident("function name")?;
         let type_params = self.parse_type_params()?;
@@ -502,6 +505,7 @@ impl Parser {
             ensures,
             specialize,
             is_test,
+            is_bench,
             body,
             span,
         })
@@ -541,6 +545,17 @@ impl Parser {
                     Ok(TypeExpr::Vec(Box::new(inner)))
                 } else {
                     Ok(TypeExpr::Vec(Box::new(TypeExpr::I64)))
+                }
+            }
+            "Map" => {
+                if self.eat(&TokenKind::Lt) {
+                    let kt = self.parse_type()?;
+                    self.expect(&TokenKind::Comma, "`,`")?;
+                    let vt = self.parse_type()?;
+                    self.expect(&TokenKind::Gt, "`>`")?;
+                    Ok(TypeExpr::Map(Box::new(kt), Box::new(vt)))
+                } else {
+                    Ok(TypeExpr::Map(Box::new(TypeExpr::I64), Box::new(TypeExpr::I64)))
                 }
             }
             _ => {

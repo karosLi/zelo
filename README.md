@@ -1,4 +1,4 @@
-# Zelo v0.5
+# Zelo v0.6
 
 **199× faster direct ARM64 compilation. 1,598× Apple Silicon Metal 4 Neural Accelerator GPU compute. True Octagon static proofs.**
 
@@ -8,19 +8,20 @@ Zelo (`.zl`, CLI `zelo`) is a compiled, zero-GC, capability-tracked, data-orient
 
 - **Fast Tier (`--dev` / `--jit` / `--supercompile`) — Zero External Toolchain**:
   - Directly emits AArch64 + **128-bit NEON SIMD (`FMLA.2D`/`FADD.2D`/`FMUL.4S`/`ADD.2D`)** machine code with zero `clang`, `ld`, `codesign`, `wasm-ld`, or LLVM!
-  - Natively compiles **multi-file local modules (`use ./mod as alias`)**, **`enum` / exhaustive `match`**, **`f"..."` string interpolation**, **`s[a..b]` slicing**, **`str` concat/eq/len/I/O** (pure zero-libc Darwin `SYS_write`), **`Vec<T>`** (`::new`/`::with_capacity`/`::zeroed`/`.len()`/`.push()` via zero-libc `SYS_mmap`, auto-NEON over `Vec`), **monomorphized `struct`s**, and **SoA `table`** into Apple Silicon `MAP_JIT` or self-signed ARM64 Mach-O (embedded SHA-256 `LC_CODE_SIGNATURE`), **139 B+** Linux x86-64 ELF, and Wasm32 1.0 in **0.24–0.56 ms/file**.
+  - Natively compiles **multi-file local modules (`use ./mod as alias`)**, **polymorphic `Map<K, V>` hash tables** (auto-rehash + tombstones), **`enum` / exhaustive `match`**, **`f"..."` string interpolation**, **`s[a..b]` slicing**, **`str` concat/eq/len/byte_at/find/to_i64/hash/I/O** (pure zero-libc Darwin `SYS_write`), **`Vec<T>`** (`::new`/`::with_capacity`/`::zeroed`/`.len()`/`.push()` via zero-libc `SYS_mmap`, auto-NEON over `Vec`), **monomorphized `struct`s**, and **SoA `table`** into Apple Silicon `MAP_JIT` or self-signed ARM64 Mach-O (embedded SHA-256 `LC_CODE_SIGNATURE`), **139 B+** Linux x86-64 ELF, and Wasm32 1.0 in **0.24–0.85 ms/file**.
 - **Peak CPU & Metal 4 GPU Tier (`--release`)**:
   - Lazily `dlopen`s LLVM 22 (`libLLVM.dylib`) in-process with `ptr noalias align 64` vectorization for SoA `table` + `par for` / `par reduce` across heterogeneous P+E CPU cores (work-stealing pool).
   - First-class **`f16`** half-precision type (`Vec<f16>`, LLVM `half`, Metal `half` — zero-copy Unified Memory layout) and `exp`/`exp_f32`/`sin`/`cos`/`sqrt`/`sqrt_f32` GPU-native math builtins.
   - **1D `gpu for` / `gpu reduce`**, **2D `gpu for (r, c) in r0..r1, c0..c1`** (with Octagon 2D stride bounds proofs), and **user-programmable on-chip `shared` threadgroup tiles** (`shared tile: [T; R, C]`, `gpu_local_r/c()`, `gpu_barrier()`).
   - **Apple Silicon Metal 4 Neural Accelerator GEMM** (`mpp::tensor_ops::matmul2d` on macOS 26+ with Metal 3 `simdgroup_float8x8` fallback): `gpu_matmul_f16` (`128×128` 8-simdgroup FP16→FP32) and `gpu_matmul_f32` (`64×64` 4-simdgroup FP32), backed by zero-copy Unified Memory + **persistent `MTLBinaryArchive` disk cache** + embedded AIR64 `.metallib`.
-- **End-to-End Developer Tooling (v0.5)**:
-  - **Multi-File Local Modules**: `use ./utils`, `use ./sub/math as m`, `use "path/mod"` with recursive cycle-safe resolution and automatic symbol isolation.
-  - **`zelo test`**: Native isolated test runner discovering `@test fn` and `tests/*.zl` (`--filter`, `--release`, `--json`), executing via zero-LLVM Direct ARM64 Mach-O with automatic LLVM 22 fallback for GPU tests.
-  - **`zelo fmt`**: Canonical comment-preserving, idempotent source formatter with `--check` CI mode.
+- **End-to-End Developer Tooling (v0.6)**:
+  - **Multi-File Local Modules & Persistent SHA-256 Build Cache**: `use ./utils`, `use ./sub/math as m`, `use "path/mod"` with transitive content-addressed artifact caching (`zelo build` cache hits restore compiled binaries in **~1.5 ms**, `--no-cache` to bypass).
+  - **First-Class Generic `Map<K, V>` & Capability-Sandboxed `std.fs`**: Polymorphic open-addressing `Map<K, V>` across Direct ARM64 and LLVM 22; `std.fs` with compile-time least-privilege `with fs.Read` / `with fs.Write` firewall plus 16 KiB page-aligned binary FP16/FP32 tensor slice I/O (`fs.read_f16_slice`, `fs.read_f32_slice`, `fs.read_u64_le`, `fs.read_str_range`).
+  - **`zelo test` & `zelo bench`**: Native isolated `@test` runner (`--filter`, `--release`, `--json`) and `@bench` microbenchmark suite (`min`/`median`/`p95`/`mean` `ns/op` + `ops/s`, `--iters`, `--samples`, `--json`).
+  - **`zelo doc` & `zelo fmt`**: Automatic Markdown + interactive searchable HTML API documentation generator (`--std`) and comment-preserving idempotent formatter (`--check`).
   - **VS Code Extension (`editors/vscode/`)**: Ready-to-use `.zl` TextMate grammar, language configuration, and live `zelo lsp` client (Octagon proof hover witnesses & `/* DBM proved */` inlay hints).
   - **`zelo new` / `zelo pkg`**: Manifest (`zelo.toml`) with per-dependency capability allowlist sandboxing and deterministic SHA-256 `zelo.lock`.
-  - **9 Embedded Standard Library Modules (`use std.*`)**: `std.math`, `std.bits`, `std.hash`, `std.crypto`, `std.sort`, `std.collections`, `std.str`, `std.json`, `std.io`.
+  - **10 Embedded Standard Library Modules (`use std.*`)**: `std.math`, `std.bits`, `std.hash`, `std.crypto`, `std.sort`, `std.collections`, `std.str`, `std.fs`, `std.json`, `std.io`.
 
 ## Pure-Zelo Metal 4 FP16 Transformer Prefill Showcase (`examples/transformer_metal4.zl`)
 
@@ -57,9 +58,11 @@ Full raw JSON report: [`benchmarks/results_m5pro.json`](benchmarks/results_m5pro
 cargo build --release
 cargo test --release
 
-# Native Zelo test runner & formatter (zero LLVM on Direct ARM64!)
+# Native Zelo test runner, microbenchmark suite, API docs & formatter
 ./target/release/zelo test
-./target/release/zelo fmt --check examples tests
+./target/release/zelo bench benches/micro_bench.zl
+./target/release/zelo doc examples tests benches --std -o docs/api
+./target/release/zelo fmt --check examples tests benches
 
 # Direct ARM64 Mach-O (< 0.5 ms, ZERO LLVM) for enum/match/f-string/slice, Vec<T>.push(), struct & NEON SIMD
 ./target/release/zelo build --dev examples/direct_enum_str_match.zl -o /tmp/enum_demo && /tmp/enum_demo

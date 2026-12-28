@@ -1,3 +1,5 @@
+mod bench_runner;
+mod doc_gen;
 mod fmt;
 mod lsp;
 mod pkg;
@@ -10,16 +12,20 @@ use std::process::{self, Command};
 use std::time::Instant;
 
 use zelo_codegen_llvm::{build_release_llvm, emit_llvm_ir};
+use zelo_codegen_native::sha256::sha256;
 use zelo_codegen_native::{
     compile_program_arm64, emit_linux_x64_elf_stdout, emit_macos_arm64_macho,
     emit_macos_arm64_supercompiled, emit_wasm32, run_arm64_jit,
 };
 use zelo_opt::optimize_program;
 use zelo_opt::pure_eval::eval_pure_closed;
-use zelo_syntax::{load_program_from_file, lower_and_monomorphize, Diagnostic, IncrementalCache};
+use zelo_syntax::{
+    load_program_from_file, load_program_with_files, lower_and_monomorphize, Diagnostic,
+    IncrementalCache,
+};
 use zelo_verify::verify_program;
 
-const VERSION: &str = "zelo 0.5.0 (direct-arm64-enum-str-vec-neon, arm64-jit, metal4-fp16-neural-accel-shared-tiles, llvm-22-inproc, octagon-dbm, egraph-pe, modules, test, fmt, lsp, pkg, stdlib)";
+const VERSION: &str = "zelo 0.6.0 (direct-arm64-map-enum-str-vec-neon, arm64-jit, metal4-fp16-neural-accel-shared-tiles, llvm-22-inproc, octagon-dbm, egraph-pe, build-cache, modules, std-fs, test, bench, doc, fmt, lsp, pkg)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BuildMode {
@@ -55,6 +61,8 @@ fn main() {
         "bench-compile" => cmd_bench_compile(rest),
         "run" => cmd_run(rest),
         "test" => test_runner::cmd_test(rest, &find_runtime_c(), &cache_dir_path()),
+        "bench" => bench_runner::cmd_bench(rest, &find_runtime_c(), &cache_dir_path()),
+        "doc" => doc_gen::cmd_doc(rest),
         "fmt" => fmt::cmd_fmt(rest),
         "emit-ir" => cmd_emit_ir(rest),
         "lsp" => lsp::run_lsp_stdio(),
@@ -76,9 +84,11 @@ fn print_usage() {
 Usage:\n  \
   zelo check <file.zl> [--diag-format json] [--incremental]\n  \
   zelo proofs <file.zl> [--json]\n  \
-  zelo build <file.zl> [--dev | --release | --supercompile] [--target macos-arm64|linux-x64|wasm32] [-o <out>]\n  \
+  zelo build <file.zl> [--dev | --release | --supercompile] [--no-cache] [--target macos-arm64|linux-x64|wasm32] [-o <out>]\n  \
   zelo run <file.zl> [--jit | --dev | --release] [-- <args...>]\n  \
   zelo test [path] [--filter <substr>] [--release] [--json]\n  \
+  zelo bench [path...] [--filter <substr>] [--iters N] [--samples S] [--dev] [--json]\n  \
+  zelo doc [path...] [-o <dir>] [--std] [--format md|html|both]\n  \
   zelo fmt [path...] [--check]\n  \
   zelo emit-ir <file.zl> [-o <out.ll>]\n  \
   zelo new <project_name>\n  \
@@ -398,6 +408,7 @@ fn cmd_build(args: &[String]) -> i32 {
     let mut mode = BuildMode::DevDirect;
     let mut target = TargetKind::MacosArm64;
     let mut quiet = false;
+    let mut no_cache = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -412,6 +423,10 @@ fn cmd_build(args: &[String]) -> i32 {
             }
             "--supercompile" => {
                 mode = BuildMode::Supercompile;
+                i += 1;
+            }
+            "--no-cache" => {
+                no_cache = true;
                 i += 1;
             }
             "--quiet" | "-q" => {
@@ -458,13 +473,30 @@ fn cmd_build(args: &[String]) -> i32 {
     });
 
     let t0 = Instant::now();
-    let ast = match load_program_from_file(Path::new(&path)) {
+    let (ast, loaded_files) = match load_program_with_files(Path::new(&path)) {
         Ok(p) => p,
         Err(d) => {
             print_diagnostics(&d, false);
             return 1;
         }
     };
+
+    // Persistent content-addressed artifact cache (SHA-256 over transitive sources + mode + target + runtime)
+    let rt_path = find_runtime_c();
+    let artifact_cache_path = compute_artifact_cache_path(&loaded_files, mode, target, &rt_path);
+    if !no_cache && artifact_cache_path.exists() {
+        if let Ok(sz) = restore_cached_artifact(&artifact_cache_path, &out, target != TargetKind::Wasm32) {
+            if !quiet {
+                println!(
+                    "built {} (cached artifact, {} B) in {:.2}ms",
+                    out.display(),
+                    sz,
+                    t0.elapsed().as_micros() as f64 / 1000.0
+                );
+            }
+            return 0;
+        }
+    }
     let mut hir = match lower_and_monomorphize(&ast) {
         Ok(h) => h,
         Err(d) => {
@@ -484,6 +516,9 @@ fn cmd_build(args: &[String]) -> i32 {
     if target == TargetKind::Wasm32 {
         match emit_wasm32(&hir, &out) {
             Ok(sz) => {
+                if !no_cache {
+                    save_cached_artifact(&out, &artifact_cache_path);
+                }
                 if !quiet {
                     println!(
                         "built {} (wasm32 direct, {} B) in {:.2}ms",
@@ -511,6 +546,9 @@ fn cmd_build(args: &[String]) -> i32 {
                 };
                 match emit_res {
                     Ok(sz) => {
+                        if !no_cache {
+                            save_cached_artifact(&out, &artifact_cache_path);
+                        }
                         if !quiet {
                             let label = if target == TargetKind::LinuxX64 {
                                 "zero-libc x86-64 ELF"
@@ -550,6 +588,9 @@ fn cmd_build(args: &[String]) -> i32 {
             Ok(compiled) => {
                 match emit_macos_arm64_macho(&compiled, &out) {
                     Ok(sz) => {
+                        if !no_cache {
+                            save_cached_artifact(&out, &artifact_cache_path);
+                        }
                         if !quiet {
                             println!(
                                 "built {} (direct ARM64 Mach-O, {} instrs, {} NEON SIMD loops, {} B, zero clang/ld/codesign) in {:.2}ms (elided {} bounds, {} div0)",
@@ -575,6 +616,9 @@ fn cmd_build(args: &[String]) -> i32 {
                 let rt = find_runtime_c();
                 match build_release_llvm(&hir, &proofs, &out, &rt, &cache_dir_path(), "default<O1>") {
                     Ok(st) => {
+                        if !no_cache {
+                            save_cached_artifact(&out, &artifact_cache_path);
+                        }
                         if !quiet {
                             println!(
                                 "built {} (in-process LLVM 22 -O1, ir {:.2}ms + llvm {:.2}ms + ld {:.2}ms) in {:.2}ms (elided {} bounds, {} div0)",
@@ -602,6 +646,9 @@ fn cmd_build(args: &[String]) -> i32 {
     let rt = find_runtime_c();
     match build_release_llvm(&hir, &proofs, &out, &rt, &cache_dir_path(), "default<O3>") {
         Ok(st) => {
+            if !no_cache {
+                save_cached_artifact(&out, &artifact_cache_path);
+            }
             if !quiet {
                 println!(
                     "built {} ({} LLVM 22 -O3, ir {:.2}ms + llvm {:.2}ms + ld {:.2}ms) in {:.2}ms (elided {} bounds, {} div0, {} egraph, {} @spec)",
@@ -717,5 +764,68 @@ fn cmd_run(args: &[String]) -> i32 {
             eprintln!("zelo exec error: {}", e);
             1
         }
+    }
+}
+
+fn compute_artifact_cache_path(
+    loaded_files: &[PathBuf],
+    mode: BuildMode,
+    target: TargetKind,
+    rt_path: &Path,
+) -> PathBuf {
+    let mut material = Vec::with_capacity(4096);
+    material.extend_from_slice(VERSION.as_bytes());
+    material.extend_from_slice(format!("|{:?}|{:?}|", mode, target).as_bytes());
+    let mut sorted: Vec<&PathBuf> = loaded_files.iter().collect();
+    sorted.sort();
+    for f in sorted {
+        material.extend_from_slice(f.to_string_lossy().as_bytes());
+        material.push(0);
+        if let Ok(bytes) = fs::read(f) {
+            material.extend_from_slice(&bytes);
+        }
+        material.push(0xff);
+    }
+    if mode != BuildMode::DevDirect {
+        if let Ok(bytes) = fs::read(rt_path) {
+            material.extend_from_slice(&bytes);
+        }
+        let metal_m = rt_path.with_file_name("zelo_metal.m");
+        if let Ok(bytes) = fs::read(&metal_m) {
+            material.extend_from_slice(&bytes);
+        }
+    }
+    let digest = sha256(&material);
+    let mut hex = String::with_capacity(64);
+    for b in &digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{:02x}", b);
+    }
+    cache_dir_path().join("artifacts").join(format!("{}.bin", hex))
+}
+
+fn restore_cached_artifact(src: &Path, dst: &Path, executable: bool) -> std::io::Result<usize> {
+    if let Some(parent) = dst.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = fs::create_dir_all(parent);
+        }
+    }
+    let bytes = fs::read(src)?;
+    fs::write(dst, &bytes)?;
+    #[cfg(unix)]
+    if executable {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(dst, fs::Permissions::from_mode(0o755));
+    }
+    Ok(bytes.len())
+}
+
+fn save_cached_artifact(src: &Path, cache_dst: &Path) {
+    if let Some(parent) = cache_dst.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let tmp = cache_dst.with_extension(format!("tmp.{}", process::id()));
+    if fs::copy(src, &tmp).is_ok() {
+        let _ = fs::rename(&tmp, cache_dst);
     }
 }

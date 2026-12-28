@@ -9,7 +9,10 @@ pub fn builtin_effect(name: &str) -> Option<&'static str> {
         "print" | "println" | "print_i64" | "println_i64" | "print_f64" | "println_f64"
         | "print_str" | "println_str" => Some("io"),
         "clock_ns" => Some("clock"),
-        "arg_count" | "arg_i64" => Some("env"),
+        "arg_count" | "arg_i64" | "arg_str" => Some("env"),
+        "fs_exists" | "fs_file_size" | "fs_read_str" | "fs_read_str_range" | "fs_read_u64_le"
+        | "fs_read_bytes" | "fs_read_f16_slice" | "fs_read_f32_slice" => Some("fs.Read"),
+        "fs_write_str" | "fs_write_bytes" | "fs_write_f16_vec" | "fs_write_f32_vec" => Some("fs.Write"),
         _ => None,
     }
 }
@@ -20,7 +23,10 @@ pub fn check_effects(prog: &HirProgram) -> Vec<Diagnostic> {
     let mut fn_effects: HashMap<String, HashSet<String>> = HashMap::new();
 
     for f in &prog.functions {
-        let set: HashSet<String> = f.effects.iter().map(|e| normalize_effect(e)).collect();
+        let mut set: HashSet<String> = HashSet::new();
+        for e in &f.effects {
+            expand_effect(e, &mut set);
+        }
         fn_effects.insert(f.name.clone(), set);
     }
 
@@ -32,13 +38,30 @@ pub fn check_effects(prog: &HirProgram) -> Vec<Diagnostic> {
     errors
 }
 
-fn normalize_effect(e: &str) -> String {
+fn expand_effect(e: &str, out: &mut HashSet<String>) {
     match e {
-        "io.Stdout" | "io.Write" | "io" => "io".to_string(),
-        "time.Clock" | "clock" => "clock".to_string(),
-        "sys.Env" | "sys.Args" | "env" => "env".to_string(),
-        "fs.Read" | "fs.Write" | "fs" => "fs".to_string(),
-        other => other.to_string(),
+        "io.Stdout" | "io.Write" | "io" => {
+            out.insert("io".to_string());
+        }
+        "time.Clock" | "clock" => {
+            out.insert("clock".to_string());
+        }
+        "sys.Env" | "sys.Args" | "env" => {
+            out.insert("env".to_string());
+        }
+        "fs" => {
+            out.insert("fs.Read".to_string());
+            out.insert("fs.Write".to_string());
+        }
+        "fs.Read" => {
+            out.insert("fs.Read".to_string());
+        }
+        "fs.Write" => {
+            out.insert("fs.Write".to_string());
+        }
+        other => {
+            out.insert(other.to_string());
+        }
     }
 }
 

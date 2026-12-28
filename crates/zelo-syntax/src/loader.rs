@@ -13,6 +13,13 @@ use crate::parser::parse_program;
 /// alongside their structs, enums, tables, and constants, so multi-file projects work identically
 /// across Direct ARM64 `--dev`, `MAP_JIT`, `--supercompile`, LLVM 22 `--release`, Octagon `proofs`, and `zelo test`.
 pub fn load_program_from_file(entry_path: &Path) -> Result<Program, Vec<Diagnostic>> {
+    let (prog, _) = load_program_with_files(entry_path)?;
+    Ok(prog)
+}
+
+/// Loads a `.zl` entry file and also returns the canonical list of all transitively loaded
+/// source files (entry + imported modules) for persistent build-cache content hashing.
+pub fn load_program_with_files(entry_path: &Path) -> Result<(Program, Vec<PathBuf>), Vec<Diagnostic>> {
     let src = fs::read_to_string(entry_path).map_err(|e| {
         vec![Diagnostic::error(
             "E0000",
@@ -22,18 +29,20 @@ pub fn load_program_from_file(entry_path: &Path) -> Result<Program, Vec<Diagnost
     })?;
     let mut root = parse_program(&src)?;
     let mut visited = HashSet::new();
-    if let Ok(canon) = fs::canonicalize(entry_path) {
-        visited.insert(canon);
-    }
+    let mut loaded_files = Vec::new();
+    let entry_canon = fs::canonicalize(entry_path).unwrap_or_else(|_| entry_path.to_path_buf());
+    visited.insert(entry_canon.clone());
+    loaded_files.push(entry_canon);
     let base_dir = entry_path.parent().unwrap_or_else(|| Path::new("."));
-    resolve_local_imports(&mut root, base_dir, &mut visited)?;
-    Ok(root)
+    resolve_local_imports(&mut root, base_dir, &mut visited, &mut loaded_files)?;
+    Ok((root, loaded_files))
 }
 
 fn resolve_local_imports(
     prog: &mut Program,
     base_dir: &Path,
     visited: &mut HashSet<PathBuf>,
+    loaded_files: &mut Vec<PathBuf>,
 ) -> Result<(), Vec<Diagnostic>> {
     let imports = prog.imports.clone();
     let mut errors = Vec::new();
@@ -77,9 +86,10 @@ fn resolve_local_imports(
         prog.resolved_modules.push((alias.clone(), prefix.clone()));
 
         let canon = fs::canonicalize(&target_file).unwrap_or_else(|_| target_file.clone());
-        if !visited.insert(canon) {
+        if !visited.insert(canon.clone()) {
             continue;
         }
+        loaded_files.push(canon);
 
         let mod_src = match fs::read_to_string(&target_file) {
             Ok(s) => s,
@@ -101,7 +111,7 @@ fn resolve_local_imports(
         };
 
         let sub_dir = target_file.parent().unwrap_or(base_dir);
-        if let Err(mut d) = resolve_local_imports(&mut sub, sub_dir, visited) {
+        if let Err(mut d) = resolve_local_imports(&mut sub, sub_dir, visited, loaded_files) {
             errors.append(&mut d);
             continue;
         }
@@ -126,6 +136,7 @@ fn resolve_local_imports(
             if let Some(new_name) = local_fn_renames.get(&f.name).cloned() {
                 f.name = new_name;
                 f.is_test = false; // imported library helpers are not auto-run as tests of the importer
+                f.is_bench = false;
                 rewrite_block_fn_calls(&mut f.body, &local_fn_renames);
             }
             prog.functions.push(f);

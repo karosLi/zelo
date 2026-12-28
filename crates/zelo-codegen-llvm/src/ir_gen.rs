@@ -196,6 +196,7 @@ impl<'a> ModuleCtx<'a> {
             r#"declare void @zelo_set_args(i32, ptr)
 declare i64 @zelo_arg_count()
 declare i64 @zelo_arg_i64(i64)
+declare ptr @zelo_arg_str(i64)
 declare void @zelo_println_i64(i64)
 declare void @zelo_print_i64(i64)
 declare void @zelo_println_f64(double)
@@ -221,6 +222,29 @@ declare i64 @zelo_crc32c_bench(i64, i64)
 declare i64 @zelo_churn_bench(i64, i64)
 declare i64 @zelo_str_len(ptr)
 declare i8 @zelo_str_eq(ptr, ptr)
+declare i64 @zelo_str_byte_at(ptr, i64)
+declare ptr @zelo_str_from_byte(i64)
+declare i64 @zelo_str_find(ptr, ptr, i64)
+declare i64 @zelo_str_to_i64(ptr)
+declare i64 @zelo_str_hash(ptr)
+declare ptr @zelo_map_new(i64, i64)
+declare void @zelo_map_insert(ptr, i64, i64, i64)
+declare i64 @zelo_map_get_or(ptr, i64, i64, i64)
+declare i8 @zelo_map_contains(ptr, i64, i64)
+declare i8 @zelo_map_remove(ptr, i64, i64)
+declare i64 @zelo_map_len(ptr)
+declare i8 @zelo_fs_exists(ptr)
+declare i64 @zelo_fs_file_size(ptr)
+declare ptr @zelo_fs_read_str(ptr)
+declare ptr @zelo_fs_read_str_range(ptr, i64, i64)
+declare i64 @zelo_fs_read_u64_le(ptr, i64)
+declare void @zelo_fs_read_bytes(ptr, ptr)
+declare void @zelo_fs_read_f16_slice(ptr, ptr, i64, i64)
+declare void @zelo_fs_read_f32_slice(ptr, ptr, i64, i64)
+declare i64 @zelo_fs_write_str(ptr, ptr)
+declare i64 @zelo_fs_write_bytes(ptr, ptr)
+declare i64 @zelo_fs_write_f16_vec(ptr, ptr)
+declare i64 @zelo_fs_write_f32_vec(ptr, ptr)
 declare i8 @zelo_json_validate(ptr)
 declare i64 @zelo_json_count_keys(ptr)
 declare i64 @zelo_sort_bench(i64)
@@ -2304,6 +2328,12 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let _ = writeln!(self.body, "  {} = call i64 @zelo_arg_i64(i64 {})", r, a);
                 return r;
             }
+            "arg_str" => {
+                let a = self.emit_expr(&args[0].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call ptr @zelo_arg_str(i64 {})", r, a);
+                return r;
+            }
             "sqrt" => {
                 let a = self.emit_expr(&args[0].1);
                 let r = self.fresh_tmp();
@@ -2435,6 +2465,200 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let _ = writeln!(self.body, "  {} = call i8 @zelo_str_eq(ptr {}, ptr {})", r8, a, b);
                 let _ = writeln!(self.body, "  {} = icmp ne i8 {}, 0", r1, r8);
                 return r1;
+            }
+            "str_byte_at" => {
+                let s = self.emit_expr(&args[0].1);
+                let idx = self.emit_expr(&args[1].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_str_byte_at(ptr {}, i64 {})", r, s, idx);
+                return r;
+            }
+            "str_from_byte" => {
+                let b = self.emit_expr(&args[0].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call ptr @zelo_str_from_byte(i64 {})", r, b);
+                return r;
+            }
+            "str_find" => {
+                let h = self.emit_expr(&args[0].1);
+                let n = self.emit_expr(&args[1].1);
+                let st = self.emit_expr(&args[2].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_str_find(ptr {}, ptr {}, i64 {})", r, h, n, st);
+                return r;
+            }
+            "str_to_i64" => {
+                let s = self.emit_expr(&args[0].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_str_to_i64(ptr {})", r, s);
+                return r;
+            }
+            "str_hash" => {
+                let s = self.emit_expr(&args[0].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_str_hash(ptr {})", r, s);
+                return r;
+            }
+            "__map_new" => {
+                let cap = self.emit_expr(&args[0].1);
+                let kis = self.emit_expr(&args[1].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call ptr @zelo_map_new(i64 {}, i64 {})", r, cap, kis);
+                return r;
+            }
+            "__map_len" => {
+                let m = self.emit_expr(&args[0].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_map_len(ptr {})", r, m);
+                return r;
+            }
+            "__map_insert" => {
+                let m = self.emit_expr(&args[0].1);
+                let k = self.emit_expr(&args[1].1);
+                let k_bits = self.pack_val_to_i64(&k, &args[1].1.ty);
+                let v = self.emit_expr(&args[2].1);
+                let v_bits = self.pack_val_to_i64(&v, &args[2].1.ty);
+                let kis = self.emit_expr(&args[3].1);
+                let _ = writeln!(
+                    self.body,
+                    "  call void @zelo_map_insert(ptr {}, i64 {}, i64 {}, i64 {})",
+                    m, k_bits, v_bits, kis
+                );
+                return "0".to_string();
+            }
+            "__map_get_or" => {
+                let m = self.emit_expr(&args[0].1);
+                let k = self.emit_expr(&args[1].1);
+                let k_bits = self.pack_val_to_i64(&k, &args[1].1.ty);
+                let def = self.emit_expr(&args[2].1);
+                let def_bits = self.pack_val_to_i64(&def, &args[2].1.ty);
+                let kis = self.emit_expr(&args[3].1);
+                let raw = self.fresh_tmp();
+                let _ = writeln!(
+                    self.body,
+                    "  {} = call i64 @zelo_map_get_or(ptr {}, i64 {}, i64 {}, i64 {})",
+                    raw, m, k_bits, def_bits, kis
+                );
+                return self.unpack_i64_to_ty(&raw, ret_ty);
+            }
+            "__map_contains" => {
+                let m = self.emit_expr(&args[0].1);
+                let k = self.emit_expr(&args[1].1);
+                let k_bits = self.pack_val_to_i64(&k, &args[1].1.ty);
+                let kis = self.emit_expr(&args[2].1);
+                let r8 = self.fresh_tmp();
+                let r1 = self.fresh_tmp();
+                let _ = writeln!(
+                    self.body,
+                    "  {} = call i8 @zelo_map_contains(ptr {}, i64 {}, i64 {})",
+                    r8, m, k_bits, kis
+                );
+                let _ = writeln!(self.body, "  {} = icmp ne i8 {}, 0", r1, r8);
+                return r1;
+            }
+            "__map_remove" => {
+                let m = self.emit_expr(&args[0].1);
+                let k = self.emit_expr(&args[1].1);
+                let k_bits = self.pack_val_to_i64(&k, &args[1].1.ty);
+                let kis = self.emit_expr(&args[2].1);
+                let r8 = self.fresh_tmp();
+                let r1 = self.fresh_tmp();
+                let _ = writeln!(
+                    self.body,
+                    "  {} = call i8 @zelo_map_remove(ptr {}, i64 {}, i64 {})",
+                    r8, m, k_bits, kis
+                );
+                let _ = writeln!(self.body, "  {} = icmp ne i8 {}, 0", r1, r8);
+                return r1;
+            }
+            "fs_exists" => {
+                let p = self.emit_expr(&args[0].1);
+                let r8 = self.fresh_tmp();
+                let r1 = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i8 @zelo_fs_exists(ptr {})", r8, p);
+                let _ = writeln!(self.body, "  {} = icmp ne i8 {}, 0", r1, r8);
+                return r1;
+            }
+            "fs_file_size" => {
+                let p = self.emit_expr(&args[0].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_fs_file_size(ptr {})", r, p);
+                return r;
+            }
+            "fs_read_str" => {
+                let p = self.emit_expr(&args[0].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call ptr @zelo_fs_read_str(ptr {})", r, p);
+                return r;
+            }
+            "fs_read_str_range" => {
+                let p = self.emit_expr(&args[0].1);
+                let off = self.emit_expr(&args[1].1);
+                let len = self.emit_expr(&args[2].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call ptr @zelo_fs_read_str_range(ptr {}, i64 {}, i64 {})", r, p, off, len);
+                return r;
+            }
+            "fs_read_u64_le" => {
+                let p = self.emit_expr(&args[0].1);
+                let off = self.emit_expr(&args[1].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_fs_read_u64_le(ptr {}, i64 {})", r, p, off);
+                return r;
+            }
+            "fs_read_bytes" => {
+                let p = self.emit_expr(&args[0].1);
+                let slot = self.alloca_entry("fs_bytes", ret_ty);
+                let _ = writeln!(self.body, "  call void @zelo_fs_read_bytes(ptr {}, ptr {})", slot, p);
+                let v = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = load %ZeloVec, ptr {}", v, slot);
+                return v;
+            }
+            "fs_read_f16_slice" => {
+                let p = self.emit_expr(&args[0].1);
+                let off = self.emit_expr(&args[1].1);
+                let cnt = self.emit_expr(&args[2].1);
+                let slot = self.alloca_entry("fs_f16", ret_ty);
+                let _ = writeln!(self.body, "  call void @zelo_fs_read_f16_slice(ptr {}, ptr {}, i64 {}, i64 {})", slot, p, off, cnt);
+                let v = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = load %ZeloVec, ptr {}", v, slot);
+                return v;
+            }
+            "fs_read_f32_slice" => {
+                let p = self.emit_expr(&args[0].1);
+                let off = self.emit_expr(&args[1].1);
+                let cnt = self.emit_expr(&args[2].1);
+                let slot = self.alloca_entry("fs_f32", ret_ty);
+                let _ = writeln!(self.body, "  call void @zelo_fs_read_f32_slice(ptr {}, ptr {}, i64 {}, i64 {})", slot, p, off, cnt);
+                let v = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = load %ZeloVec, ptr {}", v, slot);
+                return v;
+            }
+            "fs_write_str" => {
+                let p = self.emit_expr(&args[0].1);
+                let s = self.emit_expr(&args[1].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_fs_write_str(ptr {}, ptr {})", r, p, s);
+                return r;
+            }
+            "fs_write_bytes" | "fs_write_f16_vec" | "fs_write_f32_vec" => {
+                let p = self.emit_expr(&args[0].1);
+                let vec_ptr = if let HirExprKind::Var(n) = &args[1].1.kind {
+                    self.locals[n].ptr.clone()
+                } else {
+                    let vv = self.emit_expr(&args[1].1);
+                    let sl = self.alloca_entry("fs_wvec", &args[1].1.ty);
+                    let _ = writeln!(self.body, "  store %ZeloVec {}, ptr {}", vv, sl);
+                    sl
+                };
+                let rt = match callee {
+                    "fs_write_bytes" => "@zelo_fs_write_bytes",
+                    "fs_write_f16_vec" => "@zelo_fs_write_f16_vec",
+                    _ => "@zelo_fs_write_f32_vec",
+                };
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 {}(ptr {}, ptr {})", r, rt, p, vec_ptr);
+                return r;
             }
             "json_validate" => {
                 let a = self.emit_expr(&args[0].1);
@@ -2586,7 +2810,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let _ = writeln!(self.body, "  {} = sext i32 {} to i64", r, val);
                 r
             }
-            Ty::Str | Ty::Ref { .. } => {
+            Ty::Str | Ty::Ref { .. } | Ty::Map(_, _) => {
                 let r = self.fresh_tmp();
                 let _ = writeln!(self.body, "  {} = ptrtoint ptr {} to i64", r, val);
                 r
@@ -2632,7 +2856,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let _ = writeln!(self.body, "  {} = trunc i64 {} to i32", r, raw);
                 r
             }
-            Ty::Str | Ty::Ref { .. } => {
+            Ty::Str | Ty::Ref { .. } | Ty::Map(_, _) => {
                 let r = self.fresh_tmp();
                 let _ = writeln!(self.body, "  {} = inttoptr i64 {} to ptr", r, raw);
                 r
@@ -2830,7 +3054,7 @@ fn llvm_ty(ty: &Ty) -> String {
         Ty::F32 => "float".into(),
         Ty::F16 => "half".into(),
         Ty::Bool => "i1".into(),
-        Ty::Str | Ty::Ref { .. } => "ptr".into(),
+        Ty::Str | Ty::Ref { .. } | Ty::Map(_, _) => "ptr".into(),
         Ty::Void => "void".into(),
         Ty::Vec(_) | Ty::Slice(_) => "%ZeloVec".into(),
         Ty::Struct(s) => format!("%struct.{}", s),
@@ -2845,7 +3069,7 @@ fn zero_literal(ty: &Ty) -> String {
         Ty::F16 => "0xH0000".into(),
         Ty::F64 | Ty::F32 => "0.0".into(),
         Ty::Bool => "false".into(),
-        Ty::Str | Ty::Ref { .. } => "null".into(),
+        Ty::Str | Ty::Ref { .. } | Ty::Map(_, _) => "null".into(),
         Ty::Vec(_) | Ty::Slice(_) | Ty::Struct(_) | Ty::Enum(_) | Ty::Table(_) => "zeroinitializer".into(),
         _ => "0".into(),
     }

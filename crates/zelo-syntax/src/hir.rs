@@ -18,6 +18,7 @@ pub enum Ty {
     Str,
     Void,
     Vec(Box<Ty>),
+    Map(Box<Ty>, Box<Ty>),
     Slice(Box<Ty>),
     Ref { inner: Box<Ty>, is_mut: bool },
     Struct(String),
@@ -53,6 +54,7 @@ impl Ty {
             Ty::Str => "str".into(),
             Ty::Void => "void".into(),
             Ty::Vec(t) => format!("Vec_{}", t.mangle()),
+            Ty::Map(k, v) => format!("Map_{}_{}", k.mangle(), v.mangle()),
             Ty::Slice(t) => format!("Slice_{}", t.mangle()),
             Ty::Ref { inner, is_mut } => {
                 if *is_mut {
@@ -75,8 +77,8 @@ impl Ty {
             Ty::Bool | Ty::U8 => 1,
             Ty::F16 => 2,
             Ty::I32 | Ty::U32 | Ty::F32 => 4,
-            Ty::I64 | Ty::U64 | Ty::F64 | Ty::Ref { .. } => 8,
-            Ty::Str | Ty::Slice(_) => 16,
+            Ty::I64 | Ty::U64 | Ty::F64 | Ty::Str | Ty::Ref { .. } | Ty::Map(_, _) => 8,
+            Ty::Slice(_) => 16,
             Ty::Vec(_) => 24,
             Ty::Struct(_) | Ty::Enum(_) | Ty::Table(_) | Ty::SharedTile { .. } => 8,
         }
@@ -129,6 +131,7 @@ pub struct HirFn {
     pub ensures: Vec<HirExpr>,
     pub specialize: bool,
     pub is_test: bool,
+    pub is_bench: bool,
     pub body: HirBlock,
     pub span: Span,
 }
@@ -629,6 +632,7 @@ impl<'a> Lowerer<'a> {
                 ensures,
                 specialize: decl.specialize,
                 is_test: decl.is_test,
+                is_bench: decl.is_bench,
                 body,
                 span: decl.span,
             });
@@ -655,6 +659,10 @@ impl<'a> Lowerer<'a> {
             TypeExpr::Str => Ty::Str,
             TypeExpr::Void => Ty::Void,
             TypeExpr::Vec(inner) => Ty::Vec(Box::new(self.resolve_type(inner, subst, span))),
+            TypeExpr::Map(k, v) => Ty::Map(
+                Box::new(self.resolve_type(k, subst, span)),
+                Box::new(self.resolve_type(v, subst, span)),
+            ),
             TypeExpr::Slice(inner) => Ty::Slice(Box::new(self.resolve_type(inner, subst, span))),
             TypeExpr::Ref { inner, is_mut } => Ty::Ref {
                 inner: Box::new(self.resolve_type(inner, subst, span)),
@@ -1230,6 +1238,59 @@ impl<'a> Lowerer<'a> {
                         span,
                     };
                 }
+                if type_name == "Map" {
+                    let key_ty = type_args
+                        .first()
+                        .map(|t| self.resolve_type(t, subst, span))
+                        .unwrap_or(Ty::I64);
+                    let val_ty = type_args
+                        .get(1)
+                        .map(|t| self.resolve_type(t, subst, span))
+                        .unwrap_or(Ty::I64);
+                    let cap_expr = match method.as_str() {
+                        "new" => HirExpr {
+                            kind: HirExprKind::IntLit(16),
+                            ty: Ty::I64,
+                            span,
+                        },
+                        "with_capacity" => hargs.into_iter().next().unwrap_or(HirExpr {
+                            kind: HirExprKind::IntLit(16),
+                            ty: Ty::I64,
+                            span,
+                        }),
+                        _ => {
+                            self.errors.push(Diagnostic::error(
+                                "E0207",
+                                format!("unknown Map static method `{}`", method),
+                                span,
+                            ));
+                            HirExpr {
+                                kind: HirExprKind::IntLit(16),
+                                ty: Ty::I64,
+                                span,
+                            }
+                        }
+                    };
+                    let key_is_str = if key_ty == Ty::Str { 1 } else { 0 };
+                    return HirExpr {
+                        kind: HirExprKind::Call {
+                            callee: "__map_new".to_string(),
+                            args: vec![
+                                (ParamMode::Read, cap_expr),
+                                (
+                                    ParamMode::Read,
+                                    HirExpr {
+                                        kind: HirExprKind::IntLit(key_is_str),
+                                        ty: Ty::I64,
+                                        span,
+                                    },
+                                ),
+                            ],
+                        },
+                        ty: Ty::Map(Box::new(key_ty), Box::new(val_ty)),
+                        span,
+                    };
+                }
                 if self.table_decls.contains_key(type_name) {
                     let (cap, zeroed) = match method.as_str() {
                         "with_capacity" => (
@@ -1401,6 +1462,140 @@ impl<'a> Lowerer<'a> {
                                 values: hargs,
                             },
                             ty: Ty::Void,
+                            span,
+                        }
+                    }
+                    (Ty::Map(kt, _vt), "len") => {
+                        let _ = kt;
+                        HirExpr {
+                            kind: HirExprKind::Call {
+                                callee: "__map_len".to_string(),
+                                args: vec![(ParamMode::Read, hrec)],
+                            },
+                            ty: Ty::I64,
+                            span,
+                        }
+                    }
+                    (Ty::Map(kt, _vt), "insert" | "set") => {
+                        let key_is_str = if **kt == Ty::Str { 1 } else { 0 };
+                        let mut it = hargs.into_iter();
+                        let k_expr = it.next().unwrap_or(HirExpr {
+                            kind: HirExprKind::IntLit(0),
+                            ty: (**kt).clone(),
+                            span,
+                        });
+                        let v_expr = it.next().unwrap_or(HirExpr {
+                            kind: HirExprKind::IntLit(0),
+                            ty: Ty::I64,
+                            span,
+                        });
+                        HirExpr {
+                            kind: HirExprKind::Call {
+                                callee: "__map_insert".to_string(),
+                                args: vec![
+                                    (ParamMode::Read, hrec),
+                                    (ParamMode::Read, k_expr),
+                                    (ParamMode::Read, v_expr),
+                                    (
+                                        ParamMode::Read,
+                                        HirExpr {
+                                            kind: HirExprKind::IntLit(key_is_str),
+                                            ty: Ty::I64,
+                                            span,
+                                        },
+                                    ),
+                                ],
+                            },
+                            ty: Ty::Void,
+                            span,
+                        }
+                    }
+                    (Ty::Map(kt, vt), "get_or") => {
+                        let key_is_str = if **kt == Ty::Str { 1 } else { 0 };
+                        let vty = (**vt).clone();
+                        let mut it = hargs.into_iter();
+                        let k_expr = it.next().unwrap_or(HirExpr {
+                            kind: HirExprKind::IntLit(0),
+                            ty: (**kt).clone(),
+                            span,
+                        });
+                        let def_expr = it.next().unwrap_or(HirExpr {
+                            kind: HirExprKind::IntLit(0),
+                            ty: vty.clone(),
+                            span,
+                        });
+                        HirExpr {
+                            kind: HirExprKind::Call {
+                                callee: "__map_get_or".to_string(),
+                                args: vec![
+                                    (ParamMode::Read, hrec),
+                                    (ParamMode::Read, k_expr),
+                                    (ParamMode::Read, def_expr),
+                                    (
+                                        ParamMode::Read,
+                                        HirExpr {
+                                            kind: HirExprKind::IntLit(key_is_str),
+                                            ty: Ty::I64,
+                                            span,
+                                        },
+                                    ),
+                                ],
+                            },
+                            ty: vty,
+                            span,
+                        }
+                    }
+                    (Ty::Map(kt, _vt), "contains") => {
+                        let key_is_str = if **kt == Ty::Str { 1 } else { 0 };
+                        let k_expr = hargs.into_iter().next().unwrap_or(HirExpr {
+                            kind: HirExprKind::IntLit(0),
+                            ty: (**kt).clone(),
+                            span,
+                        });
+                        HirExpr {
+                            kind: HirExprKind::Call {
+                                callee: "__map_contains".to_string(),
+                                args: vec![
+                                    (ParamMode::Read, hrec),
+                                    (ParamMode::Read, k_expr),
+                                    (
+                                        ParamMode::Read,
+                                        HirExpr {
+                                            kind: HirExprKind::IntLit(key_is_str),
+                                            ty: Ty::I64,
+                                            span,
+                                        },
+                                    ),
+                                ],
+                            },
+                            ty: Ty::Bool,
+                            span,
+                        }
+                    }
+                    (Ty::Map(kt, _vt), "remove") => {
+                        let key_is_str = if **kt == Ty::Str { 1 } else { 0 };
+                        let k_expr = hargs.into_iter().next().unwrap_or(HirExpr {
+                            kind: HirExprKind::IntLit(0),
+                            ty: (**kt).clone(),
+                            span,
+                        });
+                        HirExpr {
+                            kind: HirExprKind::Call {
+                                callee: "__map_remove".to_string(),
+                                args: vec![
+                                    (ParamMode::Read, hrec),
+                                    (ParamMode::Read, k_expr),
+                                    (
+                                        ParamMode::Read,
+                                        HirExpr {
+                                            kind: HirExprKind::IntLit(key_is_str),
+                                            ty: Ty::I64,
+                                            span,
+                                        },
+                                    ),
+                                ],
+                            },
+                            ty: Ty::Bool,
                             span,
                         }
                     }
@@ -1782,9 +1977,15 @@ fn builtin_return_type(name: &str, _args: &[(ParamMode, HirExpr)]) -> Option<Ty>
         | "gpu_barrier" => Ty::Void,
         "clock_ns" | "arg_count" | "arg_i64" | "abs_i64" | "min_i64" | "max_i64" | "splitmix64"
         | "crc32c_bench" | "sha256_bench" | "base64_bench" | "sort_bench" | "map_bench" | "heap_bench"
-        | "json_bench" | "churn_bench" | "str_len" | "json_count_keys"
+        | "json_bench" | "churn_bench" | "str_len" | "str_byte_at" | "str_find" | "str_to_i64"
+        | "str_hash" | "json_count_keys" | "fs_file_size" | "fs_write_str" | "fs_write_bytes"
+        | "fs_read_u64_le" | "fs_write_f16_vec" | "fs_write_f32_vec"
         | "gpu_local_r" | "gpu_local_c" | "gpu_group_r" | "gpu_group_c" => Ty::I64,
-        "str_eq" | "json_validate" => Ty::Bool,
+        "arg_str" | "str_from_byte" | "fs_read_str" | "fs_read_str_range" => Ty::Str,
+        "fs_read_bytes" => Ty::Vec(Box::new(Ty::I64)),
+        "fs_read_f16_slice" => Ty::Vec(Box::new(Ty::F16)),
+        "fs_read_f32_slice" => Ty::Vec(Box::new(Ty::F32)),
+        "str_eq" | "json_validate" | "fs_exists" => Ty::Bool,
         "sqrt" | "abs_f64" | "min_f64" | "max_f64" | "fma" | "sin" | "cos" | "exp" => Ty::F64,
         "sqrt_f32" | "fma_f32" | "exp_f32" => Ty::F32,
         _ => return None,

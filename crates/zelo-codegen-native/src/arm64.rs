@@ -357,6 +357,10 @@ impl Arm64Asm {
         self.emit(0xbd000000 | (imm12 << 10) | ((rn & 31) << 5) | (st & 31));
     }
 
+    pub fn ldrb_uoff(&mut self, rt: u32, rn: u32, offset_bytes: u32) {
+        self.emit(0x39400000 | ((offset_bytes & 0xfff) << 10) | ((rn & 31) << 5) | (rt & 31));
+    }
+
     pub fn strb_uoff(&mut self, rt: u32, rn: u32, offset_bytes: u32) {
         self.emit(0x39000000 | ((offset_bytes & 0xfff) << 10) | ((rn & 31) << 5) | (rt & 31));
     }
@@ -857,6 +861,619 @@ fn emit_splitmix64_helper(asm: &mut Arm64Asm) {
     asm.ret();
 }
 
+/// Zero-libc `__zelo_str_byte_at(x0: s, x1: idx) -> x0: byte (0..255) or -1`.
+fn emit_str_byte_at_helper(asm: &mut Arm64Asm) {
+    asm.bind_label("__zelo_str_byte_at");
+    asm.stp_pre(29, 30, 31, -32);
+    asm.mov_reg(29, 31);
+    asm.str_uoff(0, 31, 16);
+    asm.str_uoff(1, 31, 24);
+    asm.cbz(0, "__sba_oob");
+    asm.cmp_imm(1, 0);
+    asm.b_cond(COND_LT, "__sba_oob");
+    asm.bl("__zelo_strlen");
+    asm.ldr_uoff(1, 31, 24);
+    asm.cmp_reg(1, 0);
+    asm.b_cond(COND_GE, "__sba_oob");
+    asm.ldr_uoff(9, 31, 16);
+    asm.ldrb_indexed(0, 9, 1);
+    asm.ldp_post(29, 30, 31, 32);
+    asm.ret();
+    asm.bind_label("__sba_oob");
+    asm.mov_imm64(0, -1);
+    asm.ldp_post(29, 30, 31, 32);
+    asm.ret();
+}
+
+/// Zero-libc `__zelo_str_from_byte(x0: b) -> x0: newly allocated 1-byte C-string`.
+fn emit_str_from_byte_helper(asm: &mut Arm64Asm) {
+    asm.bind_label("__zelo_str_from_byte");
+    asm.stp_pre(29, 30, 31, -32);
+    asm.mov_reg(29, 31);
+    asm.str_uoff(0, 31, 16);
+    asm.movz(0, 2, 0);
+    asm.bl("__zelo_mmap_zero");
+    asm.ldr_uoff(9, 31, 16);
+    asm.strb_uoff(9, 0, 0);
+    asm.ldp_post(29, 30, 31, 32);
+    asm.ret();
+}
+
+/// Zero-libc `__zelo_str_hash(x0: s) -> x0: FNV-1a 64-bit hash`.
+fn emit_str_hash_helper(asm: &mut Arm64Asm) {
+    asm.bind_label("__zelo_str_hash");
+    asm.mov_imm64(1, 0xcbf29ce484222325u64 as i64);
+    asm.mov_imm64(2, 0x100000001b3u64 as i64);
+    asm.cbz(0, "__sh_done");
+    asm.bind_label("__sh_loop");
+    asm.ldrb_uoff(3, 0, 0);
+    asm.cbz(3, "__sh_done");
+    asm.eor_reg(1, 1, 3);
+    asm.mul_reg(1, 1, 2);
+    asm.add_imm(0, 0, 1);
+    asm.b("__sh_loop");
+    asm.bind_label("__sh_done");
+    asm.mov_reg(0, 1);
+    asm.ret();
+}
+
+/// Zero-libc `__zelo_str_to_i64(x0: s) -> x0: parsed base-10 signed integer`.
+fn emit_str_to_i64_helper(asm: &mut Arm64Asm) {
+    asm.bind_label("__zelo_str_to_i64");
+    asm.movz(1, 0, 0); // acc
+    asm.movz(2, 0, 0); // neg
+    asm.cbz(0, "__s2i_done");
+    asm.bind_label("__s2i_ws");
+    asm.ldrb_uoff(3, 0, 0);
+    asm.cmp_imm(3, 32);
+    asm.b_cond(COND_EQ, "__s2i_ws_adv");
+    asm.cmp_imm(3, 9);
+    asm.b_cond(COND_EQ, "__s2i_ws_adv");
+    asm.cmp_imm(3, 10);
+    asm.b_cond(COND_EQ, "__s2i_ws_adv");
+    asm.cmp_imm(3, 13);
+    asm.b_cond(COND_NE, "__s2i_sign");
+    asm.bind_label("__s2i_ws_adv");
+    asm.add_imm(0, 0, 1);
+    asm.b("__s2i_ws");
+    asm.bind_label("__s2i_sign");
+    asm.cmp_imm(3, b'-' as u32);
+    asm.b_cond(COND_NE, "__s2i_plus");
+    asm.movz(2, 1, 0);
+    asm.add_imm(0, 0, 1);
+    asm.b("__s2i_loop");
+    asm.bind_label("__s2i_plus");
+    asm.cmp_imm(3, b'+' as u32);
+    asm.b_cond(COND_NE, "__s2i_loop");
+    asm.add_imm(0, 0, 1);
+    asm.bind_label("__s2i_loop");
+    asm.ldrb_uoff(3, 0, 0);
+    asm.cmp_imm(3, b'0' as u32);
+    asm.b_cond(COND_LT, "__s2i_apply");
+    asm.cmp_imm(3, b'9' as u32);
+    asm.b_cond(COND_GT, "__s2i_apply");
+    asm.sub_imm(3, 3, b'0' as u32);
+    asm.movz(4, 10, 0);
+    asm.mul_reg(1, 1, 4);
+    asm.add_reg(1, 1, 3);
+    asm.add_imm(0, 0, 1);
+    asm.b("__s2i_loop");
+    asm.bind_label("__s2i_apply");
+    asm.cbz(2, "__s2i_done");
+    asm.neg_reg(1, 1);
+    asm.bind_label("__s2i_done");
+    asm.mov_reg(0, 1);
+    asm.ret();
+}
+
+/// Zero-libc `__zelo_str_find(x0: haystack, x1: needle, x2: start) -> x0: index or -1`.
+fn emit_str_find_helper(asm: &mut Arm64Asm) {
+    asm.bind_label("__zelo_str_find");
+    asm.stp_pre(29, 30, 31, -64);
+    asm.mov_reg(29, 31);
+    asm.str_uoff(0, 31, 16); // h
+    asm.str_uoff(1, 31, 24); // n
+    asm.str_uoff(2, 31, 32); // start
+    asm.cbz(0, "__sf_nf");
+    asm.cbz(1, "__sf_nf");
+    asm.bl("__zelo_strlen");
+    asm.str_uoff(0, 31, 40); // hlen
+    asm.ldr_uoff(0, 31, 24);
+    asm.bl("__zelo_strlen");
+    asm.str_uoff(0, 31, 48); // nlen
+    asm.ldr_uoff(9, 31, 32); // start
+    asm.cmp_imm(9, 0);
+    asm.b_cond(COND_GE, "__sf_s_ge0");
+    asm.movz(9, 0, 0);
+    asm.bind_label("__sf_s_ge0");
+    asm.ldr_uoff(10, 31, 40); // hlen
+    asm.cmp_reg(9, 10);
+    asm.b_cond(COND_GT, "__sf_nf");
+    asm.ldr_uoff(11, 31, 48); // nlen
+    asm.cbnz(11, "__sf_nonempty");
+    asm.mov_reg(0, 9);
+    asm.ldp_post(29, 30, 31, 64);
+    asm.ret();
+    asm.bind_label("__sf_nonempty");
+    asm.cmp_reg(11, 10);
+    asm.b_cond(COND_GT, "__sf_nf");
+    asm.sub_reg(12, 10, 11); // limit = hlen - nlen
+    asm.ldr_uoff(13, 31, 16); // h
+    asm.ldr_uoff(14, 31, 24); // n
+    asm.bind_label("__sf_outer");
+    asm.cmp_reg(9, 12);
+    asm.b_cond(COND_GT, "__sf_nf");
+    asm.movz(15, 0, 0); // j = 0
+    asm.bind_label("__sf_inner");
+    asm.cmp_reg(15, 11);
+    asm.b_cond(COND_GE, "__sf_found");
+    asm.add_reg(3, 9, 15);
+    asm.ldrb_indexed(4, 13, 3);
+    asm.ldrb_indexed(5, 14, 15);
+    asm.cmp_reg(4, 5);
+    asm.b_cond(COND_NE, "__sf_next");
+    asm.add_imm(15, 15, 1);
+    asm.b("__sf_inner");
+    asm.bind_label("__sf_next");
+    asm.add_imm(9, 9, 1);
+    asm.b("__sf_outer");
+    asm.bind_label("__sf_found");
+    asm.mov_reg(0, 9);
+    asm.ldp_post(29, 30, 31, 64);
+    asm.ret();
+    asm.bind_label("__sf_nf");
+    asm.mov_imm64(0, -1);
+    asm.ldp_post(29, 30, 31, 64);
+    asm.ret();
+}
+
+/// Zero-libc polymorphic `Map<K, V>` helpers:
+/// Header (32B): `[0]=len, [8]=cap, [16]=entries_ptr, [24]=used`
+/// Entry (24B):  `[0]=state (0=empty,1=occ,2=tomb), [8]=key, [16]=val`
+fn emit_map_helpers(asm: &mut Arm64Asm) {
+    // __zelo_map_hash(x0: key, x1: key_is_str) -> x0
+    asm.bind_label("__zelo_map_hash");
+    asm.cbnz(1, "__zelo_str_hash");
+    asm.b("splitmix64");
+
+    // __zelo_map_eq(x0: a, x1: b, x2: key_is_str) -> x0 (0 or 1)
+    asm.bind_label("__zelo_map_eq");
+    asm.cbnz(2, "__zelo_streq");
+    asm.cmp_reg(0, 1);
+    asm.cset(0, COND_EQ);
+    asm.ret();
+
+    // __zelo_map_len(x0: m) -> x0
+    asm.bind_label("__zelo_map_len");
+    asm.cbz(0, "__ml_zero");
+    asm.ldr_uoff(0, 0, 0);
+    asm.ret();
+    asm.bind_label("__ml_zero");
+    asm.movz(0, 0, 0);
+    asm.ret();
+
+    // __zelo_map_new(x0: init_cap, x1: key_is_str) -> x0: m
+    asm.bind_label("__zelo_map_new");
+    asm.stp_pre(29, 30, 31, -48);
+    asm.mov_reg(29, 31);
+    asm.movz(9, 16, 0); // cap = 16
+    asm.bind_label("__mn_pow2");
+    asm.cmp_reg(9, 0);
+    asm.b_cond(COND_GE, "__mn_pow2_done");
+    asm.add_reg(9, 9, 9);
+    asm.b("__mn_pow2");
+    asm.bind_label("__mn_pow2_done");
+    asm.str_uoff(9, 31, 16); // cap
+    asm.movz(0, 32, 0);
+    asm.bl("__zelo_mmap_zero");
+    asm.str_uoff(0, 31, 24); // m
+    asm.ldr_uoff(9, 31, 16); // cap
+    asm.movz(10, 24, 0);
+    asm.mul_reg(0, 9, 10);
+    asm.bl("__zelo_mmap_zero"); // entries
+    asm.ldr_uoff(11, 31, 24); // m
+    asm.ldr_uoff(9, 31, 16);  // cap
+    asm.str_uoff(9, 11, 8);   // m.cap = cap
+    asm.str_uoff(0, 11, 16);  // m.entries = entries
+    asm.mov_reg(0, 11);
+    asm.ldp_post(29, 30, 31, 48);
+    asm.ret();
+
+    // __zelo_map_rehash(x0: m, x1: new_cap, x2: key_is_str)
+    // Stack: [16]=m, [24]=new_cap, [32]=kis, [40]=old_entries, [48]=old_cap, [56]=new_entries, [64]=i
+    asm.bind_label("__zelo_map_rehash");
+    asm.stp_pre(29, 30, 31, -80);
+    asm.mov_reg(29, 31);
+    asm.str_uoff(0, 31, 16);
+    asm.str_uoff(1, 31, 24);
+    asm.str_uoff(2, 31, 32);
+    asm.ldr_uoff(9, 0, 16); // old_entries
+    asm.ldr_uoff(10, 0, 8); // old_cap
+    asm.str_uoff(9, 31, 40);
+    asm.str_uoff(10, 31, 48);
+    asm.movz(11, 24, 0);
+    asm.mul_reg(0, 1, 11);
+    asm.bl("__zelo_mmap_zero");
+    asm.str_uoff(0, 31, 56); // new_entries
+    asm.movz(9, 0, 0);
+    asm.str_uoff(9, 31, 64); // i = 0
+    asm.movz(10, 0, 0);
+    asm.ldr_uoff(11, 31, 16);
+    asm.str_uoff(10, 11, 0); // m.len = 0
+    asm.bind_label("__mr_loop");
+    asm.ldr_uoff(9, 31, 64);
+    asm.ldr_uoff(10, 31, 48);
+    asm.cmp_reg(9, 10);
+    asm.b_cond(COND_GE, "__mr_done");
+    // e = old_entries + i * 24
+    asm.movz(11, 24, 0);
+    asm.mul_reg(12, 9, 11);
+    asm.ldr_uoff(13, 31, 40);
+    asm.add_reg(13, 13, 12);
+    asm.ldr_uoff(14, 13, 0); // state
+    asm.cmp_imm(14, 1);
+    asm.b_cond(COND_NE, "__mr_next");
+    // Hash old entry key
+    asm.ldr_uoff(0, 13, 8);  // key
+    asm.ldr_uoff(1, 31, 32); // kis
+    asm.bl("__zelo_map_hash");
+    asm.ldr_uoff(10, 31, 24); // new_cap
+    asm.sub_imm(10, 10, 1);   // mask
+    asm.and_reg(11, 0, 10);   // slot
+    asm.ldr_uoff(12, 31, 56); // new_entries
+    asm.bind_label("__mr_probe");
+    asm.movz(13, 24, 0);
+    asm.mul_reg(14, 11, 13);
+    asm.add_reg(14, 12, 14);
+    asm.ldr_uoff(15, 14, 0); // ne[slot].state
+    asm.cbz(15, "__mr_place");
+    asm.add_imm(11, 11, 1);
+    asm.and_reg(11, 11, 10);
+    asm.b("__mr_probe");
+    asm.bind_label("__mr_place");
+    // Reload old entry ptr
+    asm.ldr_uoff(9, 31, 64);
+    asm.movz(13, 24, 0);
+    asm.mul_reg(15, 9, 13);
+    asm.ldr_uoff(13, 31, 40);
+    asm.add_reg(13, 13, 15);
+    asm.movz(1, 1, 0);
+    asm.ldr_uoff(2, 13, 8);
+    asm.ldr_uoff(3, 13, 16);
+    asm.str_uoff(1, 14, 0);
+    asm.str_uoff(2, 14, 8);
+    asm.str_uoff(3, 14, 16);
+    asm.ldr_uoff(4, 31, 16); // m
+    asm.ldr_uoff(5, 4, 0);
+    asm.add_imm(5, 5, 1);
+    asm.str_uoff(5, 4, 0);
+    asm.bind_label("__mr_next");
+    asm.ldr_uoff(9, 31, 64);
+    asm.add_imm(9, 9, 1);
+    asm.str_uoff(9, 31, 64);
+    asm.b("__mr_loop");
+    asm.bind_label("__mr_done");
+    asm.ldr_uoff(4, 31, 16); // m
+    asm.ldr_uoff(5, 31, 24); // new_cap
+    asm.ldr_uoff(6, 31, 56); // new_entries
+    asm.ldr_uoff(7, 4, 0);   // new_len
+    asm.str_uoff(5, 4, 8);   // m.cap
+    asm.str_uoff(6, 4, 16);  // m.entries
+    asm.str_uoff(7, 4, 24);  // m.used = new_len
+    asm.ldp_post(29, 30, 31, 80);
+    asm.ret();
+
+    // __zelo_map_insert(x0: m, x1: key, x2: val, x3: key_is_str)
+    // Stack: [16]=m, [24]=key, [32]=val, [40]=kis, [48]=slot, [56]=first_tomb
+    asm.bind_label("__zelo_map_insert");
+    asm.stp_pre(29, 30, 31, -80);
+    asm.mov_reg(29, 31);
+    asm.cbz(0, "__mi_ret");
+    asm.str_uoff(0, 31, 16);
+    asm.str_uoff(1, 31, 24);
+    asm.str_uoff(2, 31, 32);
+    asm.str_uoff(3, 31, 40);
+    // Rehash check: (used + 1) * 10 >= cap * 7
+    asm.ldr_uoff(9, 0, 24); // used
+    asm.add_imm(9, 9, 1);
+    asm.movz(10, 10, 0);
+    asm.mul_reg(9, 9, 10);
+    asm.ldr_uoff(11, 0, 8); // cap
+    asm.movz(12, 7, 0);
+    asm.mul_reg(12, 11, 12);
+    asm.cmp_reg(9, 12);
+    asm.b_cond(COND_LT, "__mi_no_rehash");
+    asm.ldr_uoff(13, 0, 0); // len
+    asm.add_reg(13, 13, 13);
+    asm.cmp_reg(13, 11);
+    asm.b_cond(COND_LT, "__mi_same_cap");
+    asm.add_reg(11, 11, 11); // new_cap = cap * 2
+    asm.bind_label("__mi_same_cap");
+    asm.mov_reg(1, 11);
+    asm.ldr_uoff(2, 31, 40);
+    asm.bl("__zelo_map_rehash");
+    asm.bind_label("__mi_no_rehash");
+    asm.ldr_uoff(0, 31, 24); // key
+    asm.ldr_uoff(1, 31, 40); // kis
+    asm.bl("__zelo_map_hash");
+    asm.ldr_uoff(9, 31, 16); // m
+    asm.ldr_uoff(10, 9, 8);  // cap
+    asm.sub_imm(10, 10, 1);
+    asm.and_reg(0, 0, 10);
+    asm.str_uoff(0, 31, 48); // slot
+    asm.mov_imm64(11, -1);
+    asm.str_uoff(11, 31, 56); // first_tomb = -1
+    asm.bind_label("__mi_probe");
+    asm.ldr_uoff(9, 31, 16);  // m
+    asm.ldr_uoff(10, 9, 16);  // entries
+    asm.ldr_uoff(11, 31, 48); // slot
+    asm.movz(12, 24, 0);
+    asm.mul_reg(13, 11, 12);
+    asm.add_reg(13, 10, 13);  // entry_ptr
+    asm.ldr_uoff(14, 13, 0);  // state
+    asm.cbz(14, "__mi_insert_empty");
+    asm.cmp_imm(14, 1);
+    asm.b_cond(COND_NE, "__mi_tomb");
+    // state == 1: compare keys
+    asm.ldr_uoff(0, 13, 8);   // e.key
+    asm.ldr_uoff(1, 31, 24);  // key
+    asm.ldr_uoff(2, 31, 40);  // kis
+    asm.bl("__zelo_map_eq");
+    asm.cbz(0, "__mi_step");
+    // Update existing entry
+    asm.ldr_uoff(9, 31, 16);
+    asm.ldr_uoff(10, 9, 16);
+    asm.ldr_uoff(11, 31, 48);
+    asm.movz(12, 24, 0);
+    asm.mul_reg(13, 11, 12);
+    asm.add_reg(13, 10, 13);
+    asm.ldr_uoff(14, 31, 32); // val
+    asm.str_uoff(14, 13, 16);
+    asm.b("__mi_ret");
+    asm.bind_label("__mi_tomb");
+    asm.ldr_uoff(15, 31, 56);
+    asm.cmp_imm(15, 0);
+    asm.b_cond(COND_GE, "__mi_step");
+    asm.str_uoff(11, 31, 56);
+    asm.bind_label("__mi_step");
+    asm.ldr_uoff(9, 31, 16);
+    asm.ldr_uoff(10, 9, 8);
+    asm.sub_imm(10, 10, 1);
+    asm.ldr_uoff(11, 31, 48);
+    asm.add_imm(11, 11, 1);
+    asm.and_reg(11, 11, 10);
+    asm.str_uoff(11, 31, 48);
+    asm.b("__mi_probe");
+    asm.bind_label("__mi_insert_empty");
+    asm.ldr_uoff(11, 31, 56); // first_tomb
+    asm.cmp_imm(11, 0);
+    asm.b_cond(COND_GE, "__mi_use_dst");
+    asm.ldr_uoff(11, 31, 48); // slot
+    asm.bind_label("__mi_use_dst");
+    asm.ldr_uoff(9, 31, 16);  // m
+    asm.ldr_uoff(10, 9, 16);  // entries
+    asm.movz(12, 24, 0);
+    asm.mul_reg(13, 11, 12);
+    asm.add_reg(13, 10, 13);  // dst_entry
+    asm.ldr_uoff(14, 13, 0);  // old state
+    asm.cbnz(14, "__mi_no_inc_used");
+    asm.ldr_uoff(15, 9, 24);  // used
+    asm.add_imm(15, 15, 1);
+    asm.str_uoff(15, 9, 24);
+    asm.bind_label("__mi_no_inc_used");
+    asm.movz(1, 1, 0);
+    asm.ldr_uoff(2, 31, 24);  // key
+    asm.ldr_uoff(3, 31, 32);  // val
+    asm.str_uoff(1, 13, 0);
+    asm.str_uoff(2, 13, 8);
+    asm.str_uoff(3, 13, 16);
+    asm.ldr_uoff(4, 9, 0);    // len
+    asm.add_imm(4, 4, 1);
+    asm.str_uoff(4, 9, 0);
+    asm.bind_label("__mi_ret");
+    asm.ldp_post(29, 30, 31, 80);
+    asm.ret();
+
+    // __zelo_map_get_or(x0: m, x1: key, x2: def, x3: key_is_str) -> x0
+    // Stack: [16]=m, [24]=key, [32]=def, [40]=kis, [48]=slot, [56]=probes
+    asm.bind_label("__zelo_map_get_or");
+    asm.stp_pre(29, 30, 31, -80);
+    asm.mov_reg(29, 31);
+    asm.str_uoff(0, 31, 16);
+    asm.str_uoff(1, 31, 24);
+    asm.str_uoff(2, 31, 32);
+    asm.str_uoff(3, 31, 40);
+    asm.cbz(0, "__mg_def");
+    asm.ldr_uoff(9, 0, 0);
+    asm.cbz(9, "__mg_def");
+    asm.mov_reg(0, 1);
+    asm.mov_reg(1, 3);
+    asm.bl("__zelo_map_hash");
+    asm.ldr_uoff(9, 31, 16);
+    asm.ldr_uoff(10, 9, 8);
+    asm.sub_imm(10, 10, 1);
+    asm.and_reg(0, 0, 10);
+    asm.str_uoff(0, 31, 48);
+    asm.movz(11, 0, 0);
+    asm.str_uoff(11, 31, 56);
+    asm.bind_label("__mg_probe");
+    asm.ldr_uoff(9, 31, 16);
+    asm.ldr_uoff(10, 9, 8);   // cap
+    asm.ldr_uoff(11, 31, 56); // probes
+    asm.cmp_reg(11, 10);
+    asm.b_cond(COND_GE, "__mg_def");
+    asm.ldr_uoff(12, 9, 16);  // entries
+    asm.ldr_uoff(13, 31, 48); // slot
+    asm.movz(14, 24, 0);
+    asm.mul_reg(15, 13, 14);
+    asm.add_reg(15, 12, 15);
+    asm.ldr_uoff(1, 15, 0);   // state
+    asm.cbz(1, "__mg_def");
+    asm.cmp_imm(1, 1);
+    asm.b_cond(COND_NE, "__mg_step");
+    asm.ldr_uoff(0, 15, 8);
+    asm.ldr_uoff(1, 31, 24);
+    asm.ldr_uoff(2, 31, 40);
+    asm.bl("__zelo_map_eq");
+    asm.cbz(0, "__mg_step");
+    asm.ldr_uoff(9, 31, 16);
+    asm.ldr_uoff(12, 9, 16);
+    asm.ldr_uoff(13, 31, 48);
+    asm.movz(14, 24, 0);
+    asm.mul_reg(15, 13, 14);
+    asm.add_reg(15, 12, 15);
+    asm.ldr_uoff(0, 15, 16);
+    asm.ldp_post(29, 30, 31, 80);
+    asm.ret();
+    asm.bind_label("__mg_step");
+    asm.ldr_uoff(9, 31, 16);
+    asm.ldr_uoff(10, 9, 8);
+    asm.sub_imm(10, 10, 1);
+    asm.ldr_uoff(13, 31, 48);
+    asm.add_imm(13, 13, 1);
+    asm.and_reg(13, 13, 10);
+    asm.str_uoff(13, 31, 48);
+    asm.ldr_uoff(11, 31, 56);
+    asm.add_imm(11, 11, 1);
+    asm.str_uoff(11, 31, 56);
+    asm.b("__mg_probe");
+    asm.bind_label("__mg_def");
+    asm.ldr_uoff(0, 31, 32);
+    asm.ldp_post(29, 30, 31, 80);
+    asm.ret();
+
+    // __zelo_map_contains(x0: m, x1: key, x2: key_is_str) -> x0 (0 or 1)
+    asm.bind_label("__zelo_map_contains");
+    asm.stp_pre(29, 30, 31, -64);
+    asm.mov_reg(29, 31);
+    asm.str_uoff(0, 31, 16);
+    asm.str_uoff(1, 31, 24);
+    asm.str_uoff(2, 31, 32);
+    asm.cbz(0, "__mc_no");
+    asm.ldr_uoff(9, 0, 0);
+    asm.cbz(9, "__mc_no");
+    asm.mov_reg(0, 1);
+    asm.mov_reg(1, 2);
+    asm.bl("__zelo_map_hash");
+    asm.ldr_uoff(9, 31, 16);
+    asm.ldr_uoff(10, 9, 8);
+    asm.sub_imm(10, 10, 1);
+    asm.and_reg(0, 0, 10);
+    asm.str_uoff(0, 31, 40); // slot
+    asm.movz(11, 0, 0);
+    asm.str_uoff(11, 31, 48); // probes
+    asm.bind_label("__mc_probe");
+    asm.ldr_uoff(9, 31, 16);
+    asm.ldr_uoff(10, 9, 8);
+    asm.ldr_uoff(11, 31, 48);
+    asm.cmp_reg(11, 10);
+    asm.b_cond(COND_GE, "__mc_no");
+    asm.ldr_uoff(12, 9, 16);
+    asm.ldr_uoff(13, 31, 40);
+    asm.movz(14, 24, 0);
+    asm.mul_reg(15, 13, 14);
+    asm.add_reg(15, 12, 15);
+    asm.ldr_uoff(1, 15, 0);
+    asm.cbz(1, "__mc_no");
+    asm.cmp_imm(1, 1);
+    asm.b_cond(COND_NE, "__mc_step");
+    asm.ldr_uoff(0, 15, 8);
+    asm.ldr_uoff(1, 31, 24);
+    asm.ldr_uoff(2, 31, 32);
+    asm.bl("__zelo_map_eq");
+    asm.cbz(0, "__mc_step");
+    asm.movz(0, 1, 0);
+    asm.ldp_post(29, 30, 31, 64);
+    asm.ret();
+    asm.bind_label("__mc_step");
+    asm.ldr_uoff(9, 31, 16);
+    asm.ldr_uoff(10, 9, 8);
+    asm.sub_imm(10, 10, 1);
+    asm.ldr_uoff(13, 31, 40);
+    asm.add_imm(13, 13, 1);
+    asm.and_reg(13, 13, 10);
+    asm.str_uoff(13, 31, 40);
+    asm.ldr_uoff(11, 31, 48);
+    asm.add_imm(11, 11, 1);
+    asm.str_uoff(11, 31, 48);
+    asm.b("__mc_probe");
+    asm.bind_label("__mc_no");
+    asm.movz(0, 0, 0);
+    asm.ldp_post(29, 30, 31, 64);
+    asm.ret();
+
+    // __zelo_map_remove(x0: m, x1: key, x2: key_is_str) -> x0 (0 or 1)
+    asm.bind_label("__zelo_map_remove");
+    asm.stp_pre(29, 30, 31, -64);
+    asm.mov_reg(29, 31);
+    asm.str_uoff(0, 31, 16);
+    asm.str_uoff(1, 31, 24);
+    asm.str_uoff(2, 31, 32);
+    asm.cbz(0, "__mrm_no");
+    asm.ldr_uoff(9, 0, 0);
+    asm.cbz(9, "__mrm_no");
+    asm.mov_reg(0, 1);
+    asm.mov_reg(1, 2);
+    asm.bl("__zelo_map_hash");
+    asm.ldr_uoff(9, 31, 16);
+    asm.ldr_uoff(10, 9, 8);
+    asm.sub_imm(10, 10, 1);
+    asm.and_reg(0, 0, 10);
+    asm.str_uoff(0, 31, 40);
+    asm.movz(11, 0, 0);
+    asm.str_uoff(11, 31, 48);
+    asm.bind_label("__mrm_probe");
+    asm.ldr_uoff(9, 31, 16);
+    asm.ldr_uoff(10, 9, 8);
+    asm.ldr_uoff(11, 31, 48);
+    asm.cmp_reg(11, 10);
+    asm.b_cond(COND_GE, "__mrm_no");
+    asm.ldr_uoff(12, 9, 16);
+    asm.ldr_uoff(13, 31, 40);
+    asm.movz(14, 24, 0);
+    asm.mul_reg(15, 13, 14);
+    asm.add_reg(15, 12, 15);
+    asm.ldr_uoff(1, 15, 0);
+    asm.cbz(1, "__mrm_no");
+    asm.cmp_imm(1, 1);
+    asm.b_cond(COND_NE, "__mrm_step");
+    asm.ldr_uoff(0, 15, 8);
+    asm.ldr_uoff(1, 31, 24);
+    asm.ldr_uoff(2, 31, 32);
+    asm.bl("__zelo_map_eq");
+    asm.cbz(0, "__mrm_step");
+    asm.ldr_uoff(9, 31, 16);
+    asm.ldr_uoff(12, 9, 16);
+    asm.ldr_uoff(13, 31, 40);
+    asm.movz(14, 24, 0);
+    asm.mul_reg(15, 13, 14);
+    asm.add_reg(15, 12, 15);
+    asm.movz(2, 2, 0);
+    asm.str_uoff(2, 15, 0); // tombstone
+    asm.ldr_uoff(3, 9, 0);
+    asm.sub_imm(3, 3, 1);
+    asm.str_uoff(3, 9, 0);
+    asm.movz(0, 1, 0);
+    asm.ldp_post(29, 30, 31, 64);
+    asm.ret();
+    asm.bind_label("__mrm_step");
+    asm.ldr_uoff(9, 31, 16);
+    asm.ldr_uoff(10, 9, 8);
+    asm.sub_imm(10, 10, 1);
+    asm.ldr_uoff(13, 31, 40);
+    asm.add_imm(13, 13, 1);
+    asm.and_reg(13, 13, 10);
+    asm.str_uoff(13, 31, 40);
+    asm.ldr_uoff(11, 31, 48);
+    asm.add_imm(11, 11, 1);
+    asm.str_uoff(11, 31, 48);
+    asm.b("__mrm_probe");
+    asm.bind_label("__mrm_no");
+    asm.movz(0, 0, 0);
+    asm.ldp_post(29, 30, 31, 64);
+    asm.ret();
+}
+
 /// Compiles a Zelo `HirProgram` directly into native ARM64 + NEON 128-bit SIMD machine code
 /// with ZERO LLVM, ZERO `clang`, ZERO `ld`, ZERO `codesign`!
 ///
@@ -905,6 +1522,12 @@ pub fn compile_program_arm64(prog: &HirProgram) -> Result<CompiledArm64, String>
     emit_bool_to_str_helper(&mut asm);
     emit_print_i64_helper(&mut asm);
     emit_splitmix64_helper(&mut asm);
+    emit_str_byte_at_helper(&mut asm);
+    emit_str_from_byte_helper(&mut asm);
+    emit_str_hash_helper(&mut asm);
+    emit_str_to_i64_helper(&mut asm);
+    emit_str_find_helper(&mut asm);
+    emit_map_helpers(&mut asm);
 
     let mut lbl_seq = 0usize;
     for func in &prog.functions {
@@ -1527,7 +2150,7 @@ impl<'a> FnCodegen<'a> {
                     let tail_lbl = format!("fn_tail__{}", self.fn_name);
                     self.asm.b(&tail_lbl);
                 } else {
-                    self.compile_call_raw(callee, args)?;
+                    self.compile_call_raw(callee, args, &Ty::I64)?;
                     let ret_lbl = format!("fn_ret__{}", self.fn_name);
                     self.asm.b(&ret_lbl);
                 }
@@ -2332,7 +2955,7 @@ impl<'a> FnCodegen<'a> {
                 self.asm.bind_label(&l_end);
             }
             HirExprKind::Call { callee, args } => {
-                self.compile_call_raw(callee, args)?;
+                self.compile_call_raw(callee, args, &expr.ty)?;
             }
             HirExprKind::ParReduce { .. }
             | HirExprKind::VecNew { .. }
@@ -2350,6 +2973,7 @@ impl<'a> FnCodegen<'a> {
         &mut self,
         callee: &str,
         args: &[(zelo_syntax::ast::ParamMode, HirExpr)],
+        ret_ty: &Ty,
     ) -> Result<(), String> {
         match callee {
             "println_i64" | "println" if args.len() == 1 && args[0].1.ty.is_int() => {
@@ -2383,6 +3007,122 @@ impl<'a> FnCodegen<'a> {
                 self.asm.bl("__zelo_streq");
                 return Ok(());
             }
+            "str_byte_at" if args.len() == 2 => {
+                self.compile_expr(&args[0].1)?;
+                let sp = self.alloc_slots(1);
+                self.asm.str_uoff(0, 31, sp);
+                self.compile_expr(&args[1].1)?;
+                self.next_slot -= 1;
+                self.asm.mov_reg(1, 0);
+                self.asm.ldr_uoff(0, 31, sp);
+                self.asm.bl("__zelo_str_byte_at");
+                return Ok(());
+            }
+            "str_from_byte" if args.len() == 1 => {
+                self.compile_expr(&args[0].1)?;
+                self.asm.bl("__zelo_str_from_byte");
+                return Ok(());
+            }
+            "str_hash" if args.len() == 1 => {
+                self.compile_expr(&args[0].1)?;
+                self.asm.bl("__zelo_str_hash");
+                return Ok(());
+            }
+            "str_to_i64" if args.len() == 1 => {
+                self.compile_expr(&args[0].1)?;
+                self.asm.bl("__zelo_str_to_i64");
+                return Ok(());
+            }
+            "str_find" if args.len() == 3 => {
+                let base = self.next_slot;
+                self.next_slot += 3;
+                for (i, (_, a)) in args.iter().enumerate() {
+                    self.compile_expr(a)?;
+                    self.asm.str_uoff(0, 31, 16 + (base + i as u32) * 8);
+                }
+                self.next_slot -= 3;
+                self.asm.ldr_uoff(0, 31, 16 + base * 8);
+                self.asm.ldr_uoff(1, 31, 16 + (base + 1) * 8);
+                self.asm.ldr_uoff(2, 31, 16 + (base + 2) * 8);
+                self.asm.bl("__zelo_str_find");
+                return Ok(());
+            }
+            "__map_new" if args.len() == 2 => {
+                let sp = self.alloc_slots(1);
+                self.compile_expr(&args[0].1)?;
+                self.asm.str_uoff(0, 31, sp);
+                self.compile_expr(&args[1].1)?;
+                self.next_slot -= 1;
+                self.asm.mov_reg(1, 0);
+                self.asm.ldr_uoff(0, 31, sp);
+                self.asm.bl("__zelo_map_new");
+                return Ok(());
+            }
+            "__map_len" if args.len() == 1 => {
+                self.compile_expr(&args[0].1)?;
+                self.asm.bl("__zelo_map_len");
+                return Ok(());
+            }
+            "__map_insert" if args.len() == 4 => {
+                let base = self.next_slot;
+                self.next_slot += 4;
+                for (i, (_, a)) in args.iter().enumerate() {
+                    self.compile_expr(a)?;
+                    if a.ty.is_float() {
+                        self.asm.fmov_x_from_d(0, 0);
+                    }
+                    self.asm.str_uoff(0, 31, 16 + (base + i as u32) * 8);
+                }
+                self.next_slot -= 4;
+                self.asm.ldr_uoff(0, 31, 16 + base * 8);
+                self.asm.ldr_uoff(1, 31, 16 + (base + 1) * 8);
+                self.asm.ldr_uoff(2, 31, 16 + (base + 2) * 8);
+                self.asm.ldr_uoff(3, 31, 16 + (base + 3) * 8);
+                self.asm.bl("__zelo_map_insert");
+                return Ok(());
+            }
+            "__map_get_or" if args.len() == 4 => {
+                let base = self.next_slot;
+                self.next_slot += 4;
+                for (i, (_, a)) in args.iter().enumerate() {
+                    self.compile_expr(a)?;
+                    if a.ty.is_float() {
+                        self.asm.fmov_x_from_d(0, 0);
+                    }
+                    self.asm.str_uoff(0, 31, 16 + (base + i as u32) * 8);
+                }
+                self.next_slot -= 4;
+                self.asm.ldr_uoff(0, 31, 16 + base * 8);
+                self.asm.ldr_uoff(1, 31, 16 + (base + 1) * 8);
+                self.asm.ldr_uoff(2, 31, 16 + (base + 2) * 8);
+                self.asm.ldr_uoff(3, 31, 16 + (base + 3) * 8);
+                self.asm.bl("__zelo_map_get_or");
+                if ret_ty.is_float() {
+                    self.asm.fmov_d_from_x(0, 0);
+                }
+                return Ok(());
+            }
+            "__map_contains" | "__map_remove" if args.len() == 3 => {
+                let base = self.next_slot;
+                self.next_slot += 3;
+                for (i, (_, a)) in args.iter().enumerate() {
+                    self.compile_expr(a)?;
+                    if a.ty.is_float() {
+                        self.asm.fmov_x_from_d(0, 0);
+                    }
+                    self.asm.str_uoff(0, 31, 16 + (base + i as u32) * 8);
+                }
+                self.next_slot -= 3;
+                self.asm.ldr_uoff(0, 31, 16 + base * 8);
+                self.asm.ldr_uoff(1, 31, 16 + (base + 1) * 8);
+                self.asm.ldr_uoff(2, 31, 16 + (base + 2) * 8);
+                if callee == "__map_contains" {
+                    self.asm.bl("__zelo_map_contains");
+                } else {
+                    self.asm.bl("__zelo_map_remove");
+                }
+                return Ok(());
+            }
             "sqrt" | "sqrt_f32" if args.len() == 1 => {
                 self.compile_expr(&args[0].1)?;
                 self.asm.fsqrt_d(0, 0);
@@ -2413,9 +3153,12 @@ impl<'a> FnCodegen<'a> {
             }
             "crc32c_bench" | "sha256_bench" | "base64_bench" | "sort_bench" | "map_bench"
             | "heap_bench" | "json_bench" | "churn_bench" | "clock_ns" | "arg_count"
-            | "arg_i64" | "println_f64" | "print_f64" | "sin" | "cos" | "exp" | "exp_f32"
-            | "json_validate" | "json_count_keys" | "gpu_matmul_f32" | "gpu_matmul_f16"
-            | "gpu_sync" | "gpu_barrier" => {
+            | "arg_i64" | "arg_str" | "println_f64" | "print_f64" | "sin" | "cos" | "exp"
+            | "exp_f32" | "json_validate" | "json_count_keys" | "gpu_matmul_f32"
+            | "gpu_matmul_f16" | "gpu_sync" | "gpu_barrier" | "fs_exists" | "fs_file_size"
+            | "fs_read_str" | "fs_read_str_range" | "fs_read_u64_le" | "fs_read_bytes"
+            | "fs_read_f16_slice" | "fs_read_f32_slice" | "fs_write_str" | "fs_write_bytes"
+            | "fs_write_f16_vec" | "fs_write_f32_vec" => {
                 return Err(format!("builtin `{}` requires C/SIMD/Metal runtime (LLVM backend)", callee));
             }
             _ => {}

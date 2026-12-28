@@ -650,8 +650,8 @@ fn multi_file_modules_fmt_and_zelo_test_runner() {
     );
     let repo_json = String::from_utf8_lossy(&test_repo.stdout);
     assert!(
-        repo_json.contains("\"passed\":3,\"failed\":0") && repo_json.contains("\"backend\":\"direct-arm64\""),
-        "expected 3 direct-arm64 tests passing, got: {}",
+        repo_json.contains("\"passed\":4,\"failed\":0") && repo_json.contains("\"backend\":\"direct-arm64\""),
+        "expected 4 direct-arm64 tests passing, got: {}",
         repo_json
     );
 
@@ -812,4 +812,270 @@ fn metal4_transformer_block_end_to_end() {
     assert_eq!(norm1, norm2, "Metal 4 Transformer output must be deterministic across runs");
 
     let _ = fs::remove_file(&bin);
+}
+
+#[test]
+fn map_and_extended_str_3_backend_parity() {
+    let zelo_bin = env!("CARGO_BIN_EXE_zelo");
+    let tmp = std::env::temp_dir().join(format!("zelo_v06_map_parity_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let src_path = tmp.join("map_parity.zl");
+    fs::write(
+        &src_path,
+        r#"use std.str
+
+fn main() -> i64 with io {
+    let m = Map<str, i64>::new()
+    for i in 0..32 {
+        m.insert(f"k{i}", i * 11 + 3)
+    }
+    m.insert("k7", 777)
+    let r1 = m.remove("k15")
+    let r2 = m.remove("missing")
+    m.insert("k15", 1515)
+    let mf = Map<i64, f64>::with_capacity(8)
+    mf.insert(42, 6.25)
+    let b = str.byte_at("Zelo", 1)
+    let c = str.from_byte(66)
+    let fidx = str.find("alpha_beta_gamma", "beta", 0)
+    let num = str.to_i64(" -9876 ")
+    let h = str.hash("kiln-sh/Zelo")
+    let v7 = m.get_or("k7", -1)
+    let v15 = m.get_or("k15", -1)
+    let v31 = m.get_or("k31", -1)
+    let miss = m.get_or("x", -9)
+    let f42 = mf.get_or(42, 0.0)
+    println_str(f"len={m.len()} r1={r1} r2={r2} v7={v7} v15={v15} v31={v31} miss={miss} f42={f42} b={b} c={c} fidx={fidx} num={num} h={h}")
+    0
+}
+"#,
+    )
+    .unwrap();
+
+    // 1. MAP_JIT (zero LLVM)
+    let jit = Command::new(zelo_bin)
+        .args(["run", "--jit", src_path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "MAP_JIT failed: {}", String::from_utf8_lossy(&jit.stderr));
+    let out_jit = String::from_utf8_lossy(&jit.stdout).trim().to_string();
+
+    // 2. Direct ARM64 Mach-O `--dev` (zero LLVM)
+    let bin_dev = tmp.join("map_dev");
+    let st_dev = Command::new(zelo_bin)
+        .args(["build", "--dev", "--no-cache", src_path.to_str().unwrap(), "-o", bin_dev.to_str().unwrap()])
+        .status()
+        .unwrap();
+    assert!(st_dev.success(), "direct ARM64 build failed");
+    let run_dev = Command::new(&bin_dev).output().unwrap();
+    assert!(run_dev.status.success());
+    let out_dev = String::from_utf8_lossy(&run_dev.stdout).trim().to_string();
+
+    // 3. LLVM 22 `-O3` `--release`
+    let bin_rel = tmp.join("map_rel");
+    let st_rel = Command::new(zelo_bin)
+        .args(["build", "--release", "--no-cache", src_path.to_str().unwrap(), "-o", bin_rel.to_str().unwrap()])
+        .status()
+        .unwrap();
+    assert!(st_rel.success(), "LLVM release build failed");
+    let run_rel = Command::new(&bin_rel).output().unwrap();
+    assert!(run_rel.status.success());
+    let out_rel = String::from_utf8_lossy(&run_rel.stdout).trim().to_string();
+
+    assert_eq!(out_jit, out_dev, "MAP_JIT vs Direct ARM64 Mach-O mismatch");
+    assert_eq!(out_jit, out_rel, "Direct ARM64 vs LLVM 22 mismatch");
+    assert!(
+        out_jit.starts_with("len=32 r1=true r2=false v7=777 v15=1515 v31=344 miss=-9 f42=6.250000 b=101 c=B fidx=6 num=-9876 h="),
+        "unexpected map/str output: `{}`",
+        out_jit
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn std_fs_capability_firewall_build_cache_doc_and_bench() {
+    let zelo_bin = env!("CARGO_BIN_EXE_zelo");
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+
+    let tmp = std::env::temp_dir().join(format!("zelo_v06_eco_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // 1. Capability firewall: `with fs.Read` MUST NOT allow `fs.write_str`, pure fn MUST NOT allow `fs.read_str`
+    let bad_ro = tmp.join("bad_ro.zl");
+    fs::write(
+        &bad_ro,
+        "use std.fs\nfn bad(p: str) -> i64 with fs.Read { fs.write_str(p, \"x\") }\nfn main() -> i64 { 0 }\n",
+    )
+    .unwrap();
+    let chk_ro = Command::new(zelo_bin)
+        .args(["check", bad_ro.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!chk_ro.status.success(), "expected fs.Read -> fs.Write violation to fail");
+    assert!(
+        String::from_utf8_lossy(&chk_ro.stderr).contains("E0401"),
+        "expected E0401 capability error, got: {}",
+        String::from_utf8_lossy(&chk_ro.stderr)
+    );
+
+    // 2. Full `std.fs` text, range, u64_le, bytes, FP16/FP32 binary slice round-trip + `arg_str`
+    let fs_prog = tmp.join("fs_rt.zl");
+    fs::write(
+        &fs_prog,
+        r#"use std.fs
+
+fn read_only_size(p: str) -> i64 with fs.Read {
+    if !fs.exists(p) { return -1 }
+    fs.file_size(p)
+}
+
+fn main() -> i64 with io, env, fs {
+    let dir = arg_str(1)
+    let tp = f"{dir}/a.txt"
+    let bp = f"{dir}/b.bin"
+    let fp16 = f"{dir}/w.f16"
+    let fp32 = f"{dir}/g.f32"
+    let nw = fs.write_str(tp, "Hello Zelo v0.6!")
+    let sz = read_only_size(tp)
+    let sub = fs.read_str_range(tp, 6, 4)
+
+    var bs = Vec<i64>::with_capacity(8)
+    bs.push(0x11)
+    bs.push(0x22)
+    bs.push(0x00)
+    bs.push(0x00)
+    bs.push(0x00)
+    bs.push(0x00)
+    bs.push(0x00)
+    bs.push(0x00)
+    let nb = fs.write_bytes(bp, bs)
+    let u64v = fs.read_u64_le(bp, 0)
+    let rbs = fs.read_bytes(bp)
+
+    var w16 = Vec<f16>::zeroed(3)
+    w16[0] = 1.25 as f16
+    w16[1] = -3.5 as f16
+    w16[2] = 2.0 as f16
+    let n16 = fs.write_f16_vec(fp16, w16)
+    let l16 = fs.read_f16_slice(fp16, 2, 2)
+
+    var w32 = Vec<f32>::zeroed(2)
+    w32[0] = 0.75
+    w32[1] = -1.25
+    let n32 = fs.write_f32_vec(fp32, w32)
+    let l32 = fs.read_f32_slice(fp32, 0, 2)
+
+    println_str(f"nw={nw} sz={sz} sub={sub} nb={nb} u64={u64v} rlen={rbs.len()} n16={n16} l16={l16[0] as f64},{l16[1] as f64} n32={n32} l32={l32[0] as f64},{l32[1] as f64}")
+    0
+}
+"#,
+    )
+    .unwrap();
+
+    let fs_bin = tmp.join("fs_rt_bin");
+    let st_fs = Command::new(zelo_bin)
+        .args(["build", "--release", fs_prog.to_str().unwrap(), "-o", fs_bin.to_str().unwrap()])
+        .env("ZELO_CACHE_DIR", tmp.join("cache"))
+        .output()
+        .unwrap();
+    assert!(
+        st_fs.status.success(),
+        "building std.fs test failed: {}",
+        String::from_utf8_lossy(&st_fs.stderr)
+    );
+    let run_fs = Command::new(&fs_bin).arg(tmp.to_str().unwrap()).output().unwrap();
+    assert!(run_fs.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&run_fs.stdout).trim(),
+        "nw=16 sz=16 sub=Zelo nb=8 u64=8721 rlen=8 n16=6 l16=-3.500000,2.000000 n32=8 l32=0.750000,-1.250000"
+    );
+
+    // 3. Persistent artifact build cache hit + transitive invalidation on imported module edit
+    let cache_dir = tmp.join("cache");
+    let mod_helper = tmp.join("helper.zl");
+    let mod_main = tmp.join("mod_main.zl");
+    fs::write(&mod_helper, "fn magic() -> i64 { 100 }\n").unwrap();
+    fs::write(&mod_main, "use ./helper as h\nfn main() -> i64 with io { println_i64(h.magic()); 0 }\n").unwrap();
+
+    let b1 = tmp.join("m1");
+    let out_b1 = Command::new(zelo_bin)
+        .args(["build", "--dev", mod_main.to_str().unwrap(), "-o", b1.to_str().unwrap()])
+        .env("ZELO_CACHE_DIR", &cache_dir)
+        .output()
+        .unwrap();
+    assert!(out_b1.status.success());
+    assert!(!String::from_utf8_lossy(&out_b1.stdout).contains("cached artifact"));
+
+    let b2 = tmp.join("m2");
+    let out_b2 = Command::new(zelo_bin)
+        .args(["build", "--dev", mod_main.to_str().unwrap(), "-o", b2.to_str().unwrap()])
+        .env("ZELO_CACHE_DIR", &cache_dir)
+        .output()
+        .unwrap();
+    assert!(out_b2.status.success());
+    assert!(
+        String::from_utf8_lossy(&out_b2.stdout).contains("cached artifact"),
+        "expected 2nd build to hit persistent cache, got: {}",
+        String::from_utf8_lossy(&out_b2.stdout)
+    );
+    let r_b2 = Command::new(&b2).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&r_b2.stdout).trim(), "100");
+
+    // Mutate imported helper module -> cache MUST invalidate!
+    fs::write(&mod_helper, "fn magic() -> i64 { 2026 }\n").unwrap();
+    let b3 = tmp.join("m3");
+    let out_b3 = Command::new(zelo_bin)
+        .args(["build", "--dev", mod_main.to_str().unwrap(), "-o", b3.to_str().unwrap()])
+        .env("ZELO_CACHE_DIR", &cache_dir)
+        .output()
+        .unwrap();
+    assert!(out_b3.status.success());
+    assert!(
+        !String::from_utf8_lossy(&out_b3.stdout).contains("cached artifact"),
+        "expected build cache invalidation after imported module edit"
+    );
+    let r_b3 = Command::new(&b3).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&r_b3.stdout).trim(), "2026");
+
+    // 4. `zelo doc` generates API.md + interactive HTML with std.fs & project docs
+    let doc_dir = tmp.join("docs");
+    let doc_out = Command::new(zelo_bin)
+        .args(["doc", "examples", "tests", "benches", "--std", "-o", doc_dir.to_str().unwrap()])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(doc_out.status.success(), "`zelo doc` failed: {}", String::from_utf8_lossy(&doc_out.stderr));
+    let md = fs::read_to_string(doc_dir.join("API.md")).unwrap();
+    let html = fs::read_to_string(doc_dir.join("index.html")).unwrap();
+    assert!(md.contains("std.fs") && md.contains("bench_map_str_insert_lookup"));
+    assert!(html.contains("Zelo API Docs") && html.contains("with fs.Read"));
+
+    // 5. `zelo bench --json` runs `benches/micro_bench.zl` cleanly
+    let bench_out = Command::new(zelo_bin)
+        .args(["bench", "benches/micro_bench.zl", "--iters", "500", "--samples", "3", "--json"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(
+        bench_out.status.success(),
+        "`zelo bench` failed: {}",
+        String::from_utf8_lossy(&bench_out.stderr)
+    );
+    let bj = String::from_utf8_lossy(&bench_out.stdout);
+    assert!(
+        bj.contains("\"count\":3") && bj.contains("bench_map_str_insert_lookup") && bj.contains("\"ops_per_sec\":"),
+        "unexpected bench JSON: {}",
+        bj
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
 }

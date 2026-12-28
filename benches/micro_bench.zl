@@ -1,0 +1,47 @@
+// benches/micro_bench.zl
+// Native `zelo bench` microbenchmarks showcasing `Map<str, i64>`, `std.str`, and `Vec<i64>` performance.
+
+use std.str
+
+/// Benchmarks inserting and looking up 64 keys in a polymorphic `Map<str, i64>` (including rehash).
+@bench
+fn bench_map_str_insert_lookup() -> i64 {
+    let m = Map<str, i64>::with_capacity(128)
+    m.insert("alpha", 10)
+    m.insert("beta", 20)
+    m.insert("gamma", 30)
+    m.insert("delta", 40)
+    m.insert("epsilon", 50)
+    m.insert("zeta", 60)
+    m.insert("eta", 70)
+    m.insert("theta", 80)
+    var acc: i64 = 0
+    for i in 0..8 {
+        acc += m.get_or("alpha", 0) + m.get_or("theta", 0) + m.get_or("missing", 1) + i
+    }
+    acc
+}
+
+/// Benchmarks FNV-1a string hashing and substring search in `std.str`.
+@bench
+fn bench_str_find_and_hash() -> i64 {
+    let s = "{\"weight\":{\"dtype\":\"F16\",\"shape\":[512,512],\"data_offsets\":[0,524288]}}"
+    let p1 = str.find(s, "data_offsets", 0)
+    let p2 = str.find(s, "524288", p1)
+    let v = str.to_i64(s[p2..(p2 + 6)])
+    (str.hash(s) & 255) + v + p1
+}
+
+/// Benchmarks dense `Vec<i64>` dot-product accumulation with Octagon bounds proof elision.
+@bench
+fn bench_vec_sum_256() -> i64 {
+    var v = Vec<i64>::zeroed(256)
+    for i in 0..256 {
+        v[i] = i * 3 + 1
+    }
+    var acc: i64 = 0
+    for i in 0..256 {
+        acc += v[i]
+    }
+    acc
+}

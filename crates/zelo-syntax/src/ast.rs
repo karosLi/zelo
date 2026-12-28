@@ -14,6 +14,7 @@ pub enum TypeExpr {
     Str,
     Void,
     Vec(Box<TypeExpr>),
+    Map(Box<TypeExpr>, Box<TypeExpr>),
     Slice(Box<TypeExpr>),
     Ref { inner: Box<TypeExpr>, is_mut: bool },
     Named { name: String, type_args: Vec<TypeExpr> },
@@ -49,6 +50,7 @@ impl TypeExpr {
             TypeExpr::Str => "str".into(),
             TypeExpr::Void => "void".into(),
             TypeExpr::Vec(inner) => format!("Vec_{}", inner.mangle()),
+            TypeExpr::Map(k, v) => format!("Map_{}_{}", k.mangle(), v.mangle()),
             TypeExpr::Slice(inner) => format!("Slice_{}", inner.mangle()),
             TypeExpr::Ref { inner, is_mut } => {
                 if *is_mut {
@@ -143,6 +145,7 @@ pub struct FnDecl {
     pub ensures: Vec<Expr>,
     pub specialize: bool,
     pub is_test: bool,
+    pub is_bench: bool,
     pub body: Block,
     pub span: Span,
 }

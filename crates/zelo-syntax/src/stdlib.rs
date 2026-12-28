@@ -238,14 +238,56 @@ fn std_collections__sum_f64(arr: Vec<f64>) -> f64 {
     },
     StdModuleSpec {
         name: "str",
-        summary: "UTF-8 string length, equality, and hashing helpers",
+        summary: "UTF-8 string length, equality, byte inspection, search, integer parsing, and FNV-1a hashing",
         exports: &[
             ("len", "fn(s: str) -> i64"),
             ("eq", "fn(a: str, b: str) -> bool"),
+            ("byte_at", "fn(s: str, idx: i64) -> i64"),
+            ("from_byte", "fn(b: i64) -> str"),
+            ("find", "fn(haystack: str, needle: str, start: i64) -> i64"),
+            ("to_i64", "fn(s: str) -> i64"),
+            ("hash", "fn(s: str) -> i64"),
         ],
         source: r#"
 fn std_str__len(s: str) -> i64 { str_len(s) }
 fn std_str__eq(a: str, b: str) -> bool { str_eq(a, b) }
+fn std_str__byte_at(s: str, idx: i64) -> i64 { str_byte_at(s, idx) }
+fn std_str__from_byte(b: i64) -> str { str_from_byte(b) }
+fn std_str__find(haystack: str, needle: str, start: i64) -> i64 { str_find(haystack, needle, start) }
+fn std_str__to_i64(s: str) -> i64 { str_to_i64(s) }
+fn std_str__hash(s: str) -> i64 { str_hash(s) }
+"#,
+    },
+    StdModuleSpec {
+        name: "fs",
+        summary: "Capability-sandboxed filesystem I/O (requires `with fs.Read` / `with fs.Write` or `with fs`), including page-aligned FP16/FP32 binary tensor slices",
+        exports: &[
+            ("exists", "fn(path: str) -> bool with fs.Read"),
+            ("file_size", "fn(path: str) -> i64 with fs.Read"),
+            ("read_str", "fn(path: str) -> str with fs.Read"),
+            ("read_str_range", "fn(path: str, offset: i64, len: i64) -> str with fs.Read"),
+            ("read_u64_le", "fn(path: str, offset: i64) -> i64 with fs.Read"),
+            ("read_bytes", "fn(path: str) -> Vec<i64> with fs.Read"),
+            ("read_f16_slice", "fn(path: str, byte_offset: i64, count: i64) -> Vec<f16> with fs.Read"),
+            ("read_f32_slice", "fn(path: str, byte_offset: i64, count: i64) -> Vec<f32> with fs.Read"),
+            ("write_str", "fn(path: str, content: str) -> i64 with fs.Write"),
+            ("write_bytes", "fn(path: str, data: Vec<i64>) -> i64 with fs.Write"),
+            ("write_f16_vec", "fn(path: str, data: Vec<f16>) -> i64 with fs.Write"),
+            ("write_f32_vec", "fn(path: str, data: Vec<f32>) -> i64 with fs.Write"),
+        ],
+        source: r#"
+fn std_fs__exists(path: str) -> bool with fs.Read { fs_exists(path) }
+fn std_fs__file_size(path: str) -> i64 with fs.Read { fs_file_size(path) }
+fn std_fs__read_str(path: str) -> str with fs.Read { fs_read_str(path) }
+fn std_fs__read_str_range(path: str, offset: i64, len: i64) -> str with fs.Read { fs_read_str_range(path, offset, len) }
+fn std_fs__read_u64_le(path: str, offset: i64) -> i64 with fs.Read { fs_read_u64_le(path, offset) }
+fn std_fs__read_bytes(path: str) -> Vec<i64> with fs.Read { fs_read_bytes(path) }
+fn std_fs__read_f16_slice(path: str, byte_offset: i64, count: i64) -> Vec<f16> with fs.Read { fs_read_f16_slice(path, byte_offset, count) }
+fn std_fs__read_f32_slice(path: str, byte_offset: i64, count: i64) -> Vec<f32> with fs.Read { fs_read_f32_slice(path, byte_offset, count) }
+fn std_fs__write_str(path: str, content: str) -> i64 with fs.Write { fs_write_str(path, content) }
+fn std_fs__write_bytes(path: str, data: Vec<i64>) -> i64 with fs.Write { fs_write_bytes(path, data) }
+fn std_fs__write_f16_vec(path: str, data: Vec<f16>) -> i64 with fs.Write { fs_write_f16_vec(path, data) }
+fn std_fs__write_f32_vec(path: str, data: Vec<f32>) -> i64 with fs.Write { fs_write_f32_vec(path, data) }
 "#,
     },
     StdModuleSpec {

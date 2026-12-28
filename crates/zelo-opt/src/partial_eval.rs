@@ -315,6 +315,7 @@ fn specialize_fn(
         ensures: Vec::new(),
         specialize: false,
         is_test: false,
+        is_bench: false,
         body,
         span: template.span,
     }

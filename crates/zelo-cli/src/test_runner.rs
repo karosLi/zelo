@@ -209,6 +209,7 @@ fn run_single_test(
             ensures: Vec::new(),
             specialize: false,
             is_test: false,
+            is_bench: false,
             body: Block {
                 stmts: vec![Stmt::Expr(Expr {
                     kind: ExprKind::Call {
