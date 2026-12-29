@@ -971,3 +971,163 @@ fn main() -> i64 with io {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn rowpar_war_device_barrier_after_uniform_scalar_buffer_reads() {
+    let zelo = env!("CARGO_BIN_EXE_zelo");
+    let tmp = std::env::temp_dir().join(format!("zelo_gpu_simd_war_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let src_path = tmp.join("rowpar_war_barrier.zl");
+    fs::write(
+        &src_path,
+        r#"
+// Kernel 0: `ScalarLet` reads `buf[base]`, then `ParLoop` overwrites `buf[base + c]`,
+// then `ScalarIf`/`ScalarAssign` reads `buf[base + 1]`, then `SingleThreadBufWrite` overwrites `buf[base]`!
+fn normalize_by_first_and_tag(mut buf: Vec<f32>, rows: i64, cols: i64) {
+    gpu for r in 0..rows {
+        let base = r * cols
+        let first = buf[base]
+        for c in 0..cols {
+            buf[base + c] = buf[base + c] - first
+        }
+        var second: f32 = 0.0
+        if cols > 1 {
+            second = buf[base + 1]
+        }
+        buf[base] = second * 2.0
+    }
+}
+
+// Kernel 1: Pure scalar setup (`rms_norm` style) does NOT read any written buffer at top-level,
+// so NO spurious pre-loop barrier should be emitted before the first `for` loop!
+fn pure_scalar_setup_sum(mut out: Vec<f32>, src: Vec<f32>, rows: i64, cols: i64) {
+    gpu for r in 0..rows {
+        let base = r * cols
+        var acc: f32 = 0.0
+        for c in 0..cols {
+            acc += src[base + c]
+        }
+        out[r] = acc
+    }
+}
+
+fn main() -> i64 with io {
+    let rows: i64 = 6
+    let cols: i64 = 317
+    var buf = Vec<f32>::zeroed(rows * cols)
+    var out = Vec<f32>::zeroed(rows)
+
+    for r in 0..rows {
+        for c in 0..cols {
+            buf[r * cols + c] = ((r * 100 + c * 3 + 7) as f32) * 0.5
+        }
+    }
+
+    normalize_by_first_and_tag(mut buf, rows, cols)
+    pure_scalar_setup_sum(mut out, buf, rows, cols)
+    gpu_sync()
+
+    for r in 0..rows {
+        let base = r * cols
+        let orig0 = ((r * 100 + 7) as f32) * 0.5
+        let orig1 = ((r * 100 + 3 + 7) as f32) * 0.5
+        let exp0 = (orig1 - orig0) * 2.0
+        assert buf[base] == exp0
+        var exp_sum: f32 = exp0
+        for c in 1..cols {
+            let orig_c = ((r * 100 + c * 3 + 7) as f32) * 0.5
+            assert buf[base + c] == orig_c - orig0
+            exp_sum += orig_c - orig0
+        }
+        assert out[r] == exp_sum
+    }
+
+    println_str("ROWPAR_WAR_BARRIER_OK")
+    0
+}
+"#,
+    )
+    .unwrap();
+
+    let bin_path = tmp.join("rowpar_war_barrier");
+    let b = Command::new(zelo)
+        .args([
+            "build",
+            "--release",
+            "--no-cache",
+            src_path.to_str().unwrap(),
+            "-o",
+            bin_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        b.status.success(),
+        "build failed:\n{}",
+        String::from_utf8_lossy(&b.stderr)
+    );
+
+    // Inspect emitted MSL inside the binary:
+    // 1) `normalize_by_first_and_tag` MUST have a `mem_device` barrier
+    //    between `float first = gvec_buf[base];` and `for (long zl_i_0` AND before `if (zl_tid == 0u)`!
+    // 2) `pure_scalar_setup_sum` MUST NOT emit a barrier before `for (long zl_i_0`!
+    let bin_bytes = fs::read(&bin_path).unwrap();
+    let bin_text = String::from_utf8_lossy(&bin_bytes);
+
+    let mut kernels = Vec::new();
+    let mut search_from = 0usize;
+    while let Some(rel) = bin_text[search_from..].find("kernel void zl_gpu_rowpar_") {
+        let ks = search_from + rel;
+        let ke = ks + bin_text[ks..].find("\n}\n").unwrap() + 3;
+        kernels.push(&bin_text[ks..ke]);
+        search_from = ke;
+    }
+    assert!(kernels.len() >= 2, "expected 2 zl_gpu_rowpar_* kernels");
+
+    let k_war = kernels
+        .iter()
+        .copied()
+        .find(|k| k.contains("float first = gvec_buf[base];"))
+        .expect("missing normalize_by_first_and_tag rowpar kernel");
+    let pos_first = k_war.find("float first = gvec_buf[base];").unwrap();
+    let pos_loop0 = k_war.find("for (long zl_i_0 = (long)zl_tid;").expect("missing loop 0");
+    assert!(
+        k_war[pos_first..pos_loop0]
+            .contains("threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);"),
+        "missing WAR mem_device barrier between scalar load and ParLoop write!\n--- MSL ---\n{}",
+        k_war
+    );
+    let pos_second_if = k_war.find("second = gvec_buf[").expect("missing `second` load");
+    let pos_single_wr = k_war.find("if (zl_tid == 0u)").expect("missing single-thread write");
+    assert!(
+        k_war[pos_second_if..pos_single_wr]
+            .contains("threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);"),
+        "missing WAR mem_device barrier between scalar load and SingleThreadBufWrite!\n--- MSL ---\n{}",
+        k_war
+    );
+
+    let k_pure = kernels
+        .iter()
+        .copied()
+        .find(|k| k.contains("gvec_out") && k.contains("gvec_src"))
+        .expect("missing pure_scalar_setup_sum rowpar kernel");
+    let k1_loop0 = k_pure.find("for (long zl_i_0 = (long)zl_tid;").expect("missing k_pure loop 0");
+    assert!(
+        !k_pure[..k1_loop0].contains("threadgroup_barrier"),
+        "unexpected pre-loop barrier on pure-scalar setup kernel!\n--- MSL ---\n{}",
+        k_pure
+    );
+
+    let r = Command::new(&bin_path).output().unwrap();
+    assert!(
+        r.status.success(),
+        "execution failed:\n{}\n{}",
+        String::from_utf8_lossy(&r.stdout),
+        String::from_utf8_lossy(&r.stderr)
+    );
+    assert!(String::from_utf8_lossy(&r.stdout).contains("ROWPAR_WAR_BARRIER_OK"));
+
+    let _ = fs::remove_dir_all(&tmp);
+}

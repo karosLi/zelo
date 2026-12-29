@@ -789,6 +789,7 @@ enum RowParPhase<'a> {
     },
     SingleThreadBufWrite {
         target: &'a HirLValue,
+        buf_id: RowBufId,
         op: AssignOp,
         value: &'a HirExpr,
     },
@@ -804,6 +805,7 @@ struct ParLoopPlan<'a> {
     body: &'a HirBlock,
     reductions: Vec<(String, Ty, RowRedOp)>,
     writes_device_mem: bool,
+    written_buf_ids: BTreeSet<RowBufId>,
 }
 
 fn try_emit_msl_gpu_rowpar(
@@ -853,19 +855,29 @@ fn try_emit_msl_gpu_rowpar(
                         phases.push(RowParPhase::ScalarAssign { name, op: *op, value });
                     }
                     HirLValue::VecIndex { base, index, .. } => {
-                        let HirLValue::Var { .. } = base.as_ref() else {
+                        let HirLValue::Var { name: vname, .. } = base.as_ref() else {
                             return None;
                         };
                         if !expr_is_pure_gpu(index) {
                             return None;
                         }
-                        phases.push(RowParPhase::SingleThreadBufWrite { target, op: *op, value });
+                        phases.push(RowParPhase::SingleThreadBufWrite {
+                            target,
+                            buf_id: RowBufId::Vec(vname.clone()),
+                            op: *op,
+                            value,
+                        });
                     }
-                    HirLValue::TableColIndex { index, .. } => {
+                    HirLValue::TableColIndex { table_var, col_idx, index, .. } => {
                         if !expr_is_pure_gpu(index) {
                             return None;
                         }
-                        phases.push(RowParPhase::SingleThreadBufWrite { target, op: *op, value });
+                        phases.push(RowParPhase::SingleThreadBufWrite {
+                            target,
+                            buf_id: RowBufId::TableCol(table_var.clone(), *col_idx),
+                            op: *op,
+                            value,
+                        });
                     }
                     _ => return None,
                 }
@@ -948,28 +960,48 @@ fn try_emit_msl_gpu_rowpar(
 
     let total_phases = phases.len();
     let mut par_loop_idx = 0usize;
+    // Track device buffers read by uniform scalar phases (`ScalarLet`/`ScalarAssign`/`ScalarIf`)
+    // since the last `mem_device` barrier so cross-simdgroup WAR hazards are fenced before any write!
+    let mut unfenced_scalar_reads: BTreeSet<RowBufId> = BTreeSet::new();
+
     for (p_idx, phase) in phases.into_iter().enumerate() {
         let is_last = p_idx + 1 == total_phases;
         match phase {
             RowParPhase::ScalarLet { name, ty, value } => {
+                collect_expr_buf_ids(value, &mut unfenced_scalar_reads);
                 let _ = writeln!(out, "  {} {} = {};", msl_ty(ty), name, ctx.emit_expr(value));
             }
             RowParPhase::ScalarAssign { name, op, value } => {
+                collect_expr_buf_ids(value, &mut unfenced_scalar_reads);
                 let _ = writeln!(out, "  {} {} {};", name, assign_op_str(op), ctx.emit_expr(value));
             }
-            RowParPhase::SingleThreadBufWrite { target, op, value } => {
+            RowParPhase::SingleThreadBufWrite { target, buf_id, op, value } => {
+                if unfenced_scalar_reads.contains(&buf_id) {
+                    out.push_str("  threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);\n");
+                    unfenced_scalar_reads.clear();
+                }
                 let lhs = ctx.emit_lvalue(target);
                 let rhs = ctx.emit_expr(value);
                 let _ = writeln!(out, "  if (zl_tid == 0u) {{ {} {} {}; }}", lhs, assign_op_str(op), rhs);
                 if !is_last {
                     out.push_str("  threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);\n");
+                    unfenced_scalar_reads.clear();
                 }
             }
             RowParPhase::ScalarIf(stmt) => {
+                collect_stmt_buf_ids(stmt, &mut unfenced_scalar_reads);
                 ctx.emit_stmt(&mut out, stmt, 2);
             }
             RowParPhase::ParLoop(plan) => {
+                if plan.written_buf_ids.iter().any(|b| unfenced_scalar_reads.contains(b)) {
+                    out.push_str("  threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);\n");
+                    unfenced_scalar_reads.clear();
+                }
                 emit_rowpar_loop(&ctx, &mut out, &plan, par_loop_idx, is_last);
+                if !is_last {
+                    // Every non-last `ParLoop` emits a `mem_device | mem_threadgroup` barrier at exit
+                    unfenced_scalar_reads.clear();
+                }
                 par_loop_idx += 1;
             }
         }
@@ -991,6 +1023,35 @@ fn assign_op_str(op: AssignOp) -> &'static str {
 
 fn is_supported_reduction_ty(ty: &Ty) -> bool {
     matches!(ty, Ty::F32 | Ty::F64 | Ty::I32 | Ty::I64)
+}
+
+fn collect_expr_buf_ids(e: &HirExpr, out: &mut BTreeSet<RowBufId>) {
+    let mut reads = Vec::new();
+    let mut vars = BTreeSet::new();
+    collect_expr_reads(e, &mut reads, &mut vars);
+    for (bid, _) in reads {
+        out.insert(bid);
+    }
+}
+
+fn collect_stmt_buf_ids(stmt: &HirStmt, out: &mut BTreeSet<RowBufId>) {
+    match stmt {
+        HirStmt::Let { value, .. } | HirStmt::Assign { value, .. } | HirStmt::Expr(value) => {
+            collect_expr_buf_ids(value, out);
+        }
+        HirStmt::If { cond, then_block, else_block, .. } => {
+            collect_expr_buf_ids(cond, out);
+            for s in &then_block.stmts {
+                collect_stmt_buf_ids(s, out);
+            }
+            if let Some(eb) = else_block {
+                for s in &eb.stmts {
+                    collect_stmt_buf_ids(s, out);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 fn top_if_is_uniform_scalar(
@@ -1427,6 +1488,7 @@ fn analyze_inner_par_loop<'a>(
         .map(|(k, (ty, op))| (k, ty, op))
         .collect();
     let writes_device_mem = !written_bufs.is_empty();
+    let written_buf_ids: BTreeSet<RowBufId> = written_bufs.into_keys().collect();
 
     // Must do useful row-parallel work (either reduces >=1 outer accumulator or writes >=1 injective buffer)
     if reductions.is_empty() && !writes_device_mem {
@@ -1441,6 +1503,7 @@ fn analyze_inner_par_loop<'a>(
         body: lbody,
         reductions,
         writes_device_mem,
+        written_buf_ids,
     })
 }
 
