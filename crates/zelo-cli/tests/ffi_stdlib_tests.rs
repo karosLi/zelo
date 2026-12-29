@@ -1342,6 +1342,12 @@ fn verifier_audit_regressions_stride_overflow_const_effects_and_c_symbol_conflic
             g.data = Vec<i64>::zeroed(1)
             g.data[r * g.cols + c]
         }
+        struct Holder { data: Vec<i64> }
+        fn after_field_push() -> i64 {
+            var h = Holder { data: Vec<i64>::zeroed(1) }
+            h.data.push(77)
+            h.data[1]
+        }
         "#,
     );
     assert_eq!(

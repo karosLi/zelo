@@ -725,7 +725,12 @@ impl<'a> FnVerifier<'a> {
                     let lv = len_var(&vpath);
                     let prev_lo = oct.lower_bound(&lv).unwrap_or(0);
                     oct.forget(&lv);
-                    oct.add_lower(&lv, prev_lo.saturating_add(1));
+                    let next_lo = if matches!(vec.kind, HirExprKind::Var(_)) {
+                        prev_lo.saturating_add(1)
+                    } else {
+                        prev_lo
+                    };
+                    oct.add_lower(&lv, next_lo);
                     oct.close();
                 }
             }
@@ -745,7 +750,12 @@ impl<'a> FnVerifier<'a> {
                     let lv = len_var(&tpath);
                     let prev_lo = oct.lower_bound(&lv).unwrap_or(0);
                     oct.forget(&lv);
-                    oct.add_lower(&lv, prev_lo.saturating_add(1));
+                    let next_lo = if matches!(table.kind, HirExprKind::Var(_)) {
+                        prev_lo.saturating_add(1)
+                    } else {
+                        prev_lo
+                    };
+                    oct.add_lower(&lv, next_lo);
                     oct.close();
                 }
             }
