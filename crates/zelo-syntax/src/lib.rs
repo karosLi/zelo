@@ -11,6 +11,9 @@ pub use ast::*;
 pub use cache::{FnFingerprint, IncrementalCache, IncrementalReport};
 pub use diag::{Diagnostic, Severity, Span};
 pub use hir::{lower_and_monomorphize, HirProgram};
-pub use loader::{load_program_from_file, load_program_with_files};
+pub use loader::{
+    load_program_from_file, load_program_with_files, parse_zelo_manifest_str, ParsedDep,
+    ParsedManifest,
+};
 pub use parser::parse_program;
 pub use stdlib::{find_std_module, StdModuleSpec, STD_MODULES};

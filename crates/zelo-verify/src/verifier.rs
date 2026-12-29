@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use zelo_syntax::ast::{AssignOp, BinOp, UnaryOp};
+use zelo_syntax::ast::{AssignOp, BinOp, ParamMode, UnaryOp};
 use zelo_syntax::diag::{escape_json, Diagnostic, Span};
 use zelo_syntax::hir::*;
 
@@ -25,12 +25,16 @@ pub struct ProofCertificate {
     pub witness: String,
 }
 
+/// Unique HIR proof site key: `(fn_name, span.start, span.end)` avoids collisions across
+/// nested left-associative ops (`x / 3 / d`), multi-file modules, and generic monomorphizations!
+pub type ProofKey = (String, usize, usize);
+
 #[derive(Debug, Clone, Default)]
 pub struct ProofReport {
     pub certificates: Vec<ProofCertificate>,
-    pub proved_bounds_spans: HashSet<usize>,
-    pub proved_div0_spans: HashSet<usize>,
-    pub proved_ensures_spans: HashSet<usize>,
+    pub proved_bounds_spans: HashSet<ProofKey>,
+    pub proved_div0_spans: HashSet<ProofKey>,
+    pub proved_ensures_spans: HashSet<ProofKey>,
     pub total_bounds_sites: usize,
     pub total_div_sites: usize,
     pub verify_time_us: u64,
@@ -91,9 +95,14 @@ pub fn verify_program(prog: &HirProgram) -> Result<ProofReport, Vec<Diagnostic>>
         }
     }
 
-    // Collect `requires` contracts for caller-side precondition checking (`E0503`)
+    // Collect `requires` contracts AND declared parameter modes for caller-side checking & mut invalidation
     let mut fn_requires: HashMap<String, (Vec<HirParam>, Vec<HirExpr>)> = HashMap::new();
+    let mut fn_param_modes: HashMap<String, Vec<ParamMode>> = HashMap::new();
     for func in &prog.functions {
+        fn_param_modes.insert(
+            func.name.clone(),
+            func.params.iter().map(|p| p.mode).collect(),
+        );
         if !func.requires.is_empty() {
             fn_requires.insert(func.name.clone(), (func.params.clone(), func.requires.clone()));
         }
@@ -104,14 +113,24 @@ pub fn verify_program(prog: &HirProgram) -> Result<ProofReport, Vec<Diagnostic>>
             fn_name: func.name.clone(),
             const_vals: &const_vals,
             fn_requires: &fn_requires,
+            fn_param_modes: &fn_param_modes,
             current_ensures: &func.ensures,
             unproved_ensures_spans: HashSet::new(),
+            unproved_bounds_spans: HashSet::new(),
+            unproved_div0_spans: HashSet::new(),
+            loop_break_stack: Vec::new(),
             report: &mut report,
             errors: &mut errors,
         };
         verifier.verify_fn(func);
         for sp in &verifier.unproved_ensures_spans {
             verifier.report.proved_ensures_spans.remove(sp);
+        }
+        for sp in &verifier.unproved_bounds_spans {
+            verifier.report.proved_bounds_spans.remove(sp);
+        }
+        for sp in &verifier.unproved_div0_spans {
+            verifier.report.proved_div0_spans.remove(sp);
         }
     }
 
@@ -128,8 +147,12 @@ struct FnVerifier<'a> {
     fn_name: String,
     const_vals: &'a HashMap<String, i64>,
     fn_requires: &'a HashMap<String, (Vec<HirParam>, Vec<HirExpr>)>,
+    fn_param_modes: &'a HashMap<String, Vec<ParamMode>>,
     current_ensures: &'a [HirExpr],
-    unproved_ensures_spans: HashSet<usize>,
+    unproved_ensures_spans: HashSet<ProofKey>,
+    unproved_bounds_spans: HashSet<ProofKey>,
+    unproved_div0_spans: HashSet<ProofKey>,
+    loop_break_stack: Vec<Vec<Octagon>>,
     report: &'a mut ProofReport,
     errors: &'a mut Vec<Diagnostic>,
 }
@@ -284,41 +307,57 @@ impl<'a> FnVerifier<'a> {
                 };
             }
             HirStmt::While { cond, body, .. } => {
-                // Sound Octagon fixpoint with widening!
+                // Sound Octagon fixpoint with widening (including `continue` backedges)!
                 let mut inv = oct.clone();
                 for _ in 0..4 {
                     let mut body_in = inv.clone();
+                    self.abstract_forget_expr_mutations(cond, &mut body_in);
                     self.assume_cond(cond, true, &mut body_in);
                     body_in.close();
                     if body_in.bottom {
                         break;
                     }
                     let mut body_out = body_in.clone();
-                    self.abstract_exec_block(body, &mut body_out);
-                    let joined = inv.join(&body_out);
+                    let mut cont_states = Vec::new();
+                    self.abstract_exec_block(body, &mut body_out, Some(&mut cont_states));
+                    let mut joined = inv.clone();
+                    if !body_out.bottom {
+                        joined = joined.join(&body_out);
+                    }
+                    for cs in &cont_states {
+                        if !cs.bottom {
+                            joined = joined.join(cs);
+                        }
+                    }
                     inv = inv.widen(&joined);
                 }
                 // Now verify condition and body under sound converged invariant `inv`
-                self.verify_expr(cond, &mut inv);
-                let mut body_oct = inv.clone();
+                let mut header_oct = inv.clone();
+                self.verify_expr(cond, &mut header_oct);
+                let mut body_oct = header_oct.clone();
                 self.assume_cond(cond, true, &mut body_oct);
                 body_oct.close();
+                self.loop_break_stack.push(Vec::new());
                 if !body_oct.bottom {
                     self.verify_block(body, &mut body_oct);
                 }
-                // After loop exits, `cond` is false under `inv`
-                let mut after = inv;
+                let break_states = self.loop_break_stack.pop().unwrap_or_default();
+                // After loop exits, either `cond` became false OR a `break` exited the loop
+                let mut after = header_oct;
                 self.assume_cond(cond, false, &mut after);
                 after.close();
+                for bs in break_states {
+                    after = join_reachable_oct(after, bs);
+                }
                 *oct = after;
             }
             HirStmt::ForRange { var, start, end, inclusive, body, .. } => {
                 self.verify_expr(start, oct);
                 self.verify_expr(end, oct);
 
-                // Collect variables mutated inside the loop body and forget them before widening
+                // Collect variables (including container `$len(...)`, lvalue indices, and `mut` call args) mutated inside the loop body
                 let mut mutated = HashSet::new();
-                collect_mutated_vars(body, &mut mutated);
+                collect_mutated_vars(body, self.fn_param_modes, &mut mutated);
                 let mut loop_oct = oct.clone();
                 for m in &mutated {
                     loop_oct.forget(m);
@@ -331,7 +370,9 @@ impl<'a> FnVerifier<'a> {
                     self.constrain_var_le_expr(var, end, -1, &mut loop_oct);
                 }
                 loop_oct.close();
+                self.loop_break_stack.push(Vec::new());
                 self.verify_block(body, &mut loop_oct);
+                let _ = self.loop_break_stack.pop();
 
                 // After loop, forget mutated vars & loop induction var
                 for m in &mutated {
@@ -351,19 +392,28 @@ impl<'a> FnVerifier<'a> {
                 self.constrain_var_ge_expr(col_var, c_start, &mut loop_oct);
                 self.constrain_var_le_expr(col_var, c_end, -1, &mut loop_oct);
                 loop_oct.close();
+                self.loop_break_stack.push(Vec::new());
                 self.verify_block(body, &mut loop_oct);
+                let _ = self.loop_break_stack.pop();
             }
             HirStmt::Return { value, span } => {
                 if let Some(v) = value {
                     self.verify_expr(v, oct);
                     self.check_ensures_for_value(v, *span, oct);
                 }
+                oct.bottom = true;
             }
             HirStmt::Become { callee, args, span } => {
                 for (_, a) in args {
                     self.verify_expr(a, oct);
                 }
                 self.check_call_requires(callee, args, *span, oct);
+                // Callee's result is not statically proved against caller's `ensures`; retain runtime checks!
+                for ens in self.current_ensures {
+                    self.unproved_ensures_spans
+                        .insert((self.fn_name.clone(), ens.span.start, ens.span.end));
+                }
+                oct.bottom = true;
             }
             HirStmt::Assert { cond, .. } => {
                 self.verify_expr(cond, oct);
@@ -395,85 +445,173 @@ impl<'a> FnVerifier<'a> {
                     _ => {}
                 }
             }
-            HirStmt::SharedTile { .. } | HirStmt::Break(_) | HirStmt::Continue(_) => {}
+            HirStmt::Break(_) => {
+                if let Some(top) = self.loop_break_stack.last_mut() {
+                    top.push(oct.clone());
+                }
+                oct.bottom = true;
+            }
+            HirStmt::Continue(_) => {
+                oct.bottom = true;
+            }
+            HirStmt::SharedTile { .. } => {}
         }
     }
 
     /// Lightweight silent abstract execution of a block for loop fixpoint iteration
     /// (does not emit duplicate diagnostics or proof records during widening convergence).
-    fn abstract_exec_block(&self, blk: &HirBlock, oct: &mut Octagon) {
+    fn abstract_exec_block(
+        &self,
+        blk: &HirBlock,
+        oct: &mut Octagon,
+        mut cont_out: Option<&mut Vec<Octagon>>,
+    ) {
         for stmt in &blk.stmts {
             if oct.bottom {
                 break;
             }
             match stmt {
-                HirStmt::Let { name, value, .. } => self.assign_var_from_expr(name, value, oct),
-                HirStmt::Assign { target: HirLValue::Var { name, .. }, op, value, .. } => match op {
-                    AssignOp::Assign => self.assign_var_from_expr(name, value, oct),
-                    AssignOp::AddAssign => {
-                        let synth = HirExpr {
-                            kind: HirExprKind::Binary {
-                                op: BinOp::Add,
-                                lhs: Box::new(HirExpr {
-                                    kind: HirExprKind::Var(name.clone()),
+                HirStmt::Let { name, value, .. } => {
+                    self.abstract_forget_expr_mutations(value, oct);
+                    self.assign_var_from_expr(name, value, oct);
+                }
+                HirStmt::Assign { target, op, value, .. } => {
+                    self.abstract_forget_expr_mutations(value, oct);
+                    self.abstract_forget_lvalue_mutations(target, oct);
+                    if let HirLValue::Var { name, .. } = target {
+                        oct.forget(&len_var(name));
+                        match op {
+                            AssignOp::Assign => self.assign_var_from_expr(name, value, oct),
+                            AssignOp::AddAssign => {
+                                let synth = HirExpr {
+                                    kind: HirExprKind::Binary {
+                                        op: BinOp::Add,
+                                        lhs: Box::new(HirExpr {
+                                            kind: HirExprKind::Var(name.clone()),
+                                            ty: value.ty.clone(),
+                                            span: value.span,
+                                        }),
+                                        rhs: Box::new(value.clone()),
+                                    },
                                     ty: value.ty.clone(),
                                     span: value.span,
-                                }),
-                                rhs: Box::new(value.clone()),
-                            },
-                            ty: value.ty.clone(),
-                            span: value.span,
-                        };
-                        self.assign_var_from_expr(name, &synth, oct);
-                    }
-                    AssignOp::SubAssign => {
-                        let synth = HirExpr {
-                            kind: HirExprKind::Binary {
-                                op: BinOp::Sub,
-                                lhs: Box::new(HirExpr {
-                                    kind: HirExprKind::Var(name.clone()),
+                                };
+                                self.assign_var_from_expr(name, &synth, oct);
+                            }
+                            AssignOp::SubAssign => {
+                                let synth = HirExpr {
+                                    kind: HirExprKind::Binary {
+                                        op: BinOp::Sub,
+                                        lhs: Box::new(HirExpr {
+                                            kind: HirExprKind::Var(name.clone()),
+                                            ty: value.ty.clone(),
+                                            span: value.span,
+                                        }),
+                                        rhs: Box::new(value.clone()),
+                                    },
                                     ty: value.ty.clone(),
                                     span: value.span,
-                                }),
-                                rhs: Box::new(value.clone()),
-                            },
-                            ty: value.ty.clone(),
-                            span: value.span,
-                        };
-                        self.assign_var_from_expr(name, &synth, oct);
+                                };
+                                self.assign_var_from_expr(name, &synth, oct);
+                            }
+                            _ => oct.forget(name),
+                        }
                     }
-                    _ => oct.forget(name),
-                },
+                }
                 HirStmt::If { cond, then_block, else_block, .. } => {
+                    self.abstract_forget_expr_mutations(cond, oct);
                     let mut t_oct = oct.clone();
                     self.assume_cond(cond, true, &mut t_oct);
                     t_oct.close();
                     if !t_oct.bottom {
-                        self.abstract_exec_block(then_block, &mut t_oct);
+                        self.abstract_exec_block(then_block, &mut t_oct, cont_out.as_deref_mut());
                     }
                     let mut e_oct = oct.clone();
                     self.assume_cond(cond, false, &mut e_oct);
                     e_oct.close();
                     if let Some(eb) = else_block {
                         if !e_oct.bottom {
-                            self.abstract_exec_block(eb, &mut e_oct);
+                            self.abstract_exec_block(eb, &mut e_oct, cont_out.as_deref_mut());
                         }
                     }
-                    let tr = block_always_returns(then_block);
-                    let er = else_block.as_ref().is_some_and(block_always_returns);
-                    *oct = match (tr, er) {
-                        (true, true) => {
-                            let mut b = Octagon::new();
-                            b.bottom = true;
-                            b
-                        }
-                        (true, false) => e_oct,
-                        (false, true) => t_oct,
-                        (false, false) => t_oct.join(&e_oct),
-                    };
+                    *oct = join_reachable_oct(t_oct, e_oct);
+                }
+                HirStmt::While { cond, body, .. } => {
+                    self.abstract_forget_expr_mutations(cond, oct);
+                    let mut mutated = HashSet::new();
+                    collect_mutated_vars(body, self.fn_param_modes, &mut mutated);
+                    for m in &mutated {
+                        oct.forget(m);
+                    }
+                    oct.close();
+                }
+                HirStmt::ForRange { var, start, end, body, .. } => {
+                    self.abstract_forget_expr_mutations(start, oct);
+                    self.abstract_forget_expr_mutations(end, oct);
+                    let mut mutated = HashSet::new();
+                    collect_mutated_vars(body, self.fn_param_modes, &mut mutated);
+                    for m in &mutated {
+                        oct.forget(m);
+                    }
+                    oct.forget(var);
+                    oct.close();
+                }
+                HirStmt::Expr(e) => {
+                    self.abstract_forget_expr_mutations(e, oct);
+                }
+                HirStmt::Return { value, .. } => {
+                    if let Some(v) = value {
+                        self.abstract_forget_expr_mutations(v, oct);
+                    }
+                    oct.bottom = true;
+                }
+                HirStmt::Become { args, .. } => {
+                    for (_, a) in args {
+                        self.abstract_forget_expr_mutations(a, oct);
+                    }
+                    oct.bottom = true;
+                }
+                HirStmt::Break(_) => {
+                    oct.bottom = true;
+                }
+                HirStmt::Continue(_) => {
+                    if let Some(co) = cont_out.as_deref_mut() {
+                        co.push(oct.clone());
+                    }
+                    oct.bottom = true;
+                }
+                HirStmt::Assert { cond, .. } => {
+                    self.abstract_forget_expr_mutations(cond, oct);
                 }
                 _ => {}
             }
+        }
+        if !oct.bottom {
+            if let Some(t) = &blk.tail_expr {
+                self.abstract_forget_expr_mutations(t, oct);
+            }
+        }
+    }
+
+    fn abstract_forget_lvalue_mutations(&self, lv: &HirLValue, oct: &mut Octagon) {
+        let mut mutated = HashSet::new();
+        collect_mutated_vars_lvalue(lv, self.fn_param_modes, &mut mutated);
+        if !mutated.is_empty() {
+            for m in &mutated {
+                oct.forget(m);
+            }
+            oct.close();
+        }
+    }
+
+    fn abstract_forget_expr_mutations(&self, expr: &HirExpr, oct: &mut Octagon) {
+        let mut mutated = HashSet::new();
+        collect_mutated_vars_expr(expr, self.fn_param_modes, &mut mutated);
+        if !mutated.is_empty() {
+            for m in &mutated {
+                oct.forget(m);
+            }
+            oct.close();
         }
     }
 
@@ -486,6 +624,32 @@ impl<'a> FnVerifier<'a> {
             | HirExprKind::Var(_) => {}
             HirExprKind::Binary { op, lhs, rhs } => {
                 self.verify_expr(lhs, oct);
+                if *op == BinOp::And {
+                    let mut false_oct = oct.clone();
+                    self.assume_cond(lhs, false, &mut false_oct);
+                    false_oct.close();
+                    let mut rhs_oct = oct.clone();
+                    self.assume_cond(lhs, true, &mut rhs_oct);
+                    rhs_oct.close();
+                    if !rhs_oct.bottom {
+                        self.verify_expr(rhs, &mut rhs_oct);
+                    }
+                    *oct = join_reachable_oct(false_oct, rhs_oct);
+                    return;
+                }
+                if *op == BinOp::Or {
+                    let mut true_oct = oct.clone();
+                    self.assume_cond(lhs, true, &mut true_oct);
+                    true_oct.close();
+                    let mut rhs_oct = oct.clone();
+                    self.assume_cond(lhs, false, &mut rhs_oct);
+                    rhs_oct.close();
+                    if !rhs_oct.bottom {
+                        self.verify_expr(rhs, &mut rhs_oct);
+                    }
+                    *oct = join_reachable_oct(true_oct, rhs_oct);
+                    return;
+                }
                 self.verify_expr(rhs, oct);
                 if matches!(op, BinOp::Div | BinOp::Rem) && expr.ty.is_int() {
                     self.check_div_nonzero(rhs, expr.span, oct);
@@ -499,6 +663,25 @@ impl<'a> FnVerifier<'a> {
                     self.verify_expr(a, oct);
                 }
                 self.check_call_requires(callee, args, expr.span, oct);
+                // Invalidate Octagon facts for any argument passed mutably (`mut` at call site OR callee decl)!
+                let callee_modes = self.fn_param_modes.get(callee);
+                let mut invalidated = false;
+                for (idx, (arg_mode, arg_expr)) in args.iter().enumerate() {
+                    let is_mut = matches!(arg_mode, ParamMode::Mut)
+                        || callee_modes
+                            .and_then(|ms| ms.get(idx))
+                            .is_some_and(|m| matches!(m, ParamMode::Mut));
+                    if is_mut {
+                        if let Some(root) = expr_root_var_name(arg_expr) {
+                            oct.forget(root);
+                            oct.forget(&len_var(root));
+                            invalidated = true;
+                        }
+                    }
+                }
+                if invalidated {
+                    oct.close();
+                }
             }
             HirExprKind::StructLit { fields, .. } => {
                 for (_, f) in fields {
@@ -555,6 +738,7 @@ impl<'a> FnVerifier<'a> {
             }
             HirExprKind::Match { scrutinee, arms } => {
                 self.verify_expr(scrutinee, oct);
+                let mut joined: Option<Octagon> = None;
                 for arm in arms {
                     let mut aoct = oct.clone();
                     if let HirPattern::Variant { bindings, .. } = &arm.pattern {
@@ -565,6 +749,17 @@ impl<'a> FnVerifier<'a> {
                         }
                     }
                     self.verify_block(&arm.body, &mut aoct);
+                    if !aoct.bottom {
+                        joined = Some(match joined {
+                            Some(prev) => prev.join(&aoct),
+                            None => aoct,
+                        });
+                    }
+                }
+                if let Some(j) = joined {
+                    *oct = j;
+                } else if !arms.is_empty() {
+                    oct.bottom = true;
                 }
             }
             HirExprKind::StrLen { str_expr } => {
@@ -596,6 +791,7 @@ impl<'a> FnVerifier<'a> {
                 if !e_oct.bottom {
                     self.verify_block(else_block, &mut e_oct);
                 }
+                *oct = join_reachable_oct(t_oct, e_oct);
             }
             HirExprKind::ParReduce { init, start, end, var, body, .. } => {
                 self.verify_expr(init, oct);
@@ -747,6 +943,11 @@ impl<'a> FnVerifier<'a> {
 
     fn assume_cond(&self, cond: &HirExpr, truth: bool, oct: &mut Octagon) {
         match &cond.kind {
+            HirExprKind::BoolLit(b) => {
+                if *b != truth {
+                    oct.bottom = true;
+                }
+            }
             HirExprKind::Binary { op: BinOp::And, lhs, rhs } => {
                 if truth {
                     self.assume_cond(lhs, true, oct);
@@ -1026,6 +1227,9 @@ impl<'a> FnVerifier<'a> {
                 }
             }
         }
+        // Any unproved occurrence of `(fn_name, span)` revokes elision across unrolled/cloned copies.
+        self.unproved_bounds_spans
+            .insert((self.fn_name.clone(), span.start, span.end));
     }
 
     fn check_call_requires(
@@ -1067,6 +1271,7 @@ impl<'a> FnVerifier<'a> {
         let mut ret_oct = oct.clone();
         self.assign_var_from_expr("result", val, &mut ret_oct);
         for ens in self.current_ensures {
+            let key = (self.fn_name.clone(), ens.span.start, ens.span.end);
             if self.oct_disproves_cond(ens, &ret_oct) {
                 self.errors.push(Diagnostic::error(
                     "E0504",
@@ -1074,7 +1279,7 @@ impl<'a> FnVerifier<'a> {
                     ret_span,
                 ));
             } else if self.oct_proves_cond(ens, &ret_oct) {
-                self.report.proved_ensures_spans.insert(ens.span.start);
+                self.report.proved_ensures_spans.insert(key);
                 self.report.certificates.push(ProofCertificate {
                     fn_name: self.fn_name.clone(),
                     kind: ProofKind::ContractProved,
@@ -1083,7 +1288,7 @@ impl<'a> FnVerifier<'a> {
                     witness: "Octagon DBM proved postcondition on return".into(),
                 });
             } else {
-                self.unproved_ensures_spans.insert(ens.span.start);
+                self.unproved_ensures_spans.insert(key);
             }
         }
     }
@@ -1158,7 +1363,9 @@ impl<'a> FnVerifier<'a> {
     }
 
     fn record_bounds_proof(&mut self, span: Span, container: &str, witness: String) {
-        self.report.proved_bounds_spans.insert(span.start);
+        self.report
+            .proved_bounds_spans
+            .insert((self.fn_name.clone(), span.start, span.end));
         self.report.certificates.push(ProofCertificate {
             fn_name: self.fn_name.clone(),
             kind: ProofKind::BoundsElided,
@@ -1170,6 +1377,7 @@ impl<'a> FnVerifier<'a> {
 
     fn check_div_nonzero(&mut self, divisor: &HirExpr, span: Span, oct: &Octagon) {
         self.report.total_div_sites += 1;
+        let key = (self.fn_name.clone(), span.start, span.end);
         if let Some(c) = eval_const_i64(divisor, self.const_vals) {
             if c == 0 {
                 self.errors.push(Diagnostic::error(
@@ -1178,7 +1386,7 @@ impl<'a> FnVerifier<'a> {
                     span,
                 ));
             } else {
-                self.report.proved_div0_spans.insert(span.start);
+                self.report.proved_div0_spans.insert(key);
                 self.report.certificates.push(ProofCertificate {
                     fn_name: self.fn_name.clone(),
                     kind: ProofKind::DivZeroElided,
@@ -1200,7 +1408,7 @@ impl<'a> FnVerifier<'a> {
                     return;
                 }
                 if let Some(witness) = oct.is_nonzero(&v) {
-                    self.report.proved_div0_spans.insert(span.start);
+                    self.report.proved_div0_spans.insert(key);
                     self.report.certificates.push(ProofCertificate {
                         fn_name: self.fn_name.clone(),
                         kind: ProofKind::DivZeroElided,
@@ -1208,11 +1416,12 @@ impl<'a> FnVerifier<'a> {
                         target: v,
                         witness,
                     });
+                    return;
                 }
             } else {
                 if let Some(lo) = oct.lower_bound(&v) {
                     if lo.saturating_add(off) > 0 {
-                        self.report.proved_div0_spans.insert(span.start);
+                        self.report.proved_div0_spans.insert(key);
                         self.report.certificates.push(ProofCertificate {
                             fn_name: self.fn_name.clone(),
                             kind: ProofKind::DivZeroElided,
@@ -1225,7 +1434,7 @@ impl<'a> FnVerifier<'a> {
                 }
                 if let Some(hi) = oct.upper_bound(&v) {
                     if hi.saturating_add(off) < 0 {
-                        self.report.proved_div0_spans.insert(span.start);
+                        self.report.proved_div0_spans.insert(key);
                         self.report.certificates.push(ProofCertificate {
                             fn_name: self.fn_name.clone(),
                             kind: ProofKind::DivZeroElided,
@@ -1238,6 +1447,8 @@ impl<'a> FnVerifier<'a> {
                 }
             }
         }
+        // Any unproved occurrence of `(fn_name, span)` revokes elision across unrolled/cloned copies.
+        self.unproved_div0_spans.insert(key);
     }
 }
 
@@ -1275,6 +1486,14 @@ fn subst_hir_expr(expr: &HirExpr, map: &HashMap<String, HirExpr>) -> HirExpr {
         kind,
         ty: expr.ty.clone(),
         span: expr.span,
+    }
+}
+
+fn expr_root_var_name(expr: &HirExpr) -> Option<&str> {
+    match &expr.kind {
+        HirExprKind::Var(n) => Some(n.as_str()),
+        HirExprKind::Field { base, .. } => expr_root_var_name(base),
+        _ => None,
     }
 }
 
@@ -1414,22 +1633,226 @@ fn block_always_returns(blk: &HirBlock) -> bool {
     false
 }
 
-fn collect_mutated_vars(blk: &HirBlock, out: &mut HashSet<String>) {
+fn join_reachable_oct(a: Octagon, b: Octagon) -> Octagon {
+    match (a.bottom, b.bottom) {
+        (true, true) => {
+            let mut r = Octagon::new();
+            r.bottom = true;
+            r
+        }
+        (true, false) => b,
+        (false, true) => a,
+        (false, false) => a.join(&b),
+    }
+}
+
+fn collect_mutated_vars_lvalue(
+    lv: &HirLValue,
+    fn_param_modes: &HashMap<String, Vec<ParamMode>>,
+    out: &mut HashSet<String>,
+) {
+    match lv {
+        HirLValue::Var { name, .. } => {
+            out.insert(name.clone());
+            out.insert(len_var(name));
+        }
+        HirLValue::Field { base, .. } => {
+            collect_mutated_vars_lvalue(base, fn_param_modes, out);
+        }
+        HirLValue::VecIndex { base, index, .. } => {
+            collect_mutated_vars_expr(index, fn_param_modes, out);
+            if let HirLValue::VecIndex { .. } | HirLValue::Field { .. } = base.as_ref() {
+                collect_mutated_vars_lvalue(base, fn_param_modes, out);
+            }
+        }
+        HirLValue::TableColIndex { index, .. } => {
+            collect_mutated_vars_expr(index, fn_param_modes, out);
+        }
+        HirLValue::SharedIndex { row, col, .. } => {
+            collect_mutated_vars_expr(row, fn_param_modes, out);
+            if let Some(c) = col {
+                collect_mutated_vars_expr(c, fn_param_modes, out);
+            }
+        }
+    }
+}
+
+fn collect_mutated_vars(
+    blk: &HirBlock,
+    fn_param_modes: &HashMap<String, Vec<ParamMode>>,
+    out: &mut HashSet<String>,
+) {
     for s in &blk.stmts {
         match s {
-            HirStmt::Assign { target: HirLValue::Var { name, .. }, .. } => {
-                out.insert(name.clone());
+            HirStmt::Let { value, .. } => {
+                collect_mutated_vars_expr(value, fn_param_modes, out);
             }
-            HirStmt::If { then_block, else_block, .. } => {
-                collect_mutated_vars(then_block, out);
+            HirStmt::Assign { target, value, .. } => {
+                collect_mutated_vars_lvalue(target, fn_param_modes, out);
+                collect_mutated_vars_expr(value, fn_param_modes, out);
+            }
+            HirStmt::If { cond, then_block, else_block, .. } => {
+                collect_mutated_vars_expr(cond, fn_param_modes, out);
+                collect_mutated_vars(then_block, fn_param_modes, out);
                 if let Some(eb) = else_block {
-                    collect_mutated_vars(eb, out);
+                    collect_mutated_vars(eb, fn_param_modes, out);
                 }
             }
-            HirStmt::While { body, .. } | HirStmt::ForRange { body, .. } => {
-                collect_mutated_vars(body, out);
+            HirStmt::While { cond, body, .. } => {
+                collect_mutated_vars_expr(cond, fn_param_modes, out);
+                collect_mutated_vars(body, fn_param_modes, out);
             }
-            _ => {}
+            HirStmt::ForRange { start, end, body, .. } => {
+                collect_mutated_vars_expr(start, fn_param_modes, out);
+                collect_mutated_vars_expr(end, fn_param_modes, out);
+                collect_mutated_vars(body, fn_param_modes, out);
+            }
+            HirStmt::GpuFor2D { r_start, r_end, c_start, c_end, body, .. } => {
+                collect_mutated_vars_expr(r_start, fn_param_modes, out);
+                collect_mutated_vars_expr(r_end, fn_param_modes, out);
+                collect_mutated_vars_expr(c_start, fn_param_modes, out);
+                collect_mutated_vars_expr(c_end, fn_param_modes, out);
+                collect_mutated_vars(body, fn_param_modes, out);
+            }
+            HirStmt::Return { value, .. } => {
+                if let Some(v) = value {
+                    collect_mutated_vars_expr(v, fn_param_modes, out);
+                }
+            }
+            HirStmt::Become { args, .. } => {
+                for (_, a) in args {
+                    collect_mutated_vars_expr(a, fn_param_modes, out);
+                }
+            }
+            HirStmt::Assert { cond, .. } => {
+                collect_mutated_vars_expr(cond, fn_param_modes, out);
+            }
+            HirStmt::Expr(e) => {
+                collect_mutated_vars_expr(e, fn_param_modes, out);
+            }
+            HirStmt::SharedTile { .. } | HirStmt::Break(_) | HirStmt::Continue(_) => {}
+        }
+    }
+    if let Some(t) = &blk.tail_expr {
+        collect_mutated_vars_expr(t, fn_param_modes, out);
+    }
+}
+
+fn collect_mutated_vars_expr(
+    expr: &HirExpr,
+    fn_param_modes: &HashMap<String, Vec<ParamMode>>,
+    out: &mut HashSet<String>,
+) {
+    match &expr.kind {
+        HirExprKind::IntLit(_)
+        | HirExprKind::FloatLit(_)
+        | HirExprKind::BoolLit(_)
+        | HirExprKind::StrLit(_)
+        | HirExprKind::Var(_) => {}
+        HirExprKind::Binary { lhs, rhs, .. } => {
+            collect_mutated_vars_expr(lhs, fn_param_modes, out);
+            collect_mutated_vars_expr(rhs, fn_param_modes, out);
+        }
+        HirExprKind::Unary { operand, .. }
+        | HirExprKind::Cast { expr: operand, .. }
+        | HirExprKind::Field { base: operand, .. }
+        | HirExprKind::VecLen { vec: operand }
+        | HirExprKind::TableLen { table: operand, .. }
+        | HirExprKind::StrLen { str_expr: operand } => {
+            collect_mutated_vars_expr(operand, fn_param_modes, out);
+        }
+        HirExprKind::VecNew { capacity, .. } => {
+            if let Some(c) = capacity {
+                collect_mutated_vars_expr(c, fn_param_modes, out);
+            }
+        }
+        HirExprKind::TableNew { capacity, .. } => {
+            collect_mutated_vars_expr(capacity, fn_param_modes, out);
+        }
+        HirExprKind::Call { callee, args } => {
+            let callee_modes = fn_param_modes.get(callee);
+            for (idx, (mode, a)) in args.iter().enumerate() {
+                collect_mutated_vars_expr(a, fn_param_modes, out);
+                let is_mut = matches!(mode, ParamMode::Mut)
+                    || callee_modes
+                        .and_then(|ms| ms.get(idx))
+                        .is_some_and(|m| matches!(m, ParamMode::Mut));
+                if is_mut {
+                    if let Some(root) = expr_root_var_name(a) {
+                        out.insert(root.to_string());
+                        out.insert(len_var(root));
+                    }
+                }
+            }
+        }
+        HirExprKind::VecPush { vec, value } => {
+            if let HirExprKind::Var(vname) = &vec.kind {
+                out.insert(len_var(vname));
+            }
+            collect_mutated_vars_expr(vec, fn_param_modes, out);
+            collect_mutated_vars_expr(value, fn_param_modes, out);
+        }
+        HirExprKind::TablePush { table, values, .. } => {
+            if let HirExprKind::Var(tname) = &table.kind {
+                out.insert(len_var(tname));
+            }
+            collect_mutated_vars_expr(table, fn_param_modes, out);
+            for v in values {
+                collect_mutated_vars_expr(v, fn_param_modes, out);
+            }
+        }
+        HirExprKind::VecIndex { vec, index } => {
+            collect_mutated_vars_expr(vec, fn_param_modes, out);
+            collect_mutated_vars_expr(index, fn_param_modes, out);
+        }
+        HirExprKind::TableColIndex { table, index, .. } => {
+            collect_mutated_vars_expr(table, fn_param_modes, out);
+            collect_mutated_vars_expr(index, fn_param_modes, out);
+        }
+        HirExprKind::SharedIndex { row, col, .. } => {
+            collect_mutated_vars_expr(row, fn_param_modes, out);
+            if let Some(c) = col {
+                collect_mutated_vars_expr(c, fn_param_modes, out);
+            }
+        }
+        HirExprKind::IfExpr { cond, then_block, else_block } => {
+            collect_mutated_vars_expr(cond, fn_param_modes, out);
+            collect_mutated_vars(then_block, fn_param_modes, out);
+            collect_mutated_vars(else_block, fn_param_modes, out);
+        }
+        HirExprKind::Match { scrutinee, arms } => {
+            collect_mutated_vars_expr(scrutinee, fn_param_modes, out);
+            for arm in arms {
+                collect_mutated_vars(&arm.body, fn_param_modes, out);
+            }
+        }
+        HirExprKind::StructLit { fields, .. } => {
+            for (_, v) in fields {
+                collect_mutated_vars_expr(v, fn_param_modes, out);
+            }
+        }
+        HirExprKind::EnumLit { payload, .. } => {
+            for a in payload {
+                collect_mutated_vars_expr(a, fn_param_modes, out);
+            }
+        }
+        HirExprKind::StrSlice { base, start, end } => {
+            collect_mutated_vars_expr(base, fn_param_modes, out);
+            collect_mutated_vars_expr(start, fn_param_modes, out);
+            collect_mutated_vars_expr(end, fn_param_modes, out);
+        }
+        HirExprKind::StrInterp { parts } => {
+            for p in parts {
+                if let zelo_syntax::hir::HirInterpPart::Expr(e) = p {
+                    collect_mutated_vars_expr(e, fn_param_modes, out);
+                }
+            }
+        }
+        HirExprKind::ParReduce { start, end, init, body, .. } => {
+            collect_mutated_vars_expr(start, fn_param_modes, out);
+            collect_mutated_vars_expr(end, fn_param_modes, out);
+            collect_mutated_vars_expr(init, fn_param_modes, out);
+            collect_mutated_vars(body, fn_param_modes, out);
         }
     }
 }

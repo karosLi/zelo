@@ -233,7 +233,11 @@ fn rewrite_expr_calls(
                 rewrite_expr_calls(a, consts, templates, spec_map, stats);
             }
             if let Some(template) = templates.get(callee.as_str()) {
-                if template.params.len() == args.len() {
+                // Never drop `requires` / `ensures` contracts by cloning into an uncontracted specialization!
+                if template.params.len() == args.len()
+                    && template.requires.is_empty()
+                    && template.ensures.is_empty()
+                {
                     let mut static_bindings: Vec<Option<StaticVal>> = Vec::with_capacity(args.len());
                     let mut has_static = false;
                     for (mode, arg) in args.iter() {

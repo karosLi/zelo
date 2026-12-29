@@ -67,6 +67,15 @@ pub fn check_effects(prog: &HirProgram) -> Vec<Diagnostic> {
                 }
             }
         }
+        // Contracts (`requires` / `ensures`) MUST be strictly pure (zero I/O, FS, net, or clock side effects)
+        // so dependencies can never bypass E0401/E0402 capability ceilings via contract expressions!
+        let pure_empty: HashSet<String> = HashSet::new();
+        for req in &f.requires {
+            check_expr_effects(req, &f.name, &pure_empty, &fn_effects, &mut errors);
+        }
+        for ens in &f.ensures {
+            check_expr_effects(ens, &f.name, &pure_empty, &fn_effects, &mut errors);
+        }
         check_block_effects(&f.body, &f.name, &allowed, &fn_effects, &mut errors);
     }
 
@@ -164,6 +173,21 @@ fn check_block_effects(
             HirStmt::Become { callee, args, span } => {
                 for (_, a) in args {
                     check_expr_effects(a, fn_name, allowed, fn_effects, errors);
+                }
+                if let Some(req_eff) = builtin_effect(callee) {
+                    if !allowed.contains(req_eff) {
+                        errors.push(
+                            Diagnostic::error(
+                                "E0401",
+                                format!(
+                                    "function `{}` tail-calls `{}` which requires capability `{}`, not declared in `with` clause",
+                                    fn_name, callee, req_eff
+                                ),
+                                *span,
+                            )
+                            .with_hint(format!("add `with {}` to `{}`", req_eff, fn_name)),
+                        );
+                    }
                 }
                 if let Some(callee_effs) = fn_effects.get(callee) {
                     for eff in callee_effs {

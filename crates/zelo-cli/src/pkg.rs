@@ -11,7 +11,7 @@ pub struct PackageManifest {
     pub version: String,
     pub edition: String,
     pub entry: String,
-    pub capabilities: Vec<String>,
+    pub capabilities: Option<Vec<String>>,
     pub deps: BTreeMap<String, DepSpec>,
 }
 
@@ -118,9 +118,24 @@ pub fn cmd_pkg(args: &[String]) -> i32 {
                 eprintln!("zelo pkg init: {}", e);
                 return 1;
             }
-            let _ = write_lockfile(&cwd);
-            println!("initialized zelo.toml and zelo.lock for `{}`", name);
-            0
+            if cwd.join("src/main.zl").is_file() {
+                match write_lockfile(&cwd) {
+                    Ok(_) => {
+                        println!("initialized zelo.toml and zelo.lock for `{}`", name);
+                        0
+                    }
+                    Err(e) => {
+                        eprintln!("zelo pkg init: wrote zelo.toml, but lockfile failed: {}", e);
+                        1
+                    }
+                }
+            } else {
+                println!(
+                    "initialized zelo.toml for `{}` (create src/main.zl and run `zelo pkg lock`)",
+                    name
+                );
+                0
+            }
         }
         "add" => {
             let Some(dep_name) = args.get(1) else {
@@ -148,25 +163,76 @@ pub fn cmd_pkg(args: &[String]) -> i32 {
                 return 2;
             };
             let manifest_path = cwd.join("zelo.toml");
-            let mut content = match fs::read_to_string(&manifest_path) {
+            let content = match fs::read_to_string(&manifest_path) {
                 Ok(s) => s,
                 Err(e) => {
                     eprintln!("zelo pkg add: cannot read zelo.toml: {}", e);
                     return 1;
                 }
             };
+            let orig_content = content.clone();
             let caps_str: Vec<String> = caps.iter().map(|c| format!("\"{}\"", c)).collect();
-            let entry = format!(
-                "{} = {{ path = \"{}\", allow = [{}] }}\n",
+            let entry_line = format!(
+                "{} = {{ path = \"{}\", allow = [{}] }}",
                 dep_name,
                 dp,
                 caps_str.join(", ")
             );
-            if !content.contains("[dependencies]") {
-                content.push_str("\n[dependencies]\n");
+            // Replace existing entry in `[dependencies]`, or insert right before the next `[section]` header!
+            let mut replaced = false;
+            let mut saw_deps_section = false;
+            let mut in_deps = false;
+            let mut inserted_before_next_section = false;
+            let mut out_lines: Vec<String> = Vec::new();
+            for raw in content.lines() {
+                let stripped = raw.split('#').next().unwrap_or("").trim();
+                if stripped.starts_with('[') && stripped.ends_with(']') {
+                    if in_deps && !replaced && !inserted_before_next_section {
+                        out_lines.push(entry_line.clone());
+                        inserted_before_next_section = true;
+                    }
+                    let sec = stripped[1..stripped.len() - 1]
+                        .trim()
+                        .trim_matches('"')
+                        .trim_matches('\'');
+                    in_deps = sec == "dependencies";
+                    if in_deps {
+                        saw_deps_section = true;
+                    }
+                    out_lines.push(raw.to_string());
+                    continue;
+                }
+                if in_deps {
+                    if let Some((k, _)) = stripped.split_once('=') {
+                        let k_dec = k.trim().trim_matches('"').trim_matches('\'');
+                        if k_dec == dep_name {
+                            out_lines.push(entry_line.clone());
+                            replaced = true;
+                            continue;
+                        }
+                    }
+                }
+                out_lines.push(raw.to_string());
             }
-            content.push_str(&entry);
-            if let Err(e) = fs::write(&manifest_path, content) {
+            if !replaced && !inserted_before_next_section {
+                if !saw_deps_section {
+                    if !out_lines.is_empty() && !out_lines.last().is_some_and(|l| l.is_empty()) {
+                        out_lines.push(String::new());
+                    }
+                    out_lines.push("[dependencies]".to_string());
+                }
+                out_lines.push(entry_line);
+            }
+            let mut new_content = out_lines.join("\n");
+            new_content.push('\n');
+            if let Err(e) = zelo_syntax::parse_zelo_manifest_str(
+                &new_content,
+                &manifest_path.display().to_string(),
+            ) {
+                eprintln!("zelo pkg add: resulting manifest is invalid: {}", e);
+                return 1;
+            }
+            if let Err(e) = fs::write(&manifest_path, new_content) {
                 eprintln!("zelo pkg add: {}", e);
                 return 1;
             }
@@ -182,7 +248,8 @@ pub fn cmd_pkg(args: &[String]) -> i32 {
                     0
                 }
                 Err(e) => {
-                    eprintln!("zelo pkg lock error: {}", e);
+                    let _ = fs::write(&manifest_path, orig_content);
+                    eprintln!("zelo pkg lock error (reverted zelo.toml): {}", e);
                     1
                 }
             }
@@ -210,7 +277,10 @@ pub fn cmd_pkg(args: &[String]) -> i32 {
         "list" => match parse_manifest(&cwd.join("zelo.toml")) {
             Ok(m) => {
                 println!("Package: {} v{} (edition {}, entry: {})", m.name, m.version, m.edition, m.entry);
-                println!("Allowed capabilities: [{}]", m.capabilities.join(", "));
+                match &m.capabilities {
+                    Some(caps) => println!("Allowed capabilities: [{}]", caps.join(", ")),
+                    None => println!("Allowed capabilities: (unrestricted)"),
+                }
                 if m.deps.is_empty() {
                     println!("Dependencies: (none)");
                 } else {
@@ -251,83 +321,58 @@ pub fn cmd_pkg(args: &[String]) -> i32 {
 
 pub fn parse_manifest(path: &Path) -> Result<PackageManifest, String> {
     let text = fs::read_to_string(path).map_err(|e| format!("failed to read `{}`: {}", path.display(), e))?;
-    let mut name = String::new();
-    let mut version = "0.1.0".to_string();
-    let mut edition = "2026".to_string();
-    let mut entry = "src/main.zl".to_string();
-    let mut capabilities = Vec::new();
+    let parsed = zelo_syntax::parse_zelo_manifest_str(&text, &path.display().to_string())?;
     let mut deps = BTreeMap::new();
-    let mut section = String::new();
-
-    for raw_line in text.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if line.starts_with('[') && line.ends_with(']') {
-            section = line[1..line.len() - 1].trim().to_string();
-            continue;
-        }
-        let Some((k, v)) = line.split_once('=') else { continue };
-        let k = k.trim();
-        let v = v.trim();
-        match section.as_str() {
-            "package" => match k {
-                "name" => name = unquote(v),
-                "version" => version = unquote(v),
-                "edition" => edition = unquote(v),
-                "entry" => entry = unquote(v),
-                _ => {}
+    for d in parsed.deps {
+        deps.insert(
+            d.name,
+            DepSpec {
+                path: d.path,
+                allow_caps: d.allow_caps,
             },
-            "capabilities" if k == "allow" => {
-                capabilities = parse_str_list(v);
-            }
-            "dependencies" => {
-                let path_val = extract_inline_field(v, "path").unwrap_or_else(|| unquote(v));
-                let allow_caps = extract_inline_list(v, "allow");
-                deps.insert(
-                    k.to_string(),
-                    DepSpec {
-                        path: path_val,
-                        allow_caps,
-                    },
-                );
-            }
-            _ => {}
-        }
+        );
     }
     Ok(PackageManifest {
-        name,
-        version,
-        edition,
-        entry,
-        capabilities,
+        name: parsed.name,
+        version: parsed.version,
+        edition: parsed.edition,
+        entry: parsed.entry,
+        capabilities: parsed.capabilities,
         deps,
     })
 }
 
 pub fn write_lockfile(project_root: &Path) -> Result<usize, String> {
     let manifest = parse_manifest(&project_root.join("zelo.toml"))?;
+    let (entry_hash, dep_loaded) = hash_root_and_collect_loaded(project_root, &manifest)?;
     let mut lock = String::from("# Zelo deterministic lockfile v1 (SHA-256 content-addressed)\n\n");
 
-    let entry_hash = hash_path_recursive(&project_root.join(&manifest.entry));
-    lock.push_str(&format!(
-        "[[package]]\nname = \"{}\"\nversion = \"{}\"\nsha256 = \"{}\"\ncapabilities = [{}]\n\n",
-        manifest.name,
-        manifest.version,
-        entry_hash,
-        manifest
-            .capabilities
-            .iter()
-            .map(|c| format!("\"{}\"", c))
-            .collect::<Vec<_>>()
-            .join(", ")
-    ));
+    match &manifest.capabilities {
+        Some(caps) => {
+            lock.push_str(&format!(
+                "[[package]]\nname = \"{}\"\nversion = \"{}\"\nsha256 = \"{}\"\ncapabilities = [{}]\n\n",
+                manifest.name,
+                manifest.version,
+                entry_hash,
+                caps.iter()
+                    .map(|c| format!("\"{}\"", c))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        None => {
+            lock.push_str(&format!(
+                "[[package]]\nname = \"{}\"\nversion = \"{}\"\nsha256 = \"{}\"\ncapabilities_unrestricted = true\n\n",
+                manifest.name, manifest.version, entry_hash
+            ));
+        }
+    }
 
     let mut count = 1usize;
     for (dep_name, spec) in &manifest.deps {
         let dep_root = project_root.join(&spec.path);
-        let h = hash_path_recursive(&dep_root);
+        let extra = dep_loaded.get(dep_name).map(|v| v.as_slice()).unwrap_or(&[]);
+        let h = hash_dep_package(&dep_root, extra)?;
         lock.push_str(&format!(
             "[[package]]\nname = \"{}\"\nsource = \"path+{}\"\nsha256 = \"{}\"\nallow_capabilities = [{}]\n\n",
             dep_name,
@@ -346,72 +391,133 @@ pub fn write_lockfile(project_root: &Path) -> Result<usize, String> {
     Ok(count)
 }
 
+#[derive(Debug, Clone)]
+struct LockedPkg {
+    sha256: String,
+    caps: Option<Vec<String>>,
+    unrestricted: bool,
+}
+
 pub fn verify_lockfile(project_root: &Path) -> Result<usize, String> {
     let manifest = parse_manifest(&project_root.join("zelo.toml"))?;
     let lock_text = fs::read_to_string(project_root.join("zelo.lock"))
         .map_err(|e| format!("cannot read zelo.lock: {}", e))?;
 
-    let mut locked: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
+    let mut locked: BTreeMap<String, LockedPkg> = BTreeMap::new();
     let mut cur_name = String::new();
     let mut cur_sha = String::new();
-    let mut cur_caps: Vec<String> = Vec::new();
-    let flush = |locked: &mut BTreeMap<String, (String, Vec<String>)>,
+    let mut cur_caps: Option<Vec<String>> = None;
+    let mut cur_unrestricted = false;
+    let flush = |locked: &mut BTreeMap<String, LockedPkg>,
                  name: &mut String,
                  sha: &mut String,
-                 caps: &mut Vec<String>| {
+                 caps: &mut Option<Vec<String>>,
+                 unrestricted: &mut bool|
+     -> Result<(), String> {
         if !name.is_empty() {
+            let key = std::mem::take(name);
+            if locked.contains_key(&key) {
+                return Err(format!("duplicate `[[package]]` record `{}` in zelo.lock", key));
+            }
+            if *unrestricted && caps.is_some() {
+                return Err(format!(
+                    "conflicting capability policy in zelo.lock record `{}`",
+                    key
+                ));
+            }
             locked.insert(
-                std::mem::take(name),
-                (std::mem::take(sha), std::mem::take(caps)),
+                key,
+                LockedPkg {
+                    sha256: std::mem::take(sha),
+                    caps: caps.take(),
+                    unrestricted: std::mem::take(unrestricted),
+                },
             );
         }
+        Ok(())
     };
     for raw in lock_text.lines() {
         let line = raw.trim();
         if line == "[[package]]" {
-            flush(&mut locked, &mut cur_name, &mut cur_sha, &mut cur_caps);
+            flush(
+                &mut locked,
+                &mut cur_name,
+                &mut cur_sha,
+                &mut cur_caps,
+                &mut cur_unrestricted,
+            )?;
             continue;
         }
         let Some((k, v)) = line.split_once('=') else { continue };
         match k.trim() {
             "name" => cur_name = unquote(v),
             "sha256" => cur_sha = unquote(v),
-            "capabilities" | "allow_capabilities" => cur_caps = parse_str_list(v),
+            "capabilities" | "allow_capabilities" => cur_caps = Some(parse_str_list(v)),
+            "capabilities_unrestricted" => cur_unrestricted = v.trim() == "true",
             _ => {}
         }
     }
-    flush(&mut locked, &mut cur_name, &mut cur_sha, &mut cur_caps);
+    flush(
+        &mut locked,
+        &mut cur_name,
+        &mut cur_sha,
+        &mut cur_caps,
+        &mut cur_unrestricted,
+    )?;
 
-    let entry_hash = hash_path_recursive(&project_root.join(&manifest.entry));
-    let Some((exp_root_sha, exp_root_caps)) = locked.get(&manifest.name) else {
+    let (entry_hash, dep_loaded) = hash_root_and_collect_loaded(project_root, &manifest)?;
+    let Some(root_rec) = locked.get(&manifest.name) else {
         return Err(format!("root package `{}` missing from zelo.lock", manifest.name));
     };
-    if exp_root_sha != &entry_hash {
+    if root_rec.sha256 != entry_hash {
         return Err(format!(
             "SHA-256 mismatch for root package `{}` (lock {}, disk {})",
-            manifest.name, exp_root_sha, entry_hash
+            manifest.name, root_rec.sha256, entry_hash
         ));
     }
-    if exp_root_caps != &manifest.capabilities {
+    let exp_root_policy: Option<Vec<String>> = if root_rec.unrestricted {
+        None
+    } else if let Some(ref c) = root_rec.caps {
+        Some(c.clone())
+    } else {
+        return Err(format!(
+            "missing capability policy for root package `{}` in zelo.lock",
+            manifest.name
+        ));
+    };
+    if exp_root_policy != manifest.capabilities {
         return Err(format!(
             "capability allowlist drift for root package `{}` (lock {:?}, zelo.toml {:?})",
-            manifest.name, exp_root_caps, manifest.capabilities
+            manifest.name, exp_root_policy, manifest.capabilities
         ));
     }
 
     let mut verified = 1usize;
     for (dep_name, spec) in &manifest.deps {
         let dep_root = project_root.join(&spec.path);
-        let actual_sha = hash_path_recursive(&dep_root);
-        let Some((exp_sha, exp_caps)) = locked.get(dep_name) else {
+        let extra = dep_loaded.get(dep_name).map(|v| v.as_slice()).unwrap_or(&[]);
+        let actual_sha = hash_dep_package(&dep_root, extra)?;
+        let Some(dep_rec) = locked.get(dep_name) else {
             return Err(format!("dependency `{}` missing from zelo.lock (run `zelo pkg lock`)", dep_name));
         };
-        if exp_sha != &actual_sha {
+        if dep_rec.sha256 != actual_sha {
             return Err(format!(
                 "SHA-256 tampering detected in dependency `{}` (lock {}, disk {})",
-                dep_name, exp_sha, actual_sha
+                dep_name, dep_rec.sha256, actual_sha
             ));
         }
+        if dep_rec.unrestricted {
+            return Err(format!(
+                "dependency `{}` cannot be marked capabilities_unrestricted in zelo.lock",
+                dep_name
+            ));
+        }
+        let Some(ref exp_caps) = dep_rec.caps else {
+            return Err(format!(
+                "missing allow_capabilities for dependency `{}` in zelo.lock",
+                dep_name
+            ));
+        };
         if exp_caps != &spec.allow_caps {
             return Err(format!(
                 "capability allowlist drift in dependency `{}` (lock {:?}, zelo.toml {:?})",
@@ -423,40 +529,212 @@ pub fn verify_lockfile(project_root: &Path) -> Result<usize, String> {
     Ok(verified)
 }
 
-fn hash_path_recursive(path: &Path) -> String {
-    let mut acc = Vec::new();
-    collect_files_bytes(path, path, &mut acc);
-    let digest = sha256(&acc);
-    digest.iter().map(|b| format!("{:02x}", b)).collect()
-}
+/// Hashes all root package sources + selected entry path + loaded import edges (propagating loader errors!),
+/// and returns any loaded files belonging to each declared dependency so they are included in that dep's digest.
+fn hash_root_and_collect_loaded(
+    project_root: &Path,
+    manifest: &PackageManifest,
+) -> Result<(String, BTreeMap<String, Vec<PathBuf>>), String> {
+    let entry_path = project_root.join(&manifest.entry);
+    if !entry_path.exists() {
+        return Err(format!("entry file `{}` does not exist", entry_path.display()));
+    }
+    let expected_manifest = fs::canonicalize(project_root.join("zelo.toml"))
+        .map_err(|e| format!("failed to canonicalize project `zelo.toml`: {}", e))?;
+    let entry_canon = fs::canonicalize(&entry_path)
+        .map_err(|e| format!("failed to canonicalize `{}`: {}", entry_path.display(), e))?;
+    let dep_roots: Vec<(String, PathBuf)> = manifest
+        .deps
+        .iter()
+        .map(|(name, s)| {
+            let p = project_root.join(&s.path);
+            let canon = fs::canonicalize(&p).unwrap_or(p);
+            (name.clone(), canon)
+        })
+        .collect();
+    let dep_dirs: Vec<PathBuf> = dep_roots.iter().map(|(_, p)| p.clone()).collect();
 
-fn collect_files_bytes(root: &Path, path: &Path, acc: &mut Vec<u8>) {
-    if path.is_file() {
-        let rel = path.strip_prefix(root).unwrap_or(path);
+    let (_, loaded) = zelo_syntax::load_program_with_files(&entry_path).map_err(|diags| {
+        diags
+            .into_iter()
+            .map(|d| d.message)
+            .collect::<Vec<_>>()
+            .join("; ")
+    })?;
+
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut dep_loaded: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
+    let entry_dir = entry_path.parent().unwrap_or(project_root);
+    collect_source_files(entry_dir, &dep_dirs, &mut files)?;
+
+    let mut saw_expected_manifest = false;
+    let mut loaded_root_order: Vec<PathBuf> = Vec::new();
+    for f in loaded {
+        if f.file_name().is_some_and(|n| n == "zelo.toml") {
+            let canon_m = fs::canonicalize(&f)
+                .map_err(|e| format!("failed to canonicalize `{}`: {}", f.display(), e))?;
+            if canon_m != expected_manifest {
+                return Err(format!(
+                    "entry `{}` resolved shadowed manifest `{}` instead of `{}`",
+                    manifest.entry,
+                    canon_m.display(),
+                    expected_manifest.display()
+                ));
+            }
+            saw_expected_manifest = true;
+            continue;
+        }
+        let canon = fs::canonicalize(&f)
+            .map_err(|e| format!("failed to canonicalize `{}`: {}", f.display(), e))?;
+        if let Some((dep_name, _)) = dep_roots
+            .iter()
+            .find(|(_, d)| canon == *d || canon.starts_with(d))
+        {
+            dep_loaded.entry(dep_name.clone()).or_default().push(canon);
+        } else {
+            loaded_root_order.push(canon.clone());
+            files.push(canon);
+        }
+    }
+    if !saw_expected_manifest {
+        return Err(format!(
+            "entry `{}` did not resolve under project manifest `{}`",
+            manifest.entry,
+            expected_manifest.display()
+        ));
+    }
+    files.sort();
+    files.dedup();
+    if files.is_empty() {
+        return Err(format!("no source files found for root package `{}`", manifest.name));
+    }
+    let root_canon = fs::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
+    let mut acc = Vec::new();
+    // Bind selected entry logical + canonical path into the root digest!
+    acc.extend_from_slice(b"entry:");
+    acc.extend_from_slice(manifest.entry.as_bytes());
+    acc.push(0);
+    let entry_rel = entry_canon.strip_prefix(&root_canon).unwrap_or(&entry_canon);
+    acc.extend_from_slice(entry_rel.to_string_lossy().as_bytes());
+    acc.push(0xff);
+    // Bind resolved root import sequence (catches symlink retargeting between existing files!)
+    for lp in &loaded_root_order {
+        acc.extend_from_slice(b"load:");
+        let rel = lp.strip_prefix(&root_canon).unwrap_or(lp);
         acc.extend_from_slice(rel.to_string_lossy().as_bytes());
         acc.push(0);
-        if let Ok(b) = fs::read(path) {
-            acc.extend_from_slice(&b);
-        }
+    }
+    acc.push(0xff);
+    for p in files {
+        let rel = p.strip_prefix(&root_canon).unwrap_or(&p);
+        acc.extend_from_slice(rel.to_string_lossy().as_bytes());
+        acc.push(0);
+        let bytes = fs::read(&p).map_err(|e| format!("failed to read `{}`: {}", p.display(), e))?;
+        acc.extend_from_slice(&bytes);
         acc.push(0xff);
+    }
+    let digest = sha256(&acc);
+    Ok((digest.iter().map(|b| format!("{:02x}", b)).collect(), dep_loaded))
+}
+
+fn hash_dep_package(path: &Path, extra_loaded: &[PathBuf]) -> Result<String, String> {
+    if !path.exists() {
+        return Err(format!("path `{}` does not exist", path.display()));
+    }
+    let root_canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut entries: Vec<(PathBuf, PathBuf)> = Vec::new();
+    collect_dep_files(path, &mut entries)?;
+    let mut files: Vec<PathBuf> = Vec::new();
+    for (_, canon) in &entries {
+        files.push(canon.clone());
+    }
+    for f in extra_loaded {
+        files.push(f.clone());
+    }
+    files.sort();
+    files.dedup();
+    let mut acc = Vec::new();
+    // Bind logical -> canonical mapping for every file/symlink inside the dep directory
+    for (logical, canon) in &entries {
+        acc.extend_from_slice(b"map:");
+        let lrel = logical.strip_prefix(path).unwrap_or(logical);
+        let crel = canon.strip_prefix(&root_canon).unwrap_or(canon);
+        acc.extend_from_slice(lrel.to_string_lossy().as_bytes());
+        acc.push(0);
+        acc.extend_from_slice(crel.to_string_lossy().as_bytes());
+        acc.push(0);
+    }
+    acc.push(0xff);
+    // Bind ordered canonical paths actually loaded for this dependency
+    for lp in extra_loaded {
+        acc.extend_from_slice(b"load:");
+        let rel = lp.strip_prefix(&root_canon).unwrap_or(lp);
+        acc.extend_from_slice(rel.to_string_lossy().as_bytes());
+        acc.push(0);
+    }
+    acc.push(0xff);
+    for p in files {
+        let rel = p.strip_prefix(&root_canon).unwrap_or(&p);
+        acc.extend_from_slice(rel.to_string_lossy().as_bytes());
+        acc.push(0);
+        let b = fs::read(&p).map_err(|e| format!("failed to read `{}`: {}", p.display(), e))?;
+        acc.extend_from_slice(&b);
+        acc.push(0xff);
+    }
+    let digest = sha256(&acc);
+    Ok(digest.iter().map(|b| format!("{:02x}", b)).collect())
+}
+
+fn collect_source_files(dir: &Path, exclude_dirs: &[PathBuf], out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let rd = fs::read_dir(dir).map_err(|e| format!("failed to read directory `{}`: {}", dir.display(), e))?;
+    let mut entries: Vec<PathBuf> = Vec::new();
+    for entry in rd {
+        entries.push(entry.map_err(|e| e.to_string())?.path());
+    }
+    entries.sort();
+    for p in entries {
+        let canon = fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+        if exclude_dirs.iter().any(|d| canon == *d || canon.starts_with(d)) {
+            continue;
+        }
+        if p.is_dir() {
+            let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if fname != ".git" && fname != "target" {
+                collect_source_files(&p, exclude_dirs, out)?;
+            }
+        } else if p.extension().is_some_and(|e| e == "zl") {
+            out.push(canon);
+        }
+    }
+    Ok(())
+}
+
+fn collect_dep_files(path: &Path, out: &mut Vec<(PathBuf, PathBuf)>) -> Result<(), String> {
+    if path.is_file() {
+        let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        out.push((path.to_path_buf(), canon));
     } else if path.is_dir() {
-        if let Ok(rd) = fs::read_dir(path) {
-            let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|x| x.path())).collect();
-            entries.sort();
-            for p in entries {
-                if p.is_dir() {
-                    let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
-                    if fname != ".git" && fname != "target" {
-                        collect_files_bytes(root, &p, acc);
-                    }
-                } else if p.extension().is_some_and(|e| e == "zl")
-                    || p.file_name().is_some_and(|n| n == "zelo.toml")
-                {
-                    collect_files_bytes(root, &p, acc);
+        let rd = fs::read_dir(path).map_err(|e| format!("failed to read directory `{}`: {}", path.display(), e))?;
+        let mut entries: Vec<PathBuf> = Vec::new();
+        for entry in rd {
+            entries.push(entry.map_err(|e| e.to_string())?.path());
+        }
+        entries.sort();
+        for p in entries {
+            if p.is_dir() {
+                let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                if fname != ".git" && fname != "target" {
+                    collect_dep_files(&p, out)?;
                 }
+            } else if p.extension().is_some_and(|e| e == "zl")
+                || p.file_name().is_some_and(|n| n == "zelo.toml")
+            {
+                let canon = fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+                out.push((p, canon));
             }
         }
     }
+    Ok(())
 }
 
 fn unquote(s: &str) -> String {
@@ -470,25 +748,4 @@ fn parse_str_list(s: &str) -> Vec<String> {
         .map(|x| x.trim().trim_matches('"').to_string())
         .filter(|x| !x.is_empty())
         .collect()
-}
-
-fn extract_inline_field(s: &str, key: &str) -> Option<String> {
-    let needle = format!("{} =", key);
-    let pos = s.find(&needle).or_else(|| s.find(&format!("{}=", key)))?;
-    let rest = &s[pos + key.len()..];
-    let eq = rest.find('=')?;
-    let after = rest[eq + 1..].trim_start();
-    if let Some(stripped) = after.strip_prefix('"') {
-        let end = stripped.find('"')?;
-        return Some(stripped[..end].to_string());
-    }
-    None
-}
-
-fn extract_inline_list(s: &str, key: &str) -> Vec<String> {
-    let Some(pos) = s.find(key) else { return Vec::new() };
-    let rest = &s[pos + key.len()..];
-    let Some(lb) = rest.find('[') else { return Vec::new() };
-    let Some(rb) = rest[lb..].find(']') else { return Vec::new() };
-    parse_str_list(&rest[lb..lb + rb + 1])
 }

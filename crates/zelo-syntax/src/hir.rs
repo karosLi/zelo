@@ -1547,11 +1547,58 @@ impl<'a> Lowerer<'a> {
                     }
                     (Ty::Table(tname), "push") => {
                         let tn = tname.clone();
+                        let col_tys: Option<Vec<Ty>> = self
+                            .hir_tables
+                            .iter()
+                            .find(|t| t.name == tn)
+                            .map(|t| t.columns.iter().map(|(_, ty)| ty.clone()).collect());
+                        let mut coerced = hargs;
+                        if let Some(cols) = col_tys {
+                            if coerced.len() != cols.len() {
+                                self.errors.push(Diagnostic::error(
+                                    "E0204",
+                                    format!(
+                                        "`{}.push` expects {} column value(s), got {}",
+                                        tn,
+                                        cols.len(),
+                                        coerced.len()
+                                    ),
+                                    span,
+                                ));
+                            } else {
+                                for (arg, cty) in coerced.iter_mut().zip(cols.iter()) {
+                                    if &arg.ty != cty {
+                                        if (arg.ty.is_int() && cty.is_int())
+                                            || (arg.ty.is_float() && cty.is_float())
+                                        {
+                                            let orig = arg.clone();
+                                            *arg = HirExpr {
+                                                kind: HirExprKind::Cast {
+                                                    expr: Box::new(orig),
+                                                    to: cty.clone(),
+                                                },
+                                                ty: cty.clone(),
+                                                span: arg.span,
+                                            };
+                                        } else {
+                                            self.errors.push(Diagnostic::error(
+                                                "E0205",
+                                                format!(
+                                                    "`{}.push` column type mismatch: expected `{:?}`, got `{:?}`",
+                                                    tn, cty, arg.ty
+                                                ),
+                                                arg.span,
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         HirExpr {
                             kind: HirExprKind::TablePush {
                                 table: Box::new(hrec),
                                 table_name: tn,
-                                values: hargs,
+                                values: coerced,
                             },
                             ty: Ty::Void,
                             span,
@@ -2050,7 +2097,7 @@ impl<'a> Lowerer<'a> {
                     });
                 }
 
-                // Exhaustiveness check for enum matches!
+                // Exhaustiveness check for enum, bool, and value-producing integer matches!
                 if let Ty::Enum(ename) = &hscrut.ty {
                     if !has_wildcard {
                         if let Some(he) = self.monomorphized_enums.get(ename) {
@@ -2072,6 +2119,40 @@ impl<'a> Lowerer<'a> {
                                     span,
                                 ));
                             }
+                        }
+                    }
+                } else if result_ty != Ty::Void && !has_wildcard {
+                    if hscrut.ty.is_int() {
+                        self.errors.push(Diagnostic::error(
+                            "E0220",
+                            "non-exhaustive value match on integer requires wildcard `_` arm",
+                            span,
+                        ));
+                    } else if hscrut.ty == Ty::Bool {
+                        let has_t = harms.iter().any(|a| matches!(a.pattern, HirPattern::BoolLit(true)));
+                        let has_f = harms.iter().any(|a| matches!(a.pattern, HirPattern::BoolLit(false)));
+                        if !has_t || !has_f {
+                            self.errors.push(Diagnostic::error(
+                                "E0220",
+                                "non-exhaustive value match on `bool` requires both `true` and `false` (or `_`)",
+                                span,
+                            ));
+                        }
+                    }
+                }
+
+                // For value-producing matches, every non-diverging arm must produce a value.
+                if result_ty != Ty::Void {
+                    for arm in &harms {
+                        if arm.body.ty == Ty::Void && !hir_block_diverges(&arm.body) {
+                            self.errors.push(Diagnostic::error(
+                                "E0205",
+                                format!(
+                                    "match arm falls through without a value in `{:?}` match expression",
+                                    result_ty
+                                ),
+                                arm.span,
+                            ));
                         }
                     }
                 }
@@ -2108,7 +2189,27 @@ impl<'a> Lowerer<'a> {
                 let hcond = self.lower_expr(cond, env, subst);
                 let hthen = self.lower_block(then_block, env, subst);
                 let helse = self.lower_block(else_block, env, subst);
-                let ty = hthen.ty.clone();
+                let ty = if hthen.ty == Ty::Void && helse.ty != Ty::Void {
+                    if !hir_block_diverges(&hthen) {
+                        self.errors.push(Diagnostic::error(
+                            "E0205",
+                            format!("`if` branch falls through without a value while `else` produces `{:?}`", helse.ty),
+                            span,
+                        ));
+                    }
+                    helse.ty.clone()
+                } else if helse.ty == Ty::Void && hthen.ty != Ty::Void {
+                    if !hir_block_diverges(&helse) {
+                        self.errors.push(Diagnostic::error(
+                            "E0205",
+                            format!("`else` branch falls through without a value while `if` produces `{:?}`", hthen.ty),
+                            span,
+                        ));
+                    }
+                    hthen.ty.clone()
+                } else {
+                    hthen.ty.clone()
+                };
                 HirExpr {
                     kind: HirExprKind::IfExpr {
                         cond: Box::new(hcond),
@@ -2283,5 +2384,36 @@ impl TypeEnv {
             }
         }
         None
+    }
+}
+
+fn hir_block_diverges(blk: &HirBlock) -> bool {
+    for stmt in &blk.stmts {
+        match stmt {
+            HirStmt::Return { .. }
+            | HirStmt::Become { .. }
+            | HirStmt::Break(_)
+            | HirStmt::Continue(_) => return true,
+            HirStmt::If { then_block, else_block: Some(eb), .. } => {
+                if hir_block_diverges(then_block) && hir_block_diverges(eb) {
+                    return true;
+                }
+            }
+            HirStmt::Expr(e) if hir_expr_diverges(e) => return true,
+            _ => {}
+        }
+    }
+    blk.tail_expr.as_deref().is_some_and(hir_expr_diverges)
+}
+
+fn hir_expr_diverges(expr: &HirExpr) -> bool {
+    match &expr.kind {
+        HirExprKind::IfExpr { then_block, else_block, .. } => {
+            hir_block_diverges(then_block) && hir_block_diverges(else_block)
+        }
+        HirExprKind::Match { arms, .. } => {
+            !arms.is_empty() && arms.iter().all(|a| hir_block_diverges(&a.body))
+        }
+        _ => false,
     }
 }

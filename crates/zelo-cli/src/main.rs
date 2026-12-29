@@ -25,7 +25,7 @@ use zelo_syntax::{
 };
 use zelo_verify::verify_program;
 
-const VERSION: &str = "zelo 1.1.0 (memory-safe-raii-drop-arena, par-race-free, sound-contracts, hardened-http-gpu, supply-chain-sandbox, direct-arm64-neon, arm64-jit, metal4-fp16-q8, llvm-22-inproc, octagon-dbm)";
+const VERSION: &str = "zelo 1.1.1 (memory-safe-raii-drop-arena, par-race-free, sound-contracts, hardened-http-gpu, supply-chain-sandbox, direct-arm64-neon, arm64-jit, metal4-fp16-q8, llvm-22-inproc, octagon-dbm)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BuildMode {
