@@ -488,6 +488,12 @@ fn tag_program_sandbox(prog: &mut Program, origin: Option<String>, allowed_caps:
             tr.allowed_caps = allowed_caps.clone();
         }
     }
+    for ef in &mut prog.extern_fns {
+        if ef.package_origin.is_none() {
+            ef.package_origin = origin.clone();
+            ef.allowed_caps = allowed_caps.clone();
+        }
+    }
 }
 
 /// Loads a `.zl` entry file and also returns the canonical list of all transitively loaded
@@ -704,13 +710,29 @@ fn resolve_local_imports(
                 local_fn_renames.insert(f.name.clone(), format!("{}__{}", prefix, f.name));
             }
         }
+        for ef in &sub.extern_fns {
+            if !ef.name.starts_with("mod_") {
+                local_fn_renames.insert(ef.name.clone(), format!("{}__{}", prefix, ef.name));
+            }
+        }
+
+        for mut ef in sub.extern_fns {
+            if let Some(new_name) = local_fn_renames.get(&ef.name).cloned() {
+                if ef.link_name.is_none() {
+                    ef.link_name = Some(ef.name.clone());
+                }
+                ef.name = new_name;
+            }
+            prog.extern_fns.push(ef);
+        }
 
         for mut f in sub.functions {
             if let Some(new_name) = local_fn_renames.get(&f.name).cloned() {
                 f.name = new_name;
                 f.is_test = false; // imported library helpers are not auto-run as tests of the importer
                 f.is_bench = false;
-                rewrite_block_fn_calls(&mut f.body, &local_fn_renames);
+                let mut bound: HashSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
+                rewrite_block_fn_calls(&mut f.body, &local_fn_renames, &mut bound);
             }
             prog.functions.push(f);
         }
@@ -729,7 +751,8 @@ fn resolve_local_imports(
         for mut tr in sub.traits {
             for m in &mut tr.methods {
                 if let Some(ref mut body) = m.default_body {
-                    rewrite_block_fn_calls(body, &local_fn_renames);
+                    let mut bound: HashSet<String> = m.params.iter().map(|p| p.name.clone()).collect();
+                    rewrite_block_fn_calls(body, &local_fn_renames, &mut bound);
                 }
             }
             if !prog.traits.iter().any(|x| x.name == tr.name) {
@@ -745,7 +768,8 @@ fn resolve_local_imports(
             for m in &mut im.methods {
                 m.is_test = false;
                 m.is_bench = false;
-                rewrite_block_fn_calls(&mut m.body, &local_fn_renames);
+                let mut bound: HashSet<String> = m.params.iter().map(|p| p.name.clone()).collect();
+                rewrite_block_fn_calls(&mut m.body, &local_fn_renames, &mut bound);
             }
             prog.impls.push(im);
         }
@@ -793,128 +817,193 @@ fn sanitize_mod_prefix(path: &Path) -> String {
     format!("mod_{}_{:04x}", clean, hash)
 }
 
-fn rewrite_block_fn_calls(blk: &mut Block, renames: &HashMap<String, String>) {
+fn rewrite_block_fn_calls(
+    blk: &mut Block,
+    renames: &HashMap<String, String>,
+    bound: &mut HashSet<String>,
+) {
+    let mut added = Vec::new();
     for stmt in &mut blk.stmts {
         match stmt {
-            Stmt::Let { value, .. } | Stmt::Expr(value) | Stmt::Assert { cond: value, .. } => {
-                rewrite_expr_fn_calls(value, renames);
+            Stmt::Let { name, value, .. } => {
+                rewrite_expr_fn_calls(value, renames, bound);
+                if bound.insert(name.clone()) {
+                    added.push(name.clone());
+                }
             }
-            Stmt::Assign { value, .. } => rewrite_expr_fn_calls(value, renames),
+            Stmt::Expr(value) | Stmt::Assert { cond: value, .. } => {
+                rewrite_expr_fn_calls(value, renames, bound);
+            }
+            Stmt::Assign { value, .. } => rewrite_expr_fn_calls(value, renames, bound),
             Stmt::If { cond, then_block, else_block, .. } => {
-                rewrite_expr_fn_calls(cond, renames);
-                rewrite_block_fn_calls(then_block, renames);
+                rewrite_expr_fn_calls(cond, renames, bound);
+                rewrite_block_fn_calls(then_block, renames, bound);
                 if let Some(eb) = else_block {
-                    rewrite_block_fn_calls(eb, renames);
+                    rewrite_block_fn_calls(eb, renames, bound);
                 }
             }
             Stmt::While { cond, body, .. } => {
-                rewrite_expr_fn_calls(cond, renames);
-                rewrite_block_fn_calls(body, renames);
+                rewrite_expr_fn_calls(cond, renames, bound);
+                rewrite_block_fn_calls(body, renames, bound);
             }
-            Stmt::ForRange { start, end, body, .. } => {
-                rewrite_expr_fn_calls(start, renames);
-                rewrite_expr_fn_calls(end, renames);
-                rewrite_block_fn_calls(body, renames);
+            Stmt::ForRange { var, start, end, body, .. } => {
+                rewrite_expr_fn_calls(start, renames, bound);
+                rewrite_expr_fn_calls(end, renames, bound);
+                let ins = bound.insert(var.clone());
+                rewrite_block_fn_calls(body, renames, bound);
+                if ins {
+                    bound.remove(var);
+                }
             }
-            Stmt::GpuFor2D { r_start, r_end, c_start, c_end, body, .. } => {
-                rewrite_expr_fn_calls(r_start, renames);
-                rewrite_expr_fn_calls(r_end, renames);
-                rewrite_expr_fn_calls(c_start, renames);
-                rewrite_expr_fn_calls(c_end, renames);
-                rewrite_block_fn_calls(body, renames);
+            Stmt::GpuFor2D { row_var, col_var, r_start, r_end, c_start, c_end, body, .. } => {
+                rewrite_expr_fn_calls(r_start, renames, bound);
+                rewrite_expr_fn_calls(r_end, renames, bound);
+                rewrite_expr_fn_calls(c_start, renames, bound);
+                rewrite_expr_fn_calls(c_end, renames, bound);
+                let ins_r = bound.insert(row_var.clone());
+                let ins_c = bound.insert(col_var.clone());
+                rewrite_block_fn_calls(body, renames, bound);
+                if ins_r {
+                    bound.remove(row_var);
+                }
+                if ins_c {
+                    bound.remove(col_var);
+                }
             }
-            Stmt::Return { value: Some(v), .. } => rewrite_expr_fn_calls(v, renames),
+            Stmt::Return { value: Some(v), .. } => rewrite_expr_fn_calls(v, renames, bound),
             Stmt::Become { callee, args, .. } => {
-                if let Some(nn) = renames.get(callee) {
-                    *callee = nn.clone();
+                if !bound.contains(callee) {
+                    if let Some(nn) = renames.get(callee) {
+                        *callee = nn.clone();
+                    }
                 }
                 for a in args {
-                    rewrite_expr_fn_calls(&mut a.expr, renames);
+                    rewrite_expr_fn_calls(&mut a.expr, renames, bound);
                 }
             }
             _ => {}
         }
     }
     if let Some(t) = &mut blk.tail_expr {
-        rewrite_expr_fn_calls(t, renames);
+        rewrite_expr_fn_calls(t, renames, bound);
+    }
+    for n in added {
+        bound.remove(&n);
     }
 }
 
-fn rewrite_expr_fn_calls(expr: &mut Expr, renames: &HashMap<String, String>) {
+fn rewrite_expr_fn_calls(
+    expr: &mut Expr,
+    renames: &HashMap<String, String>,
+    bound: &mut HashSet<String>,
+) {
     match &mut expr.kind {
+        ExprKind::Var(name) => {
+            if !bound.contains(name) {
+                if let Some(nn) = renames.get(name) {
+                    *name = nn.clone();
+                }
+            }
+        }
         ExprKind::Call { callee, args, .. } => {
-            if let Some(nn) = renames.get(callee) {
-                *callee = nn.clone();
+            if !bound.contains(callee) {
+                if let Some(nn) = renames.get(callee) {
+                    *callee = nn.clone();
+                }
             }
             for a in args {
-                rewrite_expr_fn_calls(&mut a.expr, renames);
+                rewrite_expr_fn_calls(&mut a.expr, renames, bound);
             }
         }
         ExprKind::Binary { lhs, rhs, .. } => {
-            rewrite_expr_fn_calls(lhs, renames);
-            rewrite_expr_fn_calls(rhs, renames);
+            rewrite_expr_fn_calls(lhs, renames, bound);
+            rewrite_expr_fn_calls(rhs, renames, bound);
         }
         ExprKind::Unary { operand, .. } | ExprKind::Cast { expr: operand, .. } => {
-            rewrite_expr_fn_calls(operand, renames);
+            rewrite_expr_fn_calls(operand, renames, bound);
         }
         ExprKind::MethodCall { receiver, args, .. } => {
-            rewrite_expr_fn_calls(receiver, renames);
+            rewrite_expr_fn_calls(receiver, renames, bound);
             for a in args {
-                rewrite_expr_fn_calls(&mut a.expr, renames);
+                rewrite_expr_fn_calls(&mut a.expr, renames, bound);
             }
         }
         ExprKind::StaticCall { args, .. } => {
             for a in args {
-                rewrite_expr_fn_calls(&mut a.expr, renames);
+                rewrite_expr_fn_calls(&mut a.expr, renames, bound);
             }
         }
-        ExprKind::Field { base, .. } => rewrite_expr_fn_calls(base, renames),
+        ExprKind::Field { base, .. } => rewrite_expr_fn_calls(base, renames, bound),
         ExprKind::Index { base, index } => {
-            rewrite_expr_fn_calls(base, renames);
-            rewrite_expr_fn_calls(index, renames);
+            rewrite_expr_fn_calls(base, renames, bound);
+            rewrite_expr_fn_calls(index, renames, bound);
         }
         ExprKind::Index2D { base, row, col } => {
-            rewrite_expr_fn_calls(base, renames);
-            rewrite_expr_fn_calls(row, renames);
-            rewrite_expr_fn_calls(col, renames);
+            rewrite_expr_fn_calls(base, renames, bound);
+            rewrite_expr_fn_calls(row, renames, bound);
+            rewrite_expr_fn_calls(col, renames, bound);
         }
         ExprKind::Slice { base, start, end } => {
-            rewrite_expr_fn_calls(base, renames);
-            rewrite_expr_fn_calls(start, renames);
-            rewrite_expr_fn_calls(end, renames);
+            rewrite_expr_fn_calls(base, renames, bound);
+            rewrite_expr_fn_calls(start, renames, bound);
+            rewrite_expr_fn_calls(end, renames, bound);
         }
-        ExprKind::Try(inner) => rewrite_expr_fn_calls(inner, renames),
+        ExprKind::Try(inner) => rewrite_expr_fn_calls(inner, renames, bound),
         ExprKind::StrInterp { parts } => {
             for p in parts {
                 if let InterpPart::Expr(e) = p {
-                    rewrite_expr_fn_calls(e, renames);
+                    rewrite_expr_fn_calls(e, renames, bound);
                 }
             }
         }
         ExprKind::StructLit { fields, .. } => {
             for (_, e) in fields {
-                rewrite_expr_fn_calls(e, renames);
+                rewrite_expr_fn_calls(e, renames, bound);
             }
         }
         ExprKind::IfExpr { cond, then_block, else_block } => {
-            rewrite_expr_fn_calls(cond, renames);
-            rewrite_block_fn_calls(then_block, renames);
-            rewrite_block_fn_calls(else_block, renames);
+            rewrite_expr_fn_calls(cond, renames, bound);
+            rewrite_block_fn_calls(then_block, renames, bound);
+            rewrite_block_fn_calls(else_block, renames, bound);
         }
         ExprKind::Match { scrutinee, arms } => {
-            rewrite_expr_fn_calls(scrutinee, renames);
+            rewrite_expr_fn_calls(scrutinee, renames, bound);
             for arm in arms {
-                rewrite_block_fn_calls(&mut arm.body, renames);
+                let mut arm_added = Vec::new();
+                if let Pattern::Variant { bindings, .. } = &arm.pattern {
+                    for b in bindings {
+                        if bound.insert(b.clone()) {
+                            arm_added.push(b.clone());
+                        }
+                    }
+                }
+                rewrite_block_fn_calls(&mut arm.body, renames, bound);
+                for b in arm_added {
+                    bound.remove(&b);
+                }
             }
         }
-        ExprKind::ParReduce { init, start, end, body, .. } => {
-            rewrite_expr_fn_calls(init, renames);
-            rewrite_expr_fn_calls(start, renames);
-            rewrite_expr_fn_calls(end, renames);
-            rewrite_block_fn_calls(body, renames);
+        ExprKind::ParReduce { init, var, start, end, body, .. } => {
+            rewrite_expr_fn_calls(init, renames, bound);
+            rewrite_expr_fn_calls(start, renames, bound);
+            rewrite_expr_fn_calls(end, renames, bound);
+            let ins = bound.insert(var.clone());
+            rewrite_block_fn_calls(body, renames, bound);
+            if ins {
+                bound.remove(var);
+            }
         }
-        ExprKind::Closure { body, .. } => {
-            rewrite_block_fn_calls(body, renames);
+        ExprKind::Closure { params, body, .. } => {
+            let mut c_added = Vec::new();
+            for p in params {
+                if bound.insert(p.name.clone()) {
+                    c_added.push(p.name.clone());
+                }
+            }
+            rewrite_block_fn_calls(body, renames, bound);
+            for p in c_added {
+                bound.remove(&p);
+            }
         }
         _ => {}
     }

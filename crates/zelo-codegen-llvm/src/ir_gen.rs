@@ -433,13 +433,13 @@ pub fn emit_c_header(prog: &HirProgram, guard: &str, uses_gpu: bool) -> String {
     out
 }
 
-struct ModuleCtx<'a> {
-    prog: &'a HirProgram,
+pub(crate) struct ModuleCtx<'a> {
+    pub(crate) prog: &'a HirProgram,
     proofs: &'a ProofReport,
     is_library: bool,
     exported_names: HashSet<String>,
     table_map: HashMap<String, &'a HirTable>,
-    struct_map: HashMap<String, &'a HirStruct>,
+    pub(crate) struct_map: HashMap<String, &'a HirStruct>,
     enum_map: HashMap<String, &'a HirEnum>,
     fn_map: HashMap<String, &'a HirFn>,
     tail_fns: BTreeSet<String>,
@@ -739,6 +739,7 @@ declare double @llvm.maxnum.f64(double, double)
 
 "#,
         );
+        crate::ffi_gen::emit_extern_decls(&mut out, self.prog, &self.struct_map);
 
         let mut fns_ir = String::with_capacity(8192);
         for f in &self.prog.functions {
@@ -960,9 +961,9 @@ entry:
 }
 
 #[derive(Clone)]
-struct LocalSlot {
-    ptr: String,
-    ty: Ty,
+pub(crate) struct LocalSlot {
+    pub(crate) ptr: String,
+    pub(crate) ty: Ty,
 }
 
 #[derive(Clone)]
@@ -972,17 +973,17 @@ struct DropScope {
     str_mark_slot: Option<String>,
 }
 
-struct FnGen<'a, 'b> {
-    mctx: &'a mut ModuleCtx<'b>,
+pub(crate) struct FnGen<'a, 'b> {
+    pub(crate) mctx: &'a mut ModuleCtx<'b>,
     fn_name: String,
     /// Enclosing user function name used to look up Octagon proof keys (preserved inside outlined `par` kernels).
     proof_fn_name: String,
     ret_ty: Ty,
     entry_allocas: String,
-    body: String,
+    pub(crate) body: String,
     tmp_seq: usize,
     blk_seq: usize,
-    locals: HashMap<String, LocalSlot>,
+    pub(crate) locals: HashMap<String, LocalSlot>,
     loop_stack: Vec<(String, String)>,
     terminated: bool,
     /// Used inside outlined `noalias align 64` SIMD kernels: maps `(table_var, col_idx) -> %col_ptr`
@@ -1006,7 +1007,7 @@ struct FnGen<'a, 'b> {
 }
 
 impl<'a, 'b> FnGen<'a, 'b> {
-    fn emit_gpu_sync_if_dirty(&mut self) {
+    pub(crate) fn emit_gpu_sync_if_dirty(&mut self) {
         if self.gpu_dirty && self.pinned_vec_ptrs.is_empty() && self.pinned_table_cols.is_empty() {
             let _ = writeln!(self.body, "  call void @zelo_gpu_sync()");
             if self.in_loop_depth == 0 {
@@ -1244,7 +1245,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
         let _ = writeln!(self.body, "  unreachable");
         let _ = writeln!(self.body, "{}:", l_ok);
     }
-    fn fresh_tmp(&mut self) -> String {
+    pub(crate) fn fresh_tmp(&mut self) -> String {
         let id = self.tmp_seq;
         self.tmp_seq += 1;
         format!("%t{}", id)
@@ -1256,11 +1257,23 @@ impl<'a, 'b> FnGen<'a, 'b> {
         format!("{}_{}", prefix, id)
     }
 
-    fn alloca_entry(&mut self, hint: &str, ty: &Ty) -> String {
+    pub(crate) fn alloca_entry(&mut self, hint: &str, ty: &Ty) -> String {
         let id = self.tmp_seq;
         self.tmp_seq += 1;
         let name = format!("%slot_{}_{}", sanitize(hint), id);
         let _ = writeln!(self.entry_allocas, "  {} = alloca {}", name, llvm_ty(ty));
+        name
+    }
+
+    pub(crate) fn alloca_raw(&mut self, hint: &str, raw_llvm_ty: &str, align: usize) -> String {
+        let id = self.tmp_seq;
+        self.tmp_seq += 1;
+        let name = format!("%slot_{}_{}", sanitize(hint), id);
+        let _ = writeln!(
+            self.entry_allocas,
+            "  {} = alloca {}, align {}",
+            name, raw_llvm_ty, align
+        );
         name
     }
 
@@ -2538,7 +2551,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
         ptr_v
     }
 
-    fn load_vec_data_ptr(&mut self, vec_var: &str) -> String {
+    pub(crate) fn load_vec_data_ptr(&mut self, vec_var: &str) -> String {
         if let Some(pinned) = self.pinned_vec_ptrs.get(vec_var) {
             return pinned.clone();
         }
@@ -2634,7 +2647,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
         res
     }
 
-    fn emit_expr(&mut self, expr: &HirExpr) -> String {
+    pub(crate) fn emit_expr(&mut self, expr: &HirExpr) -> String {
         match &expr.kind {
             HirExprKind::IntLit(v) => format!("{}", v),
             HirExprKind::FloatLit(v) => {
@@ -2693,9 +2706,12 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 if &inner.ty == to {
                     return v;
                 }
-                let r = self.fresh_tmp();
                 let from_l = llvm_ty(&inner.ty);
                 let to_l = llvm_ty(to);
+                if from_l == to_l {
+                    return v;
+                }
+                let r = self.fresh_tmp();
                 let op = if inner.ty.is_int() && to.is_float() {
                     "sitofp"
                 } else if inner.ty.is_float() && to.is_int() {
@@ -3496,7 +3512,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
         }
     }
 
-    fn coerce_val(&mut self, val: &str, from: &Ty, to: &Ty) -> String {
+    pub(crate) fn coerce_val(&mut self, val: &str, from: &Ty, to: &Ty) -> String {
         if from == to {
             return val.to_string();
         }
@@ -4192,6 +4208,10 @@ impl<'a, 'b> FnGen<'a, 'b> {
             _ => {}
         }
 
+        if let Some(ffi_res) = crate::ffi_gen::try_emit_ffi_or_ptr_call(self, callee, args, ret_ty) {
+            return ffi_res;
+        }
+
         // User function call
         let target_params: Vec<bool> = self
             .mctx
@@ -4289,7 +4309,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let _ = writeln!(self.body, "  {} = sext i32 {} to i64", r, val);
                 r
             }
-            Ty::Str | Ty::Ref { .. } | Ty::Map(_, _) => {
+            Ty::Str | Ty::Ptr { .. } | Ty::Ref { .. } | Ty::Map(_, _) => {
                 let r = self.fresh_tmp();
                 let _ = writeln!(self.body, "  {} = ptrtoint ptr {} to i64", r, val);
                 r
@@ -4335,7 +4355,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let _ = writeln!(self.body, "  {} = trunc i64 {} to i32", r, raw);
                 r
             }
-            Ty::Str | Ty::Ref { .. } | Ty::Map(_, _) => {
+            Ty::Str | Ty::Ptr { .. } | Ty::Ref { .. } | Ty::Map(_, _) => {
                 let r = self.fresh_tmp();
                 let _ = writeln!(self.body, "  {} = inttoptr i64 {} to ptr", r, raw);
                 r
@@ -4677,7 +4697,7 @@ fn block_has_become(blk: &HirBlock) -> bool {
     false
 }
 
-fn llvm_ty(ty: &Ty) -> String {
+pub(crate) fn llvm_ty(ty: &Ty) -> String {
     match ty {
         Ty::I64 | Ty::U64 => "i64".into(),
         Ty::I32 | Ty::U32 => "i32".into(),
@@ -4686,7 +4706,7 @@ fn llvm_ty(ty: &Ty) -> String {
         Ty::F32 => "float".into(),
         Ty::F16 => "half".into(),
         Ty::Bool => "i1".into(),
-        Ty::Str | Ty::Ref { .. } | Ty::Map(_, _) => "ptr".into(),
+        Ty::Str | Ty::Ptr { .. } | Ty::Ref { .. } | Ty::Map(_, _) => "ptr".into(),
         Ty::Void => "void".into(),
         Ty::Vec(_) | Ty::Slice(_) => "%ZeloVec".into(),
         Ty::Struct(s) => format!("%struct.{}", s),
@@ -4696,12 +4716,12 @@ fn llvm_ty(ty: &Ty) -> String {
     }
 }
 
-fn zero_literal(ty: &Ty) -> String {
+pub(crate) fn zero_literal(ty: &Ty) -> String {
     match ty {
         Ty::F16 => "0xH0000".into(),
         Ty::F64 | Ty::F32 => "0.0".into(),
         Ty::Bool => "false".into(),
-        Ty::Str | Ty::Ref { .. } | Ty::Map(_, _) => "null".into(),
+        Ty::Str | Ty::Ptr { .. } | Ty::Ref { .. } | Ty::Map(_, _) => "null".into(),
         Ty::Vec(_) | Ty::Slice(_) | Ty::Struct(_) | Ty::Enum(_) | Ty::Table(_) => "zeroinitializer".into(),
         _ => "0".into(),
     }

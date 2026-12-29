@@ -28,6 +28,8 @@ pub struct Octagon {
     pub nonzero_vars: HashSet<String>,
     /// Symbolic product equalities `len_var >= a * b` (for 2D stride verification).
     pub product_bounds: HashMap<String, (String, String)>,
+    /// Symbolic 3D product inequalities `len_var >= a * b * c` (for 3D tensor stride verification).
+    pub product3_bounds: HashMap<String, (String, String, String)>,
 }
 
 impl Default for Octagon {
@@ -46,6 +48,7 @@ impl Octagon {
             bottom: false,
             nonzero_vars: HashSet::new(),
             product_bounds: HashMap::new(),
+            product3_bounds: HashMap::new(),
         }
     }
 
@@ -163,6 +166,10 @@ impl Octagon {
     /// Forget all constraints mentioning variable `name` (before destructive assignment).
     pub fn forget(&mut self, name: &str) {
         self.nonzero_vars.remove(name);
+        self.product_bounds
+            .retain(|k, (a, b)| k != name && a != name && b != name);
+        self.product3_bounds
+            .retain(|k, (a, b, c)| k != name && a != name && b != name && c != name);
         let Some(&id) = self.var_to_id.get(name) else {
             return;
         };
@@ -309,6 +316,11 @@ impl Octagon {
                 res.product_bounds.insert(k.clone(), val.clone());
             }
         }
+        for (k, val) in &self.product3_bounds {
+            if other.product3_bounds.get(k) == Some(val) {
+                res.product3_bounds.insert(k.clone(), val.clone());
+            }
+        }
         res.close();
         res
     }
@@ -352,6 +364,8 @@ impl Octagon {
         res.nonzero_vars.retain(|v| next.nonzero_vars.contains(v));
         res.product_bounds
             .retain(|k, val| next.product_bounds.get(k) == Some(val));
+        res.product3_bounds
+            .retain(|k, val| next.product3_bounds.get(k) == Some(val));
         res.close();
         res
     }

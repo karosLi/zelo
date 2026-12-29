@@ -1,3 +1,4 @@
+pub mod ffi_gen;
 pub mod ir_gen;
 pub mod llvm_api;
 pub mod msl_gen;
@@ -140,7 +141,15 @@ pub fn build_release_llvm(
     let llvm_opt_emit_us = t1.elapsed().as_micros() as u64;
 
     let t2 = std::time::Instant::now();
-    link_native_binary(&obj_path, &rt_obj, metal_obj.as_deref(), out_path)?;
+    let (link_libs, link_frameworks) = ffi_gen::collect_extern_link_flags(prog);
+    link_native_binary(
+        &obj_path,
+        &rt_obj,
+        metal_obj.as_deref(),
+        &link_libs,
+        &link_frameworks,
+        out_path,
+    )?;
     let _ = fs::remove_file(&obj_path);
     let link_us = t2.elapsed().as_micros() as u64;
 
@@ -231,11 +240,19 @@ pub fn build_c_library_llvm(
     let llvm_opt_emit_us = t1.elapsed().as_micros() as u64;
 
     let t2 = std::time::Instant::now();
+    let (link_libs, link_frameworks) = ffi_gen::collect_extern_link_flags(prog);
     let is_static = out_path.extension().and_then(|s| s.to_str()) == Some("a");
     if is_static {
         link_static_archive(&obj_path, &rt_obj, metal_obj.as_deref(), out_path)?;
     } else {
-        link_shared_library(&obj_path, &rt_obj, metal_obj.as_deref(), out_path)?;
+        link_shared_library(
+            &obj_path,
+            &rt_obj,
+            metal_obj.as_deref(),
+            &link_libs,
+            &link_frameworks,
+            out_path,
+        )?;
     }
     let _ = fs::remove_file(&obj_path);
     let link_us = t2.elapsed().as_micros() as u64;
@@ -276,6 +293,8 @@ fn link_shared_library(
     obj_path: &Path,
     rt_obj: &Path,
     metal_obj: Option<&Path>,
+    link_libs: &[String],
+    link_frameworks: &[String],
     out_path: &Path,
 ) -> Result<(), String> {
     if let Some(parent) = out_path.parent() {
@@ -314,6 +333,12 @@ fn link_shared_library(
             cmd.arg(mobj)
                 .args(["-framework", "Metal", "-framework", "Foundation", "-lobjc"]);
         }
+        for fw in link_frameworks {
+            cmd.args(["-framework", fw]);
+        }
+        for lib in link_libs {
+            cmd.arg(format!("-l{}", lib));
+        }
         let status = cmd
             .args(["-lSystem", "-lm"])
             .status()
@@ -325,12 +350,17 @@ fn link_shared_library(
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = metal_obj;
-        let status = Command::new("cc")
-            .arg("-shared")
+        let _ = (metal_obj, link_frameworks);
+        let mut cmd = Command::new("cc");
+        cmd.arg("-shared")
             .arg(obj_path)
             .arg(rt_obj)
-            .args(["-O3", "-lpthread", "-lm", "-o"])
+            .args(["-O3", "-lpthread", "-lm"]);
+        for lib in link_libs {
+            cmd.arg(format!("-l{}", lib));
+        }
+        let status = cmd
+            .arg("-o")
             .arg(out_path)
             .status()
             .map_err(|e| e.to_string())?;
@@ -439,6 +469,8 @@ fn link_native_binary(
     obj_path: &Path,
     rt_obj: &Path,
     metal_obj: Option<&Path>,
+    link_libs: &[String],
+    link_frameworks: &[String],
     out_path: &Path,
 ) -> Result<(), String> {
     if let Some(parent) = out_path.parent() {
@@ -463,6 +495,12 @@ fn link_native_binary(
             cmd.arg(mobj)
                 .args(["-framework", "Metal", "-framework", "Foundation", "-lobjc"]);
         }
+        for fw in link_frameworks {
+            cmd.args(["-framework", fw]);
+        }
+        for lib in link_libs {
+            cmd.arg(format!("-l{}", lib));
+        }
         let status = cmd
             .args(["-lSystem", "-lm"])
             .status()
@@ -474,11 +512,16 @@ fn link_native_binary(
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = metal_obj;
-        let status = Command::new("cc")
-            .arg(obj_path)
+        let _ = (metal_obj, link_frameworks);
+        let mut cmd = Command::new("cc");
+        cmd.arg(obj_path)
             .arg(rt_obj)
-            .args(["-O3", "-lpthread", "-lm", "-o"])
+            .args(["-O3", "-lpthread", "-lm"]);
+        for lib in link_libs {
+            cmd.arg(format!("-l{}", lib));
+        }
+        let status = cmd
+            .arg("-o")
             .arg(out_path)
             .status()
             .map_err(|e| e.to_string())?;

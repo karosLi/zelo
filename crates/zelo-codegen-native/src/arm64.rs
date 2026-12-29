@@ -1538,6 +1538,16 @@ pub fn compile_program_arm64_with_proofs(
     proved_bounds: &HashSet<(String, usize, usize)>,
     proved_div0: &HashSet<(String, usize, usize)>,
 ) -> Result<CompiledArm64, String> {
+    if !prog.extern_fns.is_empty() {
+        return Err("program uses `extern \"C\"` FFI; routing to in-process LLVM backend".into());
+    }
+    if prog.structs.iter().any(|s| {
+        s.fields
+            .iter()
+            .any(|(_, t)| matches!(t, Ty::Slice(_) | Ty::Vec(_)))
+    }) {
+        return Err("nested slice/vec struct fields defer to in-process LLVM backend".into());
+    }
     let mut asm = Arm64Asm::new();
     let mut consts = HashMap::new();
     for c in &prog.consts {
@@ -3718,7 +3728,8 @@ impl<'a> FnCodegen<'a> {
             | "fs_read_u64_le" | "fs_read_bytes" | "fs_read_u8_slice" | "fs_read_u8_into"
             | "fs_read_f16_slice" | "fs_read_f32_slice" | "fs_read_f16_into"
             | "fs_read_f32_into" | "fs_write_str" | "fs_write_bytes" | "fs_write_f16_vec"
-            | "fs_write_f32_vec" => {
+            | "fs_write_f32_vec" | "__as_ptr" | "__as_mut_ptr" | "__str_as_ptr" | "__ptr_null"
+            | "__ptr_is_null" | "__ptr_addr" => {
                 return Err(format!("builtin `{}` requires C/SIMD/Metal runtime (LLVM backend)", callee));
             }
             _ => {}

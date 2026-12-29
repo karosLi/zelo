@@ -208,6 +208,22 @@ pub struct ImplDecl {
 }
 
 #[derive(Debug, Clone)]
+pub struct ExternFnDecl {
+    pub name: String,
+    pub is_pub: bool,
+    pub abi: String,
+    pub link_name: Option<String>,
+    pub link_libs: Vec<String>,
+    pub link_frameworks: Vec<String>,
+    pub params: Vec<Param>,
+    pub ret_ty: TypeExpr,
+    pub effects: Vec<String>,
+    pub package_origin: Option<String>,
+    pub allowed_caps: Option<Vec<String>>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
 pub struct Program {
     pub imports: Vec<ImportDecl>,
     pub resolved_modules: Vec<(String, String)>,
@@ -217,6 +233,7 @@ pub struct Program {
     pub traits: Vec<TraitDecl>,
     pub tables: Vec<TableDecl>,
     pub impls: Vec<ImplDecl>,
+    pub extern_fns: Vec<ExternFnDecl>,
     pub functions: Vec<FnDecl>,
 }
 

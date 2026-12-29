@@ -167,6 +167,31 @@ fn check_no_dangling_slice_return(
     span: Span,
     errors: &mut Vec<Diagnostic>,
 ) {
+    if let HirExprKind::Call { callee, args } = &expr.kind {
+        if matches!(callee.as_str(), "__as_ptr" | "__as_mut_ptr") {
+            if let Some((_, rec)) = args.first() {
+                let mut ptr_origins = Vec::new();
+                let mut dummy_mut = true;
+                collect_slice_origins(rec, env, true, &mut ptr_origins, &mut dummy_mut);
+                for origin in ptr_origins {
+                    if env.get(&origin).is_some_and(|st| st.is_local_vec) {
+                        errors.push(
+                            Diagnostic::error(
+                                "E0305",
+                                format!(
+                                    "dangling pointer escape: cannot return raw C pointer borrowing local Vec `{}`",
+                                    origin
+                                ),
+                                span,
+                            )
+                            .with_hint("only pointers derived from caller-owned parameters may be returned"),
+                        );
+                        return;
+                    }
+                }
+            }
+        }
+    }
     let (origins, _) = slice_origins_and_mutability(expr, env);
     for origin in origins {
         if env.get(&origin).is_some_and(|st| st.is_local_vec) {
@@ -1296,10 +1321,10 @@ fn check_call_args(
                                 format!("cannot mutably borrow immutable binding `{}`", root),
                                 arg.span,
                             ));
-                        } else if st.is_slice && !st.borrow_mutable {
+                        } else if (st.is_slice || !st.borrowed_vecs.is_empty()) && !st.borrow_mutable {
                             errors.push(Diagnostic::error(
                                 "E0302",
-                                format!("cannot mutably borrow slice `{}` derived from immutable binding", root),
+                                format!("cannot mutably borrow slice/view `{}` derived from immutable binding", root),
                                 arg.span,
                             ));
                         }
@@ -1365,6 +1390,49 @@ fn check_call_args(
                             st.moved_at = Some(arg.span);
                         }
                     }
+                }
+            }
+        } else if matches!(mode, ParamMode::Mut) {
+            let (origins, all_mut) = slice_origins_and_mutability(arg, env);
+            if origins.is_empty() || !all_mut {
+                errors.push(Diagnostic::error(
+                    "E0302",
+                    "cannot mutably borrow or extract `.as_mut_ptr()` from immutable slice or temporary value",
+                    arg.span,
+                ));
+            } else {
+                for orig in origins {
+                    if let Some(ref pc) = par_ctx {
+                        if !pc.par_locals.contains(&orig) {
+                            errors.push(Diagnostic::error(
+                                "E0304",
+                                format!(
+                                    "data race in `par` loop: cannot mutably borrow outer container `{}` in parallel iteration",
+                                    orig
+                                ),
+                                arg.span,
+                            ));
+                        }
+                    }
+                    for (prev, _) in &active_mut_places {
+                        if places_overlap(prev, &orig) {
+                            errors.push(Diagnostic::error(
+                                "E0303",
+                                format!("conflicting exclusive mutable borrow of `{}` (overlaps `{}`)", orig, prev),
+                                arg.span,
+                            ));
+                        }
+                    }
+                    for (prev, _) in &active_read_places {
+                        if places_overlap(prev, &orig) {
+                            errors.push(Diagnostic::error(
+                                "E0303",
+                                format!("cannot mutably borrow `{}` while `{}` is borrowed for reading", orig, prev),
+                                arg.span,
+                            ));
+                        }
+                    }
+                    active_mut_places.push((orig, arg.span));
                 }
             }
         }

@@ -34,6 +34,41 @@ pub fn check_effects(prog: &HirProgram) -> Vec<Diagnostic> {
         }
         fn_effects.insert(f.name.clone(), set);
     }
+    for ef in &prog.extern_fns {
+        let mut set: HashSet<String> = HashSet::new();
+        set.insert("ffi".to_string());
+        fn_effects.insert(ef.name.clone(), set);
+
+        // Enforce package-level capability sandbox ceiling (`E0402`) on `extern "C"` declarations too!
+        if let Some(ref ceiling_raw) = ef.allowed_caps {
+            let mut ceiling: HashSet<String> = HashSet::new();
+            for c in ceiling_raw {
+                expand_effect(c, &mut ceiling);
+            }
+            if !ceiling.contains("ffi") {
+                let pkg_label = ef.package_origin.as_deref().unwrap_or("package");
+                let allow_desc = if ceiling_raw.is_empty() {
+                    "pure / none".to_string()
+                } else {
+                    ceiling_raw.join(", ")
+                };
+                errors.push(
+                    Diagnostic::error(
+                        "E0402",
+                        format!(
+                            "sandbox violation: `{}` declares `extern \"C\" fn {}` requiring capability `ffi`, denied by zelo.toml allowlist [{}]",
+                            pkg_label, ef.name, allow_desc
+                        ),
+                        ef.span,
+                    )
+                    .with_hint(format!(
+                        "grant `\"ffi\"` in zelo.toml `allow = [...]` for `{}` or remove `extern \"C\" fn {}`",
+                        pkg_label, ef.name
+                    )),
+                );
+            }
+        }
+    }
 
     for f in &prog.functions {
         let allowed = fn_effects.get(&f.name).cloned().unwrap_or_default();
@@ -113,6 +148,9 @@ fn expand_effect(e: &str, out: &mut HashSet<String>) {
         }
         "net.Connect" => {
             out.insert("net.Connect".to_string());
+        }
+        "ffi" | "ffi.C" => {
+            out.insert("ffi".to_string());
         }
         other => {
             out.insert(other.to_string());
