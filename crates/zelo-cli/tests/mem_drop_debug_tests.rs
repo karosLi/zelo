@@ -555,6 +555,239 @@ fn main() -> i64 with io, env {
         );
     }
 
+    // 3. Verify multi-file `use helper_mod` resolves `helper_mod.zl` `!DIFile` despite `mod_<stem>_<4hex>__*` mangling!
+    let helper_zl = dir.join("helper_mod.zl");
+    let main_multi_zl = dir.join("multi_entry.zl");
+    fs::write(
+        &helper_zl,
+        "pub fn scale_add(x: i64, y: i64) -> i64 {\n    x * 7 + y\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        &main_multi_zl,
+        "use helper_mod\nfn main() -> i64 {\n    helper_mod.scale_add(3, 4)\n}\n",
+    )
+    .unwrap();
+    let multi_ir_out = Command::new(zelo_bin())
+        .args(["emit-ir", main_multi_zl.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(multi_ir_out.status.success(), "multi-file emit-ir failed");
+    let multi_ir = String::from_utf8_lossy(&multi_ir_out.stdout);
+    assert!(
+        multi_ir.contains("!DIFile(filename: \"helper_mod.zl\""),
+        "expected multi-file DWARF !DIFile for `helper_mod.zl`, got:\n{}",
+        multi_ir
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn adversarial_value_copy_no_uaf_loop_str_escape_and_nested_lvalues() {
+    let dir = make_temp_dir("adv_audit");
+    let zl_path = dir.join("adv_audit.zl");
+    let dylib_path = dir.join("libadv_audit.dylib");
+    let hdr_path = dir.join("adv_audit.h");
+
+    // Covers all 3 adversarial audit reproducers (#18):
+    // 1. Live value copies across inner scopes, same-scope reassignment, use-after-copy + return,
+    //    returning `holder.matrix[0]` from a local struct, borrowed-param return escape,
+    //    live `match` scrutinee reuse, and loop value copies — zero UAF and `zelo_live_alloc_count() == 0`!
+    // 2. Helper function pushing allocated `f"..."` strings into an outer `mut Vec<str>` (and `Map<str, i64>`)
+    //    inside a loop followed by arena overwrite churn — zero UAF!
+    // 3. Nested `HirLValue` assignments (`b.mat[0] = repl`, `b.mat[0][1] = 999`, `mat[1][0] += 50`,
+    //    `b.mat[0].push(777)`) updating in-place and dropping overwritten elements cleanly!
+    let zl_src = r#"
+struct BoxedMat {
+    mat: Vec<Vec<i64> >,
+    names: Vec<str>,
+}
+
+enum MaybeVec {
+    Has(Vec<i64>),
+    Empty,
+}
+
+fn clone_from_borrow(v: Vec<i64>) -> Vec<i64> {
+    v
+}
+
+fn return_after_source_read(seed: i64) -> Vec<i64> {
+    var v = Vec<i64>::new()
+    v.push(seed + 111111)
+    let v2 = v
+    assert v[0] == seed + 111111
+    return v2
+}
+
+fn extract_matrix_row_owned(seed: i64) -> Vec<i64> {
+    var mat = Vec<Vec<i64> >::new()
+    for r in 0..2 {
+        var row = Vec<i64>::new()
+        row.push(seed + r * 10 + 1)
+        row.push(seed + r * 10 + 2)
+        mat.push(row)
+    }
+    let holder = BoxedMat { mat: mat, names: Vec<str>::new() }
+    let r = holder.mat[0]
+    return r
+}
+
+fn push_str_item(mut out: Vec<str>, idx: i64) {
+    out.push(f"hello_world_item_{idx}")
+}
+
+fn insert_dyn_key(m: Map<str, i64>, idx: i64) {
+    m.insert(f"dyn_key_{idx}", idx * 100)
+}
+
+pub fn verify_adversarial_soundness(iters: i64) -> i64 {
+    var checksum: i64 = 0
+    for it in 0..iters {
+        // (1A) Inner-scope copy must NOT free outer `v.data` when inner scope exits!
+        var v = Vec<i64>::new()
+        v.push(999999 + it)
+        if true {
+            let inner_copy = v
+            assert inner_copy[0] == 999999 + it
+        }
+        for k in 0..32 {
+            var overwrite = Vec<i64>::new()
+            overwrite.push(-777777 - k)
+        }
+        assert v[0] == 999999 + it
+
+        // (1B) Same-scope copy + reassignment must NOT free `va`'s buffer!
+        var va = Vec<i64>::new()
+        va.push(888888 + it)
+        var vb = va
+        vb = Vec<i64>::new()
+        vb.push(123)
+        for k in 0..16 {
+            var churn = Vec<i64>::new()
+            churn.push(-555555 - k)
+        }
+        assert va[0] == 888888 + it
+        assert vb[0] == 123
+
+        // (1C & 1D) Use-after-copy + return, extracted element escape, borrowed param escape, & live match reuse
+        let escaped1 = return_after_source_read(it)
+        let escaped2 = extract_matrix_row_owned(it)
+        let escaped3 = clone_from_borrow(va)
+        assert escaped1[0] == it + 111111
+        assert escaped2[0] == it + 1
+        assert escaped2[1] == it + 2
+        assert escaped3[0] == 888888 + it
+
+        let mv = MaybeVec::Has(escaped3)
+        let m1 = match mv {
+            MaybeVec::Has(x) => x,
+            MaybeVec::Empty => Vec<i64>::new(),
+        }
+        let m2_val = match mv {
+            MaybeVec::Has(y) => y[0],
+            MaybeVec::Empty => -1,
+        }
+        assert m1[0] == 888888 + it
+        assert m2_val == 888888 + it
+
+        // (2) Helper pushing f-strings into outer `mut Vec<str>` inside loop + string arena overwrite churn
+        var names = Vec<str>::new()
+        var kmap = Map<str, i64>::new()
+        for i in 0..20 {
+            push_str_item(mut names, i)
+            insert_dyn_key(kmap, i)
+        }
+        for j in 0..50 {
+            let trash = f"ZZZZZZZZZZZZZZZZZZZZZZZZZZZZ_{j}_{it}"
+            assert trash.len() > 10
+        }
+        assert names[0] == "hello_world_item_0"
+        assert names[19] == "hello_world_item_19"
+        assert kmap.get_or("dyn_key_15", -1) == 1500
+
+        // (3) Nested `HirLValue::VecIndex` & `Field` writes (`b.mat[0] = repl`, `b.mat[0][1] = 999`, `b.mat[1][0] += 50`)
+        var init_mat = Vec<Vec<i64> >::new()
+        for r in 0..2 {
+            var row = Vec<i64>::new()
+            row.push(10 + r)
+            row.push(20 + r)
+            init_mat.push(row)
+        }
+        var b = BoxedMat { mat: init_mat, names: Vec<str>::new() }
+        var repl = Vec<i64>::new()
+        repl.push(300)
+        repl.push(400)
+        b.mat[0] = repl
+        b.mat[0][1] = 999
+        b.mat[1][0] += 50
+        b.mat[0].push(777)
+        push_str_item(mut b.names, 42)
+        assert b.mat[0][0] == 300
+        assert b.mat[0][1] == 999
+        assert b.mat[0][2] == 777
+        assert b.mat[1][0] == 61
+        assert b.names[0] == "hello_world_item_42"
+
+        checksum = (checksum + v[0] + va[0] + b.mat[0][1] + b.mat[0][2] + b.mat[1][0] + m2_val) & 2147483647
+    }
+    checksum
+}
+"#;
+    fs::write(&zl_path, zl_src).unwrap();
+
+    let build_out = Command::new(zelo_bin())
+        .args([
+            "build",
+            "--lib",
+            "--no-cache",
+            zl_path.to_str().unwrap(),
+            "-o",
+            dylib_path.to_str().unwrap(),
+            "--header",
+            hdr_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        build_out.status.success(),
+        "zelo build --lib failed: {}",
+        String::from_utf8_lossy(&build_out.stderr)
+    );
+
+    let c_host = dir.join("host_adv.c");
+    fs::write(
+        &c_host,
+        r#"
+#include <stdio.h>
+#include <inttypes.h>
+#include "adv_audit.h"
+
+int main(void) {
+    zelo_lib_init();
+    int64_t before = zelo_live_alloc_count();
+    int64_t chk = zl_verify_adversarial_soundness(200);
+    int64_t after = zelo_live_alloc_count();
+    int64_t arena = zelo_str_arena_depth();
+    printf("ADV_OK before=%" PRId64 " after=%" PRId64 " arena=%" PRId64 " chk=%" PRId64 "\n",
+           before, after, arena, chk);
+    return (before == 0 && after == 0 && arena == 0 && chk > 0) ? 0 : 1;
+}
+"#,
+    )
+    .unwrap();
+
+    let run = compile_and_run_c_host(&dir, &c_host, &dylib_path);
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        run.status.success() && stdout.contains("ADV_OK before=0 after=0 arena=0"),
+        "adversarial audit soundness test failed!\nstdout: {}\nstderr: {}",
+        stdout,
+        stderr
+    );
+
     let _ = fs::remove_dir_all(&dir);
 }
 

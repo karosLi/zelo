@@ -162,17 +162,26 @@ impl DwarfBuilder {
     }
 
     /// Resolves `(file_md_id, short_zl_filename)` for `fn_name`, mapping imported `mod_<name>__*`
-    /// functions back to `<name>.zl` when present alongside the entry `.zl` file.
+    /// (including `loader.rs`'s `mod_<stem>_<4hex>__*` mangling) back to `<stem>.zl` when present.
     pub fn file_for_fn(&mut self, fn_name: &str) -> (usize, String) {
         if let Some(rest) = fn_name.strip_prefix("mod_") {
             if let Some((mod_name, _)) = rest.split_once("__") {
                 if !mod_name.is_empty() {
-                    let cand_name = format!("{}.zl", mod_name);
-                    let cand_path = Path::new(&self.entry_dir).join(&cand_name);
-                    if cand_path.exists() {
-                        let dir = self.entry_dir.clone();
-                        let id = self.intern_file(&dir, &cand_name);
-                        return (id, cand_name);
+                    let mut candidates = vec![format!("{}.zl", mod_name)];
+                    if let Some((stem, hash4)) = mod_name.rsplit_once('_') {
+                        if !stem.is_empty()
+                            && hash4.len() == 4
+                            && hash4.chars().all(|c| c.is_ascii_hexdigit())
+                        {
+                            candidates.push(format!("{}.zl", stem));
+                        }
+                    }
+                    let dir = self.entry_dir.clone();
+                    for cand_name in candidates {
+                        if Path::new(&dir).join(&cand_name).exists() {
+                            let id = self.intern_file(&dir, &cand_name);
+                            return (id, cand_name);
+                        }
                     }
                 }
             }

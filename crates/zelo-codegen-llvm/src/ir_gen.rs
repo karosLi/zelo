@@ -558,6 +558,7 @@ impl<'a> ModuleCtx<'a> {
                 _ => {}
             }
         }
+        let uses_gpu = crate::program_uses_gpu(prog);
         Self {
             prog,
             proofs,
@@ -573,14 +574,14 @@ impl<'a> ModuleCtx<'a> {
             consts_f64,
             globals: String::new(),
             outlined_fns: String::new(),
-            drop_glue: DropGlueRegistry::default(),
+            drop_glue: DropGlueRegistry::new(uses_gpu),
             dwarf: DwarfBuilder::new(source_path),
             file_str_globals: HashMap::new(),
             msl_kernels: Vec::new(),
             str_seq: 0,
             par_seq: 0,
             gpu_seq: 0,
-            uses_gpu: crate::program_uses_gpu(prog),
+            uses_gpu,
         }
     }
 
@@ -712,6 +713,7 @@ declare noalias align 64 ptr @zelo_vec_realloc_gpu(ptr, i64, i64, i64, i64) cold
 declare void @zelo_free_aligned(ptr) nounwind
 declare void @zelo_map_retain(ptr) nounwind
 declare void @zelo_map_free(ptr) nounwind
+declare void @llvm.memcpy.p0.p0.i64(ptr noalias nocapture writeonly, ptr noalias nocapture readonly, i64, i1 immarg)
 declare i64 @zelo_str_mark() nounwind
 declare void @zelo_str_release(i64) nounwind
 declare void @zelo_str_release_keep(i64, ptr) nounwind
@@ -912,7 +914,7 @@ entry:
             .location(dbg_sp_id, func.span, func.span.line.max(1));
         let trap_file_glob = self.intern_file_cstr(&trap_fname);
 
-        let pinned_copy_owners = crate::drop_gen::vars_pushed_after_value_copy(func);
+        let dead_move_spans = crate::drop_gen::compute_dead_move_spans(func);
         let fn_has_gpu = crate::block_uses_gpu(&func.body);
         let needs_entry_sync = self.uses_gpu && !fn_has_gpu && block_touches_containers(&func.body);
         let mut fg = FnGen {
@@ -927,7 +929,7 @@ entry:
             locals: HashMap::new(),
             local_own_flags: HashMap::new(),
             pattern_origins: HashMap::new(),
-            pinned_copy_owners,
+            dead_move_spans,
             loop_stack: Vec::new(),
             terminated: false,
             pinned_table_cols: HashMap::new(),
@@ -1048,7 +1050,7 @@ entry:
             );
         let use_fn_str_arena = fn_allocs_str
             && !ret_has_other_str
-            && !block_may_escape_str(&func.body, &fn_local_names);
+            && !block_may_escape_str(&func.body, &fn_local_names, fg.mctx);
         fg.push_drop_scope(false, use_fn_str_arena);
         if let Some(scope) = fg.drop_scopes.last_mut() {
             for (slot, own_flag, ty) in take_param_drops {
@@ -1057,7 +1059,7 @@ entry:
         }
 
         let consume_tail = fg.needs_drop(&func.ret_ty);
-        let tail_val = fg.emit_block_raw_mode(&func.body, consume_tail);
+        let tail_val = fg.emit_block_raw_mode(&func.body, consume_tail, true);
         if !fg.terminated {
             if func.ret_ty == Ty::Void {
                 fg.pop_and_emit_drop_scope_keeping(None);
@@ -1145,8 +1147,8 @@ struct FnGen<'a, 'b> {
     local_own_flags: HashMap<String, String>,
     /// Maps `match` pattern binding name -> backing enum payload pointer + binding ownership flag.
     pattern_origins: HashMap<String, PatternOrigin>,
-    /// Variables mutated via `.push()` after a value copy (retain ownership on copy).
-    pinned_copy_owners: HashSet<String>,
+    /// Unique `Var` expression spans that are provably dead after evaluation (eligible for O(1) move).
+    dead_move_spans: HashSet<Span>,
     loop_stack: Vec<(String, String)>,
     terminated: bool,
     /// Used inside outlined `noalias align 64` SIMD kernels: maps `(table_var, col_idx) -> %col_ptr`
@@ -1380,11 +1382,36 @@ impl<'a, 'b> FnGen<'a, 'b> {
         out
     }
 
-    /// Evaluates `expr` transferring unique ownership into the caller (`let`, `Assign`, `Return`,
-    /// `take`, `StructLit`, `EnumLit`, `VecPush`). If `expr` refers to a borrowed binding or an
-    /// already-moved variable, the returned descriptor is disarmed (`cap = 0` / `zelo_map_retain`)
-    /// so double-free is impossible.
+    fn clone_ssa_value(&mut self, val: &str, ty: &Ty) -> String {
+        if !self.needs_drop(ty) {
+            return val.to_string();
+        }
+        let clone_sym = self.mctx.drop_glue.ensure_clone_fn(
+            ty,
+            &self.mctx.struct_map,
+            &self.mctx.enum_map,
+            &self.mctx.table_map,
+        );
+        let tmp = self.alloca_entry("clone_tmp", ty);
+        let lty = llvm_ty(ty);
+        let _ = writeln!(self.body, "  store {} {}, ptr {}", lty, val, tmp);
+        let _ = writeln!(self.body, "  call void {}(ptr {})", clone_sym, tmp);
+        let out = self.fresh_tmp();
+        let _ = writeln!(self.body, "  {} = load {}, ptr {}", out, lty, tmp);
+        out
+    }
+
+    /// Evaluates `expr` producing a genuinely independent, uniquely-owned value for `let`,
+    /// `Assign`, `Return`, `take`, `StructLit`, `EnumLit`, and `VecPush`.
+    /// - Provably dead local moves (`dead_move_spans`, explicit `take`, or direct local `return`)
+    ///   transfer ownership in O(1) by zeroing the dead source slot (`store zeroinitializer`).
+    /// - Live variables, borrowed parameters, and place projections (`holder.matrix[0]`) deep-clone
+    ///   via `@__zelo_clone_<ty>` (retaining `Map` refcounts) so live bindings never experience UAF.
     fn emit_owned_value(&mut self, expr: &HirExpr) -> String {
+        self.emit_owned_value_mode(expr, false)
+    }
+
+    fn emit_owned_value_mode(&mut self, expr: &HirExpr, force_local_move: bool) -> String {
         if !self.needs_drop(&expr.ty) || self.is_in_outlined_kernel() {
             return self.emit_expr(expr);
         }
@@ -1392,56 +1419,81 @@ impl<'a, 'b> FnGen<'a, 'b> {
         let res = match &expr.kind {
             HirExprKind::Var(name) => {
                 let val = self.emit_expr(expr);
+                let can_move_var = force_local_move || self.dead_move_spans.contains(&expr.span);
                 if let Some(porig) = self.pattern_origins.get(name).cloned() {
-                    let was_own = self.fresh_tmp();
-                    let _ = writeln!(
-                        self.body,
-                        "  {} = load i1, ptr {}",
-                        was_own, porig.own_flag_ptr
-                    );
-                    let _ = writeln!(
-                        self.body,
-                        "  store i1 false, ptr {}",
-                        porig.own_flag_ptr
-                    );
-                    let tmp = self.alloca_entry("pat_mv", &expr.ty);
-                    let lty = llvm_ty(&expr.ty);
-                    let _ = writeln!(self.body, "  store {} {}, ptr {}", lty, val, tmp);
-                    let l_steal = self.fresh_lbl("pat_steal");
-                    let l_dis = self.fresh_lbl("pat_dis");
-                    let l_end = self.fresh_lbl("pat_end");
-                    let _ = writeln!(
-                        self.body,
-                        "  br i1 {}, label %{}, label %{}",
-                        was_own, l_steal, l_dis
-                    );
-                    let _ = writeln!(self.body, "{}:", l_steal);
-                    self.emit_disarm_ptr(&porig.scrut_payload_ptr, &expr.ty);
-                    let _ = writeln!(self.body, "  br label %{}", l_end);
-                    let _ = writeln!(self.body, "{}:", l_dis);
-                    self.emit_disarm_ptr(&tmp, &expr.ty);
-                    let _ = writeln!(self.body, "  br label %{}", l_end);
-                    let _ = writeln!(self.body, "{}:", l_end);
-                    let out = self.fresh_tmp();
-                    let _ = writeln!(self.body, "  {} = load {}, ptr {}", out, lty, tmp);
-                    out
-                } else if !self.pinned_copy_owners.contains(name)
-                    && self.local_own_flags.contains_key(name)
-                {
-                    if let Some(slot_ptr) = self.locals.get(name).map(|s| s.ptr.clone()) {
-                        self.emit_disarm_ptr(&slot_ptr, &expr.ty);
-                        val
+                    if can_move_var {
+                        let was_own = self.fresh_tmp();
+                        let _ = writeln!(
+                            self.body,
+                            "  {} = load i1, ptr {}",
+                            was_own, porig.own_flag_ptr
+                        );
+                        let _ = writeln!(
+                            self.body,
+                            "  store i1 false, ptr {}",
+                            porig.own_flag_ptr
+                        );
+                        let tmp = self.alloca_entry("pat_mv", &expr.ty);
+                        let lty = llvm_ty(&expr.ty);
+                        let _ = writeln!(self.body, "  store {} {}, ptr {}", lty, val, tmp);
+                        let l_steal = self.fresh_lbl("pat_steal");
+                        let l_cln = self.fresh_lbl("pat_clone");
+                        let l_end = self.fresh_lbl("pat_end");
+                        let _ = writeln!(
+                            self.body,
+                            "  br i1 {}, label %{}, label %{}",
+                            was_own, l_steal, l_cln
+                        );
+                        let _ = writeln!(self.body, "{}:", l_steal);
+                        let _ = writeln!(
+                            self.body,
+                            "  store {} {}, ptr {}",
+                            lty,
+                            zero_literal(&expr.ty),
+                            porig.scrut_payload_ptr
+                        );
+                        let _ = writeln!(self.body, "  br label %{}", l_end);
+                        let _ = writeln!(self.body, "{}:", l_cln);
+                        let clone_sym = self.mctx.drop_glue.ensure_clone_fn(
+                            &expr.ty,
+                            &self.mctx.struct_map,
+                            &self.mctx.enum_map,
+                            &self.mctx.table_map,
+                        );
+                        let _ = writeln!(self.body, "  call void {}(ptr {})", clone_sym, tmp);
+                        let _ = writeln!(self.body, "  br label %{}", l_end);
+                        let _ = writeln!(self.body, "{}:", l_end);
+                        let out = self.fresh_tmp();
+                        let _ = writeln!(self.body, "  {} = load {}, ptr {}", out, lty, tmp);
+                        out
                     } else {
-                        self.disarm_ssa_value(&val, &expr.ty)
+                        self.clone_ssa_value(&val, &expr.ty)
+                    }
+                } else if can_move_var && self.local_own_flags.contains_key(name) {
+                    if let Some(slot_ptr) = self.locals.get(name).map(|s| s.ptr.clone()) {
+                        if !slot_ptr.starts_with("%arg_") {
+                            let _ = writeln!(
+                                self.body,
+                                "  store {} {}, ptr {}",
+                                llvm_ty(&expr.ty),
+                                zero_literal(&expr.ty),
+                                slot_ptr
+                            );
+                            val
+                        } else {
+                            self.clone_ssa_value(&val, &expr.ty)
+                        }
+                    } else {
+                        self.clone_ssa_value(&val, &expr.ty)
                     }
                 } else {
-                    self.disarm_ssa_value(&val, &expr.ty)
+                    self.clone_ssa_value(&val, &expr.ty)
                 }
             }
             HirExprKind::Field { base, field_idx, .. } => {
-                if let Some((root_var, steps)) = extract_field_chain(expr) {
+                if let Some((root_var, root_span, steps)) = extract_field_chain(expr) {
                     if let Some(root_slot) = self.locals.get(&root_var).cloned() {
-                        let mut ptr_cur = root_slot.ptr;
+                        let mut ptr_cur = root_slot.ptr.clone();
                         for (sname, fidx) in &steps {
                             let gp = self.fresh_tmp();
                             let _ = writeln!(
@@ -1454,72 +1506,68 @@ impl<'a, 'b> FnGen<'a, 'b> {
                         let lty = llvm_ty(&expr.ty);
                         let val = self.fresh_tmp();
                         let _ = writeln!(self.body, "  {} = load {}, ptr {}", val, lty, ptr_cur);
-                        if let Some(own_ptr) = self.local_own_flags.get(&root_var).cloned() {
-                            let root_own = self.fresh_tmp();
+                        if !root_slot.ptr.starts_with("%arg_")
+                            && self.local_own_flags.contains_key(&root_var)
+                            && self.dead_move_spans.contains(&root_span)
+                        {
                             let _ = writeln!(
                                 self.body,
-                                "  {} = load i1, ptr {}",
-                                root_own, own_ptr
+                                "  store {} {}, ptr {}",
+                                lty,
+                                zero_literal(&expr.ty),
+                                ptr_cur
                             );
-                            let tmp = self.alloca_entry("fld_mv", &expr.ty);
-                            let _ = writeln!(self.body, "  store {} {}, ptr {}", lty, val, tmp);
-                            let l_steal = self.fresh_lbl("fld_steal");
-                            let l_dis = self.fresh_lbl("fld_dis");
-                            let l_end = self.fresh_lbl("fld_end");
-                            let _ = writeln!(
-                                self.body,
-                                "  br i1 {}, label %{}, label %{}",
-                                root_own, l_steal, l_dis
-                            );
-                            let _ = writeln!(self.body, "{}:", l_steal);
-                            self.emit_disarm_ptr(&ptr_cur, &expr.ty);
-                            let _ = writeln!(self.body, "  br label %{}", l_end);
-                            let _ = writeln!(self.body, "{}:", l_dis);
-                            self.emit_disarm_ptr(&tmp, &expr.ty);
-                            let _ = writeln!(self.body, "  br label %{}", l_end);
-                            let _ = writeln!(self.body, "{}:", l_end);
-                            let out = self.fresh_tmp();
-                            let _ = writeln!(self.body, "  {} = load {}, ptr {}", out, lty, tmp);
-                            out
+                            val
                         } else {
-                            self.disarm_ssa_value(&val, &expr.ty)
+                            self.clone_ssa_value(&val, &expr.ty)
                         }
                     } else {
                         let v = self.emit_expr(expr);
-                        self.disarm_ssa_value(&v, &expr.ty)
+                        self.clone_ssa_value(&v, &expr.ty)
                     }
-                } else if let Ty::Struct(sname) = &base.ty {
-                    // Rvalue struct field extraction (`make_pair().a`): preserve `.a`, drop rest of `make_pair()`!
-                    let bv = self.emit_owned_value(base);
-                    let bslot = self.alloca_entry("rv_struct", &base.ty);
-                    let _ = writeln!(
-                        self.body,
-                        "  store %struct.{} {}, ptr {}",
-                        sname, bv, bslot
-                    );
-                    let fp = self.fresh_tmp();
-                    let _ = writeln!(
-                        self.body,
-                        "  {} = getelementptr inbounds %struct.{}, ptr {}, i32 0, i32 {}",
-                        fp, sname, bslot, field_idx
-                    );
-                    let lty = llvm_ty(&expr.ty);
-                    let val = self.fresh_tmp();
-                    let _ = writeln!(self.body, "  {} = load {}, ptr {}", val, lty, fp);
-                    self.emit_disarm_ptr(&fp, &expr.ty);
-                    self.emit_single_drop(&bslot, &base.ty);
-                    val
+                } else if !is_place_expr(base) {
+                    if let Ty::Struct(sname) = &base.ty {
+                        // Rvalue struct field extraction (`make_pair().a`): steal `.a`, drop rest of `make_pair()`!
+                        let bv = self.emit_owned_value(base);
+                        let bslot = self.alloca_entry("rv_struct", &base.ty);
+                        let _ = writeln!(
+                            self.body,
+                            "  store %struct.{} {}, ptr {}",
+                            sname, bv, bslot
+                        );
+                        let fp = self.fresh_tmp();
+                        let _ = writeln!(
+                            self.body,
+                            "  {} = getelementptr inbounds %struct.{}, ptr {}, i32 0, i32 {}",
+                            fp, sname, bslot, field_idx
+                        );
+                        let lty = llvm_ty(&expr.ty);
+                        let val = self.fresh_tmp();
+                        let _ = writeln!(self.body, "  {} = load {}, ptr {}", val, lty, fp);
+                        let _ = writeln!(
+                            self.body,
+                            "  store {} {}, ptr {}",
+                            lty,
+                            zero_literal(&expr.ty),
+                            fp
+                        );
+                        self.emit_single_drop(&bslot, &base.ty);
+                        val
+                    } else {
+                        let v = self.emit_expr(expr);
+                        self.clone_ssa_value(&v, &expr.ty)
+                    }
                 } else {
                     let v = self.emit_expr(expr);
-                    self.disarm_ssa_value(&v, &expr.ty)
+                    self.clone_ssa_value(&v, &expr.ty)
                 }
             }
             HirExprKind::VecIndex { vec, index } => {
                 if is_place_expr(vec) {
                     let v = self.emit_expr(expr);
-                    self.disarm_ssa_value(&v, &expr.ty)
+                    self.clone_ssa_value(&v, &expr.ty)
                 } else {
-                    // Rvalue Vec indexing (`make_mat()[i]`): extract element `i` owned, drop outer rvalue!
+                    // Rvalue Vec indexing (`make_mat()[i]`): steal element `i` owned, drop outer rvalue!
                     self.emit_gpu_sync_if_dirty();
                     let idx_v = self.emit_expr(index);
                     let vv = self.emit_owned_value(vec);
@@ -1553,7 +1601,13 @@ impl<'a, 'b> FnGen<'a, 'b> {
                         ep, lty, dp, idx_v
                     );
                     let _ = writeln!(self.body, "  {} = load {}, ptr {}", res, lty, ep);
-                    self.emit_disarm_ptr(&ep, &expr.ty);
+                    let _ = writeln!(
+                        self.body,
+                        "  store {} {}, ptr {}",
+                        lty,
+                        zero_literal(&expr.ty),
+                        ep
+                    );
                     self.emit_single_drop(&vslot, &vec.ty);
                     res
                 }
@@ -1701,7 +1755,12 @@ impl<'a, 'b> FnGen<'a, 'b> {
         }
     }
 
-    fn emit_block_raw_mode(&mut self, blk: &HirBlock, consume_tail: bool) -> Option<String> {
+    fn emit_block_raw_mode(
+        &mut self,
+        blk: &HirBlock,
+        consume_tail: bool,
+        fn_exit_tail: bool,
+    ) -> Option<String> {
         for stmt in &blk.stmts {
             if self.terminated {
                 break;
@@ -1711,7 +1770,8 @@ impl<'a, 'b> FnGen<'a, 'b> {
         if !self.terminated {
             if let Some(t) = &blk.tail_expr {
                 if consume_tail && self.needs_drop(&t.ty) {
-                    return Some(self.emit_owned_value(t));
+                    let force_mv = fn_exit_tail && matches!(t.kind, HirExprKind::Var(_));
+                    return Some(self.emit_owned_value_mode(t, force_mv));
                 }
                 return Some(self.emit_expr(t));
             }
@@ -1848,7 +1908,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
         let saved_locals = self.locals.clone();
         let saved_owns = self.local_own_flags.clone();
         self.push_drop_scope(false, false);
-        let tail = self.emit_block_raw_mode(blk, consume_tail);
+        let tail = self.emit_block_raw_mode(blk, consume_tail, false);
         self.pop_and_emit_drop_scope_keeping(None);
         self.locals = saved_locals;
         self.local_own_flags = saved_owns;
@@ -1873,32 +1933,29 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 &self.mctx.str_allocating_fns,
             )
             && !ret_has_other_str
-            && !block_may_escape_str(body, &collect_block_local_names(body));
+            && !block_may_escape_str(body, &collect_block_local_names(body), self.mctx);
         let saved_locals = self.locals.clone();
         let saved_owns = self.local_own_flags.clone();
         self.push_drop_scope(true, can_str_arena);
-        let _ = self.emit_block_raw_mode(body, false);
+        let _ = self.emit_block_raw_mode(body, false, false);
         self.pop_and_emit_drop_scope_keeping(None);
         self.locals = saved_locals;
         self.local_own_flags = saved_owns;
     }
 
-    fn resolve_lvalue_field_ptr(&mut self, lv: &HirLValue) -> Option<String> {
+    fn resolve_lvalue_ptr(&mut self, lv: &HirLValue) -> Option<String> {
         match lv {
             HirLValue::Var { name, .. } => self.locals.get(name).map(|s| s.ptr.clone()),
             HirLValue::Field { base, field, .. } => {
-                let base_ty = match base.as_ref() {
-                    HirLValue::Var { ty, .. } | HirLValue::Field { ty, .. } => ty,
-                    _ => return None,
-                };
+                let base_ty = lvalue_ty(base)?;
                 let Ty::Struct(sname) = base_ty else {
                     return None;
                 };
-                let base_ptr = self.resolve_lvalue_field_ptr(base)?;
+                let base_ptr = self.resolve_lvalue_ptr(base)?;
                 let fidx = self
                     .mctx
                     .struct_map
-                    .get(sname)?
+                    .get(&sname)?
                     .fields
                     .iter()
                     .position(|(n, _)| n == field)?;
@@ -1909,6 +1966,160 @@ impl<'a, 'b> FnGen<'a, 'b> {
                     fptr, sname, base_ptr, fidx
                 );
                 Some(fptr)
+            }
+            HirLValue::VecIndex {
+                base,
+                elem_ty,
+                index,
+                span: lv_span,
+            } => {
+                self.emit_gpu_sync_if_dirty();
+                if let HirLValue::Var { name, .. } = base.as_ref() {
+                    let idx_v = self.emit_expr(index);
+                    let data_ptr = self.load_vec_data_ptr(name);
+                    if !self.is_bounds_proved(*lv_span) {
+                        self.emit_vec_bounds_check(name, &idx_v, *lv_span);
+                    }
+                    let elem_ptr = self.fresh_tmp();
+                    let _ = writeln!(
+                        self.body,
+                        "  {} = getelementptr inbounds {}, ptr {}, i64 {}",
+                        elem_ptr,
+                        llvm_ty(elem_ty),
+                        data_ptr,
+                        idx_v
+                    );
+                    return Some(elem_ptr);
+                }
+                let vec_slot_ptr = self.resolve_lvalue_ptr(base)?;
+                let idx_v = self.emit_expr(index);
+                if !self.is_bounds_proved(*lv_span) {
+                    let len_p = self.fresh_tmp();
+                    let len_v = self.fresh_tmp();
+                    let ok = self.fresh_tmp();
+                    let l_ok = self.fresh_lbl("lv_vidx_ok");
+                    let l_trap = self.fresh_lbl("lv_vidx_oob");
+                    let _ = writeln!(
+                        self.body,
+                        "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 0",
+                        len_p, vec_slot_ptr
+                    );
+                    let _ = writeln!(self.body, "  {} = load i64, ptr {}", len_v, len_p);
+                    let _ = writeln!(self.body, "  {} = icmp ult i64 {}, {}", ok, idx_v, len_v);
+                    let _ = writeln!(
+                        self.body,
+                        "  br i1 {}, label %{}, label %{}",
+                        ok, l_ok, l_trap
+                    );
+                    let _ = writeln!(self.body, "{}:", l_trap);
+                    self.emit_bounds_trap_call(&idx_v, &len_v, *lv_span);
+                    let _ = writeln!(self.body, "  unreachable");
+                    let _ = writeln!(self.body, "{}:", l_ok);
+                }
+                let dp_p = self.fresh_tmp();
+                let dp = self.fresh_tmp();
+                let elem_ptr = self.fresh_tmp();
+                let _ = writeln!(
+                    self.body,
+                    "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 2",
+                    dp_p, vec_slot_ptr
+                );
+                let _ = writeln!(self.body, "  {} = load ptr, ptr {}", dp, dp_p);
+                let _ = writeln!(
+                    self.body,
+                    "  {} = getelementptr inbounds {}, ptr {}, i64 {}",
+                    elem_ptr,
+                    llvm_ty(elem_ty),
+                    dp,
+                    idx_v
+                );
+                Some(elem_ptr)
+            }
+            _ => None,
+        }
+    }
+
+    fn resolve_place_expr_ptr(&mut self, expr: &HirExpr) -> Option<String> {
+        match &expr.kind {
+            HirExprKind::Var(name) => self.locals.get(name).map(|s| s.ptr.clone()),
+            HirExprKind::Field { base, field_idx, .. } => {
+                let Ty::Struct(sname) = &base.ty else {
+                    return None;
+                };
+                let base_ptr = self.resolve_place_expr_ptr(base)?;
+                let fptr = self.fresh_tmp();
+                let _ = writeln!(
+                    self.body,
+                    "  {} = getelementptr inbounds %struct.{}, ptr {}, i32 0, i32 {}",
+                    fptr, sname, base_ptr, field_idx
+                );
+                Some(fptr)
+            }
+            HirExprKind::VecIndex { vec, index } => {
+                if !matches!(vec.ty, Ty::Vec(_) | Ty::Slice(_)) {
+                    return None;
+                }
+                self.emit_gpu_sync_if_dirty();
+                if let HirExprKind::Var(name) = &vec.kind {
+                    let idx_v = self.emit_expr(index);
+                    let dp = self.load_vec_data_ptr(name);
+                    if !self.is_bounds_proved(expr.span) {
+                        self.emit_vec_bounds_check(name, &idx_v, expr.span);
+                    }
+                    let ep = self.fresh_tmp();
+                    let _ = writeln!(
+                        self.body,
+                        "  {} = getelementptr inbounds {}, ptr {}, i64 {}",
+                        ep,
+                        llvm_ty(&expr.ty),
+                        dp,
+                        idx_v
+                    );
+                    return Some(ep);
+                }
+                let vec_slot_ptr = self.resolve_place_expr_ptr(vec)?;
+                let idx_v = self.emit_expr(index);
+                if !self.is_bounds_proved(expr.span) {
+                    let len_p = self.fresh_tmp();
+                    let len_v = self.fresh_tmp();
+                    let ok = self.fresh_tmp();
+                    let l_ok = self.fresh_lbl("pl_vidx_ok");
+                    let l_trap = self.fresh_lbl("pl_vidx_oob");
+                    let _ = writeln!(
+                        self.body,
+                        "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 0",
+                        len_p, vec_slot_ptr
+                    );
+                    let _ = writeln!(self.body, "  {} = load i64, ptr {}", len_v, len_p);
+                    let _ = writeln!(self.body, "  {} = icmp ult i64 {}, {}", ok, idx_v, len_v);
+                    let _ = writeln!(
+                        self.body,
+                        "  br i1 {}, label %{}, label %{}",
+                        ok, l_ok, l_trap
+                    );
+                    let _ = writeln!(self.body, "{}:", l_trap);
+                    self.emit_bounds_trap_call(&idx_v, &len_v, expr.span);
+                    let _ = writeln!(self.body, "  unreachable");
+                    let _ = writeln!(self.body, "{}:", l_ok);
+                }
+                let dp_p = self.fresh_tmp();
+                let dp = self.fresh_tmp();
+                let ep = self.fresh_tmp();
+                let _ = writeln!(
+                    self.body,
+                    "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 2",
+                    dp_p, vec_slot_ptr
+                );
+                let _ = writeln!(self.body, "  {} = load ptr, ptr {}", dp, dp_p);
+                let _ = writeln!(
+                    self.body,
+                    "  {} = getelementptr inbounds {}, ptr {}, i64 {}",
+                    ep,
+                    llvm_ty(&expr.ty),
+                    dp,
+                    idx_v
+                );
+                Some(ep)
             }
             _ => None,
         }
@@ -1988,19 +2199,19 @@ impl<'a, 'b> FnGen<'a, 'b> {
                         };
                         let _ = writeln!(self.body, "  store {} {}, ptr {}", llvm_ty(ty), final_v, ptr);
                     }
-                    HirLValue::Field { ty, .. } => {
-                        if let Some(fptr) = self.resolve_lvalue_field_ptr(target) {
+                    HirLValue::Field { ty, .. } | HirLValue::VecIndex { elem_ty: ty, .. } => {
+                        if let Some(elem_ptr) = self.resolve_lvalue_ptr(target) {
                             let final_v = if matches!(op, AssignOp::Assign) {
                                 if move_rhs {
-                                    self.emit_single_drop(&fptr, ty);
+                                    self.emit_single_drop(&elem_ptr, ty);
                                 }
                                 rhs
                             } else {
                                 let cur = self.fresh_tmp();
-                                let _ = writeln!(self.body, "  {} = load {}, ptr {}", cur, llvm_ty(ty), fptr);
+                                let _ = writeln!(self.body, "  {} = load {}, ptr {}", cur, llvm_ty(ty), elem_ptr);
                                 self.emit_assign_arith(*op, ty, &cur, &rhs, *span)
                             };
-                            let _ = writeln!(self.body, "  store {} {}, ptr {}", llvm_ty(ty), final_v, fptr);
+                            let _ = writeln!(self.body, "  store {} {}, ptr {}", llvm_ty(ty), final_v, elem_ptr);
                         }
                     }
                     HirLValue::TableColIndex {
@@ -2035,36 +2246,6 @@ impl<'a, 'b> FnGen<'a, 'b> {
                             self.emit_assign_arith(*op, elem_ty, &cur, &rhs, *span)
                         };
                         let _ = writeln!(self.body, "  store {} {}, ptr {}", llvm_ty(elem_ty), final_v, elem_ptr);
-                    }
-                    HirLValue::VecIndex { base, elem_ty, index, span: lv_span } => {
-                        if let HirLValue::Var { name, .. } = base.as_ref() {
-                            self.emit_gpu_sync_if_dirty();
-                            let idx_v = self.emit_expr(index);
-                            let data_ptr = self.load_vec_data_ptr(name);
-                            if !self.is_bounds_proved(*lv_span) {
-                                self.emit_vec_bounds_check(name, &idx_v, *lv_span);
-                            }
-                            let elem_ptr = self.fresh_tmp();
-                            let _ = writeln!(
-                                self.body,
-                                "  {} = getelementptr inbounds {}, ptr {}, i64 {}",
-                                elem_ptr,
-                                llvm_ty(elem_ty),
-                                data_ptr,
-                                idx_v
-                            );
-                            let final_v = if matches!(op, AssignOp::Assign) {
-                                if move_rhs {
-                                    self.emit_single_drop(&elem_ptr, elem_ty);
-                                }
-                                rhs
-                            } else {
-                                let cur = self.fresh_tmp();
-                                let _ = writeln!(self.body, "  {} = load {}, ptr {}", cur, llvm_ty(elem_ty), elem_ptr);
-                                self.emit_assign_arith(*op, elem_ty, &cur, &rhs, *span)
-                            };
-                            let _ = writeln!(self.body, "  store {} {}, ptr {}", llvm_ty(elem_ty), final_v, elem_ptr);
-                        }
                     }
                     HirLValue::SharedIndex { .. } => {}
                 }
@@ -2212,7 +2393,8 @@ impl<'a, 'b> FnGen<'a, 'b> {
             HirStmt::Return { value, .. } => {
                 if let Some(v) = value {
                     let rv = if self.needs_drop(&self.ret_ty) {
-                        self.emit_owned_value(v)
+                        let force_mv = matches!(v.kind, HirExprKind::Var(_));
+                        self.emit_owned_value_mode(v, force_mv)
                     } else {
                         self.emit_expr(v)
                     };
@@ -2245,6 +2427,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
                         )
                     });
                     let is_take = matches!(mode, ParamMode::Take) || matches!(target_mode, ParamMode::Take);
+                    let is_mut = matches!(mode, ParamMode::Mut) || matches!(target_mode, ParamMode::Mut);
                     if pass_ref {
                         if !is_take {
                             if let HirExprKind::Var(n) = &a.kind {
@@ -2255,9 +2438,16 @@ impl<'a, 'b> FnGen<'a, 'b> {
                                 arg_strs.push(format!("ptr {}", p));
                                 continue;
                             }
+                            if is_mut && is_place_expr(a) {
+                                if let Some(p) = self.resolve_place_expr_ptr(a) {
+                                    uses_local_alloca = true;
+                                    arg_strs.push(format!("ptr {}", p));
+                                    continue;
+                                }
+                            }
                         }
                         let v = if is_take && self.needs_drop(&a.ty) {
-                            self.emit_owned_value(a)
+                            self.emit_owned_value_mode(a, true)
                         } else if !is_take && self.needs_drop(&a.ty) {
                             self.emit_temp_rvalue_for_cleanup(a)
                         } else {
@@ -2274,8 +2464,8 @@ impl<'a, 'b> FnGen<'a, 'b> {
                         continue;
                     }
                     let v = if is_take && self.needs_drop(&a.ty) {
-                        self.emit_owned_value(a)
-                    } else if !is_take && self.needs_drop(&a.ty) && !matches!(a.kind, HirExprKind::Var(_)) {
+                        self.emit_owned_value_mode(a, true)
+                    } else if !is_take && self.needs_drop(&a.ty) && !is_place_expr(a) {
                         let rv = self.emit_temp_rvalue_for_cleanup(a);
                         let tmp_slot = self.alloca_entry("become_tmp", &a.ty);
                         let _ = writeln!(self.body, "  store {} {}, ptr {}", llvm_ty(&a.ty), rv, tmp_slot);
@@ -2375,7 +2565,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
             HirStmt::Expr(e) => {
                 if !self.is_in_outlined_kernel()
                     && self.needs_drop(&e.ty)
-                    && !matches!(e.kind, HirExprKind::Var(_))
+                    && !is_place_expr(e)
                 {
                     let rv = self.emit_temp_rvalue_for_cleanup(e);
                     if !self.terminated {
@@ -2751,7 +2941,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
             locals: HashMap::new(),
             local_own_flags: HashMap::new(),
             pattern_origins: HashMap::new(),
-            pinned_copy_owners: HashSet::new(),
+            dead_move_spans: HashSet::new(),
             loop_stack: Vec::new(),
             terminated: false,
             pinned_table_cols: pinned_t,
@@ -2907,7 +3097,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
             locals: HashMap::new(),
             local_own_flags: HashMap::new(),
             pattern_origins: HashMap::new(),
-            pinned_copy_owners: HashSet::new(),
+            dead_move_spans: HashSet::new(),
             loop_stack: Vec::new(),
             terminated: false,
             pinned_table_cols: pinned_t,
@@ -3716,19 +3906,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
                         self.locals[n].ptr.clone(),
                         self.local_own_flags.get(n).cloned(),
                     )),
-                    HirExprKind::Field { .. } => extract_field_chain(vec).and_then(|(root, steps)| {
-                        let mut ptr_cur = self.locals.get(&root)?.ptr.clone();
-                        for (sname, fidx) in &steps {
-                            let gp = self.fresh_tmp();
-                            let _ = writeln!(
-                                self.body,
-                                "  {} = getelementptr inbounds %struct.{}, ptr {}, i32 0, i32 {}",
-                                gp, sname, ptr_cur, fidx
-                            );
-                            ptr_cur = gp;
-                        }
-                        Some((ptr_cur, None))
-                    }),
+                    _ if is_place_expr(vec) => self.resolve_place_expr_ptr(vec).map(|p| (p, None)),
                     _ => None,
                 };
                 if let Some((slot, target_own_flag)) = push_target {
@@ -4370,7 +4548,8 @@ impl<'a, 'b> FnGen<'a, 'b> {
             if let HirExprKind::Var(sname) = &scrutinee.kind {
                 let v = self.emit_expr(scrutinee);
                 let slot = self.locals.get(sname).map(|s| s.ptr.clone());
-                let own = if !self.pinned_copy_owners.contains(sname) {
+                let is_local_slot = slot.as_ref().is_some_and(|p| !p.starts_with("%arg_"));
+                let own = if is_local_slot && self.dead_move_spans.contains(&scrutinee.span) {
                     self.local_own_flags.get(sname).cloned()
                 } else {
                     None
@@ -5319,16 +5498,24 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 target_params.get(idx).copied().unwrap_or((false, *call_mode));
             let is_take =
                 matches!(call_mode, ParamMode::Take) || matches!(decl_mode, ParamMode::Take);
+            let is_mut =
+                matches!(call_mode, ParamMode::Mut) || matches!(decl_mode, ParamMode::Mut);
             if pass_ref {
                 if !is_take {
                     if let HirExprKind::Var(n) = &a.kind {
                         arg_strs.push(format!("ptr {}", self.locals[n].ptr));
                         continue;
                     }
+                    if is_mut && is_place_expr(a) {
+                        if let Some(p) = self.resolve_place_expr_ptr(a) {
+                            arg_strs.push(format!("ptr {}", p));
+                            continue;
+                        }
+                    }
                 }
                 let v = if !self.is_in_outlined_kernel() && self.needs_drop(&a.ty) {
                     if is_take {
-                        self.emit_owned_value(a)
+                        self.emit_owned_value_mode(a, true)
                     } else {
                         self.emit_temp_rvalue_for_cleanup(a)
                     }
@@ -5346,8 +5533,8 @@ impl<'a, 'b> FnGen<'a, 'b> {
             }
             let v = if !self.is_in_outlined_kernel() && self.needs_drop(&a.ty) {
                 if is_take {
-                    self.emit_owned_value(a)
-                } else if !matches!(a.kind, HirExprKind::Var(_)) {
+                    self.emit_owned_value_mode(a, true)
+                } else if !is_place_expr(a) {
                     let rv = self.emit_temp_rvalue_for_cleanup(a);
                     let tmp_slot = self.alloca_entry("arg_tmp", &a.ty);
                     let _ = writeln!(self.body, "  store {} {}, ptr {}", llvm_ty(&a.ty), rv, tmp_slot);
@@ -5648,6 +5835,15 @@ fn scan_expr_captures(
     }
 }
 
+fn lvalue_ty(lv: &HirLValue) -> Option<Ty> {
+    match lv {
+        HirLValue::Var { ty, .. } | HirLValue::Field { ty, .. } => Some(ty.clone()),
+        HirLValue::VecIndex { elem_ty, .. }
+        | HirLValue::TableColIndex { elem_ty, .. }
+        | HirLValue::SharedIndex { elem_ty, .. } => Some(elem_ty.clone()),
+    }
+}
+
 fn is_place_expr(expr: &HirExpr) -> bool {
     match &expr.kind {
         HirExprKind::Var(_) => true,
@@ -5657,7 +5853,17 @@ fn is_place_expr(expr: &HirExpr) -> bool {
     }
 }
 
-fn extract_field_chain(expr: &HirExpr) -> Option<(String, Vec<(String, usize)>)> {
+fn expr_root_var(expr: &HirExpr) -> Option<&str> {
+    match &expr.kind {
+        HirExprKind::Var(n) => Some(n.as_str()),
+        HirExprKind::Field { base, .. } | HirExprKind::VecIndex { vec: base, .. } => {
+            expr_root_var(base)
+        }
+        _ => None,
+    }
+}
+
+fn extract_field_chain(expr: &HirExpr) -> Option<(String, Span, Vec<(String, usize)>)> {
     let mut steps = Vec::new();
     let mut cur = expr;
     while let HirExprKind::Field { base, field_idx, .. } = &cur.kind {
@@ -5670,7 +5876,7 @@ fn extract_field_chain(expr: &HirExpr) -> Option<(String, Vec<(String, usize)>)>
     if let HirExprKind::Var(root) = &cur.kind {
         if !steps.is_empty() {
             steps.reverse();
-            return Some((root.clone(), steps));
+            return Some((root.clone(), cur.span, steps));
         }
     }
     None
@@ -5955,7 +6161,7 @@ fn collect_block_local_names(blk: &HirBlock) -> HashSet<String> {
         if let HirStmt::Let { name, value, .. } = s {
             let is_alias = matches!(
                 value.kind,
-                HirExprKind::Var(_) | HirExprKind::Field { .. }
+                HirExprKind::Var(_) | HirExprKind::Field { .. } | HirExprKind::VecIndex { .. }
             );
             if !is_alias {
                 out.insert(name.clone());
@@ -5966,42 +6172,69 @@ fn collect_block_local_names(blk: &HirBlock) -> HashSet<String> {
 }
 
 /// Returns `true` if any statement inside `blk` might store a heap `str` into a binding
-/// or container declared outside `local_names` (so a loop-scoped string arena must not free it).
-fn block_may_escape_str(blk: &HirBlock, local_names: &HashSet<String>) -> bool {
+/// or container declared outside `local_names` (so a loop/fn-scoped string arena must not free it).
+fn block_may_escape_str(
+    blk: &HirBlock,
+    local_names: &HashSet<String>,
+    mctx: &ModuleCtx<'_>,
+) -> bool {
+    let mut scoped_locals = local_names.clone();
+    for s in &blk.stmts {
+        if let HirStmt::Let { name, value, .. } = s {
+            let aliases_outer = expr_root_var(value).is_some_and(|r| !scoped_locals.contains(r));
+            if !aliases_outer {
+                scoped_locals.insert(name.clone());
+            }
+        }
+    }
     for stmt in &blk.stmts {
         match stmt {
             HirStmt::Assign { target, value, .. } => {
-                if value.ty == Ty::Str {
+                if ty_may_contain_str(
+                    &value.ty,
+                    &mctx.struct_map,
+                    &mctx.enum_map,
+                    &mctx.table_map,
+                ) {
                     let root = lvalue_root_name(target);
-                    if root.is_none_or(|r| !local_names.contains(r)) {
+                    if root.is_none_or(|r| !scoped_locals.contains(r)) {
                         return true;
                     }
                 }
+                if expr_may_escape_str(value, &scoped_locals, mctx) {
+                    return true;
+                }
             }
             HirStmt::If { then_block, else_block, .. } => {
-                if block_may_escape_str(then_block, local_names)
-                    || else_block.as_ref().is_some_and(|e| block_may_escape_str(e, local_names))
+                if block_may_escape_str(then_block, &scoped_locals, mctx)
+                    || else_block
+                        .as_ref()
+                        .is_some_and(|e| block_may_escape_str(e, &scoped_locals, mctx))
                 {
                     return true;
                 }
             }
-            HirStmt::While { body, .. } | HirStmt::ForRange { body, .. } | HirStmt::GpuFor2D { body, .. } => {
-                if block_may_escape_str(body, local_names) {
+            HirStmt::While { body, .. }
+            | HirStmt::ForRange { body, .. }
+            | HirStmt::GpuFor2D { body, .. } => {
+                if block_may_escape_str(body, &scoped_locals, mctx) {
                     return true;
                 }
             }
-            HirStmt::Let { value, .. } | HirStmt::Expr(value) | HirStmt::Assert { cond: value, .. } => {
-                if expr_may_escape_str(value, local_names) {
+            HirStmt::Let { value, .. }
+            | HirStmt::Expr(value)
+            | HirStmt::Assert { cond: value, .. } => {
+                if expr_may_escape_str(value, &scoped_locals, mctx) {
                     return true;
                 }
             }
             HirStmt::Return { value: Some(v), .. } => {
-                if expr_may_escape_str(v, local_names) {
+                if expr_may_escape_str(v, &scoped_locals, mctx) {
                     return true;
                 }
             }
             HirStmt::Become { callee, args, .. } => {
-                if call_args_may_escape_str(callee, args, local_names) {
+                if call_args_may_escape_str(callee, args, &scoped_locals, mctx) {
                     return true;
                 }
             }
@@ -6010,34 +6243,53 @@ fn block_may_escape_str(blk: &HirBlock, local_names: &HashSet<String>) -> bool {
     }
     blk.tail_expr
         .as_ref()
-        .is_some_and(|t| expr_may_escape_str(t, local_names))
+        .is_some_and(|t| expr_may_escape_str(t, &scoped_locals, mctx))
 }
 
 fn call_args_may_escape_str(
     callee: &str,
     args: &[(ParamMode, HirExpr)],
     local_names: &HashSet<String>,
+    mctx: &ModuleCtx<'_>,
 ) -> bool {
     if callee == "__map_insert" && args.len() >= 3 {
-        if args[1].1.ty == Ty::Str || args[2].1.ty == Ty::Str {
-            if let HirExprKind::Var(n) = &args[0].1.kind {
-                if !local_names.contains(n) {
-                    return true;
-                }
-            } else {
-                return true;
-            }
+        let inserts_str = ty_may_contain_str(
+            &args[1].1.ty,
+            &mctx.struct_map,
+            &mctx.enum_map,
+            &mctx.table_map,
+        ) || ty_may_contain_str(
+            &args[2].1.ty,
+            &mctx.struct_map,
+            &mctx.enum_map,
+            &mctx.table_map,
+        );
+        if inserts_str && expr_root_var(&args[0].1).is_none_or(|r| !local_names.contains(r)) {
+            return true;
         }
     }
-    let has_outer_mut = args.iter().any(|(m, a)| {
-        matches!(m, ParamMode::Mut)
-            && matches!(&a.kind, HirExprKind::Var(n) if !local_names.contains(n))
+    let fn_params = mctx.fn_map.get(callee).map(|f| f.params.as_slice());
+    let has_outer_str_sink = args.iter().enumerate().any(|(idx, (call_mode, a))| {
+        let decl_mode = fn_params.and_then(|ps| ps.get(idx)).map(|p| p.mode);
+        let is_mut_or_map = matches!(call_mode, ParamMode::Mut)
+            || matches!(decl_mode, Some(ParamMode::Mut))
+            || crate::drop_gen::ty_contains_map(&a.ty, &mctx.struct_map, &mctx.enum_map);
+        let is_outer = expr_root_var(a).is_none_or(|r| !local_names.contains(r));
+        let can_hold_str =
+            ty_may_contain_str(&a.ty, &mctx.struct_map, &mctx.enum_map, &mctx.table_map);
+        is_mut_or_map && is_outer && can_hold_str
     });
-    let has_str_arg = args.iter().any(|(_, a)| a.ty == Ty::Str);
-    if has_outer_mut && has_str_arg {
-        return true;
+    if has_outer_str_sink {
+        let callee_produces_or_passes_str = mctx.str_allocating_fns.contains(callee)
+            || args.iter().any(|(_, a)| {
+                ty_may_contain_str(&a.ty, &mctx.struct_map, &mctx.enum_map, &mctx.table_map)
+            });
+        if callee_produces_or_passes_str {
+            return true;
+        }
     }
-    args.iter().any(|(_, a)| expr_may_escape_str(a, local_names))
+    args.iter()
+        .any(|(_, a)| expr_may_escape_str(a, local_names, mctx))
 }
 
 fn lvalue_root_name(lv: &HirLValue) -> Option<&str> {
@@ -6049,42 +6301,65 @@ fn lvalue_root_name(lv: &HirLValue) -> Option<&str> {
     }
 }
 
-fn expr_may_escape_str(expr: &HirExpr, local_names: &HashSet<String>) -> bool {
+fn expr_may_escape_str(
+    expr: &HirExpr,
+    local_names: &HashSet<String>,
+    mctx: &ModuleCtx<'_>,
+) -> bool {
     match &expr.kind {
         HirExprKind::VecPush { vec, value } => {
-            if value.ty == Ty::Str {
-                if let HirExprKind::Var(n) = &vec.kind {
-                    if !local_names.contains(n) {
-                        return true;
-                    }
-                } else {
-                    return true;
-                }
+            if ty_may_contain_str(
+                &value.ty,
+                &mctx.struct_map,
+                &mctx.enum_map,
+                &mctx.table_map,
+            ) && expr_root_var(vec).is_none_or(|r| !local_names.contains(r))
+            {
+                return true;
             }
-            expr_may_escape_str(value, local_names)
+            expr_may_escape_str(vec, local_names, mctx)
+                || expr_may_escape_str(value, local_names, mctx)
         }
         HirExprKind::TablePush { table, values, .. } => {
-            let pushes_str = values.iter().any(|v| v.ty == Ty::Str);
-            if pushes_str {
-                if let HirExprKind::Var(n) = &table.kind {
-                    if !local_names.contains(n) {
-                        return true;
-                    }
-                } else {
-                    return true;
-                }
+            let pushes_str = values.iter().any(|v| {
+                ty_may_contain_str(&v.ty, &mctx.struct_map, &mctx.enum_map, &mctx.table_map)
+            });
+            if pushes_str && expr_root_var(table).is_none_or(|r| !local_names.contains(r)) {
+                return true;
             }
-            values.iter().any(|v| expr_may_escape_str(v, local_names))
+            values
+                .iter()
+                .any(|v| expr_may_escape_str(v, local_names, mctx))
         }
-        HirExprKind::Call { callee, args } => call_args_may_escape_str(callee, args, local_names),
+        HirExprKind::Call { callee, args } => {
+            call_args_may_escape_str(callee, args, local_names, mctx)
+        }
         HirExprKind::Match { scrutinee, arms } => {
-            expr_may_escape_str(scrutinee, local_names)
-                || arms.iter().any(|a| block_may_escape_str(&a.body, local_names))
+            expr_may_escape_str(scrutinee, local_names, mctx)
+                || arms
+                    .iter()
+                    .any(|a| block_may_escape_str(&a.body, local_names, mctx))
         }
         HirExprKind::IfExpr { cond, then_block, else_block } => {
-            expr_may_escape_str(cond, local_names)
-                || block_may_escape_str(then_block, local_names)
-                || block_may_escape_str(else_block, local_names)
+            expr_may_escape_str(cond, local_names, mctx)
+                || block_may_escape_str(then_block, local_names, mctx)
+                || block_may_escape_str(else_block, local_names, mctx)
+        }
+        HirExprKind::StructLit { fields, .. } => fields
+            .iter()
+            .any(|(_, fe)| expr_may_escape_str(fe, local_names, mctx)),
+        HirExprKind::EnumLit { payload, .. } => payload
+            .iter()
+            .any(|pe| expr_may_escape_str(pe, local_names, mctx)),
+        HirExprKind::Binary { lhs, rhs, .. } => {
+            expr_may_escape_str(lhs, local_names, mctx)
+                || expr_may_escape_str(rhs, local_names, mctx)
+        }
+        HirExprKind::Unary { operand, .. }
+        | HirExprKind::Cast { expr: operand, .. }
+        | HirExprKind::Field { base: operand, .. }
+        | HirExprKind::VecIndex { vec: operand, .. } => {
+            expr_may_escape_str(operand, local_names, mctx)
         }
         _ => false,
     }
