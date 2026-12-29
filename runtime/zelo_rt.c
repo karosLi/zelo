@@ -20,6 +20,12 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/time.h>
+#include <setjmp.h>
+#include <stdarg.h>
+#if defined(__APPLE__) || defined(__GLIBC__)
+#include <execinfo.h>
+#define ZELO_HAS_BACKTRACE 1
+#endif
 
 #if defined(__aarch64__)
 #include <arm_neon.h>
@@ -78,67 +84,260 @@ void zelo_println_str(const char *s) {
     }
 }
 
-void zelo_assert_fail(int64_t line) {
-    fprintf(stderr, "zelo: assertion failed at line %lld\n", (long long)line);
+// ---------------------------------------------------------------------------
+// 1b. Source-Mapped Runtime Traps (`<file>:<line>:<col>` + Backtrace) &
+//     Opt-In Recoverable `--lib` Trap API (`zelo_try_call` / `zelo_last_error`)
+// ---------------------------------------------------------------------------
+enum {
+    ZELO_OK           = 0,
+    ZELO_ERR_BOUNDS   = 1,
+    ZELO_ERR_DIV0     = 2,
+    ZELO_ERR_CONTRACT = 3,
+    ZELO_ERR_ASSERT   = 4,
+    ZELO_ERR_ALLOC    = 5,
+    ZELO_ERR_GPU      = 6
+};
+
+typedef void (*zelo_try_fn_t)(void *ctx);
+
+typedef struct {
+    void *ptr;
+    uint8_t is_map;
+} ZeloTrapAlloc;
+
+typedef struct ZeloTrapFrame {
+    jmp_buf env;
+    struct ZeloTrapFrame *prev;
+    int64_t str_arena_mark;
+    ZeloTrapAlloc *allocs;
+    size_t allocs_len;
+    size_t allocs_cap;
+} ZeloTrapFrame;
+
+static _Thread_local ZeloTrapFrame *tls_trap_top = NULL;
+static _Thread_local int32_t tls_last_err_code = ZELO_OK;
+static _Thread_local char tls_last_err_buf[1024];
+
+int64_t zelo_str_mark(void);
+void zelo_str_release(int64_t mark);
+void zelo_free_aligned(void *ptr);
+static void zelo_map_force_destroy(void *mp);
+
+static void zelo_trap_track_push(ZeloTrapFrame *f, void *ptr, uint8_t is_map) {
+    if (!f || !ptr) return;
+    if (f->allocs_len >= f->allocs_cap) {
+        size_t ncap = f->allocs_cap == 0 ? 32 : f->allocs_cap * 2;
+        ZeloTrapAlloc *na = (ZeloTrapAlloc *)realloc(f->allocs, ncap * sizeof(ZeloTrapAlloc));
+        if (!na) return;
+        f->allocs = na;
+        f->allocs_cap = ncap;
+    }
+    f->allocs[f->allocs_len].ptr = ptr;
+    f->allocs[f->allocs_len].is_map = is_map;
+    f->allocs_len++;
+}
+
+static inline void zelo_trap_track_add(void *ptr, uint8_t is_map) {
+    if (__builtin_expect(tls_trap_top != NULL, 0)) {
+        zelo_trap_track_push(tls_trap_top, ptr, is_map);
+    }
+}
+
+static inline void zelo_trap_track_replace(void *old_ptr, void *new_ptr) {
+    if (__builtin_expect(tls_trap_top != NULL, 0) && old_ptr) {
+        for (ZeloTrapFrame *f = tls_trap_top; f != NULL; f = f->prev) {
+            for (size_t i = f->allocs_len; i > 0; i--) {
+                if (f->allocs[i - 1].ptr == old_ptr) {
+                    f->allocs[i - 1].ptr = new_ptr;
+                    return;
+                }
+            }
+        }
+    }
+}
+
+static inline void zelo_trap_track_remove(void *ptr) {
+    if (__builtin_expect(tls_trap_top != NULL, 0) && ptr) {
+        for (ZeloTrapFrame *f = tls_trap_top; f != NULL; f = f->prev) {
+            for (size_t i = f->allocs_len; i > 0; i--) {
+                if (f->allocs[i - 1].ptr == ptr) {
+                    f->allocs[i - 1] = f->allocs[f->allocs_len - 1];
+                    f->allocs_len--;
+                    return;
+                }
+            }
+        }
+    }
+}
+
+const char *zelo_last_error(void) {
+    return tls_last_err_buf;
+}
+
+int32_t zelo_last_error_code(void) {
+    return tls_last_err_code;
+}
+
+void zelo_clear_error(void) {
+    tls_last_err_code = ZELO_OK;
+    tls_last_err_buf[0] = '\0';
+}
+
+int32_t zelo_try_call(zelo_try_fn_t fn, void *ctx) {
+    if (!fn) return ZELO_OK;
+    ZeloTrapFrame frame;
+    frame.prev = tls_trap_top;
+    frame.str_arena_mark = zelo_str_mark();
+    frame.allocs = NULL;
+    frame.allocs_len = 0;
+    frame.allocs_cap = 0;
+    tls_trap_top = &frame;
+    volatile int32_t rc = (int32_t)setjmp(frame.env);
+    if (rc == 0) {
+        tls_last_err_code = ZELO_OK;
+        tls_last_err_buf[0] = '\0';
+        fn(ctx);
+        tls_trap_top = frame.prev;
+        if (frame.prev != NULL) {
+            for (size_t i = 0; i < frame.allocs_len; i++) {
+                zelo_trap_track_push(frame.prev, frame.allocs[i].ptr, frame.allocs[i].is_map);
+            }
+        }
+        free(frame.allocs);
+        return ZELO_OK;
+    }
+    tls_trap_top = frame.prev;
+    for (size_t i = frame.allocs_len; i > 0; i--) {
+        ZeloTrapAlloc entry = frame.allocs[i - 1];
+        if (entry.is_map) {
+            zelo_map_force_destroy(entry.ptr);
+        } else {
+            zelo_free_aligned(entry.ptr);
+        }
+    }
+    free(frame.allocs);
+    zelo_str_release(frame.str_arena_mark);
+    return rc;
+}
+
+static void zelo_print_native_backtrace(void) {
+#if defined(ZELO_HAS_BACKTRACE)
+    void *frames[64];
+    int n = backtrace(frames, 64);
+    if (n > 2) {
+        fputs("stack backtrace:\n", stderr);
+        fflush(stderr);
+        backtrace_symbols_fd(frames + 2, n - 2, STDERR_FILENO);
+    }
+#endif
+}
+
+__attribute__((noreturn))
+static void zelo_raise_trap(int32_t code, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(tls_last_err_buf, sizeof(tls_last_err_buf), fmt, ap);
+    va_end(ap);
+    tls_last_err_code = code;
+
+    if (tls_trap_top != NULL) {
+        const char *verbose = getenv("ZELO_TRAP_VERBOSE");
+        if (verbose && verbose[0] == '1') {
+            fprintf(stderr, "%s\n", tls_last_err_buf);
+            zelo_print_native_backtrace();
+        }
+        longjmp(tls_trap_top->env, code != 0 ? (int)code : 1);
+    }
+
+    fprintf(stderr, "%s\n", tls_last_err_buf);
+    zelo_print_native_backtrace();
     abort();
 }
 
-void zelo_bounds_trap(int64_t idx, int64_t len) {
-    fprintf(stderr, "zelo: index out of bounds (index %lld, len %lld)\n",
-            (long long)idx, (long long)len);
-    abort();
+void zelo_assert_fail(const char *file, int64_t line, int64_t col) {
+    zelo_raise_trap(
+        ZELO_ERR_ASSERT,
+        "zelo: assertion failed at %s:%lld:%lld",
+        file ? file : "<unknown>.zl",
+        (long long)line,
+        (long long)col
+    );
 }
 
-void zelo_div0_trap(int64_t line) {
-    fprintf(stderr, "zelo: integer division by zero or signed overflow at line %lld\n",
-            (long long)line);
-    abort();
+void zelo_bounds_trap(int64_t idx, int64_t len, const char *file, int64_t line, int64_t col) {
+    zelo_raise_trap(
+        ZELO_ERR_BOUNDS,
+        "zelo: index out of bounds (index %lld, len %lld) at %s:%lld:%lld",
+        (long long)idx,
+        (long long)len,
+        file ? file : "<unknown>.zl",
+        (long long)line,
+        (long long)col
+    );
 }
 
-void zelo_contract_trap(int64_t line) {
-    fprintf(stderr, "zelo: contract violation (`requires`/`ensures`) at line %lld\n",
-            (long long)line);
-    abort();
+void zelo_div0_trap(const char *file, int64_t line, int64_t col) {
+    zelo_raise_trap(
+        ZELO_ERR_DIV0,
+        "zelo: integer division by zero or signed overflow at %s:%lld:%lld",
+        file ? file : "<unknown>.zl",
+        (long long)line,
+        (long long)col
+    );
 }
 
-void zelo_alloc_trap(int64_t line) {
-    fprintf(stderr, "zelo: invalid allocation size at line %lld\n",
-            (long long)line);
-    abort();
+void zelo_contract_trap(const char *file, int64_t line, int64_t col) {
+    zelo_raise_trap(
+        ZELO_ERR_CONTRACT,
+        "zelo: contract violation (`requires`/`ensures`) at %s:%lld:%lld",
+        file ? file : "<unknown>.zl",
+        (long long)line,
+        (long long)col
+    );
+}
+
+void zelo_alloc_trap(const char *file, int64_t line, int64_t col) {
+    zelo_raise_trap(
+        ZELO_ERR_ALLOC,
+        "zelo: invalid allocation size at %s:%lld:%lld",
+        file ? file : "<unknown>.zl",
+        (long long)line,
+        (long long)col
+    );
 }
 
 void zelo_gpu_bounds_trap(const char *op, int64_t need, int64_t cap) {
-    fprintf(stderr, "zelo-gpu: buffer out of bounds in %s (required %lld > len %lld)\n",
-            op ? op : "gpu_op", (long long)need, (long long)cap);
-    abort();
+    zelo_raise_trap(
+        ZELO_ERR_GPU,
+        "zelo-gpu: buffer out of bounds in %s (required %lld > len %lld)",
+        op ? op : "gpu_op",
+        (long long)need,
+        (long long)cap
+    );
 }
 
 static inline size_t zelo_checked_mul_size(size_t a, size_t b) {
     if (a != 0 && b > SIZE_MAX / a) {
-        fprintf(stderr, "zelo: allocation size multiplication overflow (%zu * %zu)\n", a, b);
-        abort();
+        zelo_raise_trap(ZELO_ERR_ALLOC, "zelo: allocation size multiplication overflow (%zu * %zu)", a, b);
     }
     return a * b;
 }
 
 static inline size_t zelo_checked_add_size(size_t a, size_t b) {
     if (b > SIZE_MAX - a) {
-        fprintf(stderr, "zelo: allocation size addition overflow (%zu + %zu)\n", a, b);
-        abort();
+        zelo_raise_trap(ZELO_ERR_ALLOC, "zelo: allocation size addition overflow (%zu + %zu)", a, b);
     }
     return a + b;
 }
 
 static inline size_t zelo_checked_i64_to_size_mul(int64_t count, size_t elem_size) {
     if (count < 0) {
-        fprintf(stderr, "zelo: negative allocation count (%lld)\n", (long long)count);
-        abort();
+        zelo_raise_trap(ZELO_ERR_ALLOC, "zelo: negative allocation count (%lld)", (long long)count);
     }
     uint64_t ucount = (uint64_t)count;
     if (ucount > (uint64_t)SIZE_MAX) {
-        fprintf(stderr, "zelo: allocation count exceeds SIZE_MAX (%llu)\n",
-                (unsigned long long)ucount);
-        abort();
+        zelo_raise_trap(ZELO_ERR_ALLOC, "zelo: allocation count exceeds SIZE_MAX (%llu)",
+                        (unsigned long long)ucount);
     }
     return zelo_checked_mul_size((size_t)ucount, elem_size);
 }
@@ -160,12 +359,17 @@ int64_t zelo_clock_ns(void) {
 }
 
 // ---------------------------------------------------------------------------
-// 2. 16 KiB VM-Page-Aligned Memory (Zero-Copy Metal GPU Ready!) + Large Recycler
+// 2. 16 KiB VM-Page-Aligned GPU Memory + Fast CPU Allocator + Live Leak Counter
 // ---------------------------------------------------------------------------
 static void *g_recycle_ptr = NULL;
 static size_t g_recycle_cap = 0;
 typedef void (*zelo_free_hook_fn)(void *);
 static _Atomic(zelo_free_hook_fn) g_zelo_free_hook = NULL;
+static _Atomic int64_t g_zelo_live_allocs = 0;
+
+int64_t zelo_live_alloc_count(void) {
+    return atomic_load_explicit(&g_zelo_live_allocs, memory_order_acquire);
+}
 
 void zelo_register_free_hook(void (*hook)(void *)) {
     atomic_store_explicit(&g_zelo_free_hook, hook, memory_order_release);
@@ -179,11 +383,15 @@ void *zelo_alloc_aligned(size_t bytes) {
         size_t page_bytes = zelo_checked_add_size(bytes, 16383) & ~(size_t)16383;
         void *p = NULL;
         if (posix_memalign(&p, 16384, page_bytes) != 0 || !p) abort();
+        atomic_fetch_add_explicit(&g_zelo_live_allocs, 1, memory_order_relaxed);
+        zelo_trap_track_add(p, 0);
         return p;
     }
     bytes = zelo_checked_add_size(bytes, 63) & ~(size_t)63;
     void *p = NULL;
     if (posix_memalign(&p, 64, bytes) != 0 || !p) abort();
+    atomic_fetch_add_explicit(&g_zelo_live_allocs, 1, memory_order_relaxed);
+    zelo_trap_track_add(p, 0);
     return p;
 }
 
@@ -193,7 +401,11 @@ void *zelo_alloc_zeroed(size_t bytes) {
         size_t page_bytes = zelo_checked_add_size(bytes, 16383) & ~(size_t)16383;
         void *p = calloc(1, page_bytes);
         if (!p) abort();
-        if (((uintptr_t)p & 16383) == 0) return p;
+        if (((uintptr_t)p & 16383) == 0) {
+            atomic_fetch_add_explicit(&g_zelo_live_allocs, 1, memory_order_relaxed);
+            zelo_trap_track_add(p, 0);
+            return p;
+        }
         free(p);
         void *q = zelo_alloc_aligned(page_bytes);
         memset(q, 0, page_bytes);
@@ -208,6 +420,7 @@ void *zelo_alloc_zeroed(size_t bytes) {
 void *zelo_realloc_aligned(void *old_ptr, size_t old_bytes, size_t new_bytes) {
     void *p = zelo_alloc_aligned(new_bytes);
     if (old_ptr) {
+        zelo_trap_track_remove(old_ptr);
         zelo_free_hook_fn hook = atomic_load_explicit(&g_zelo_free_hook, memory_order_acquire);
         if (hook) hook(old_ptr);
         if (old_bytes > 0) {
@@ -215,15 +428,84 @@ void *zelo_realloc_aligned(void *old_ptr, size_t old_bytes, size_t new_bytes) {
             memcpy(p, old_ptr, cp);
         }
         free(old_ptr);
+        atomic_fetch_sub_explicit(&g_zelo_live_allocs, 1, memory_order_relaxed);
     }
     return p;
 }
 
+// Fast 16B-aligned pure-CPU heap allocator (avoids 16 KiB posix_memalign VM-page rounding & memcpy overhead!).
+void *zelo_alloc_cpu(size_t bytes) {
+    if (bytes < 16) bytes = 16;
+    void *p = malloc(bytes);
+    if (!p) abort();
+    atomic_fetch_add_explicit(&g_zelo_live_allocs, 1, memory_order_relaxed);
+    zelo_trap_track_add(p, 0);
+    return p;
+}
+
+void *zelo_alloc_cpu_zeroed(size_t bytes) {
+    if (bytes < 16) bytes = 16;
+    void *p = calloc(1, bytes);
+    if (!p) abort();
+    atomic_fetch_add_explicit(&g_zelo_live_allocs, 1, memory_order_relaxed);
+    zelo_trap_track_add(p, 0);
+    return p;
+}
+
+// Outlined cold Vec growth helpers (preserve CoW safety when `old_cap == 0 && old_ptr != NULL`!).
+__attribute__((noinline))
+void *zelo_vec_realloc_cpu(void *old_ptr, int64_t len, int64_t old_cap, int64_t new_cap, int64_t elem_size) {
+    size_t esz = elem_size > 0 ? (size_t)elem_size : 1;
+    size_t new_bytes = zelo_checked_i64_to_size_mul(new_cap, esz);
+    if (new_bytes < 16) new_bytes = 16;
+    if (!old_ptr) {
+        return zelo_alloc_cpu(new_bytes);
+    }
+    if (old_cap <= 0) {
+        // Borrowed/disarmed slice view (`cap == 0`): Copy-on-Write without freeing borrowed `old_ptr`!
+        void *np = zelo_alloc_cpu(new_bytes);
+        if (len > 0) {
+            size_t copy_b = zelo_checked_i64_to_size_mul(len, esz);
+            if (copy_b > new_bytes) copy_b = new_bytes;
+            memcpy(np, old_ptr, copy_b);
+        }
+        return np;
+    }
+    zelo_free_hook_fn hook = atomic_load_explicit(&g_zelo_free_hook, memory_order_acquire);
+    if (hook) hook(old_ptr);
+    void *np = realloc(old_ptr, new_bytes);
+    if (!np) abort();
+    zelo_trap_track_replace(old_ptr, np);
+    return np;
+}
+
+__attribute__((noinline))
+void *zelo_vec_realloc_gpu(void *old_ptr, int64_t len, int64_t old_cap, int64_t new_cap, int64_t elem_size) {
+    size_t esz = elem_size > 0 ? (size_t)elem_size : 1;
+    size_t new_bytes = zelo_checked_i64_to_size_mul(new_cap, esz);
+    if (!old_ptr) {
+        return zelo_alloc_aligned(new_bytes);
+    }
+    if (old_cap <= 0) {
+        void *np = zelo_alloc_aligned(new_bytes);
+        if (len > 0) {
+            size_t copy_b = zelo_checked_i64_to_size_mul(len, esz);
+            if (copy_b > new_bytes) copy_b = new_bytes;
+            memcpy(np, old_ptr, copy_b);
+        }
+        return np;
+    }
+    size_t old_bytes = zelo_checked_i64_to_size_mul(old_cap, esz);
+    return zelo_realloc_aligned(old_ptr, old_bytes, new_bytes);
+}
+
 void zelo_free_aligned(void *ptr) {
     if (!ptr) return;
+    zelo_trap_track_remove(ptr);
     zelo_free_hook_fn hook = atomic_load_explicit(&g_zelo_free_hook, memory_order_acquire);
     if (hook) hook(ptr);
     free(ptr);
+    atomic_fetch_sub_explicit(&g_zelo_live_allocs, 1, memory_order_relaxed);
 }
 
 // Public C ABI helpers for zero-copy Apple Silicon Unified Memory buffers (always 16 KiB VM-page aligned).
@@ -233,6 +515,7 @@ void *zelo_alloc_unified(size_t bytes) {
     void *p = NULL;
     if (posix_memalign(&p, 16384, page_bytes) != 0 || !p) abort();
     memset(p, 0, page_bytes);
+    atomic_fetch_add_explicit(&g_zelo_live_allocs, 1, memory_order_relaxed);
     return p;
 }
 
@@ -319,6 +602,10 @@ int64_t zelo_str_mark(void) {
     return a ? (int64_t)a->len : 0;
 }
 
+int64_t zelo_str_arena_depth(void) {
+    return zelo_str_mark();
+}
+
 void zelo_str_release(int64_t mark) {
     ZeloStrArena *a = zelo_str_arena_peek();
     if (!a || mark < 0) return;
@@ -328,6 +615,27 @@ void zelo_str_release(int64_t mark) {
         free(a->ptrs[i]);
     }
     a->len = target;
+}
+
+void zelo_str_release_keep(int64_t mark, const char *keep_ptr) {
+    ZeloStrArena *a = zelo_str_arena_peek();
+    if (!a || mark < 0) return;
+    size_t target = (size_t)mark;
+    if (target >= a->len) return;
+    int kept = 0;
+    for (size_t i = target; i < a->len; i++) {
+        if (!kept && keep_ptr && a->ptrs[i] == keep_ptr) {
+            kept = 1;
+        } else {
+            free(a->ptrs[i]);
+        }
+    }
+    if (kept) {
+        a->ptrs[target] = (char *)keep_ptr;
+        a->len = target + 1;
+    } else {
+        a->len = target;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -787,7 +1095,7 @@ int64_t zelo_crc32c_bench(int64_t len, int64_t seed) {
     } else {
         crc = crc32c_hw_slice(0xffffffffu, buf, ulen) ^ 0xffffffffu;
     }
-    free(buf);
+    zelo_free_aligned(buf);
     return (int64_t)crc;
 }
 
@@ -811,7 +1119,7 @@ int64_t zelo_churn_bench(int64_t iters, int64_t size) {
             g_recycle_ptr = p;
             g_recycle_cap = (size_t)size;
         } else {
-            free(p);
+            zelo_free_aligned(p);
         }
     }
     return sum;
@@ -941,7 +1249,7 @@ int64_t zelo_sort_bench(int64_t n) {
     }
     qsort(arr, (size_t)n, sizeof(int64_t), cmp_i64_asc);
     int64_t chk = arr[0] ^ arr[n / 2] ^ arr[n - 1];
-    free(arr);
+    zelo_free_aligned(arr);
     return chk;
 }
 
@@ -1015,6 +1323,7 @@ typedef struct {
     ZeloMapEntry *entries;
     int64_t used;
     int64_t key_is_str;
+    _Atomic int64_t rc;
 } ZeloMap;
 
 static pthread_once_t g_map_seed_once = PTHREAD_ONCE_INIT;
@@ -1106,8 +1415,11 @@ void *zelo_map_new(int64_t init_cap, int64_t key_is_str) {
     m->cap = cap;
     m->used = 0;
     m->key_is_str = key_is_str ? 1 : 0;
+    atomic_init(&m->rc, 1);
     m->entries = (ZeloMapEntry *)calloc((size_t)cap, sizeof(ZeloMapEntry));
     if (!m->entries) abort();
+    atomic_fetch_add_explicit(&g_zelo_live_allocs, 1, memory_order_relaxed);
+    zelo_trap_track_add(m, 1);
     return m;
 }
 
@@ -1245,9 +1557,13 @@ int64_t zelo_map_len(void *mp) {
     return m ? m->len : 0;
 }
 
-void zelo_map_free(void *mp) {
+void zelo_map_retain(void *mp) {
     ZeloMap *m = (ZeloMap *)mp;
     if (!m) return;
+    atomic_fetch_add_explicit(&m->rc, 1, memory_order_relaxed);
+}
+
+static void zelo_map_destroy_storage(ZeloMap *m) {
     if (m->entries) {
         if (m->key_is_str) {
             for (int64_t i = 0; i < m->cap; i++) {
@@ -1260,6 +1576,23 @@ void zelo_map_free(void *mp) {
         m->entries = NULL;
     }
     free(m);
+    atomic_fetch_sub_explicit(&g_zelo_live_allocs, 1, memory_order_relaxed);
+}
+
+static void zelo_map_force_destroy(void *mp) {
+    ZeloMap *m = (ZeloMap *)mp;
+    if (!m) return;
+    zelo_map_destroy_storage(m);
+}
+
+void zelo_map_free(void *mp) {
+    ZeloMap *m = (ZeloMap *)mp;
+    if (!m) return;
+    if (atomic_fetch_sub_explicit(&m->rc, 1, memory_order_acq_rel) > 1) {
+        return;
+    }
+    zelo_trap_track_remove(m);
+    zelo_map_destroy_storage(m);
 }
 
 // ---------------------------------------------------------------------------
