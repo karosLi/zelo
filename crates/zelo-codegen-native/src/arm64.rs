@@ -3806,6 +3806,7 @@ impl<'a> FnCodegen<'a> {
             | "http_sse_begin" | "http_sse_send" | "http_sse_end"
             | "http_close" | "http_post_local" | "gpu_matmul_f32"
             | "gpu_matmul_f16" | "gpu_matmul_f16_off" | "gpu_matmul_q8_off" | "gpu_matmul_q4_off"
+            | "gpu_flash_attn_f16kv" | "gpu_flash_attn_f32kv"
             | "gpu_sync"
             | "gpu_barrier" | "fs_exists" | "fs_file_size" | "fs_read_str" | "fs_read_str_range"
             | "fs_read_u64_le" | "fs_read_bytes" | "fs_read_u8_slice" | "fs_read_u8_into"
@@ -3815,7 +3816,17 @@ impl<'a> FnCodegen<'a> {
             | "__ptr_is_null" | "__ptr_addr"
             | "__rt_crc32c_slice" | "__rt_sha256_into" | "__rt_sha256_hex"
             | "__rt_base64_encode_slice" | "__rt_base64_decode_slice"
-            | "__rt_sort_i64_slice" | "__rt_json_parse_tape" => {
+            | "__rt_sort_i64_slice" | "__rt_json_parse_tape"
+            | "__rt_str_to_u8_vec" | "__rt_empty_u8_slice"
+            | "__rt_json_tape_unescape" | "__rt_json_tape_key_eq"
+            | "__rt_json_tape_i64" | "__rt_json_tape_f64"
+            | "__rt_json_tape_stringify"
+            | "__map_new_generic" | "__map_clear" | "__map_next_slot"
+            | "__map_slot_key" | "__map_slot_val" | "__map_insert_generic"
+            | "__map_get_or_generic" | "__map_get_opt"
+            | "__map_contains_generic" | "__map_remove_generic"
+            | "__rt_affine_pow_u64" | "__rt_arith_sum_i64"
+            | "__rt_can_affine_mod_sum" | "__rt_affine_mod_sum" => {
                 return Err(format!("builtin `{}` requires C/SIMD/Metal runtime (LLVM backend)", callee));
             }
             _ => {}

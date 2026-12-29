@@ -1044,7 +1044,7 @@ fn main() -> i64 with io, ffi {
     let mut lsp = LspSession::spawn(zelo);
     lsp.send(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#);
     let init_resp = lsp.recv();
-    assert!(init_resp.contains("\"version\":\"1.4.0\""), "init: {}", init_resp);
+    assert!(init_resp.contains("\"version\":\"1.5.0\""), "init: {}", init_resp);
 
     lsp.send(&format!(
         "{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{}\",\"languageId\":\"zelo\",\"version\":1,\"text\":\"{}\"}}}}}}",
@@ -1177,8 +1177,8 @@ fn main() -> i64 with io, ffi {
         .expect("dwarfdump synergy_bin.dSYM");
     let dd_out = String::from_utf8_lossy(&dd.stdout);
     assert!(
-        dd.status.success() && dd_out.contains("synergy_app.zl") && dd_out.contains("zelo 1.4.0"),
-        "dwarfdump missing synergy_app.zl or zelo 1.4.0:\n{}",
+        dd.status.success() && dd_out.contains("synergy_app.zl") && dd_out.contains("zelo 1.5.0"),
+        "dwarfdump missing synergy_app.zl or zelo 1.5.0:\n{}",
         dd_out
     );
 

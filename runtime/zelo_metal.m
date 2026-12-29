@@ -341,6 +341,7 @@ static NSString *zelo_pso_cache_path(const char *msl_src, const char *kernel_nam
 
 static const char *ZELO_GEMM_MSL;
 static const char *ZELO_MPP_GEMM_MSL;
+static const char *ZELO_FLASH_ATTN_MSL;
 
 /// Verifies (once per PSO creation on the cold path) whether `ptr` lies inside a hardware
 /// write-protected Mach-O segment (`__TEXT,__cstring` / `__TEXT,__const`), enabling sound O(1)
@@ -467,7 +468,8 @@ static id<MTLComputePipelineState> zelo_get_pipeline_ex(const char *msl_src, con
             strncmp(kernel_name, "zl_mpp_gemm_", 12) == 0 ||
             strncmp(kernel_name, "zl_gpu_red_", 11) == 0 ||
             strncmp(kernel_name, "zl_gpu_rowpar_", 14) == 0 ||
-            strncmp(kernel_name, "zl_gemv_", 8) == 0) {
+            strncmp(kernel_name, "zl_gemv_", 8) == 0 ||
+            strncmp(kernel_name, "zl_flash_attn_", 14) == 0) {
             desc.threadGroupSizeIsMultipleOfThreadExecutionWidth = YES;
         }
 
@@ -509,7 +511,7 @@ static id<MTLComputePipelineState> zelo_get_pipeline_ex(const char *msl_src, con
         }
 
         if (g_num_pipelines < MAX_PIPELINES) {
-            BOOL ro_msl = (msl_src == ZELO_GEMM_MSL || msl_src == ZELO_MPP_GEMM_MSL) || zelo_is_ro_image_ptr(msl_src);
+            BOOL ro_msl = (msl_src == ZELO_GEMM_MSL || msl_src == ZELO_MPP_GEMM_MSL || msl_src == ZELO_FLASH_ATTN_MSL) || zelo_is_ro_image_ptr(msl_src);
             BOOL ro_name = zelo_is_ro_image_ptr(kernel_name);
             g_pipelines[g_num_pipelines].name = strdup(kernel_name);
             g_pipelines[g_num_pipelines].name_ptr = ro_name ? kernel_name : NULL;
@@ -2093,6 +2095,337 @@ double zelo_gpu_reduce_f64(
     return acc;
 }
 
+// ---------------------------------------------------------------------------
+// Fused Online-Softmax Causal GQA FlashAttention (Metal 4, 8 Simdgroups x 32 Lanes)
+// ---------------------------------------------------------------------------
+static const char *ZELO_FLASH_ATTN_MSL =
+    "#include <metal_stdlib>\n"
+    "using namespace metal;\n"
+    "\n"
+    "template <typename KV>\n"
+    "static inline void zl_flash_attn_gqa_impl_128(\n"
+    "    device const float *Q,\n"
+    "    device const KV *K,\n"
+    "    device const KV *V,\n"
+    "    device half *Out,\n"
+    "    constant uint *d,\n"
+    "    uint tgid,\n"
+    "    uint sg_id,\n"
+    "    uint lane,\n"
+    "    threadgroup float *sg_m,\n"
+    "    threadgroup float *sg_l,\n"
+    "    threadgroup float (*sg_o)[128])\n"
+    "{\n"
+    "    uint seq_len = d[0], kv_len = d[1], pos_off = d[2];\n"
+    "    uint n_heads = d[3], n_kv_heads = d[4], head_dim = d[5];\n"
+    "    uint out_off = d[6], q_off = d[7], kv_layer_off = d[8];\n"
+    "    uint q_pos = tgid / n_heads;\n"
+    "    uint head = tgid - q_pos * n_heads;\n"
+    "    if (q_pos >= seq_len) return;\n"
+    "    uint kv_group = n_heads / n_kv_heads;\n"
+    "    uint kv_head = head / kv_group;\n"
+    "    uint d_model = n_heads * head_dim;\n"
+    "    uint kv_dim = n_kv_heads * head_dim;\n"
+    "    int max_k = min((int)kv_len - 1, (int)pos_off + (int)q_pos);\n"
+    "    device half *o_dst = Out + out_off + (ulong)q_pos * d_model + head * head_dim;\n"
+    "    if (max_k < 0) {\n"
+    "        for (uint c = lane; c < head_dim; c += 32u) o_dst[c] = (half)0.0f;\n"
+    "        return;\n"
+    "    }\n"
+    "    float scale = rsqrt((float)head_dim);\n"
+    "    device const float *q_ptr = Q + q_off + (ulong)q_pos * d_model + head * head_dim;\n"
+    "    uint d0 = lane, d1 = lane + 32u, d2 = lane + 64u, d3 = lane + 96u;\n"
+    "    float q0 = (d0 < head_dim) ? q_ptr[d0] : 0.0f;\n"
+    "    float q1 = (d1 < head_dim) ? q_ptr[d1] : 0.0f;\n"
+    "    float q2 = (d2 < head_dim) ? q_ptr[d2] : 0.0f;\n"
+    "    float q3 = (d3 < head_dim) ? q_ptr[d3] : 0.0f;\n"
+    "    float o0 = 0.0f, o1 = 0.0f, o2 = 0.0f, o3 = 0.0f;\n"
+    "    float m_run = -INFINITY;\n"
+    "    float l_run = 0.0f;\n"
+    "    device const KV *k_base = K + kv_layer_off + kv_head * head_dim;\n"
+    "    device const KV *v_base = V + kv_layer_off + kv_head * head_dim;\n"
+    "    for (int kp = (int)sg_id; kp <= max_k; kp += 8) {\n"
+    "        ulong row_off = (ulong)kp * kv_dim;\n"
+    "        float k0 = (d0 < head_dim) ? (float)k_base[row_off + d0] : 0.0f;\n"
+    "        float k1 = (d1 < head_dim) ? (float)k_base[row_off + d1] : 0.0f;\n"
+    "        float k2 = (d2 < head_dim) ? (float)k_base[row_off + d2] : 0.0f;\n"
+    "        float k3 = (d3 < head_dim) ? (float)k_base[row_off + d3] : 0.0f;\n"
+    "        float partial = fma(q0, k0, fma(q1, k1, fma(q2, k2, q3 * k3)));\n"
+    "        float dot = simd_sum(partial) * scale;\n"
+    "        float m_new = max(m_run, dot);\n"
+    "        float alpha = (m_run == -INFINITY) ? 0.0f : exp(m_run - m_new);\n"
+    "        float p = exp(dot - m_new);\n"
+    "        l_run = l_run * alpha + p;\n"
+    "        if (d0 < head_dim) o0 = fma(o0, alpha, p * (float)v_base[row_off + d0]);\n"
+    "        if (d1 < head_dim) o1 = fma(o1, alpha, p * (float)v_base[row_off + d1]);\n"
+    "        if (d2 < head_dim) o2 = fma(o2, alpha, p * (float)v_base[row_off + d2]);\n"
+    "        if (d3 < head_dim) o3 = fma(o3, alpha, p * (float)v_base[row_off + d3]);\n"
+    "        m_run = m_new;\n"
+    "    }\n"
+    "    if (lane == 0u) {\n"
+    "        sg_m[sg_id] = m_run;\n"
+    "        sg_l[sg_id] = l_run;\n"
+    "    }\n"
+    "    float keep = (l_run > 0.0f) ? 1.0f : 0.0f;\n"
+    "    if (d0 < head_dim) sg_o[sg_id][d0] = o0 * keep;\n"
+    "    if (d1 < head_dim) sg_o[sg_id][d1] = o1 * keep;\n"
+    "    if (d2 < head_dim) sg_o[sg_id][d2] = o2 * keep;\n"
+    "    if (d3 < head_dim) sg_o[sg_id][d3] = o3 * keep;\n"
+    "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+    "    if (sg_id == 0u) {\n"
+    "        float m_glob = -INFINITY;\n"
+    "        for (uint s = 0u; s < 8u; s++) {\n"
+    "            if (sg_l[s] > 0.0f) m_glob = max(m_glob, sg_m[s]);\n"
+    "        }\n"
+    "        float w[8];\n"
+    "        float denom = 0.0f;\n"
+    "        for (uint s = 0u; s < 8u; s++) {\n"
+    "            float ws = (sg_l[s] > 0.0f) ? exp(sg_m[s] - m_glob) : 0.0f;\n"
+    "            w[s] = ws;\n"
+    "            denom += sg_l[s] * ws;\n"
+    "        }\n"
+    "        float inv_den = (denom > 0.0f) ? (1.0f / denom) : 0.0f;\n"
+    "        for (uint c = lane; c < head_dim; c += 32u) {\n"
+    "            float acc = 0.0f;\n"
+    "            for (uint s = 0u; s < 8u; s++) {\n"
+    "                acc = fma(sg_o[s][c], w[s], acc);\n"
+    "            }\n"
+    "            o_dst[c] = (half)(acc * inv_den);\n"
+    "        }\n"
+    "    }\n"
+    "}\n"
+    "\n"
+    "template <typename KV>\n"
+    "static inline void zl_flash_attn_gqa_impl_gen(\n"
+    "    device const float *Q,\n"
+    "    device const KV *K,\n"
+    "    device const KV *V,\n"
+    "    device half *Out,\n"
+    "    constant uint *d,\n"
+    "    uint tgid,\n"
+    "    uint sg_id,\n"
+    "    uint lane)\n"
+    "{\n"
+    "    uint seq_len = d[0], kv_len = d[1], pos_off = d[2];\n"
+    "    uint n_heads = d[3], n_kv_heads = d[4], head_dim = d[5];\n"
+    "    uint out_off = d[6], q_off = d[7], kv_layer_off = d[8];\n"
+    "    uint q_pos = tgid / n_heads;\n"
+    "    uint head = tgid - q_pos * n_heads;\n"
+    "    if (q_pos >= seq_len || sg_id != 0u) return;\n"
+    "    uint kv_group = n_heads / n_kv_heads;\n"
+    "    uint kv_head = head / kv_group;\n"
+    "    uint d_model = n_heads * head_dim;\n"
+    "    uint kv_dim = n_kv_heads * head_dim;\n"
+    "    int max_k = min((int)kv_len - 1, (int)pos_off + (int)q_pos);\n"
+    "    device half *o_dst = Out + out_off + (ulong)q_pos * d_model + head * head_dim;\n"
+    "    if (max_k < 0) {\n"
+    "        for (uint c = lane; c < head_dim; c += 32u) o_dst[c] = (half)0.0f;\n"
+    "        return;\n"
+    "    }\n"
+    "    float scale = rsqrt((float)head_dim);\n"
+    "    device const float *q_ptr = Q + q_off + (ulong)q_pos * d_model + head * head_dim;\n"
+    "    device const KV *k_base = K + kv_layer_off + kv_head * head_dim;\n"
+    "    device const KV *v_base = V + kv_layer_off + kv_head * head_dim;\n"
+    "    float m_run = -INFINITY;\n"
+    "    float l_run = 0.0f;\n"
+    "    for (int kp = 0; kp <= max_k; kp++) {\n"
+    "        ulong row_off = (ulong)kp * kv_dim;\n"
+    "        float partial = 0.0f;\n"
+    "        for (uint c = lane; c < head_dim; c += 32u) {\n"
+    "            partial = fma(q_ptr[c], (float)k_base[row_off + c], partial);\n"
+    "        }\n"
+    "        float dot = simd_sum(partial) * scale;\n"
+    "        float m_new = max(m_run, dot);\n"
+    "        float alpha = (m_run == -INFINITY) ? 0.0f : exp(m_run - m_new);\n"
+    "        float p = exp(dot - m_new);\n"
+    "        l_run = l_run * alpha + p;\n"
+    "        m_run = m_new;\n"
+    "    }\n"
+    "    float inv_den = (l_run > 0.0f) ? (1.0f / l_run) : 0.0f;\n"
+    "    for (uint c = lane; c < head_dim; c += 32u) {\n"
+    "        float acc = 0.0f;\n"
+    "        for (int kp = 0; kp <= max_k; kp++) {\n"
+    "            ulong row_off = (ulong)kp * kv_dim;\n"
+    "            float partial = 0.0f;\n"
+    "            for (uint j = lane; j < head_dim; j += 32u) {\n"
+    "                partial = fma(q_ptr[j], (float)k_base[row_off + j], partial);\n"
+    "            }\n"
+    "            float dot = simd_sum(partial) * scale;\n"
+    "            acc = fma(exp(dot - m_run), (float)v_base[row_off + c], acc);\n"
+    "        }\n"
+    "        o_dst[c] = (half)(acc * inv_den);\n"
+    "    }\n"
+    "}\n"
+    "\n"
+    "kernel void zl_flash_attn_gqa_f32kv(\n"
+    "    device const float *Q [[buffer(0)]],\n"
+    "    device const float *K [[buffer(1)]],\n"
+    "    device const float *V [[buffer(2)]],\n"
+    "    device half *Out [[buffer(3)]],\n"
+    "    constant uint *d [[buffer(4)]],\n"
+    "    uint tgid [[threadgroup_position_in_grid]],\n"
+    "    uint sg_id [[simdgroup_index_in_threadgroup]],\n"
+    "    uint lane [[thread_index_in_simdgroup]]) {\n"
+    "    threadgroup float sg_m[8];\n"
+    "    threadgroup float sg_l[8];\n"
+    "    threadgroup float sg_o[8][128];\n"
+    "    zl_flash_attn_gqa_impl_128(Q, K, V, Out, d, tgid, sg_id, lane, sg_m, sg_l, sg_o);\n"
+    "}\n"
+    "\n"
+    "kernel void zl_flash_attn_gqa_f16kv(\n"
+    "    device const float *Q [[buffer(0)]],\n"
+    "    device const half *K [[buffer(1)]],\n"
+    "    device const half *V [[buffer(2)]],\n"
+    "    device half *Out [[buffer(3)]],\n"
+    "    constant uint *d [[buffer(4)]],\n"
+    "    uint tgid [[threadgroup_position_in_grid]],\n"
+    "    uint sg_id [[simdgroup_index_in_threadgroup]],\n"
+    "    uint lane [[thread_index_in_simdgroup]]) {\n"
+    "    threadgroup float sg_m[8];\n"
+    "    threadgroup float sg_l[8];\n"
+    "    threadgroup float sg_o[8][128];\n"
+    "    zl_flash_attn_gqa_impl_128(Q, K, V, Out, d, tgid, sg_id, lane, sg_m, sg_l, sg_o);\n"
+    "}\n"
+    "\n"
+    "kernel void zl_flash_attn_gqa_f32kv_gen(\n"
+    "    device const float *Q [[buffer(0)]],\n"
+    "    device const float *K [[buffer(1)]],\n"
+    "    device const float *V [[buffer(2)]],\n"
+    "    device half *Out [[buffer(3)]],\n"
+    "    constant uint *d [[buffer(4)]],\n"
+    "    uint tgid [[threadgroup_position_in_grid]],\n"
+    "    uint sg_id [[simdgroup_index_in_threadgroup]],\n"
+    "    uint lane [[thread_index_in_simdgroup]]) {\n"
+    "    zl_flash_attn_gqa_impl_gen(Q, K, V, Out, d, tgid, sg_id, lane);\n"
+    "}\n"
+    "\n"
+    "kernel void zl_flash_attn_gqa_f16kv_gen(\n"
+    "    device const float *Q [[buffer(0)]],\n"
+    "    device const half *K [[buffer(1)]],\n"
+    "    device const half *V [[buffer(2)]],\n"
+    "    device half *Out [[buffer(3)]],\n"
+    "    constant uint *d [[buffer(4)]],\n"
+    "    uint tgid [[threadgroup_position_in_grid]],\n"
+    "    uint sg_id [[simdgroup_index_in_threadgroup]],\n"
+    "    uint lane [[thread_index_in_simdgroup]]) {\n"
+    "    zl_flash_attn_gqa_impl_gen(Q, K, V, Out, d, tgid, sg_id, lane);\n"
+    "}\n";
+
+static void zelo_gpu_flash_attn_dispatch(
+    const char *op_name,
+    int kv_is_f16,
+    void *out_f16_ptr, int64_t out_len, int64_t out_off,
+    void *q_f32_ptr,   int64_t q_len,   int64_t q_off,
+    void *k_ptr,       int64_t k_len,
+    void *v_ptr,       int64_t v_len,
+    int64_t kv_layer_off,
+    int64_t seq_len,
+    int64_t kv_len,
+    int64_t pos_offset,
+    int64_t n_heads,
+    int64_t n_kv_heads,
+    int64_t head_dim
+) {
+    if (seq_len <= 0 || kv_len <= 0 || pos_offset < 0 ||
+        n_heads <= 0 || n_kv_heads <= 0 || (n_heads % n_kv_heads) != 0 || head_dim <= 0) {
+        zelo_gpu_bounds_trap(op_name, seq_len, kv_len);
+    }
+    if (seq_len > kv_len || pos_offset > kv_len - seq_len) {
+        zelo_gpu_bounds_trap(op_name, pos_offset + seq_len, kv_len);
+    }
+    if (n_heads > INT32_MAX / head_dim || n_kv_heads > INT32_MAX / head_dim) {
+        zelo_gpu_bounds_trap(op_name, n_heads, head_dim);
+    }
+    int64_t d_model = n_heads * head_dim;
+    int64_t kv_dim = n_kv_heads * head_dim;
+    if (seq_len > UINT32_MAX / n_heads) {
+        zelo_gpu_bounds_trap(op_name, seq_len, n_heads);
+    }
+    size_t kv_elem_bytes = kv_is_f16 ? 2u : 4u;
+    size_t out_bytes = zelo_check_gpu_slice(op_name, out_f16_ptr, out_len, out_off, seq_len, d_model, 2, UINT32_MAX, INT32_MAX);
+    size_t q_bytes   = zelo_check_gpu_slice(op_name, q_f32_ptr,   q_len,   q_off,   seq_len, d_model, 4, UINT32_MAX, INT32_MAX);
+    size_t k_bytes   = zelo_check_gpu_slice(op_name, k_ptr,       k_len,   kv_layer_off, kv_len, kv_dim, kv_elem_bytes, UINT32_MAX, INT32_MAX);
+    size_t v_bytes   = zelo_check_gpu_slice(op_name, v_ptr,       v_len,   kv_layer_off, kv_len, kv_dim, kv_elem_bytes, UINT32_MAX, INT32_MAX);
+
+    uint32_t dims[9] = {
+        (uint32_t)seq_len, (uint32_t)kv_len, (uint32_t)pos_offset,
+        (uint32_t)n_heads, (uint32_t)n_kv_heads, (uint32_t)head_dim,
+        (uint32_t)out_off, (uint32_t)q_off, (uint32_t)kv_layer_off
+    };
+
+    const char *kname = (head_dim <= 128)
+        ? (kv_is_f16 ? "zl_flash_attn_gqa_f16kv" : "zl_flash_attn_gqa_f32kv")
+        : (kv_is_f16 ? "zl_flash_attn_gqa_f16kv_gen" : "zl_flash_attn_gqa_f32kv_gen");
+
+    pthread_mutex_lock(&g_metal_mu);
+    zelo_metal_init_locked();
+    void *batch_ptrs[4] = { q_f32_ptr, k_ptr, v_ptr, out_f16_ptr };
+    size_t batch_lens[4] = { q_bytes, k_bytes, v_bytes, out_bytes };
+    for (int i = 0; i < 4; i++) {
+        for (int j = i + 1; j < 4; j++) {
+            if (batch_ptrs[j] == batch_ptrs[i] && batch_lens[j] > batch_lens[i]) {
+                batch_lens[i] = batch_lens[j];
+            }
+        }
+    }
+    zelo_prepare_batch_locked(batch_ptrs, batch_lens, 4);
+
+    @autoreleasepool {
+        id<MTLBuffer> bufQ = zelo_wrap_buffer_locked(batch_ptrs[0], batch_lens[0], 0);
+        id<MTLBuffer> bufK = zelo_wrap_buffer_locked(batch_ptrs[1], batch_lens[1], 0);
+        id<MTLBuffer> bufV = zelo_wrap_buffer_locked(batch_ptrs[2], batch_lens[2], 0);
+        id<MTLBuffer> bufO = zelo_wrap_buffer_locked(batch_ptrs[3], batch_lens[3], 1);
+        id<MTLComputePipelineState> pso = zelo_get_pipeline(ZELO_FLASH_ATTN_MSL, kname);
+        zelo_ensure_encoder_locked();
+        zelo_enc_set_pso_locked(pso);
+        zelo_enc_set_buf_locked(bufQ, 0);
+        zelo_enc_set_buf_locked(bufK, 1);
+        zelo_enc_set_buf_locked(bufV, 2);
+        zelo_enc_set_buf_locked(bufO, 3);
+        zelo_enc_set_bytes_locked(dims, sizeof(dims), 4);
+        NSUInteger groups = (NSUInteger)((uint64_t)seq_len * (uint64_t)n_heads);
+        [g_active_enc dispatchThreadgroups:MTLSizeMake(groups, 1, 1)
+                     threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    }
+    pthread_mutex_unlock(&g_metal_mu);
+}
+
+void zelo_gpu_flash_attn_f16kv(
+    void *out_f16_ptr, int64_t out_len, int64_t out_off,
+    void *q_f32_ptr,   int64_t q_len,   int64_t q_off,
+    void *k_f16_ptr,   int64_t k_len,
+    void *v_f16_ptr,   int64_t v_len,
+    int64_t kv_layer_off, int64_t seq_len, int64_t kv_len, int64_t pos_offset,
+    int64_t n_heads, int64_t n_kv_heads, int64_t head_dim
+) {
+    zelo_gpu_flash_attn_dispatch(
+        "gpu_flash_attn_f16kv", 1,
+        out_f16_ptr, out_len, out_off,
+        q_f32_ptr, q_len, q_off,
+        k_f16_ptr, k_len,
+        v_f16_ptr, v_len,
+        kv_layer_off, seq_len, kv_len, pos_offset, n_heads, n_kv_heads, head_dim
+    );
+}
+
+void zelo_gpu_flash_attn_f32kv(
+    void *out_f16_ptr, int64_t out_len, int64_t out_off,
+    void *q_f32_ptr,   int64_t q_len,   int64_t q_off,
+    void *k_f32_ptr,   int64_t k_len,
+    void *v_f32_ptr,   int64_t v_len,
+    int64_t kv_layer_off, int64_t seq_len, int64_t kv_len, int64_t pos_offset,
+    int64_t n_heads, int64_t n_kv_heads, int64_t head_dim
+) {
+    zelo_gpu_flash_attn_dispatch(
+        "gpu_flash_attn_f32kv", 0,
+        out_f16_ptr, out_len, out_off,
+        q_f32_ptr, q_len, q_off,
+        k_f32_ptr, k_len,
+        v_f32_ptr, v_len,
+        kv_layer_off, seq_len, kv_len, pos_offset, n_heads, n_kv_heads, head_dim
+    );
+}
+
 float zelo_gpu_reduce_f32(
     const char *msl_src,
     const char *kernel_name,
@@ -2143,3 +2476,4 @@ int64_t zelo_gpu_reduce_i64(
     pthread_mutex_unlock(&g_metal_mu);
     return acc;
 }
+

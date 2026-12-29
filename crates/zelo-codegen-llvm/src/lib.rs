@@ -60,6 +60,8 @@ fn expr_uses_gpu(e: &HirExpr) -> bool {
                 || callee == "gpu_matmul_f16_off"
                 || callee == "gpu_matmul_q8_off"
                 || callee == "gpu_matmul_q4_off"
+                || callee == "gpu_flash_attn_f16kv"
+                || callee == "gpu_flash_attn_f32kv"
                 || callee == "gpu_sync"
                 || args.iter().any(|(_, a)| expr_uses_gpu(a))
         }

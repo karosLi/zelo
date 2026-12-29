@@ -855,6 +855,26 @@ fn rewrite_block_fn_calls(
                     bound.remove(var);
                 }
             }
+            Stmt::ForEach { var, iter, body, .. } => {
+                rewrite_expr_fn_calls(iter, renames, bound);
+                let ins = bound.insert(var.clone());
+                rewrite_block_fn_calls(body, renames, bound);
+                if ins {
+                    bound.remove(var);
+                }
+            }
+            Stmt::ForEachKV { key_var, val_var, iter, body, .. } => {
+                rewrite_expr_fn_calls(iter, renames, bound);
+                let ins_k = bound.insert(key_var.clone());
+                let ins_v = bound.insert(val_var.clone());
+                rewrite_block_fn_calls(body, renames, bound);
+                if ins_k {
+                    bound.remove(key_var);
+                }
+                if ins_v {
+                    bound.remove(val_var);
+                }
+            }
             Stmt::GpuFor2D { row_var, col_var, r_start, r_end, c_start, c_end, body, .. } => {
                 rewrite_expr_fn_calls(r_start, renames, bound);
                 rewrite_expr_fn_calls(r_end, renames, bound);

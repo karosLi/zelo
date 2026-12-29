@@ -322,6 +322,20 @@ pub enum Stmt {
         body: Block,
         span: Span,
     },
+    ForEach {
+        var: String,
+        iter: Expr,
+        exec: ExecSpace,
+        body: Block,
+        span: Span,
+    },
+    ForEachKV {
+        key_var: String,
+        val_var: String,
+        iter: Expr,
+        body: Block,
+        span: Span,
+    },
     GpuFor2D {
         row_var: String,
         col_var: String,

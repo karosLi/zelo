@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "zelo-cli"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "zelo-codegen-llvm",
  "zelo-codegen-native",
@@ -15,7 +15,7 @@ dependencies = [
 
 [[package]]
 name = "zelo-codegen-llvm"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "zelo-syntax",
  "zelo-verify",
@@ -23,7 +23,7 @@ dependencies = [
 
 [[package]]
 name = "zelo-codegen-native"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "zelo-syntax",
  "zelo-verify",
@@ -31,7 +31,7 @@ dependencies = [
 
 [[package]]
 name = "zelo-opt"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "zelo-syntax",
  "zelo-verify",
@@ -39,11 +39,11 @@ dependencies = [
 
 [[package]]
 name = "zelo-syntax"
-version = "1.4.0"
+version = "1.5.0"
 
 [[package]]
 name = "zelo-verify"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "zelo-syntax",
 ]

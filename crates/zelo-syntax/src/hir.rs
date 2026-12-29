@@ -179,6 +179,7 @@ pub struct HirProgram {
     pub tables: Vec<HirTable>,
     pub extern_fns: Vec<HirExternFn>,
     pub functions: Vec<HirFn>,
+    pub generic_map_fns: HashMap<(Ty, Ty), (String, String)>,
 }
 
 #[derive(Debug, Clone)]
@@ -530,19 +531,25 @@ pub fn lower_and_monomorphize(prog: &Program) -> Result<HirProgram, Vec<Diagnost
             span: Span::default(),
         });
     }
-    // Auto-provide built-in `Ord` trait and primitive implementations (`i64`, `i32`, `u64`, `u32`, `u8`, `f64`, `f32`, `str`)
-    if !merged.traits.iter().any(|t| t.name == "Ord") {
-        if let Ok(mut ord_prog) = crate::parser::parse_program(crate::stdlib::BUILTIN_ORD_PRELUDE) {
-            for tr in &mut ord_prog.traits {
-                tr.package_origin = Some("__builtin_ord".to_string());
-            }
-            for im in &mut ord_prog.impls {
-                for m in &mut im.methods {
-                    m.package_origin = Some("__builtin_ord".to_string());
+    // Auto-provide built-in `Ord`, `Eq`, `Hash` traits and primitive implementations
+    for (tr_name, origin, prelude) in [
+        ("Ord", "__builtin_ord", crate::stdlib::BUILTIN_ORD_PRELUDE),
+        ("Eq", "__builtin_eq", crate::stdlib::BUILTIN_EQ_PRELUDE),
+        ("Hash", "__builtin_hash", crate::stdlib::BUILTIN_HASH_PRELUDE),
+    ] {
+        if !merged.traits.iter().any(|t| t.name == tr_name) {
+            if let Ok(mut tr_prog) = crate::parser::parse_program(prelude) {
+                for tr in &mut tr_prog.traits {
+                    tr.package_origin = Some(origin.to_string());
                 }
+                for im in &mut tr_prog.impls {
+                    for m in &mut im.methods {
+                        m.package_origin = Some(origin.to_string());
+                    }
+                }
+                merged.traits.extend(tr_prog.traits);
+                merged.impls.extend(tr_prog.impls);
             }
-            merged.traits.extend(ord_prog.traits);
-            merged.impls.extend(ord_prog.impls);
         }
     }
 
@@ -714,6 +721,7 @@ pub fn lower_and_monomorphize(prog: &Program) -> Result<HirProgram, Vec<Diagnost
         tables: lowerer.hir_tables,
         extern_fns: lowerer.hir_extern_fns,
         functions: lowerer.hir_fns,
+        generic_map_fns: lowerer.generic_map_fns,
     })
 }
 
@@ -743,6 +751,8 @@ struct Lowerer<'a> {
     type_origins: HashMap<String, (String, Vec<Ty>)>,
     closure_call_sigs: HashMap<String, (Vec<Ty>, Ty)>,
     closure_seq: usize,
+    synth_id: usize,
+    generic_map_fns: HashMap<(Ty, Ty), (String, String)>,
     current_ret_ty: Ty,
     current_fn_effects: Vec<String>,
     current_fn_origin: Option<String>,
@@ -806,6 +816,8 @@ impl<'a> Lowerer<'a> {
             type_origins: HashMap::new(),
             closure_call_sigs: HashMap::new(),
             closure_seq: 0,
+            synth_id: 0,
+            generic_map_fns: HashMap::new(),
             current_ret_ty: Ty::Void,
             current_fn_effects: Vec::new(),
             current_fn_origin: None,
@@ -945,7 +957,12 @@ impl<'a> Lowerer<'a> {
 
         // 4. Pre-register non-generic function signatures (lazy-skipping unused built-in prelude impls)
         for f in &self.prog.functions {
-            if f.type_params.is_empty() && f.package_origin.as_deref() != Some("__builtin_ord") {
+            if f.type_params.is_empty()
+                && !matches!(
+                    f.package_origin.as_deref(),
+                    Some("__builtin_ord" | "__builtin_eq" | "__builtin_hash")
+                )
+            {
                 let param_tys: Vec<Ty> = f
                     .params
                     .iter()
@@ -1059,7 +1076,10 @@ impl<'a> Lowerer<'a> {
             self.current_fn_origin = prev_origin;
             self.current_fn_allowed_caps = prev_caps;
 
-            let clean_origin = if decl.package_origin.as_deref() == Some("__builtin_ord") {
+            let clean_origin = if matches!(
+                decl.package_origin.as_deref(),
+                Some("__builtin_ord" | "__builtin_eq" | "__builtin_hash")
+            ) {
                 None
             } else {
                 decl.package_origin.clone()
@@ -1345,6 +1365,435 @@ impl<'a> Lowerer<'a> {
                     exec: *exec,
                     body: hbody,
                     span: *span,
+                }
+            }
+            Stmt::ForEach { var, iter, exec, body, span } => {
+                let hiter = self.lower_expr(iter, env, subst);
+                let sid = self.synth_id;
+                self.synth_id += 1;
+                match hiter.ty.clone() {
+                    Ty::Vec(elem_ty) => {
+                        let is_var = matches!(hiter.kind, HirExprKind::Var(_));
+                        let view_name = format!("__zl_fe_view_{}", sid);
+                        let idx_name = format!("__zl_fe_idx_{}", sid);
+                        let mut setup_stmts = Vec::new();
+                        env.push_scope();
+                        let base_expr = if is_var {
+                            hiter
+                        } else {
+                            let own_name = format!("__zl_fe_own_{}", sid);
+                            let own_ty = hiter.ty.clone();
+                            env.define(own_name.clone(), own_ty.clone());
+                            setup_stmts.push(HirStmt::Let {
+                                name: own_name.clone(),
+                                mutable: false,
+                                ty: own_ty.clone(),
+                                value: hiter,
+                                span: *span,
+                            });
+                            HirExpr {
+                                kind: HirExprKind::Var(own_name),
+                                ty: own_ty,
+                                span: *span,
+                            }
+                        };
+                        let slice_ty = Ty::Slice(elem_ty.clone());
+                        let view_val = HirExpr {
+                            kind: HirExprKind::VecSlice {
+                                base: Box::new(base_expr.clone()),
+                                start: Box::new(HirExpr {
+                                    kind: HirExprKind::IntLit(0),
+                                    ty: Ty::I64,
+                                    span: *span,
+                                }),
+                                end: Box::new(HirExpr {
+                                    kind: HirExprKind::VecLen {
+                                        vec: Box::new(base_expr),
+                                    },
+                                    ty: Ty::I64,
+                                    span: *span,
+                                }),
+                            },
+                            ty: slice_ty.clone(),
+                            span: *span,
+                        };
+                        env.define(view_name.clone(), slice_ty.clone());
+                        setup_stmts.push(HirStmt::Let {
+                            name: view_name.clone(),
+                            mutable: false,
+                            ty: slice_ty.clone(),
+                            value: view_val,
+                            span: *span,
+                        });
+                        let view_var = HirExpr {
+                            kind: HirExprKind::Var(view_name),
+                            ty: slice_ty,
+                            span: *span,
+                        };
+                        let end_expr = HirExpr {
+                            kind: HirExprKind::VecLen {
+                                vec: Box::new(view_var.clone()),
+                            },
+                            ty: Ty::I64,
+                            span: *span,
+                        };
+                        env.push_scope();
+                        env.define(idx_name.clone(), Ty::I64);
+                        env.define(var.clone(), (*elem_ty).clone());
+                        let elem_bind = HirStmt::Let {
+                            name: var.clone(),
+                            mutable: false,
+                            ty: (*elem_ty).clone(),
+                            value: HirExpr {
+                                kind: HirExprKind::VecIndex {
+                                    vec: Box::new(view_var),
+                                    index: Box::new(HirExpr {
+                                        kind: HirExprKind::Var(idx_name.clone()),
+                                        ty: Ty::I64,
+                                        span: *span,
+                                    }),
+                                },
+                                ty: (*elem_ty).clone(),
+                                span: *span,
+                            },
+                            span: *span,
+                        };
+                        let mut hbody = self.lower_block(body, env, subst);
+                        hbody.stmts.insert(0, elem_bind);
+                        env.pop_scope();
+                        env.pop_scope();
+                        setup_stmts.push(HirStmt::ForRange {
+                            var: idx_name,
+                            start: HirExpr {
+                                kind: HirExprKind::IntLit(0),
+                                ty: Ty::I64,
+                                span: *span,
+                            },
+                            end: end_expr,
+                            inclusive: false,
+                            exec: *exec,
+                            body: hbody,
+                            span: *span,
+                        });
+                        HirStmt::If {
+                            cond: HirExpr {
+                                kind: HirExprKind::BoolLit(true),
+                                ty: Ty::Bool,
+                                span: *span,
+                            },
+                            then_block: HirBlock {
+                                stmts: setup_stmts,
+                                tail_expr: None,
+                                ty: Ty::Void,
+                                span: *span,
+                            },
+                            else_block: None,
+                            span: *span,
+                        }
+                    }
+                    Ty::Slice(elem_ty) => {
+                        let view_name = format!("__zl_fe_view_{}", sid);
+                        let idx_name = format!("__zl_fe_idx_{}", sid);
+                        let slice_ty = Ty::Slice(elem_ty.clone());
+                        env.push_scope();
+                        env.define(view_name.clone(), slice_ty.clone());
+                        let view_var = HirExpr {
+                            kind: HirExprKind::Var(view_name.clone()),
+                            ty: slice_ty.clone(),
+                            span: *span,
+                        };
+                        let end_expr = HirExpr {
+                            kind: HirExprKind::VecLen {
+                                vec: Box::new(view_var.clone()),
+                            },
+                            ty: Ty::I64,
+                            span: *span,
+                        };
+                        env.push_scope();
+                        env.define(idx_name.clone(), Ty::I64);
+                        env.define(var.clone(), (*elem_ty).clone());
+                        let elem_bind = HirStmt::Let {
+                            name: var.clone(),
+                            mutable: false,
+                            ty: (*elem_ty).clone(),
+                            value: HirExpr {
+                                kind: HirExprKind::VecIndex {
+                                    vec: Box::new(view_var),
+                                    index: Box::new(HirExpr {
+                                        kind: HirExprKind::Var(idx_name.clone()),
+                                        ty: Ty::I64,
+                                        span: *span,
+                                    }),
+                                },
+                                ty: (*elem_ty).clone(),
+                                span: *span,
+                            },
+                            span: *span,
+                        };
+                        let mut hbody = self.lower_block(body, env, subst);
+                        hbody.stmts.insert(0, elem_bind);
+                        env.pop_scope();
+                        env.pop_scope();
+                        HirStmt::If {
+                            cond: HirExpr {
+                                kind: HirExprKind::BoolLit(true),
+                                ty: Ty::Bool,
+                                span: *span,
+                            },
+                            then_block: HirBlock {
+                                stmts: vec![
+                                    HirStmt::Let {
+                                        name: view_name,
+                                        mutable: false,
+                                        ty: slice_ty,
+                                        value: hiter,
+                                        span: *span,
+                                    },
+                                    HirStmt::ForRange {
+                                        var: idx_name,
+                                        start: HirExpr {
+                                            kind: HirExprKind::IntLit(0),
+                                            ty: Ty::I64,
+                                            span: *span,
+                                        },
+                                        end: end_expr,
+                                        inclusive: false,
+                                        exec: *exec,
+                                        body: hbody,
+                                        span: *span,
+                                    },
+                                ],
+                                tail_expr: None,
+                                ty: Ty::Void,
+                                span: *span,
+                            },
+                            else_block: None,
+                            span: *span,
+                        }
+                    }
+                    other => {
+                        self.errors.push(Diagnostic::error(
+                            "E0205",
+                            format!(
+                                "cannot iterate `for {} in ...` over type `{}` (expected `Vec<T>` or `Slice<T>`, or use `for (k, v) in map`)",
+                                var,
+                                other.mangle()
+                            ),
+                            *span,
+                        ));
+                        HirStmt::Expr(HirExpr {
+                            kind: HirExprKind::IntLit(0),
+                            ty: Ty::Void,
+                            span: *span,
+                        })
+                    }
+                }
+            }
+            Stmt::ForEachKV { key_var, val_var, iter, body, span } => {
+                let hiter = self.lower_expr(iter, env, subst);
+                let sid = self.synth_id;
+                self.synth_id += 1;
+                match hiter.ty.clone() {
+                    Ty::Map(kt, vt) => {
+                        let m_name = format!("__zl_fm_map_{}", sid);
+                        let cur_name = format!("__zl_fm_cur_{}", sid);
+                        let slot_name = format!("__zl_fm_slot_{}", sid);
+                        let map_ty = hiter.ty.clone();
+                        if !is_fast_scalar_map(&kt, &vt) {
+                            self.ensure_generic_map_fns(&kt, &vt, *span);
+                        }
+                        let m_var = HirExpr {
+                            kind: HirExprKind::Var(m_name.clone()),
+                            ty: map_ty.clone(),
+                            span: *span,
+                        };
+                        let cur_var = HirExpr {
+                            kind: HirExprKind::Var(cur_name.clone()),
+                            ty: Ty::I64,
+                            span: *span,
+                        };
+                        let slot_var = HirExpr {
+                            kind: HirExprKind::Var(slot_name.clone()),
+                            ty: Ty::I64,
+                            span: *span,
+                        };
+                        let next_0 = HirExpr {
+                            kind: HirExprKind::Call {
+                                callee: "__map_next_slot".to_string(),
+                                args: vec![
+                                    (ParamMode::Read, m_var.clone()),
+                                    (
+                                        ParamMode::Read,
+                                        HirExpr {
+                                            kind: HirExprKind::IntLit(0),
+                                            ty: Ty::I64,
+                                            span: *span,
+                                        },
+                                    ),
+                                ],
+                            },
+                            ty: Ty::I64,
+                            span: *span,
+                        };
+                        let next_step = HirExpr {
+                            kind: HirExprKind::Call {
+                                callee: "__map_next_slot".to_string(),
+                                args: vec![
+                                    (ParamMode::Read, m_var.clone()),
+                                    (
+                                        ParamMode::Read,
+                                        HirExpr {
+                                            kind: HirExprKind::Binary {
+                                                op: BinOp::Add,
+                                                lhs: Box::new(slot_var.clone()),
+                                                rhs: Box::new(HirExpr {
+                                                    kind: HirExprKind::IntLit(1),
+                                                    ty: Ty::I64,
+                                                    span: *span,
+                                                }),
+                                            },
+                                            ty: Ty::I64,
+                                            span: *span,
+                                        },
+                                    ),
+                                ],
+                            },
+                            ty: Ty::I64,
+                            span: *span,
+                        };
+                        let key_expr = HirExpr {
+                            kind: HirExprKind::Call {
+                                callee: "__map_slot_key".to_string(),
+                                args: vec![
+                                    (ParamMode::Read, m_var.clone()),
+                                    (ParamMode::Read, slot_var.clone()),
+                                ],
+                            },
+                            ty: (*kt).clone(),
+                            span: *span,
+                        };
+                        let val_expr = HirExpr {
+                            kind: HirExprKind::Call {
+                                callee: "__map_slot_val".to_string(),
+                                args: vec![
+                                    (ParamMode::Read, m_var),
+                                    (ParamMode::Read, slot_var),
+                                ],
+                            },
+                            ty: (*vt).clone(),
+                            span: *span,
+                        };
+                        env.push_scope();
+                        env.define(m_name.clone(), map_ty.clone());
+                        env.define(cur_name.clone(), Ty::I64);
+                        env.push_scope();
+                        env.define(slot_name.clone(), Ty::I64);
+                        env.define(key_var.clone(), (*kt).clone());
+                        env.define(val_var.clone(), (*vt).clone());
+                        let mut hbody = self.lower_block(body, env, subst);
+                        let prefix = vec![
+                            HirStmt::Let {
+                                name: slot_name.clone(),
+                                mutable: false,
+                                ty: Ty::I64,
+                                value: cur_var.clone(),
+                                span: *span,
+                            },
+                            HirStmt::Assign {
+                                target: HirLValue::Var {
+                                    name: cur_name.clone(),
+                                    ty: Ty::I64,
+                                    span: *span,
+                                },
+                                op: AssignOp::Assign,
+                                value: next_step,
+                                span: *span,
+                            },
+                            HirStmt::Let {
+                                name: key_var.clone(),
+                                mutable: false,
+                                ty: (*kt).clone(),
+                                value: key_expr,
+                                span: *span,
+                            },
+                            HirStmt::Let {
+                                name: val_var.clone(),
+                                mutable: false,
+                                ty: (*vt).clone(),
+                                value: val_expr,
+                                span: *span,
+                            },
+                        ];
+                        let mut merged_stmts = prefix;
+                        merged_stmts.append(&mut hbody.stmts);
+                        hbody.stmts = merged_stmts;
+                        env.pop_scope();
+                        env.pop_scope();
+                        HirStmt::If {
+                            cond: HirExpr {
+                                kind: HirExprKind::BoolLit(true),
+                                ty: Ty::Bool,
+                                span: *span,
+                            },
+                            then_block: HirBlock {
+                                stmts: vec![
+                                    HirStmt::Let {
+                                        name: m_name,
+                                        mutable: false,
+                                        ty: map_ty,
+                                        value: hiter,
+                                        span: *span,
+                                    },
+                                    HirStmt::Let {
+                                        name: cur_name,
+                                        mutable: true,
+                                        ty: Ty::I64,
+                                        value: next_0,
+                                        span: *span,
+                                    },
+                                    HirStmt::While {
+                                        cond: HirExpr {
+                                            kind: HirExprKind::Binary {
+                                                op: BinOp::Ge,
+                                                lhs: Box::new(cur_var),
+                                                rhs: Box::new(HirExpr {
+                                                    kind: HirExprKind::IntLit(0),
+                                                    ty: Ty::I64,
+                                                    span: *span,
+                                                }),
+                                            },
+                                            ty: Ty::Bool,
+                                            span: *span,
+                                        },
+                                        body: hbody,
+                                        span: *span,
+                                    },
+                                ],
+                                tail_expr: None,
+                                ty: Ty::Void,
+                                span: *span,
+                            },
+                            else_block: None,
+                            span: *span,
+                        }
+                    }
+                    other => {
+                        self.errors.push(Diagnostic::error(
+                            "E0205",
+                            format!(
+                                "cannot iterate `for ({}, {}) in ...` over type `{}` (expected `Map<K, V>`)",
+                                key_var,
+                                val_var,
+                                other.mangle()
+                            ),
+                            *span,
+                        ));
+                        HirStmt::Expr(HirExpr {
+                            kind: HirExprKind::IntLit(0),
+                            ty: Ty::Void,
+                            span: *span,
+                        })
+                    }
                 }
             }
             Stmt::GpuFor2D { row_var, col_var, r_start, r_end, c_start, c_end, body, span } => {
@@ -1985,9 +2434,30 @@ impl<'a> Lowerer<'a> {
                         }
                     };
                     let key_is_str = if key_ty == Ty::Str { 1 } else { 0 };
+                    if !self.type_implements_trait(&key_ty, "Hash", 0)
+                        || !self.type_implements_trait(&key_ty, "Eq", 0)
+                    {
+                        self.errors.push(Diagnostic::error(
+                            "E0230",
+                            format!(
+                                "Map key type `{}` must implement both `Hash` and `Eq`",
+                                key_ty.mangle()
+                            ),
+                            span,
+                        ));
+                    }
+                    let is_fast = is_fast_scalar_map(&key_ty, &val_ty);
+                    if !is_fast {
+                        self.ensure_generic_map_fns(&key_ty, &val_ty, span);
+                    }
+                    let callee_name = if is_fast {
+                        "__map_new".to_string()
+                    } else {
+                        "__map_new_generic".to_string()
+                    };
                     return HirExpr {
                         kind: HirExprKind::Call {
-                            callee: "__map_new".to_string(),
+                            callee: callee_name,
                             args: vec![
                                 (ParamMode::Read, cap_expr),
                                 (
@@ -2257,7 +2727,7 @@ impl<'a> Lowerer<'a> {
                     (Ty::Str, "len")
                         | (Ty::Vec(_) | Ty::Slice(_), "len" | "push")
                         | (Ty::Table(_), "len" | "push")
-                        | (Ty::Map(_, _), "len" | "insert" | "set" | "get_or" | "contains" | "remove")
+                        | (Ty::Map(_, _), "len" | "is_empty" | "clear" | "insert" | "set" | "get" | "get_or" | "contains" | "remove" | "keys" | "values")
                 );
                 if !is_builtin_method {
                     let (base_name, concrete_args) = self.ty_origin_and_args(&hrec.ty);
@@ -2408,8 +2878,205 @@ impl<'a> Lowerer<'a> {
                             span,
                         }
                     }
-                    (Ty::Map(kt, _vt), "insert" | "set") => {
+                    (Ty::Map(_, _), "is_empty") => HirExpr {
+                        kind: HirExprKind::Binary {
+                            op: BinOp::Eq,
+                            lhs: Box::new(HirExpr {
+                                kind: HirExprKind::Call {
+                                    callee: "__map_len".to_string(),
+                                    args: vec![(ParamMode::Read, hrec)],
+                                },
+                                ty: Ty::I64,
+                                span,
+                            }),
+                            rhs: Box::new(HirExpr {
+                                kind: HirExprKind::IntLit(0),
+                                ty: Ty::I64,
+                                span,
+                            }),
+                        },
+                        ty: Ty::Bool,
+                        span,
+                    },
+                    (Ty::Map(_, _), "clear") => HirExpr {
+                        kind: HirExprKind::Call {
+                            callee: "__map_clear".to_string(),
+                            args: vec![(ParamMode::Read, hrec)],
+                        },
+                        ty: Ty::Void,
+                        span,
+                    },
+                    (Ty::Map(kt, vt), "get") => {
+                        let vty = (**vt).clone();
+                        let opt_name = self.instantiate_enum("Option", &[vty.clone()], span);
+                        let opt_ty = Ty::Enum(opt_name);
+                        let k_expr = hargs.into_iter().next().unwrap_or(HirExpr {
+                            kind: HirExprKind::IntLit(0),
+                            ty: (**kt).clone(),
+                            span,
+                        });
+                        if !is_fast_scalar_map(kt, vt) {
+                            self.ensure_generic_map_fns(kt, vt, span);
+                        }
+                        HirExpr {
+                            kind: HirExprKind::Call {
+                                callee: "__map_get_opt".to_string(),
+                                args: vec![(ParamMode::Read, hrec), (ParamMode::Read, k_expr)],
+                            },
+                            ty: opt_ty,
+                            span,
+                        }
+                    }
+                    (Ty::Map(kt, vt), "keys" | "values") => {
+                        let is_keys = method == "keys";
+                        let item_ty = if is_keys { (**kt).clone() } else { (**vt).clone() };
+                        if !is_fast_scalar_map(kt, vt) {
+                            self.ensure_generic_map_fns(kt, vt, span);
+                        }
+                        let sid = self.synth_id;
+                        self.synth_id += 1;
+                        let m_name = format!("__zl_mk_map_{}", sid);
+                        let out_name = format!("__zl_mk_out_{}", sid);
+                        let cur_name = format!("__zl_mk_cur_{}", sid);
+                        let slot_name = format!("__zl_mk_slot_{}", sid);
+                        let map_ty = hrec.ty.clone();
+                        let vec_ty = Ty::Vec(Box::new(item_ty.clone()));
+                        let m_var = HirExpr { kind: HirExprKind::Var(m_name.clone()), ty: map_ty.clone(), span };
+                        let out_var = HirExpr { kind: HirExprKind::Var(out_name.clone()), ty: vec_ty.clone(), span };
+                        let cur_var = HirExpr { kind: HirExprKind::Var(cur_name.clone()), ty: Ty::I64, span };
+                        let slot_var = HirExpr { kind: HirExprKind::Var(slot_name.clone()), ty: Ty::I64, span };
+                        let cap_expr = HirExpr {
+                            kind: HirExprKind::Call {
+                                callee: "__map_len".to_string(),
+                                args: vec![(ParamMode::Read, m_var.clone())],
+                            },
+                            ty: Ty::I64,
+                            span,
+                        };
+                        let next_0 = HirExpr {
+                            kind: HirExprKind::Call {
+                                callee: "__map_next_slot".to_string(),
+                                args: vec![
+                                    (ParamMode::Read, m_var.clone()),
+                                    (ParamMode::Read, HirExpr { kind: HirExprKind::IntLit(0), ty: Ty::I64, span }),
+                                ],
+                            },
+                            ty: Ty::I64,
+                            span,
+                        };
+                        let next_step = HirExpr {
+                            kind: HirExprKind::Call {
+                                callee: "__map_next_slot".to_string(),
+                                args: vec![
+                                    (ParamMode::Read, m_var.clone()),
+                                    (
+                                        ParamMode::Read,
+                                        HirExpr {
+                                            kind: HirExprKind::Binary {
+                                                op: BinOp::Add,
+                                                lhs: Box::new(slot_var.clone()),
+                                                rhs: Box::new(HirExpr { kind: HirExprKind::IntLit(1), ty: Ty::I64, span }),
+                                            },
+                                            ty: Ty::I64,
+                                            span,
+                                        },
+                                    ),
+                                ],
+                            },
+                            ty: Ty::I64,
+                            span,
+                        };
+                        let slot_item = HirExpr {
+                            kind: HirExprKind::Call {
+                                callee: if is_keys { "__map_slot_key" } else { "__map_slot_val" }.to_string(),
+                                args: vec![(ParamMode::Read, m_var), (ParamMode::Read, slot_var)],
+                            },
+                            ty: item_ty.clone(),
+                            span,
+                        };
+                        HirExpr {
+                            kind: HirExprKind::IfExpr {
+                                cond: Box::new(HirExpr { kind: HirExprKind::BoolLit(true), ty: Ty::Bool, span }),
+                                then_block: HirBlock {
+                                    stmts: vec![
+                                        HirStmt::Let { name: m_name, mutable: false, ty: map_ty, value: hrec, span },
+                                        HirStmt::Let {
+                                            name: out_name,
+                                            mutable: true,
+                                            ty: vec_ty.clone(),
+                                            value: HirExpr {
+                                                kind: HirExprKind::VecNew {
+                                                    elem_ty: item_ty.clone(),
+                                                    capacity: Some(Box::new(cap_expr)),
+                                                    zeroed: false,
+                                                },
+                                                ty: vec_ty.clone(),
+                                                span,
+                                            },
+                                            span,
+                                        },
+                                        HirStmt::Let { name: cur_name.clone(), mutable: true, ty: Ty::I64, value: next_0, span },
+                                        HirStmt::While {
+                                            cond: HirExpr {
+                                                kind: HirExprKind::Binary {
+                                                    op: BinOp::Ge,
+                                                    lhs: Box::new(cur_var.clone()),
+                                                    rhs: Box::new(HirExpr { kind: HirExprKind::IntLit(0), ty: Ty::I64, span }),
+                                                },
+                                                ty: Ty::Bool,
+                                                span,
+                                            },
+                                            body: HirBlock {
+                                                stmts: vec![
+                                                    HirStmt::Let { name: slot_name, mutable: false, ty: Ty::I64, value: cur_var.clone(), span },
+                                                    HirStmt::Assign {
+                                                        target: HirLValue::Var { name: cur_name, ty: Ty::I64, span },
+                                                        op: AssignOp::Assign,
+                                                        value: next_step,
+                                                        span,
+                                                    },
+                                                    HirStmt::Expr(HirExpr {
+                                                        kind: HirExprKind::VecPush {
+                                                            vec: Box::new(out_var.clone()),
+                                                            value: Box::new(slot_item),
+                                                        },
+                                                        ty: Ty::Void,
+                                                        span,
+                                                    }),
+                                                ],
+                                                tail_expr: None,
+                                                ty: Ty::Void,
+                                                span,
+                                            },
+                                            span,
+                                        },
+                                    ],
+                                    tail_expr: Some(Box::new(out_var)),
+                                    ty: vec_ty.clone(),
+                                    span,
+                                },
+                                else_block: HirBlock {
+                                    stmts: Vec::new(),
+                                    tail_expr: Some(Box::new(HirExpr {
+                                        kind: HirExprKind::VecNew {
+                                            elem_ty: item_ty,
+                                            capacity: Some(Box::new(HirExpr { kind: HirExprKind::IntLit(0), ty: Ty::I64, span })),
+                                            zeroed: false,
+                                        },
+                                        ty: vec_ty.clone(),
+                                        span,
+                                    })),
+                                    ty: vec_ty.clone(),
+                                    span,
+                                },
+                            },
+                            ty: vec_ty,
+                            span,
+                        }
+                    }
+                    (Ty::Map(kt, vt), "insert" | "set") => {
                         let key_is_str = if **kt == Ty::Str { 1 } else { 0 };
+                        let is_fast = is_fast_scalar_map(kt, vt);
                         let mut it = hargs.into_iter();
                         let k_expr = it.next().unwrap_or(HirExpr {
                             kind: HirExprKind::IntLit(0),
@@ -2418,12 +3085,15 @@ impl<'a> Lowerer<'a> {
                         });
                         let v_expr = it.next().unwrap_or(HirExpr {
                             kind: HirExprKind::IntLit(0),
-                            ty: Ty::I64,
+                            ty: (**vt).clone(),
                             span,
                         });
+                        if !is_fast {
+                            self.ensure_generic_map_fns(kt, vt, span);
+                        }
                         HirExpr {
                             kind: HirExprKind::Call {
-                                callee: "__map_insert".to_string(),
+                                callee: if is_fast { "__map_insert" } else { "__map_insert_generic" }.to_string(),
                                 args: vec![
                                     (ParamMode::Read, hrec),
                                     (ParamMode::Read, k_expr),
@@ -2445,6 +3115,7 @@ impl<'a> Lowerer<'a> {
                     (Ty::Map(kt, vt), "get_or") => {
                         let key_is_str = if **kt == Ty::Str { 1 } else { 0 };
                         let vty = (**vt).clone();
+                        let is_fast = is_fast_scalar_map(kt, vt);
                         let mut it = hargs.into_iter();
                         let k_expr = it.next().unwrap_or(HirExpr {
                             kind: HirExprKind::IntLit(0),
@@ -2456,9 +3127,12 @@ impl<'a> Lowerer<'a> {
                             ty: vty.clone(),
                             span,
                         });
+                        if !is_fast {
+                            self.ensure_generic_map_fns(kt, vt, span);
+                        }
                         HirExpr {
                             kind: HirExprKind::Call {
-                                callee: "__map_get_or".to_string(),
+                                callee: if is_fast { "__map_get_or" } else { "__map_get_or_generic" }.to_string(),
                                 args: vec![
                                     (ParamMode::Read, hrec),
                                     (ParamMode::Read, k_expr),
@@ -2477,16 +3151,20 @@ impl<'a> Lowerer<'a> {
                             span,
                         }
                     }
-                    (Ty::Map(kt, _vt), "contains") => {
+                    (Ty::Map(kt, vt), "contains") => {
                         let key_is_str = if **kt == Ty::Str { 1 } else { 0 };
+                        let is_fast = is_fast_scalar_map(kt, vt);
                         let k_expr = hargs.into_iter().next().unwrap_or(HirExpr {
                             kind: HirExprKind::IntLit(0),
                             ty: (**kt).clone(),
                             span,
                         });
+                        if !is_fast {
+                            self.ensure_generic_map_fns(kt, vt, span);
+                        }
                         HirExpr {
                             kind: HirExprKind::Call {
-                                callee: "__map_contains".to_string(),
+                                callee: if is_fast { "__map_contains" } else { "__map_contains_generic" }.to_string(),
                                 args: vec![
                                     (ParamMode::Read, hrec),
                                     (ParamMode::Read, k_expr),
@@ -2504,16 +3182,20 @@ impl<'a> Lowerer<'a> {
                             span,
                         }
                     }
-                    (Ty::Map(kt, _vt), "remove") => {
+                    (Ty::Map(kt, vt), "remove") => {
                         let key_is_str = if **kt == Ty::Str { 1 } else { 0 };
+                        let is_fast = is_fast_scalar_map(kt, vt);
                         let k_expr = hargs.into_iter().next().unwrap_or(HirExpr {
                             kind: HirExprKind::IntLit(0),
                             ty: (**kt).clone(),
                             span,
                         });
+                        if !is_fast {
+                            self.ensure_generic_map_fns(kt, vt, span);
+                        }
                         HirExpr {
                             kind: HirExprKind::Call {
-                                callee: "__map_remove".to_string(),
+                                callee: if is_fast { "__map_remove" } else { "__map_remove_generic" }.to_string(),
                                 args: vec![
                                     (ParamMode::Read, hrec),
                                     (ParamMode::Read, k_expr),
@@ -3120,6 +3802,31 @@ impl<'a> Lowerer<'a> {
             Ty::Ref { inner, .. } => self.ty_origin_and_args(inner),
             Ty::SharedTile { .. } => ("shared".into(), Vec::new()),
         }
+    }
+
+    fn ensure_generic_map_fns(&mut self, key_ty: &Ty, val_ty: &Ty, span: Span) {
+        let pair = (key_ty.clone(), val_ty.clone());
+        if self.generic_map_fns.contains_key(&pair) {
+            return;
+        }
+        let (base_name, concrete_args) = self.ty_origin_and_args(key_ty);
+        let Some((hash_tpl, hash_targs)) = self.resolve_impl_template(&base_name, &concrete_args, "hash") else {
+            return;
+        };
+        let Some((eq_tpl, eq_targs)) = self.resolve_impl_template(&base_name, &concrete_args, "eq") else {
+            return;
+        };
+        let hash_mangled = mangle_fn_name(&hash_tpl, &hash_targs);
+        let eq_mangled = mangle_fn_name(&eq_tpl, &eq_targs);
+        self.mangled_to_template.insert(hash_mangled.clone(), hash_tpl.clone());
+        if !self.instantiated_fns.contains(&hash_mangled) {
+            self.pending_fn_insts.push((hash_tpl, hash_targs, span));
+        }
+        self.mangled_to_template.insert(eq_mangled.clone(), eq_tpl.clone());
+        if !self.instantiated_fns.contains(&eq_mangled) {
+            self.pending_fn_insts.push((eq_tpl, eq_targs, span));
+        }
+        self.generic_map_fns.insert(pair, (hash_mangled, eq_mangled));
     }
 
     fn resolve_impl_template(
@@ -3912,6 +4619,10 @@ fn subst_self_stmt(
             subst_self_expr(end, self_ty, target_name, target_type_args);
             subst_self_block(body, self_ty, target_name, target_type_args);
         }
+        Stmt::ForEach { iter, body, .. } | Stmt::ForEachKV { iter, body, .. } => {
+            subst_self_expr(iter, self_ty, target_name, target_type_args);
+            subst_self_block(body, self_ty, target_name, target_type_args);
+        }
         Stmt::GpuFor2D { r_start, r_end, c_start, c_end, body, .. } => {
             subst_self_expr(r_start, self_ty, target_name, target_type_args);
             subst_self_expr(r_end, self_ty, target_name, target_type_args);
@@ -4372,6 +5083,26 @@ fn collect_free_vars_block(
                     bound.remove(var);
                 }
             }
+            Stmt::ForEach { var, iter, body, .. } => {
+                collect_free_vars_expr(iter, bound, free_order, free_seen, mutated_free);
+                let inserted = bound.insert(var.clone());
+                collect_free_vars_block(body, bound, free_order, free_seen, mutated_free);
+                if inserted {
+                    bound.remove(var);
+                }
+            }
+            Stmt::ForEachKV { key_var, val_var, iter, body, .. } => {
+                collect_free_vars_expr(iter, bound, free_order, free_seen, mutated_free);
+                let ins_k = bound.insert(key_var.clone());
+                let ins_v = bound.insert(val_var.clone());
+                collect_free_vars_block(body, bound, free_order, free_seen, mutated_free);
+                if ins_k {
+                    bound.remove(key_var);
+                }
+                if ins_v {
+                    bound.remove(val_var);
+                }
+            }
             Stmt::Return { value: Some(v), .. } | Stmt::Assert { cond: v, .. } | Stmt::Expr(v) => {
                 collect_free_vars_expr(v, bound, free_order, free_seen, mutated_free);
             }
@@ -4559,6 +5290,12 @@ fn mangle_type_name(name: &str, args: &[Ty]) -> String {
     }
 }
 
+pub fn is_fast_scalar_map(k: &Ty, v: &Ty) -> bool {
+    let k_ok = k.is_int() || *k == Ty::Bool || *k == Ty::Str;
+    let v_ok = v.is_int() || v.is_float() || *v == Ty::Bool || matches!(v, Ty::Ptr { .. });
+    k_ok && v_ok
+}
+
 fn mangle_fn_name(name: &str, args: &[Ty]) -> String {
     if args.is_empty() {
         name.to_string()
@@ -4572,7 +5309,8 @@ fn builtin_return_type(name: &str, _args: &[(ParamMode, HirExpr)]) -> Option<Ty>
     Some(match name {
         "print" | "println" | "print_i64" | "println_i64" | "print_f64" | "println_f64"
         | "print_str" | "println_str" | "gpu_matmul_f32" | "gpu_matmul_f16"
-        | "gpu_matmul_f16_off" | "gpu_matmul_q8_off" | "gpu_matmul_q4_off" | "gpu_sync"
+        | "gpu_matmul_f16_off" | "gpu_matmul_q8_off" | "gpu_matmul_q4_off"
+        | "gpu_flash_attn_f16kv" | "gpu_flash_attn_f32kv" | "gpu_sync"
         | "gpu_barrier" | "__rt_sort_i64_slice" | "__rt_prefetch_vec" => Ty::Void,
         "clock_ns" | "arg_count" | "arg_i64" | "abs_i64" | "min_i64" | "max_i64" | "splitmix64"
         | "crc32c_bench" | "sha256_bench" | "base64_bench" | "sort_bench" | "map_bench" | "heap_bench"
@@ -4589,9 +5327,15 @@ fn builtin_return_type(name: &str, _args: &[(ParamMode, HirExpr)]) -> Option<Ty>
         | "json_get_str" | "json_escape" | "http_req_method" | "http_req_path"
         | "http_req_body" | "http_post_local" | "__rt_sha256_hex" => Ty::Str,
         "fs_read_bytes" | "__rt_json_parse_tape" => Ty::Vec(Box::new(Ty::I64)),
-        "fs_read_u8_slice" | "__rt_base64_encode_slice" | "__rt_base64_decode_slice" => {
-            Ty::Vec(Box::new(Ty::U8))
-        }
+        "fs_read_u8_slice" | "__rt_base64_encode_slice" | "__rt_base64_decode_slice"
+        | "__rt_str_to_u8_vec" => Ty::Vec(Box::new(Ty::U8)),
+        "__rt_empty_u8_slice" => Ty::Slice(Box::new(Ty::U8)),
+        "__rt_json_tape_unescape" | "__rt_json_tape_stringify" => Ty::Str,
+        "__rt_json_tape_key_eq" => Ty::Bool,
+        "__rt_json_tape_i64" | "__rt_affine_pow_u64" | "__rt_arith_sum_i64"
+        | "__rt_affine_mod_sum" => Ty::I64,
+        "__rt_can_affine_mod_sum" => Ty::Bool,
+        "__rt_json_tape_f64" => Ty::F64,
         "fs_read_f16_slice" => Ty::Vec(Box::new(Ty::F16)),
         "fs_read_f32_slice" => Ty::Vec(Box::new(Ty::F32)),
         "str_eq" | "json_validate" | "fs_exists" => Ty::Bool,

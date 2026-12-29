@@ -140,8 +140,14 @@ fn collect_slice_origins(
                 }
             }
         }
-        HirExprKind::Call { args, .. } => {
-            if include_plain_vec || ty_may_contain_slice(&expr.ty) {
+        HirExprKind::Call { callee, args } => {
+            if callee == "std_json__parse_bytes" {
+                if let Some((_, arg0)) = args.first() {
+                    collect_slice_origins(arg0, env, true, origins, all_mutable);
+                }
+            } else if callee == "std_json__parse_owned" || callee == "std_json__parse" {
+                // Self-contained owning JsonDoc: no borrowed slice origins escape.
+            } else if include_plain_vec || ty_may_contain_slice(&expr.ty) {
                 for (_, arg) in args {
                     collect_slice_origins(arg, env, true, origins, all_mutable);
                 }
@@ -1013,7 +1019,12 @@ fn check_expr(
             check_expr(operand, env, par_ctx.as_deref_mut(), loop_continues.as_deref_mut(), scope_depth, errors)
         }
         HirExprKind::Call { callee, args } => {
-            if matches!(callee.as_str(), "__map_insert" | "__map_remove") {
+            if matches!(
+                callee.as_str(),
+                "__map_insert" | "__map_remove" | "__map_clear"
+            ) || callee.starts_with("__map_insert_generic__")
+                || callee.starts_with("__map_remove_generic__")
+            {
                 if let Some((_, first)) = args.first() {
                     if let HirExprKind::Var(mname) = &first.kind {
                         if let Some(ref pc) = par_ctx {

@@ -15,8 +15,8 @@ use std::time::Instant;
 use zelo_codegen_llvm::{build_c_library_llvm, build_release_llvm, emit_llvm_ir};
 use zelo_codegen_native::sha256::sha256;
 use zelo_codegen_native::{
-    compile_program_arm64_with_proofs, emit_linux_x64_elf_stdout, emit_macos_arm64_macho,
-    emit_macos_arm64_supercompiled, emit_wasm32, run_arm64_jit,
+    compile_program_arm64_with_proofs, emit_linux_arm64_elf_stdout, emit_linux_x64_elf_stdout,
+    emit_macos_arm64_macho, emit_macos_arm64_supercompiled, emit_wasm32, run_arm64_jit,
 };
 use zelo_opt::optimize_program;
 use zelo_opt::pure_eval::eval_pure_closed;
@@ -26,7 +26,7 @@ use zelo_syntax::{
 };
 use zelo_verify::verify_program;
 
-const VERSION: &str = "zelo 1.4.0 (extern-c-ffi, raii-drop-dwarf, metal4-simd-rowpar, py-swift-bindings, multi-file-lsp, direct-arm64-neon, llvm-22-inproc, octagon-dbm)";
+const VERSION: &str = "zelo 1.5.0 (flash-attn-m4, json-dom, generic-map-iter, vec-fusion-closed-form, arm64-micro-elf, extern-c-ffi, raii-drop-dwarf, llvm-22-inproc, octagon-dbm)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BuildMode {
@@ -39,6 +39,7 @@ enum BuildMode {
 enum TargetKind {
     MacosArm64,
     LinuxX64,
+    LinuxArm64,
     Wasm32,
 }
 
@@ -433,6 +434,7 @@ fn cmd_build(args: &[String]) -> i32 {
     let mut quiet = false;
     let mut no_cache = false;
     let mut no_proof_elision = false;
+    let mut elf_compact = false;
     let mut build_lib = false;
 
     let mut i = 0;
@@ -471,6 +473,10 @@ fn cmd_build(args: &[String]) -> i32 {
                 mode = BuildMode::Supercompile;
                 i += 1;
             }
+            "--elf-compact" => {
+                elf_compact = true;
+                i += 1;
+            }
             "--no-cache" => {
                 no_cache = true;
                 i += 1;
@@ -484,6 +490,7 @@ fn cmd_build(args: &[String]) -> i32 {
                     "native" => default_host_target(),
                     "macos-arm64" => TargetKind::MacosArm64,
                     "linux-x64" | "x86_64-linux" => TargetKind::LinuxX64,
+                    "linux-arm64" | "aarch64-linux" => TargetKind::LinuxArm64,
                     "wasm32" | "wasm" => TargetKind::Wasm32,
                     other => {
                         eprintln!("zelo: unsupported target `{}`", other);
@@ -543,7 +550,7 @@ fn cmd_build(args: &[String]) -> i32 {
     // Persistent content-addressed artifact cache (SHA-256 over transitive sources + mode + target + runtime)
     let rt_path = find_runtime_c();
     let artifact_cache_path =
-        compute_artifact_cache_path(&loaded_files, mode, target, &rt_path, no_proof_elision);
+        compute_artifact_cache_path(&loaded_files, mode, target, &rt_path, no_proof_elision, elf_compact);
     if !build_lib && !no_cache && artifact_cache_path.exists() {
         if let Ok(sz) = restore_cached_artifact(&artifact_cache_path, &out, target != TargetKind::Wasm32) {
             if !quiet {
@@ -578,6 +585,8 @@ fn cmd_build(args: &[String]) -> i32 {
     };
     let opt = if no_proof_elision {
         zelo_opt::OptStats::default()
+    } else if mode == BuildMode::DevDirect {
+        zelo_opt::optimize_program_no_closed_form(&mut hir)
     } else {
         optimize_program(&mut hir)
     };
@@ -654,6 +663,7 @@ fn cmd_build(args: &[String]) -> i32 {
             Ok(sc) => {
                 let emit_res = match target {
                     TargetKind::LinuxX64 => emit_linux_x64_elf_stdout(&sc.stdout, sc.exit_code, &out),
+                    TargetKind::LinuxArm64 => emit_linux_arm64_elf_stdout(&sc.stdout, sc.exit_code, elf_compact, &out),
                     TargetKind::MacosArm64 => emit_macos_arm64_supercompiled(&sc.stdout, sc.exit_code, &out),
                     TargetKind::Wasm32 => unreachable!(),
                 };
@@ -663,10 +673,16 @@ fn cmd_build(args: &[String]) -> i32 {
                             save_cached_artifact(&out, &artifact_cache_path);
                         }
                         if !quiet {
-                            let label = if target == TargetKind::LinuxX64 {
-                                "zero-libc x86-64 ELF"
-                            } else {
-                                "direct signed ARM64 Mach-O"
+                            let label = match target {
+                                TargetKind::LinuxX64 => "zero-libc x86-64 ELF",
+                                TargetKind::LinuxArm64 => {
+                                    if elf_compact {
+                                        "compact header-folded zero-libc AArch64 ELF"
+                                    } else {
+                                        "clean gABI zero-libc AArch64 ELF"
+                                    }
+                                }
+                                _ => "direct signed ARM64 Mach-O",
                             };
                             println!(
                                 "supercompiled {} ({} B {}, pure-effect verified) in {:.2}ms",
@@ -907,11 +923,12 @@ fn compute_artifact_cache_path(
     target: TargetKind,
     rt_path: &Path,
     no_proof_elision: bool,
+    elf_compact: bool,
 ) -> PathBuf {
     let mut material = Vec::with_capacity(4096);
     material.extend_from_slice(VERSION.as_bytes());
     material.extend_from_slice(
-        format!("|{:?}|{:?}|{}|", mode, target, no_proof_elision).as_bytes(),
+        format!("|{:?}|{:?}|{}|{}|", mode, target, no_proof_elision, elf_compact).as_bytes(),
     );
     let mut sorted: Vec<&PathBuf> = loaded_files.iter().collect();
     sorted.sort();

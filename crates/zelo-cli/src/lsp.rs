@@ -117,7 +117,7 @@ impl LspServer {
             "initialize" => {
                 let id_str = id.unwrap_or_else(|| "null".to_string());
                 vec![format!(
-                    "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"capabilities\":{{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"documentSymbolProvider\":true,\"inlayHintProvider\":true,\"completionProvider\":{{\"triggerCharacters\":[\".\",\":\"]}}}},\"serverInfo\":{{\"name\":\"zelo-lsp\",\"version\":\"1.4.0\"}}}}}}",
+                    "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"capabilities\":{{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"documentSymbolProvider\":true,\"inlayHintProvider\":true,\"completionProvider\":{{\"triggerCharacters\":[\".\",\":\"]}}}},\"serverInfo\":{{\"name\":\"zelo-lsp\",\"version\":\"1.5.0\"}}}}}}",
                     id_str
                 )]
             }
@@ -716,6 +716,14 @@ impl LspServer {
             (
                 "gpu_matmul_f32",
                 "Apple Silicon Metal 4 FP32 hardware GEMM",
+            ),
+            (
+                "gpu_flash_attn_f16kv",
+                "Apple Silicon Metal 4 fused online-softmax causal GQA FlashAttention (FP16 KV-cache)",
+            ),
+            (
+                "gpu_flash_attn_f32kv",
+                "Apple Silicon Metal 4 fused online-softmax causal GQA FlashAttention (FP32 KV-cache)",
             ),
             ("gpu_barrier", "Threadgroup memory barrier inside `gpu for`"),
             ("table", "First-class 16 KiB-aligned SoA columnar container"),
@@ -1556,6 +1564,40 @@ fn collect_block_types(
             } => {
                 if span.start <= cursor_byte && cursor_byte <= body.span.end {
                     env.vars.insert(var.clone(), TypeExpr::I64);
+                    collect_block_types(body, cursor_byte, ws, env);
+                }
+            }
+            Stmt::ForEach {
+                var,
+                iter,
+                body,
+                span,
+                ..
+            } => {
+                if span.start <= cursor_byte && cursor_byte <= body.span.end {
+                    if let Some(iter_ty) = infer_expr_type(iter, ws, env) {
+                        let elem = match iter_ty {
+                            TypeExpr::Vec(t) | TypeExpr::Slice(t) => *t,
+                            other => other,
+                        };
+                        env.vars.insert(var.clone(), elem);
+                    }
+                    collect_block_types(body, cursor_byte, ws, env);
+                }
+            }
+            Stmt::ForEachKV {
+                key_var,
+                val_var,
+                iter,
+                body,
+                span,
+                ..
+            } => {
+                if span.start <= cursor_byte && cursor_byte <= body.span.end {
+                    if let Some(TypeExpr::Map(k, v)) = infer_expr_type(iter, ws, env) {
+                        env.vars.insert(key_var.clone(), *k);
+                        env.vars.insert(val_var.clone(), *v);
+                    }
                     collect_block_types(body, cursor_byte, ws, env);
                 }
             }
@@ -2478,6 +2520,34 @@ fn find_local_in_block(blk: &Block, cursor_byte: usize, ident: &str) -> Option<S
                     }
                 }
             }
+            Stmt::ForEach {
+                var, body, span, ..
+            } => {
+                if span.start <= cursor_byte && cursor_byte <= body.span.end {
+                    if var == ident {
+                        best = Some(*span);
+                    }
+                    if let Some(sp) = find_local_in_block(body, cursor_byte, ident) {
+                        best = Some(sp);
+                    }
+                }
+            }
+            Stmt::ForEachKV {
+                key_var,
+                val_var,
+                body,
+                span,
+                ..
+            } => {
+                if span.start <= cursor_byte && cursor_byte <= body.span.end {
+                    if key_var == ident || val_var == ident {
+                        best = Some(*span);
+                    }
+                    if let Some(sp) = find_local_in_block(body, cursor_byte, ident) {
+                        best = Some(sp);
+                    }
+                }
+            }
             Stmt::GpuFor2D {
                 row_var,
                 col_var,
@@ -2934,6 +3004,10 @@ fn rewrite_block_fn_calls(blk: &mut Block, renames: &HashMap<String, String>) {
             } => {
                 rewrite_expr_fn_calls(start, renames);
                 rewrite_expr_fn_calls(end, renames);
+                rewrite_block_fn_calls(body, renames);
+            }
+            Stmt::ForEach { iter, body, .. } | Stmt::ForEachKV { iter, body, .. } => {
+                rewrite_expr_fn_calls(iter, renames);
                 rewrite_block_fn_calls(body, renames);
             }
             Stmt::GpuFor2D {

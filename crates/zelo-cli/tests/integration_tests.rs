@@ -411,7 +411,7 @@ fn direct_arm64_vec_push_struct_and_vec_neon() {
     let vsn_src = fs::read_to_string(root.join("examples/direct_vec_struct_neon.zl")).unwrap();
     let mut vsn_hir = lower_and_monomorphize(&parse_program(&vsn_src).unwrap()).unwrap();
     let _ = verify_program(&vsn_hir).unwrap();
-    let _ = optimize_program(&mut vsn_hir);
+    let _ = zelo_opt::optimize_program_no_closed_form(&mut vsn_hir);
     let vsn_compiled = compile_program_arm64(&vsn_hir).unwrap();
     assert!(
         vsn_compiled.neon_loops_emitted >= 1,

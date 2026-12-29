@@ -905,9 +905,10 @@ fn std_enc__hex_decode(s: str) -> Vec<u8> {
     },
     StdModuleSpec {
         name: "json",
-        summary: "ARM64 NEON strict RFC 8259 flat-tape JSON parser (`JsonDoc`), validation, key counting, field extraction, and string escaping",
+        summary: "ARM64 NEON strict RFC 8259 flat-tape JSON DOM parser (`JsonDoc`, `JsonVal`), unescaping, and serialization",
         exports: &[
             ("parse_bytes", "fn(data: Slice<u8>) -> JsonDoc"),
+            ("parse_owned", "fn(take raw: Vec<u8>) -> JsonDoc"),
             ("parse", "fn(s: str) -> JsonDoc"),
             ("validate", "fn(s: str) -> bool"),
             ("count_keys", "fn(s: str) -> i64"),
@@ -916,28 +917,181 @@ fn std_enc__hex_decode(s: str) -> Vec<u8> {
             ("escape", "fn(s: str) -> str"),
         ],
         source: r#"
+fn std_json__next_idx(tape: Slice<i64>, idx: i64) -> i64 {
+    if idx < 0 || idx >= tape.len() { return tape.len() }
+    let entry = tape[idx]
+    let tag = (entry >> 56) & 255
+    if tag == 1 || tag == 2 {
+        (entry >> 28) & 0x0fffffff
+    } else {
+        idx + 1
+    }
+}
+struct JsonVal {
+    tape: Slice<i64>,
+    raw: Slice<u8>,
+    idx: i64,
+}
+impl JsonVal {
+    fn is_valid(self) -> bool {
+        self.idx >= 0 && self.idx < self.tape.len()
+    }
+    fn kind(self) -> i64 {
+        if self.idx < 0 || self.idx >= self.tape.len() { return 0 }
+        (self.tape[self.idx] >> 56) & 255
+    }
+    fn is_arr(self) -> bool { self.kind() == 1 }
+    fn is_obj(self) -> bool { self.kind() == 2 }
+    fn is_str(self) -> bool { self.kind() == 3 }
+    fn is_bool(self) -> bool {
+        let k = self.kind()
+        k == 4 || k == 5
+    }
+    fn is_null(self) -> bool { self.kind() == 6 }
+    fn is_num(self) -> bool { self.kind() == 7 }
+    fn len(self) -> i64 {
+        let k = self.kind()
+        if k == 1 || k == 2 {
+            self.tape[self.idx] & 0x0fffffff
+        } else {
+            0
+        }
+    }
+    fn at(self, target: i64) -> JsonVal {
+        let n = self.len()
+        if self.kind() != 1 || target < 0 || target >= n {
+            return JsonVal { tape: self.tape, raw: self.raw, idx: -1 }
+        }
+        var cur = self.idx + 1
+        var i: i64 = 0
+        while i < target {
+            cur = std_json__next_idx(self.tape, cur)
+            i += 1
+        }
+        JsonVal { tape: self.tape, raw: self.raw, idx: cur }
+    }
+    fn get(self, key: str) -> JsonVal {
+        let n = self.len()
+        if self.kind() != 2 || n <= 0 {
+            return JsonVal { tape: self.tape, raw: self.raw, idx: -1 }
+        }
+        var cur = self.idx + 1
+        var i: i64 = 0
+        while i < n && cur + 1 < self.tape.len() {
+            let key_off = self.tape[cur] & 0x00ffffffffffffff
+            let val_idx = cur + 1
+            if __rt_json_tape_key_eq(self.raw, key_off, key) {
+                return JsonVal { tape: self.tape, raw: self.raw, idx: val_idx }
+            }
+            cur = std_json__next_idx(self.tape, val_idx)
+            i += 1
+        }
+        JsonVal { tape: self.tape, raw: self.raw, idx: -1 }
+    }
+    fn key_at(self, target: i64) -> str {
+        let n = self.len()
+        if self.kind() != 2 || target < 0 || target >= n { return "" }
+        var cur = self.idx + 1
+        var i: i64 = 0
+        while i < target && cur + 1 < self.tape.len() {
+            cur = std_json__next_idx(self.tape, cur + 1)
+            i += 1
+        }
+        if cur >= self.tape.len() { return "" }
+        let key_off = self.tape[cur] & 0x00ffffffffffffff
+        __rt_json_tape_unescape(self.raw, key_off)
+    }
+    fn val_at(self, target: i64) -> JsonVal {
+        let n = self.len()
+        if self.kind() != 2 || target < 0 || target >= n {
+            return JsonVal { tape: self.tape, raw: self.raw, idx: -1 }
+        }
+        var cur = self.idx + 1
+        var i: i64 = 0
+        while i < target && cur + 1 < self.tape.len() {
+            cur = std_json__next_idx(self.tape, cur + 1)
+            i += 1
+        }
+        let val_idx = cur + 1
+        if val_idx >= self.tape.len() {
+            return JsonVal { tape: self.tape, raw: self.raw, idx: -1 }
+        }
+        JsonVal { tape: self.tape, raw: self.raw, idx: val_idx }
+    }
+    fn as_bool_or(self, def: bool) -> bool {
+        let k = self.kind()
+        if k == 4 { return true }
+        if k == 5 { return false }
+        def
+    }
+    fn as_i64_or(self, def: i64) -> i64 {
+        if self.kind() != 7 { return def }
+        let off = self.tape[self.idx] & 0x00ffffffffffffff
+        __rt_json_tape_i64(self.raw, off, def)
+    }
+    fn as_f64_or(self, def: f64) -> f64 {
+        if self.kind() != 7 { return def }
+        let off = self.tape[self.idx] & 0x00ffffffffffffff
+        __rt_json_tape_f64(self.raw, off, def)
+    }
+    fn as_str_or(self, def: str) -> str {
+        if self.kind() != 3 { return def }
+        let off = self.tape[self.idx] & 0x00ffffffffffffff
+        __rt_json_tape_unescape(self.raw, off)
+    }
+    fn get_str(self, key: str, def: str) -> str { self.get(key).as_str_or(def) }
+    fn get_i64(self, key: str, def: i64) -> i64 { self.get(key).as_i64_or(def) }
+    fn get_f64(self, key: str, def: f64) -> f64 { self.get(key).as_f64_or(def) }
+    fn get_bool(self, key: str, def: bool) -> bool { self.get(key).as_bool_or(def) }
+    fn stringify(self) -> str {
+        if !self.is_valid() { return "" }
+        __rt_json_tape_stringify(self.tape, self.raw, self.idx)
+    }
+}
 struct JsonDoc {
     tape: Vec<i64>,
+    view: Slice<u8>,
+    owned: Vec<u8>,
 }
 impl JsonDoc {
     fn is_valid(self) -> bool {
         self.tape.len() > 0
     }
+    fn kind(self) -> i64 {
+        if self.tape.len() == 0 { return 0 }
+        (self.tape[0] >> 56) & 255
+    }
     fn len(self) -> i64 {
         if self.tape.len() == 0 { return 0 }
-        self.tape[0] & 0x00ffffffffffffff
+        let k = (self.tape[0] >> 56) & 255
+        if k == 1 || k == 2 {
+            self.tape[0] & 0x0fffffff
+        } else {
+            0
+        }
     }
+    fn root(self) -> JsonVal {
+        let raw_view = if self.owned.len() > 0 { self.owned[0..self.owned.len()] } else { self.view }
+        let root_idx: i64 = if self.tape.len() > 0 { 0 } else { -1 }
+        JsonVal { tape: self.tape[0..self.tape.len()], raw: raw_view, idx: root_idx }
+    }
+    fn at(self, target: i64) -> JsonVal { self.root().at(target) }
+    fn get(self, key: str) -> JsonVal { self.root().get(key) }
+    fn get_str(self, key: str, def: str) -> str { self.root().get_str(key, def) }
+    fn get_i64(self, key: str, def: i64) -> i64 { self.root().get_i64(key, def) }
+    fn get_f64(self, key: str, def: f64) -> f64 { self.root().get_f64(key, def) }
+    fn get_bool(self, key: str, def: bool) -> bool { self.root().get_bool(key, def) }
+    fn stringify(self) -> str { self.root().stringify() }
 }
 fn std_json__parse_bytes(data: Slice<u8>) -> JsonDoc {
-    JsonDoc { tape: __rt_json_parse_tape(data) }
+    JsonDoc { tape: __rt_json_parse_tape(data), view: data, owned: Vec<u8>::new() }
+}
+fn std_json__parse_owned(take raw: Vec<u8>) -> JsonDoc {
+    let t = __rt_json_parse_tape(raw[0..raw.len()])
+    JsonDoc { tape: t, view: __rt_empty_u8_slice(), owned: raw }
 }
 fn std_json__parse(s: str) -> JsonDoc {
-    let n = str_len(s)
-    var buf = Vec<u8>::zeroed(n)
-    for i in 0..n {
-        buf[i] = str_byte_at(s, i) as u8
-    }
-    JsonDoc { tape: __rt_json_parse_tape(buf[0..n]) }
+    std_json__parse_owned(__rt_str_to_u8_vec(s))
 }
 fn std_json__validate(s: str) -> bool { json_validate(s) }
 fn std_json__count_keys(s: str) -> i64 { json_count_keys(s) }
@@ -1058,6 +1212,35 @@ impl Ord for str {
         if na < nb { -1 } else if na > nb { 1 } else { 0 }
     }
 }
+"#;
+
+pub const BUILTIN_EQ_PRELUDE: &str = r#"
+trait Eq {
+    fn eq(self, other: Self) -> bool
+    fn ne(self, other: Self) -> bool { !self.eq(other) }
+}
+impl Eq for i64 { fn eq(self, other: i64) -> bool { self == other } }
+impl Eq for i32 { fn eq(self, other: i32) -> bool { self == other } }
+impl Eq for u64 { fn eq(self, other: u64) -> bool { self == other } }
+impl Eq for u32 { fn eq(self, other: u32) -> bool { self == other } }
+impl Eq for u8 { fn eq(self, other: u8) -> bool { self == other } }
+impl Eq for bool { fn eq(self, other: bool) -> bool { self == other } }
+impl Eq for f64 { fn eq(self, other: f64) -> bool { self == other } }
+impl Eq for f32 { fn eq(self, other: f32) -> bool { self == other } }
+impl Eq for str { fn eq(self, other: str) -> bool { str_eq(self, other) } }
+"#;
+
+pub const BUILTIN_HASH_PRELUDE: &str = r#"
+trait Hash {
+    fn hash(self) -> i64
+}
+impl Hash for i64 { fn hash(self) -> i64 { splitmix64(self) } }
+impl Hash for i32 { fn hash(self) -> i64 { splitmix64(self as i64) } }
+impl Hash for u64 { fn hash(self) -> i64 { splitmix64(self as i64) } }
+impl Hash for u32 { fn hash(self) -> i64 { splitmix64((self as i64) & 0xffffffff) } }
+impl Hash for u8 { fn hash(self) -> i64 { splitmix64((self as i64) & 255) } }
+impl Hash for bool { fn hash(self) -> i64 { splitmix64(if self { 1 } else { 0 }) } }
+impl Hash for str { fn hash(self) -> i64 { str_hash(self) } }
 "#;
 
 pub fn find_std_module(name: &str) -> Option<&'static StdModuleSpec> {

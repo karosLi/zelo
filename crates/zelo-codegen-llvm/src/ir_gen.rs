@@ -499,6 +499,7 @@ pub(crate) struct ModuleCtx<'a> {
     globals: String,
     outlined_fns: String,
     drop_glue: DropGlueRegistry,
+    emitted_map_vts: HashSet<String>,
     dwarf: DwarfBuilder,
     file_str_globals: HashMap<String, String>,
     msl_kernels: Vec<String>,
@@ -575,6 +576,7 @@ impl<'a> ModuleCtx<'a> {
             globals: String::new(),
             outlined_fns: String::new(),
             drop_glue: DropGlueRegistry::new(uses_gpu),
+            emitted_map_vts: HashSet::new(),
             dwarf: DwarfBuilder::new(source_path),
             file_str_globals: HashMap::new(),
             msl_kernels: Vec::new(),
@@ -583,6 +585,67 @@ impl<'a> ModuleCtx<'a> {
             gpu_seq: 0,
             uses_gpu,
         }
+    }
+
+    fn ensure_map_vtable(&mut self, k_ty: &Ty, v_ty: &Ty) -> String {
+        let vt_key = format!("{}_{}", k_ty.mangle(), v_ty.mangle());
+        let vt_sym = format!("@__zelo_map_vt_{}", vt_key);
+        if !self.emitted_map_vts.insert(vt_key.clone()) {
+            return vt_sym;
+        }
+        let Some((hash_mangled, eq_mangled)) = self
+            .prog
+            .generic_map_fns
+            .get(&(k_ty.clone(), v_ty.clone()))
+            .cloned()
+        else {
+            return vt_sym;
+        };
+        let k_ll = llvm_ty(k_ty);
+        let v_ll = llvm_ty(v_ty);
+        let hash_wrap = format!("@__zelo_map_hash_{}", vt_key);
+        let eq_wrap = format!("@__zelo_map_eq_{}", vt_key);
+        let clone_k = if crate::drop_gen::ty_needs_drop(k_ty, &self.struct_map, &self.enum_map) {
+            self.drop_glue
+                .ensure_clone_fn(k_ty, &self.struct_map, &self.enum_map, &self.table_map)
+        } else {
+            "null".to_string()
+        };
+        let drop_k = if crate::drop_gen::ty_needs_drop(k_ty, &self.struct_map, &self.enum_map) {
+            self.drop_glue
+                .ensure_drop_fn(k_ty, &self.struct_map, &self.enum_map, &self.table_map)
+        } else {
+            "null".to_string()
+        };
+        let clone_v = if crate::drop_gen::ty_needs_drop(v_ty, &self.struct_map, &self.enum_map) {
+            self.drop_glue
+                .ensure_clone_fn(v_ty, &self.struct_map, &self.enum_map, &self.table_map)
+        } else {
+            "null".to_string()
+        };
+        let drop_v = if crate::drop_gen::ty_needs_drop(v_ty, &self.struct_map, &self.enum_map) {
+            self.drop_glue
+                .ensure_drop_fn(v_ty, &self.struct_map, &self.enum_map, &self.table_map)
+        } else {
+            "null".to_string()
+        };
+        let _ = writeln!(
+            self.drop_glue.ir,
+            "define internal i64 {}(ptr %kp) {{\n  %kv = load {}, ptr %kp\n  %h = call i64 @zl_{}({} %kv)\n  ret i64 %h\n}}",
+            hash_wrap, k_ll, hash_mangled, k_ll
+        );
+        let _ = writeln!(
+            self.drop_glue.ir,
+            "define internal i8 {}(ptr %ap, ptr %bp) {{\n  %ka = load {}, ptr %ap\n  %kb = load {}, ptr %bp\n  %eq = call i1 @zl_{}({} %ka, {} %kb)\n  %r = zext i1 %eq to i8\n  ret i8 %r\n}}",
+            eq_wrap, k_ll, k_ll, eq_mangled, k_ll, k_ll
+        );
+        let _ = writeln!(
+            self.drop_glue.ir,
+            "{} = internal constant {{ i64, i64, i64, i64, ptr, ptr, ptr, ptr, ptr, ptr }} {{\n  i64 ptrtoint (ptr getelementptr ({}, ptr null, i32 1) to i64),\n  i64 ptrtoint (ptr getelementptr ({}, ptr null, i32 1) to i64),\n  i64 ptrtoint (ptr getelementptr ({{ {}, {} }}, ptr null, i32 0, i32 1) to i64),\n  i64 ptrtoint (ptr getelementptr ({{ {}, {} }}, ptr null, i32 1) to i64),\n  ptr {},\n  ptr {},\n  ptr {},\n  ptr {},\n  ptr {},\n  ptr {}\n}}",
+            vt_sym, k_ll, v_ll, k_ll, v_ll, k_ll, v_ll,
+            hash_wrap, eq_wrap, clone_k, drop_k, clone_v, drop_v
+        );
+        vt_sym
     }
 
     fn intern_file_cstr(&mut self, fname: &str) -> String {
@@ -731,10 +794,22 @@ declare i64 @zelo_str_find(ptr, ptr, i64)
 declare i64 @zelo_str_to_i64(ptr)
 declare i64 @zelo_str_hash(ptr)
 declare ptr @zelo_map_new(i64, i64)
+declare ptr @zelo_map_new_generic(i64, ptr)
 declare void @zelo_map_insert(ptr, i64, i64, i64)
+declare void @zelo_map_insert_generic(ptr, ptr, ptr)
 declare i64 @zelo_map_get_or(ptr, i64, i64, i64)
+declare i8 @zelo_map_get_generic(ptr, ptr, ptr)
 declare i8 @zelo_map_contains(ptr, i64, i64)
+declare i8 @zelo_map_contains_generic(ptr, ptr)
 declare i8 @zelo_map_remove(ptr, i64, i64)
+declare i8 @zelo_map_remove_generic(ptr, ptr)
+declare void @zelo_map_clear(ptr)
+declare i64 @zelo_map_next_slot(ptr, i64)
+declare i64 @zelo_map_slot_key_i64(ptr, i64)
+declare ptr @zelo_map_slot_key_str(ptr, i64)
+declare i64 @zelo_map_slot_val_i64(ptr, i64)
+declare void @zelo_map_slot_key_generic(ptr, i64, ptr)
+declare void @zelo_map_slot_val_generic(ptr, i64, ptr)
 declare i8 @zelo_fs_exists(ptr)
 declare i64 @zelo_fs_file_size(ptr)
 declare ptr @zelo_fs_read_str(ptr)
@@ -763,6 +838,17 @@ declare void @zelo_base64_encode_slice(ptr, ptr, i64)
 declare void @zelo_base64_decode_slice(ptr, ptr, i64)
 declare void @zelo_sort_i64_slice(ptr, i64)
 declare void @zelo_json_parse_tape(ptr, ptr, i64)
+declare void @zelo_str_to_u8_vec(ptr, ptr)
+declare void @zelo_empty_u8_slice(ptr)
+declare ptr @zelo_json_tape_unescape(ptr, i64, i64)
+declare i8 @zelo_json_tape_key_eq(ptr, i64, i64, ptr)
+declare i64 @zelo_json_tape_i64(ptr, i64, i64, i64)
+declare double @zelo_json_tape_f64(ptr, i64, i64, double)
+declare ptr @zelo_json_tape_stringify(ptr, i64, ptr, i64, i64)
+declare i64 @zelo_rt_affine_pow_u64(i64, i64, i64, i64) nounwind readnone
+declare i64 @zelo_rt_arith_sum_i64(i64, i64, i64, i64) nounwind readnone
+declare i8 @zelo_rt_can_affine_mod_sum(i64, i64, i64, i64, i64) nounwind readnone
+declare i64 @zelo_rt_affine_mod_sum(i64, i64, i64, i64, i64) nounwind readnone
 declare i64 @zelo_http_listen(i64)
 declare i64 @zelo_http_local_port(i64)
 declare i64 @zelo_http_accept(i64)
@@ -786,6 +872,8 @@ declare void @zelo_gpu_matmul_f16(ptr, i64, ptr, i64, ptr, i64, i64, i64, i64)
 declare void @zelo_gpu_matmul_f16_off(ptr, i64, i64, ptr, i64, i64, ptr, i64, i64, i64, i64, i64)
 declare void @zelo_gpu_matmul_q8_off(ptr, i64, i64, ptr, i64, i64, ptr, i64, i64, ptr, i64, i64, i64, i64, i64)
 declare void @zelo_gpu_matmul_q4_off(ptr, i64, i64, ptr, i64, i64, ptr, i64, i64, ptr, i64, i64, i64, i64, i64)
+declare void @zelo_gpu_flash_attn_f16kv(ptr, i64, i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, i64, i64, i64, i64, i64, i64)
+declare void @zelo_gpu_flash_attn_f32kv(ptr, i64, i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, i64, i64, i64, i64, i64, i64)
 declare double @zelo_gpu_reduce_f64(ptr, ptr, i64, i64, i32, double, ptr, ptr, i32, ptr, i32)
 declare float @zelo_gpu_reduce_f32(ptr, ptr, i64, i64, i32, float, ptr, ptr, i32, ptr, i32)
 declare i64 @zelo_gpu_reduce_i64(ptr, ptr, i64, i64, i32, i64, ptr, ptr, i32, ptr, i32)
@@ -5125,6 +5213,213 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let _ = writeln!(self.body, "  {} = call ptr @zelo_map_new(i64 {}, i64 {})", r, cap, kis);
                 return r;
             }
+            "__map_new_generic" => {
+                let cap = self.emit_expr(&args[0].1);
+                let (kt, vt) = match ret_ty {
+                    Ty::Map(k, v) => (k.as_ref().clone(), v.as_ref().clone()),
+                    _ => (Ty::I64, Ty::I64),
+                };
+                let vt_sym = self.mctx.ensure_map_vtable(&kt, &vt);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call ptr @zelo_map_new_generic(i64 {}, ptr {})", r, cap, vt_sym);
+                return r;
+            }
+            "__map_clear" => {
+                let m = self.emit_expr(&args[0].1);
+                let _ = writeln!(self.body, "  call void @zelo_map_clear(ptr {})", m);
+                return "0".to_string();
+            }
+            "__map_next_slot" => {
+                let m = self.emit_expr(&args[0].1);
+                let st = self.emit_expr(&args[1].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_map_next_slot(ptr {}, i64 {})", r, m, st);
+                return r;
+            }
+            "__map_slot_key" => {
+                let m = self.emit_expr(&args[0].1);
+                let slot = self.emit_expr(&args[1].1);
+                let (kt, vt) = match &args[0].1.ty {
+                    Ty::Map(k, v) => (k.as_ref().clone(), v.as_ref().clone()),
+                    _ => (Ty::I64, Ty::I64),
+                };
+                if zelo_syntax::hir::is_fast_scalar_map(&kt, &vt) {
+                    if kt == Ty::Str {
+                        let r = self.fresh_tmp();
+                        let _ = writeln!(self.body, "  {} = call ptr @zelo_map_slot_key_str(ptr {}, i64 {})", r, m, slot);
+                        return r;
+                    }
+                    let raw = self.fresh_tmp();
+                    let _ = writeln!(self.body, "  {} = call i64 @zelo_map_slot_key_i64(ptr {}, i64 {})", raw, m, slot);
+                    return self.unpack_i64_to_ty(&raw, ret_ty);
+                }
+                let out_slot = self.alloca_entry("map_sk", ret_ty);
+                let _ = writeln!(self.body, "  call void @zelo_map_slot_key_generic(ptr {}, i64 {}, ptr {})", m, slot, out_slot);
+                let v = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = load {}, ptr {}", v, llvm_ty(ret_ty), out_slot);
+                return v;
+            }
+            "__map_slot_val" => {
+                let m = self.emit_expr(&args[0].1);
+                let slot = self.emit_expr(&args[1].1);
+                let (kt, vt) = match &args[0].1.ty {
+                    Ty::Map(k, v) => (k.as_ref().clone(), v.as_ref().clone()),
+                    _ => (Ty::I64, Ty::I64),
+                };
+                if zelo_syntax::hir::is_fast_scalar_map(&kt, &vt) {
+                    let raw = self.fresh_tmp();
+                    let _ = writeln!(self.body, "  {} = call i64 @zelo_map_slot_val_i64(ptr {}, i64 {})", raw, m, slot);
+                    return self.unpack_i64_to_ty(&raw, ret_ty);
+                }
+                let out_slot = self.alloca_entry("map_sv", ret_ty);
+                let _ = writeln!(self.body, "  call void @zelo_map_slot_val_generic(ptr {}, i64 {}, ptr {})", m, slot, out_slot);
+                let v = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = load {}, ptr {}", v, llvm_ty(ret_ty), out_slot);
+                return v;
+            }
+            "__map_insert_generic" => {
+                let m = self.emit_expr(&args[0].1);
+                let k_val = self.emit_expr(&args[1].1);
+                let v_val = self.emit_expr(&args[2].1);
+                let k_slot = self.alloca_entry("map_ik", &args[1].1.ty);
+                let v_slot = self.alloca_entry("map_iv", &args[2].1.ty);
+                let _ = writeln!(self.body, "  store {} {}, ptr {}", llvm_ty(&args[1].1.ty), k_val, k_slot);
+                let _ = writeln!(self.body, "  store {} {}, ptr {}", llvm_ty(&args[2].1.ty), v_val, v_slot);
+                let _ = writeln!(self.body, "  call void @zelo_map_insert_generic(ptr {}, ptr {}, ptr {})", m, k_slot, v_slot);
+                let k_is_rval = !matches!(args[1].1.kind, HirExprKind::Var(_) | HirExprKind::Field { .. } | HirExprKind::VecIndex { .. });
+                if k_is_rval && crate::drop_gen::ty_needs_drop(&args[1].1.ty, &self.mctx.struct_map, &self.mctx.enum_map) {
+                    let dk = self.mctx.drop_glue.ensure_drop_fn(&args[1].1.ty, &self.mctx.struct_map, &self.mctx.enum_map, &self.mctx.table_map);
+                    let _ = writeln!(self.body, "  call void {}(ptr {})", dk, k_slot);
+                }
+                let v_is_rval = !matches!(args[2].1.kind, HirExprKind::Var(_) | HirExprKind::Field { .. } | HirExprKind::VecIndex { .. });
+                if v_is_rval && crate::drop_gen::ty_needs_drop(&args[2].1.ty, &self.mctx.struct_map, &self.mctx.enum_map) {
+                    let dv = self.mctx.drop_glue.ensure_drop_fn(&args[2].1.ty, &self.mctx.struct_map, &self.mctx.enum_map, &self.mctx.table_map);
+                    let _ = writeln!(self.body, "  call void {}(ptr {})", dv, v_slot);
+                }
+                return "0".to_string();
+            }
+            "__map_get_or_generic" => {
+                let m = self.emit_expr(&args[0].1);
+                let k_val = self.emit_expr(&args[1].1);
+                let k_slot = self.alloca_entry("map_gk", &args[1].1.ty);
+                let out_slot = self.alloca_entry("map_gv", ret_ty);
+                let _ = writeln!(self.body, "  store {} {}, ptr {}", llvm_ty(&args[1].1.ty), k_val, k_slot);
+                let hit8 = self.fresh_tmp();
+                let hit1 = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i8 @zelo_map_get_generic(ptr {}, ptr {}, ptr {})", hit8, m, k_slot, out_slot);
+                let _ = writeln!(self.body, "  {} = icmp ne i8 {}, 0", hit1, hit8);
+                let k_is_rval = !matches!(args[1].1.kind, HirExprKind::Var(_) | HirExprKind::Field { .. } | HirExprKind::VecIndex { .. });
+                if k_is_rval && crate::drop_gen::ty_needs_drop(&args[1].1.ty, &self.mctx.struct_map, &self.mctx.enum_map) {
+                    let dk = self.mctx.drop_glue.ensure_drop_fn(&args[1].1.ty, &self.mctx.struct_map, &self.mctx.enum_map, &self.mctx.table_map);
+                    let _ = writeln!(self.body, "  call void {}(ptr {})", dk, k_slot);
+                }
+                let l_miss = self.fresh_lbl("mget_miss");
+                let l_done = self.fresh_lbl("mget_done");
+                let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}", hit1, l_done, l_miss);
+                let _ = writeln!(self.body, "{}:", l_miss);
+                let raw_def = self.emit_expr(&args[2].1);
+                let _ = writeln!(self.body, "  store {} {}, ptr {}", llvm_ty(ret_ty), raw_def, out_slot);
+                let def_is_lval = matches!(args[2].1.kind, HirExprKind::Var(_) | HirExprKind::Field { .. } | HirExprKind::VecIndex { .. });
+                if def_is_lval && crate::drop_gen::ty_needs_drop(ret_ty, &self.mctx.struct_map, &self.mctx.enum_map) {
+                    let cv = self.mctx.drop_glue.ensure_clone_fn(ret_ty, &self.mctx.struct_map, &self.mctx.enum_map, &self.mctx.table_map);
+                    let _ = writeln!(self.body, "  call void {}(ptr {})", cv, out_slot);
+                }
+                let _ = writeln!(self.body, "  br label %{}", l_done);
+                let _ = writeln!(self.body, "{}:", l_done);
+                let res = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = load {}, ptr {}", res, llvm_ty(ret_ty), out_slot);
+                return res;
+            }
+            "__map_get_opt" => {
+                let m = self.emit_expr(&args[0].1);
+                let k_val = self.emit_expr(&args[1].1);
+                let (kt, vt) = match &args[0].1.ty {
+                    Ty::Map(k, v) => (k.as_ref().clone(), v.as_ref().clone()),
+                    _ => (Ty::I64, Ty::I64),
+                };
+                let opt_ll = llvm_ty(ret_ty);
+                let opt_slot = self.alloca_entry("map_opt", ret_ty);
+                let _ = writeln!(self.body, "  store {} zeroinitializer, ptr {}", opt_ll, opt_slot);
+                let tag_p = self.fresh_tmp();
+                let pay_p = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = getelementptr inbounds {}, ptr {}, i32 0, i32 0", tag_p, opt_ll, opt_slot);
+                let _ = writeln!(self.body, "  {} = getelementptr inbounds {}, ptr {}, i32 0, i32 1", pay_p, opt_ll, opt_slot);
+                let hit1 = if zelo_syntax::hir::is_fast_scalar_map(&kt, &vt) {
+                    let k_bits = self.pack_val_to_i64(&k_val, &kt);
+                    let kis_i64: i64 = if kt == Ty::Str { 1 } else { 0 };
+                    let c8 = self.fresh_tmp();
+                    let c1 = self.fresh_tmp();
+                    let _ = writeln!(self.body, "  {} = call i8 @zelo_map_contains(ptr {}, i64 {}, i64 {})", c8, m, k_bits, kis_i64);
+                    let _ = writeln!(self.body, "  {} = icmp ne i8 {}, 0", c1, c8);
+                    let l_h = self.fresh_lbl("mopt_h");
+                    let l_d = self.fresh_lbl("mopt_d");
+                    let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}", c1, l_h, l_d);
+                    let _ = writeln!(self.body, "{}:", l_h);
+                    let raw = self.fresh_tmp();
+                    let _ = writeln!(self.body, "  {} = call i64 @zelo_map_get_or(ptr {}, i64 {}, i64 0, i64 {})", raw, m, k_bits, kis_i64);
+                    let uv = self.unpack_i64_to_ty(&raw, &vt);
+                    let _ = writeln!(self.body, "  store i64 0, ptr {}", tag_p);
+                    let _ = writeln!(self.body, "  store {} {}, ptr {}", llvm_ty(&vt), uv, pay_p);
+                    let _ = writeln!(self.body, "  br label %{}", l_d);
+                    let _ = writeln!(self.body, "{}:", l_d);
+                    let _ = writeln!(self.body, "  %mopt_miss_tag_{} = select i1 {}, i64 0, i64 1", opt_slot.trim_start_matches('%'), c1);
+                    let _ = writeln!(self.body, "  store i64 %mopt_miss_tag_{}, ptr {}", opt_slot.trim_start_matches('%'), tag_p);
+                    "__handled__".to_string()
+                } else {
+                    let k_slot = self.alloca_entry("map_ok", &kt);
+                    let _ = writeln!(self.body, "  store {} {}, ptr {}", llvm_ty(&kt), k_val, k_slot);
+                    let h8 = self.fresh_tmp();
+                    let h1 = self.fresh_tmp();
+                    let _ = writeln!(self.body, "  {} = call i8 @zelo_map_get_generic(ptr {}, ptr {}, ptr {})", h8, m, k_slot, pay_p);
+                    let _ = writeln!(self.body, "  {} = icmp ne i8 {}, 0", h1, h8);
+                    let k_is_rval = !matches!(args[1].1.kind, HirExprKind::Var(_) | HirExprKind::Field { .. } | HirExprKind::VecIndex { .. });
+                    if k_is_rval && crate::drop_gen::ty_needs_drop(&kt, &self.mctx.struct_map, &self.mctx.enum_map) {
+                        let dk = self.mctx.drop_glue.ensure_drop_fn(&kt, &self.mctx.struct_map, &self.mctx.enum_map, &self.mctx.table_map);
+                        let _ = writeln!(self.body, "  call void {}(ptr {})", dk, k_slot);
+                    }
+                    h1
+                };
+                if hit1 != "__handled__" {
+                    let tag_v = self.fresh_tmp();
+                    let _ = writeln!(self.body, "  {} = select i1 {}, i64 0, i64 1", tag_v, hit1);
+                    let _ = writeln!(self.body, "  store i64 {}, ptr {}", tag_v, tag_p);
+                }
+                let out = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = load {}, ptr {}", out, opt_ll, opt_slot);
+                return out;
+            }
+            "__map_contains_generic" => {
+                let m = self.emit_expr(&args[0].1);
+                let k_val = self.emit_expr(&args[1].1);
+                let k_slot = self.alloca_entry("map_ck", &args[1].1.ty);
+                let _ = writeln!(self.body, "  store {} {}, ptr {}", llvm_ty(&args[1].1.ty), k_val, k_slot);
+                let r8 = self.fresh_tmp();
+                let r1 = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i8 @zelo_map_contains_generic(ptr {}, ptr {})", r8, m, k_slot);
+                let _ = writeln!(self.body, "  {} = icmp ne i8 {}, 0", r1, r8);
+                let k_is_rval = !matches!(args[1].1.kind, HirExprKind::Var(_) | HirExprKind::Field { .. } | HirExprKind::VecIndex { .. });
+                if k_is_rval && crate::drop_gen::ty_needs_drop(&args[1].1.ty, &self.mctx.struct_map, &self.mctx.enum_map) {
+                    let dk = self.mctx.drop_glue.ensure_drop_fn(&args[1].1.ty, &self.mctx.struct_map, &self.mctx.enum_map, &self.mctx.table_map);
+                    let _ = writeln!(self.body, "  call void {}(ptr {})", dk, k_slot);
+                }
+                return r1;
+            }
+            "__map_remove_generic" => {
+                let m = self.emit_expr(&args[0].1);
+                let k_val = self.emit_expr(&args[1].1);
+                let k_slot = self.alloca_entry("map_rk", &args[1].1.ty);
+                let _ = writeln!(self.body, "  store {} {}, ptr {}", llvm_ty(&args[1].1.ty), k_val, k_slot);
+                let r8 = self.fresh_tmp();
+                let r1 = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i8 @zelo_map_remove_generic(ptr {}, ptr {})", r8, m, k_slot);
+                let _ = writeln!(self.body, "  {} = icmp ne i8 {}, 0", r1, r8);
+                let k_is_rval = !matches!(args[1].1.kind, HirExprKind::Var(_) | HirExprKind::Field { .. } | HirExprKind::VecIndex { .. });
+                if k_is_rval && crate::drop_gen::ty_needs_drop(&args[1].1.ty, &self.mctx.struct_map, &self.mctx.enum_map) {
+                    let dk = self.mctx.drop_glue.ensure_drop_fn(&args[1].1.ty, &self.mctx.struct_map, &self.mctx.enum_map, &self.mctx.table_map);
+                    let _ = writeln!(self.body, "  call void {}(ptr {})", dk, k_slot);
+                }
+                return r1;
+            }
             "__map_len" => {
                 let m = self.emit_expr(&args[0].1);
                 let r = self.fresh_tmp();
@@ -5316,6 +5611,126 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let v = self.fresh_tmp();
                 let _ = writeln!(self.body, "  {} = load %ZeloVec, ptr {}", v, slot);
                 return v;
+            }
+            "__rt_str_to_u8_vec" => {
+                let s = self.emit_expr(&args[0].1);
+                let slot = self.alloca_entry("rt_str_u8", ret_ty);
+                let _ = writeln!(self.body, "  call void @zelo_str_to_u8_vec(ptr {}, ptr {})", slot, s);
+                let v = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = load %ZeloVec, ptr {}", v, slot);
+                return v;
+            }
+            "__rt_empty_u8_slice" => {
+                let slot = self.alloca_entry("rt_empty_u8", ret_ty);
+                let _ = writeln!(self.body, "  call void @zelo_empty_u8_slice(ptr {})", slot);
+                let v = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = load %ZeloVec, ptr {}", v, slot);
+                return v;
+            }
+            "__rt_json_tape_unescape" => {
+                let raw = self.emit_expr(&args[0].1);
+                let off = self.emit_expr(&args[1].1);
+                let len = self.fresh_tmp();
+                let ptr = self.fresh_tmp();
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 0", len, raw);
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 2", ptr, raw);
+                let _ = writeln!(self.body, "  {} = call ptr @zelo_json_tape_unescape(ptr {}, i64 {}, i64 {})", r, ptr, len, off);
+                return r;
+            }
+            "__rt_json_tape_key_eq" => {
+                let raw = self.emit_expr(&args[0].1);
+                let off = self.emit_expr(&args[1].1);
+                let key = self.emit_expr(&args[2].1);
+                let len = self.fresh_tmp();
+                let ptr = self.fresh_tmp();
+                let r8 = self.fresh_tmp();
+                let r1 = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 0", len, raw);
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 2", ptr, raw);
+                let _ = writeln!(self.body, "  {} = call i8 @zelo_json_tape_key_eq(ptr {}, i64 {}, i64 {}, ptr {})", r8, ptr, len, off, key);
+                let _ = writeln!(self.body, "  {} = icmp ne i8 {}, 0", r1, r8);
+                return r1;
+            }
+            "__rt_json_tape_i64" => {
+                let raw = self.emit_expr(&args[0].1);
+                let off = self.emit_expr(&args[1].1);
+                let def = self.emit_expr(&args[2].1);
+                let len = self.fresh_tmp();
+                let ptr = self.fresh_tmp();
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 0", len, raw);
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 2", ptr, raw);
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_json_tape_i64(ptr {}, i64 {}, i64 {}, i64 {})", r, ptr, len, off, def);
+                return r;
+            }
+            "__rt_json_tape_f64" => {
+                let raw = self.emit_expr(&args[0].1);
+                let off = self.emit_expr(&args[1].1);
+                let def = self.emit_expr(&args[2].1);
+                let len = self.fresh_tmp();
+                let ptr = self.fresh_tmp();
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 0", len, raw);
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 2", ptr, raw);
+                let _ = writeln!(self.body, "  {} = call double @zelo_json_tape_f64(ptr {}, i64 {}, i64 {}, double {})", r, ptr, len, off, def);
+                return r;
+            }
+            "__rt_json_tape_stringify" => {
+                let tape = self.emit_expr(&args[0].1);
+                let raw = self.emit_expr(&args[1].1);
+                let idx = self.emit_expr(&args[2].1);
+                let tlen = self.fresh_tmp();
+                let tptr = self.fresh_tmp();
+                let rlen = self.fresh_tmp();
+                let rptr = self.fresh_tmp();
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 0", tlen, tape);
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 2", tptr, tape);
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 0", rlen, raw);
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 2", rptr, raw);
+                let _ = writeln!(self.body, "  {} = call ptr @zelo_json_tape_stringify(ptr {}, i64 {}, ptr {}, i64 {}, i64 {})", r, tptr, tlen, rptr, rlen, idx);
+                return r;
+            }
+            "__rt_affine_pow_u64" => {
+                let x0 = self.emit_expr(&args[0].1);
+                let a = self.emit_expr(&args[1].1);
+                let b = self.emit_expr(&args[2].1);
+                let s = self.emit_expr(&args[3].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_rt_affine_pow_u64(i64 {}, i64 {}, i64 {}, i64 {})", r, x0, a, b, s);
+                return r;
+            }
+            "__rt_arith_sum_i64" => {
+                let st = self.emit_expr(&args[0].1);
+                let cnt = self.emit_expr(&args[1].1);
+                let a = self.emit_expr(&args[2].1);
+                let b = self.emit_expr(&args[3].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_rt_arith_sum_i64(i64 {}, i64 {}, i64 {}, i64 {})", r, st, cnt, a, b);
+                return r;
+            }
+            "__rt_can_affine_mod_sum" => {
+                let st = self.emit_expr(&args[0].1);
+                let cnt = self.emit_expr(&args[1].1);
+                let a = self.emit_expr(&args[2].1);
+                let b = self.emit_expr(&args[3].1);
+                let m = self.emit_expr(&args[4].1);
+                let r8 = self.fresh_tmp();
+                let r1 = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i8 @zelo_rt_can_affine_mod_sum(i64 {}, i64 {}, i64 {}, i64 {}, i64 {})", r8, st, cnt, a, b, m);
+                let _ = writeln!(self.body, "  {} = icmp ne i8 {}, 0", r1, r8);
+                return r1;
+            }
+            "__rt_affine_mod_sum" => {
+                let st = self.emit_expr(&args[0].1);
+                let cnt = self.emit_expr(&args[1].1);
+                let a = self.emit_expr(&args[2].1);
+                let b = self.emit_expr(&args[3].1);
+                let m = self.emit_expr(&args[4].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_rt_affine_mod_sum(i64 {}, i64 {}, i64 {}, i64 {}, i64 {})", r, st, cnt, a, b, m);
+                return r;
             }
             "__rt_sort_i64_slice" => {
                 let s = self.emit_expr(&args[0].1);
@@ -5542,6 +5957,45 @@ impl<'a, 'b> FnGen<'a, 'b> {
             "gpu_sync" => {
                 let _ = writeln!(self.body, "  call void @zelo_gpu_sync()");
                 self.gpu_dirty = false;
+                return "0".to_string();
+            }
+            "gpu_flash_attn_f16kv" | "gpu_flash_attn_f32kv" if args.len() == 13 => {
+                let o_vec = self.emit_expr(&args[0].1);
+                let o_off = self.emit_expr(&args[1].1);
+                let q_vec = self.emit_expr(&args[2].1);
+                let q_off = self.emit_expr(&args[3].1);
+                let k_vec = self.emit_expr(&args[4].1);
+                let v_vec = self.emit_expr(&args[5].1);
+                let kv_layer_off = self.emit_expr(&args[6].1);
+                let seq_len = self.emit_expr(&args[7].1);
+                let kv_len = self.emit_expr(&args[8].1);
+                let pos_off = self.emit_expr(&args[9].1);
+                let n_heads = self.emit_expr(&args[10].1);
+                let n_kv_heads = self.emit_expr(&args[11].1);
+                let head_dim = self.emit_expr(&args[12].1);
+                let o_len = self.fresh_tmp(); let o_ptr = self.fresh_tmp();
+                let q_len = self.fresh_tmp(); let q_ptr = self.fresh_tmp();
+                let k_len = self.fresh_tmp(); let k_ptr = self.fresh_tmp();
+                let v_len = self.fresh_tmp(); let v_ptr = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 0", o_len, o_vec);
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 2", o_ptr, o_vec);
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 0", q_len, q_vec);
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 2", q_ptr, q_vec);
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 0", k_len, k_vec);
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 2", k_ptr, k_vec);
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 0", v_len, v_vec);
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 2", v_ptr, v_vec);
+                let rt_fn = if callee == "gpu_flash_attn_f16kv" {
+                    "@zelo_gpu_flash_attn_f16kv"
+                } else {
+                    "@zelo_gpu_flash_attn_f32kv"
+                };
+                let _ = writeln!(
+                    self.body,
+                    "  call void {}(ptr {}, i64 {}, i64 {}, ptr {}, i64 {}, i64 {}, ptr {}, i64 {}, ptr {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {})",
+                    rt_fn, o_ptr, o_len, o_off, q_ptr, q_len, q_off, k_ptr, k_len, v_ptr, v_len,
+                    kv_layer_off, seq_len, kv_len, pos_off, n_heads, n_kv_heads, head_dim
+                );
                 return "0".to_string();
             }
             "gpu_matmul_f32" | "gpu_matmul_f16" if args.len() == 6 => {
@@ -6368,7 +6822,7 @@ fn expr_backing_is_strictly_local(
         | HirExprKind::VecSlice { base, .. } => {
             expr_backing_is_strictly_local(base, scoped_locals, mctx)
         }
-        HirExprKind::Call { callee, .. } if callee == "__map_new" => true,
+        HirExprKind::Call { callee, .. } if callee == "__map_new" || callee == "__map_new_generic" => true,
         HirExprKind::StructLit { fields, .. } => fields
             .iter()
             .all(|(_, fe)| expr_is_purely_local_sink(fe, scoped_locals, mctx)),
@@ -6465,7 +6919,7 @@ fn expr_view_backing_bounded(
         | HirExprKind::VecSlice { base, .. } => {
             expr_view_backing_bounded(base, pure_containers, all_decl_names, tainted_views, mctx)
         }
-        HirExprKind::Call { callee, .. } if callee == "__map_new" => true,
+        HirExprKind::Call { callee, .. } if callee == "__map_new" || callee == "__map_new_generic" => true,
         HirExprKind::StructLit { fields, .. } => fields.iter().all(|(_, fe)| {
             expr_view_is_bounded_local(fe, pure_containers, all_decl_names, tainted_views, mctx)
         }),
@@ -6923,7 +7377,7 @@ fn call_args_may_escape_str(
     reassigned_view_vars: &HashSet<String>,
     mctx: &ModuleCtx<'_>,
 ) -> bool {
-    if callee == "__map_insert" && args.len() >= 3 {
+    if (callee == "__map_insert" || callee == "__map_insert_generic") && args.len() >= 3 {
         let inserts_str = ty_may_contain_str(
             &args[1].1.ty,
             &mctx.struct_map,
@@ -7059,7 +7513,7 @@ fn expr_may_escape_str(
 
 const INLINE_ZELO_MAP_IR: &str = r#"
 %ZeloMapKV = type { i64, i64 }
-%ZeloMapLayout = type { ptr, ptr, i64, i64, i64, i64, i64, i64, i64, i64 }
+%ZeloMapLayout = type { ptr, ptr, i64, i64, i64, i64, i64, i64, i64, i64, ptr }
 declare void @zelo_map_grow_or_compact(ptr) cold nounwind
 declare void @zelo_map_key_mismatch_abort(ptr, i64) cold noreturn nounwind
 declare i64 @llvm.cttz.i64(i64, i1 immarg)

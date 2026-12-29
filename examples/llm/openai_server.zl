@@ -60,10 +60,11 @@ fn bind_server(port: i64) -> Result<i64, str> with net.Listen {
 }
 
 fn parse_prompt_field(body: str) -> Result<str, str> {
-    if !json.validate(body) {
+    let doc = json.parse(body)
+    if !doc.is_valid() {
         return Result<str, str>::Err("invalid JSON request body")
     }
-    let p = json.get_str(body, "prompt")
+    let p = doc.get_str("prompt", "")
     if p.len() == 0 {
         return Result<str, str>::Err("missing non-empty `prompt` field")
     }
@@ -641,7 +642,6 @@ fn main() -> i64 with io, env, clock, fs.Read, net.Listen {
     var q = Vec<f32>::zeroed(max_seq * d_model)
     var k = Vec<f32>::zeroed(max_seq * kv_dim)
     var v = Vec<f32>::zeroed(max_seq * kv_dim)
-    var scores_pf = Vec<f32>::zeroed(n_heads * 256 * 256)
     var attn_f16 = Vec<f16>::zeroed(max_seq * d_model)
     var proj = Vec<f32>::zeroed(max_seq * d_model)
     var gate = Vec<f32>::zeroed(max_seq * d_ff)
@@ -653,7 +653,6 @@ fn main() -> i64 with io, env, clock, fs.Read, net.Listen {
     var q_dec = Vec<f32>::zeroed(d_model)
     var k_dec = Vec<f32>::zeroed(kv_dim)
     var v_dec = Vec<f32>::zeroed(kv_dim)
-    var scores_dec = Vec<f32>::zeroed(n_heads * max_seq)
     var attn_dec_f16 = Vec<f16>::zeroed(d_model)
     var proj_dec = Vec<f32>::zeroed(d_model)
     var gate_dec = Vec<f32>::zeroed(d_ff)
@@ -748,7 +747,7 @@ fn main() -> i64 with io, env, clock, fs.Read, net.Listen {
                         apply_rope(mut q, prompt_len, 0, d_model, head_dim, log_theta, rope_neox)
                         apply_rope(mut k, prompt_len, 0, kv_dim, head_dim, log_theta, rope_neox)
                         kv_cache_write(mut k_cache, mut v_cache, k, v, l_kv_base, 0, prompt_len, kv_dim)
-                        prefill_gqa(mut attn_f16, mut scores_pf, q, k_cache, v_cache, l_kv_base, prompt_len, n_heads, n_kv_heads, head_dim)
+                        gpu_flash_attn_f32kv(attn_f16, 0, q, 0, k_cache, v_cache, l_kv_base, prompt_len, prompt_len, 0, n_heads, n_kv_heads, head_dim)
                         if quant_q4 {
                             gpu_matmul_q4_off(proj, 0, attn_f16, 0, wo_q, layer * d_model * (d_model / 2), wo_sc, layer * d_model * (d_model / 32), prompt_len, d_model, d_model)
                         } else if quant_q8 {
@@ -837,7 +836,7 @@ fn main() -> i64 with io, env, clock, fs.Read, net.Listen {
                             apply_rope(mut q_dec, 1, cur_pos, d_model, head_dim, log_theta, rope_neox)
                             apply_rope(mut k_dec, 1, cur_pos, kv_dim, head_dim, log_theta, rope_neox)
                             kv_cache_write(mut k_cache, mut v_cache, k_dec, v_dec, l_kv_base, cur_pos, 1, kv_dim)
-                            decode_gqa(mut attn_dec_f16, mut scores_dec, q_dec, k_cache, v_cache, l_kv_base, cur_len, max_seq, n_heads, n_kv_heads, head_dim)
+                            gpu_flash_attn_f32kv(attn_dec_f16, 0, q_dec, 0, k_cache, v_cache, l_kv_base, 1, cur_len, cur_pos, n_heads, n_kv_heads, head_dim)
                             if quant_q4 {
                                 gpu_matmul_q4_off(proj_dec, 0, attn_dec_f16, 0, wo_q, layer * d_model * (d_model / 2), wo_sc, layer * d_model * (d_model / 32), 1, d_model, d_model)
                             } else if quant_q8 {

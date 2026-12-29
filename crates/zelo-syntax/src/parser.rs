@@ -1288,30 +1288,50 @@ impl Parser {
 
     fn parse_for(&mut self, exec: ExecSpace) -> Result<Stmt, ()> {
         let start_span = self.bump().span;
-        // 2D GPU grid: `gpu for (r, c) in r0..r1, c0..c1 { ... }`
-        if matches!(exec, ExecSpace::Gpu) && self.eat(&TokenKind::LParen) {
-            let (row_var, _) = self.expect_ident("row index variable")?;
+        // Tuple loop header: either 2D GPU grid `gpu for (r, c) in r0..r1, c0..c1 { ... }`
+        // or key-value iteration `for (k, v) in map { ... }`.
+        if self.eat(&TokenKind::LParen) {
+            let (first_var, _) = self.expect_ident("loop variable")?;
             self.expect(&TokenKind::Comma, "`,`")?;
-            let (col_var, _) = self.expect_ident("column index variable")?;
+            let (second_var, _) = self.expect_ident("second loop variable")?;
             self.expect(&TokenKind::RParen, "`)`")?;
             self.expect(&TokenKind::In, "`in`")?;
-            let r_start = self.parse_expr_no_struct()?;
-            self.expect(&TokenKind::DotDot, "`..`")?;
-            let r_end = self.parse_expr_no_struct()?;
-            self.expect(&TokenKind::Comma, "`,`")?;
-            let c_start = self.parse_expr_no_struct()?;
-            self.expect(&TokenKind::DotDot, "`..`")?;
-            let c_end = self.parse_expr_no_struct()?;
+            let first_expr = self.parse_expr_no_struct()?;
+            if matches!(exec, ExecSpace::Gpu) || self.at(&TokenKind::DotDot) {
+                self.expect(&TokenKind::DotDot, "`..`")?;
+                let r_end = self.parse_expr_no_struct()?;
+                self.expect(&TokenKind::Comma, "`,`")?;
+                let c_start = self.parse_expr_no_struct()?;
+                self.expect(&TokenKind::DotDot, "`..`")?;
+                let c_end = self.parse_expr_no_struct()?;
+                let body = self.parse_block()?;
+                self.eat(&TokenKind::Semi);
+                let span = start_span.merge(body.span);
+                return Ok(Stmt::GpuFor2D {
+                    row_var: first_var,
+                    col_var: second_var,
+                    r_start: first_expr,
+                    r_end,
+                    c_start,
+                    c_end,
+                    body,
+                    span,
+                });
+            }
+            if !matches!(exec, ExecSpace::Seq) {
+                self.errors.push(Diagnostic::error(
+                    "E0102",
+                    "`par`/`gpu` modifiers are not supported on `for (k, v) in map` loops",
+                    start_span,
+                ));
+            }
             let body = self.parse_block()?;
             self.eat(&TokenKind::Semi);
             let span = start_span.merge(body.span);
-            return Ok(Stmt::GpuFor2D {
-                row_var,
-                col_var,
-                r_start,
-                r_end,
-                c_start,
-                c_end,
+            return Ok(Stmt::ForEachKV {
+                key_var: first_var,
+                val_var: second_var,
+                iter: first_expr,
                 body,
                 span,
             });
@@ -1321,9 +1341,19 @@ impl Parser {
         let start = self.parse_expr_no_struct()?;
         let inclusive = if self.eat(&TokenKind::DotDotEq) {
             true
-        } else {
-            self.expect(&TokenKind::DotDot, "`..` or `..=`")?;
+        } else if self.eat(&TokenKind::DotDot) {
             false
+        } else {
+            let body = self.parse_block()?;
+            self.eat(&TokenKind::Semi);
+            let span = start_span.merge(body.span);
+            return Ok(Stmt::ForEach {
+                var,
+                iter: start,
+                exec,
+                body,
+                span,
+            });
         };
         let end = self.parse_expr_no_struct()?;
         let body = self.parse_block()?;

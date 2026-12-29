@@ -1410,23 +1410,38 @@ typedef struct {
 } ZeloMapKV;
 
 typedef struct {
-    uint8_t *ctrl;       // single allocation base: [ctrl: ((cap + 16 + 63) & ~63)][kvs: cap * 16B]
+    size_t key_size;
+    size_t val_size;
+    size_t val_offset;
+    size_t kv_stride;
+    int64_t (*hash_fn)(const void *key_ptr);
+    int8_t  (*eq_fn)(const void *key_a, const void *key_b);
+    void    (*clone_key)(void *key_slot);
+    void    (*drop_key)(void *key_slot);
+    void    (*clone_val)(void *val_slot);
+    void    (*drop_val)(void *val_slot);
+} ZeloMapVTable;
+
+typedef struct {
+    uint8_t *ctrl;       // single allocation base: [ctrl: ((cap + 16 + 63) & ~63)][kvs: cap * kv_stride]
     ZeloMapKV *kvs;
     int64_t len;
     int64_t cap;         // multiple of 16 (>= 16)
     int64_t growth_left; // remaining EMPTY slots before rehash (7/8 load factor)
     int64_t tombstones;  // active DELETED slots
-    int64_t key_is_str;
+    int64_t key_is_str;  // 0 = i64/scalar fast path, 1 = str fast path, 2 = generic vtable
     uint64_t seed0;
     uint64_t seed1;
     _Atomic int64_t rc;
+    const ZeloMapVTable *vt;
 } ZeloMap;
 
 _Static_assert(offsetof(ZeloMap, ctrl) == 0 && offsetof(ZeloMap, kvs) == 8 &&
                offsetof(ZeloMap, len) == 16 && offsetof(ZeloMap, cap) == 24 &&
                offsetof(ZeloMap, growth_left) == 32 && offsetof(ZeloMap, tombstones) == 40 &&
                offsetof(ZeloMap, key_is_str) == 48 && offsetof(ZeloMap, seed0) == 56 &&
-               sizeof(ZeloMap) == 80, "ZeloMap ABI layout must match LLVM %ZeloMapLayout");
+               offsetof(ZeloMap, vt) == 80 && sizeof(ZeloMap) == 88,
+               "ZeloMap ABI layout must match LLVM %ZeloMapLayout");
 
 static pthread_once_t g_map_seed_once = PTHREAD_ONCE_INIT;
 static uint64_t g_map_seed_k0 = 0x736f6d6570736575ULL;
@@ -1557,17 +1572,23 @@ static inline size_t zelo_ctrl_ctz(uint64_t mask) {
 }
 #endif
 
-static void zelo_map_alloc_table(int64_t cap, uint8_t **out_ctrl, ZeloMapKV **out_kvs) {
+static void zelo_map_alloc_table_stride(int64_t cap, size_t kv_stride, uint8_t **out_ctrl, void **out_kvs) {
     cap = (cap + 15) & ~(int64_t)15;
     if (cap < 16) cap = 16;
     size_t ucap = (size_t)cap;
     size_t ctrl_bytes = zelo_checked_add_size(ucap, ZELO_MAP_GROUP + 63u) & ~(size_t)63u;
-    size_t kv_bytes = zelo_checked_mul_size(ucap, sizeof(ZeloMapKV));
+    size_t kv_bytes = zelo_checked_mul_size(ucap, kv_stride);
     uint8_t *raw = (uint8_t *)malloc(zelo_checked_add_size(ctrl_bytes, kv_bytes));
     if (!raw) abort();
     memset(raw, ZELO_CTRL_EMPTY, ucap + ZELO_MAP_GROUP);
     *out_ctrl = raw;
-    *out_kvs = (ZeloMapKV *)(raw + ctrl_bytes);
+    *out_kvs = raw + ctrl_bytes;
+}
+
+static void zelo_map_alloc_table(int64_t cap, uint8_t **out_ctrl, ZeloMapKV **out_kvs) {
+    void *kvs = NULL;
+    zelo_map_alloc_table_stride(cap, sizeof(ZeloMapKV), out_ctrl, &kvs);
+    *out_kvs = (ZeloMapKV *)kvs;
 }
 
 void *zelo_map_new(int64_t init_cap, int64_t key_is_str) {
@@ -1606,20 +1627,88 @@ void zelo_map_key_mismatch_abort(const void *mp, int64_t req) {
     abort();
 }
 
+void *zelo_map_new_generic(int64_t init_cap, const ZeloMapVTable *vt) {
+    pthread_once(&g_map_seed_once, zelo_init_map_seed);
+    int64_t need;
+    if (init_cap <= 14) {
+        need = 16;
+    } else if (init_cap > (INT64_MAX / 8) - 32) {
+        need = init_cap;
+    } else {
+        need = (init_cap * 8 + 6) / 7;
+    }
+    int64_t cap = (need + 15) & ~(int64_t)15;
+    if (cap < 16) cap = 16;
+    ZeloMap *m = (ZeloMap *)calloc(1, sizeof(ZeloMap));
+    if (!m) abort();
+    m->len = 0;
+    m->cap = cap;
+    m->growth_left = (cap * 7) / 8;
+    m->tombstones = 0;
+    m->key_is_str = 2;
+    m->seed0 = g_map_seed_k0;
+    m->seed1 = g_map_seed_k1;
+    m->vt = vt;
+    atomic_init(&m->rc, 1);
+    void *kvs = NULL;
+    zelo_map_alloc_table_stride(cap, vt->kv_stride, &m->ctrl, &kvs);
+    m->kvs = (ZeloMapKV *)kvs;
+    atomic_fetch_add_explicit(&g_zelo_live_allocs, 1, memory_order_relaxed);
+    zelo_trap_track_add(m, 1);
+    return m;
+}
+
 __attribute__((noinline, cold))
 static void zelo_map_rehash(ZeloMap *m, int64_t new_cap) {
     uint8_t *old_ctrl = m->ctrl;
-    ZeloMapKV *old_kvs = m->kvs;
+    uint8_t *old_raw = (uint8_t *)m->kvs;
     size_t old_cap = (size_t)m->cap;
     new_cap = (new_cap + 15) & ~(int64_t)15;
     if (new_cap < 16) new_cap = 16;
+    const ZeloMapVTable *vt = m->vt;
     uint8_t *new_ctrl = NULL;
-    ZeloMapKV *new_kvs = NULL;
-    zelo_map_alloc_table(new_cap, &new_ctrl, &new_kvs);
+    void *new_kvs_void = NULL;
+    zelo_map_alloc_table_stride(new_cap, vt ? vt->kv_stride : sizeof(ZeloMapKV), &new_ctrl, &new_kvs_void);
     size_t ncap = (size_t)new_cap;
     int64_t new_len = 0;
-    int64_t is_str = m->key_is_str;
     uint64_t s0 = m->seed0;
+    if (vt) {
+        size_t stride = vt->kv_stride;
+        uint8_t *new_raw = (uint8_t *)new_kvs_void;
+        for (size_t i = 0; i < old_cap; i++) {
+            if ((old_ctrl[i] & 0x80u) == 0) {
+                uint8_t *old_slot = old_raw + i * stride;
+                uint64_t h = zelo_map_hash_i64(s0, vt->hash_fn(old_slot));
+                uint8_t h2 = (uint8_t)(h & 0x7Fu);
+                size_t pos = zelo_map_fastrange(h, ncap);
+                for (;;) {
+                    zelo_ctrl_grp_t grp = zelo_ctrl_load(new_ctrl + pos);
+                    uint64_t emask = zelo_ctrl_match_byte(grp, ZELO_CTRL_EMPTY);
+                    if (emask) {
+                        size_t idx = pos + zelo_ctrl_ctz(emask);
+                        if (idx >= ncap) idx -= ncap;
+                        zelo_map_set_ctrl(new_ctrl, ncap, idx, h2);
+                        memcpy(new_raw + idx * stride, old_slot, stride);
+                        new_len++;
+                        break;
+                    }
+                    pos += ZELO_MAP_GROUP;
+                    if (pos >= ncap) pos -= ncap;
+                }
+            }
+        }
+        free(old_ctrl);
+        m->ctrl = new_ctrl;
+        m->kvs = (ZeloMapKV *)new_raw;
+        m->cap = new_cap;
+        m->len = new_len;
+        m->tombstones = 0;
+        m->growth_left = (new_cap * 7) / 8 - new_len;
+        return;
+    }
+    ZeloMapKV *old_kvs = (ZeloMapKV *)old_raw;
+    ZeloMapKV *new_kvs = (ZeloMapKV *)new_kvs_void;
+    int64_t is_str = m->key_is_str;
     uint64_t s1 = m->seed1;
     for (size_t i = 0; i < old_cap; i++) {
         if ((old_ctrl[i] & 0x80u) == 0) {
@@ -1969,7 +2058,18 @@ void zelo_map_retain(void *mp) {
 
 static void zelo_map_destroy_storage(ZeloMap *m) {
     if (m->ctrl) {
-        if (m->key_is_str && m->kvs) {
+        if (m->vt && m->kvs) {
+            const ZeloMapVTable *vt = m->vt;
+            uint8_t *raw = (uint8_t *)m->kvs;
+            int64_t cap = m->cap;
+            for (int64_t i = 0; i < cap; i++) {
+                if ((m->ctrl[i] & 0x80u) == 0) {
+                    uint8_t *slot = raw + (size_t)i * vt->kv_stride;
+                    if (vt->drop_key) vt->drop_key(slot);
+                    if (vt->drop_val) vt->drop_val(slot + vt->val_offset);
+                }
+            }
+        } else if (m->key_is_str == 1 && m->kvs) {
             int64_t cap = m->cap;
             for (int64_t i = 0; i < cap; i++) {
                 if ((m->ctrl[i] & 0x80u) == 0 && m->kvs[i].key != 0) {
@@ -1983,6 +2083,227 @@ static void zelo_map_destroy_storage(ZeloMap *m) {
     }
     free(m);
     atomic_fetch_sub_explicit(&g_zelo_live_allocs, 1, memory_order_relaxed);
+}
+
+void zelo_map_insert_generic(void *mp, const void *key_ptr, const void *val_ptr) {
+    ZeloMap *m = (ZeloMap *)mp;
+    if (__builtin_expect(!m || !m->vt || !key_ptr || !val_ptr, 0)) return;
+    const ZeloMapVTable *vt = m->vt;
+    if (__builtin_expect(m->growth_left <= 0, 0)) zelo_map_grow_or_compact(m);
+    size_t cap = (size_t)m->cap;
+    size_t stride = vt->kv_stride;
+    size_t voff = vt->val_offset;
+    uint8_t *ctrl = m->ctrl;
+    uint8_t *raw = (uint8_t *)m->kvs;
+    uint64_t h = zelo_map_hash_i64(m->seed0, vt->hash_fn(key_ptr));
+    uint8_t h2 = (uint8_t)(h & 0x7Fu);
+    size_t pos = zelo_map_fastrange(h, cap);
+    size_t first_avail = SIZE_MAX;
+    for (;;) {
+        zelo_ctrl_grp_t grp = zelo_ctrl_load(ctrl + pos);
+        uint64_t match = zelo_ctrl_match_byte(grp, h2);
+        while (match) {
+            size_t idx = pos + zelo_ctrl_ctz(match);
+            if (idx >= cap) idx -= cap;
+            uint8_t *slot = raw + idx * stride;
+            if (vt->eq_fn(slot, key_ptr)) {
+                uint8_t *vslot = slot + voff;
+                if (vt->clone_val) {
+                    uint8_t tmp_stack[128];
+                    uint8_t *tmp = (vt->val_size <= sizeof(tmp_stack)) ? tmp_stack : (uint8_t *)malloc(vt->val_size);
+                    if (!tmp) abort();
+                    memcpy(tmp, val_ptr, vt->val_size);
+                    vt->clone_val(tmp);
+                    if (vt->drop_val) vt->drop_val(vslot);
+                    memcpy(vslot, tmp, vt->val_size);
+                    if (tmp != tmp_stack) free(tmp);
+                } else {
+                    if (vt->drop_val) vt->drop_val(vslot);
+                    memcpy(vslot, val_ptr, vt->val_size);
+                }
+                return;
+            }
+            match &= match - 1;
+        }
+        if (first_avail == SIZE_MAX) {
+            uint64_t avail = zelo_ctrl_match_avail(grp);
+            if (avail) {
+                size_t idx = pos + zelo_ctrl_ctz(avail);
+                if (idx >= cap) idx -= cap;
+                first_avail = idx;
+            }
+        }
+        if (zelo_ctrl_match_byte(grp, ZELO_CTRL_EMPTY)) {
+            if (ctrl[first_avail] == ZELO_CTRL_EMPTY) {
+                m->growth_left--;
+            } else {
+                m->tombstones--;
+            }
+            zelo_map_set_ctrl(ctrl, cap, first_avail, h2);
+            uint8_t *slot = raw + first_avail * stride;
+            memcpy(slot, key_ptr, vt->key_size);
+            if (vt->clone_key) vt->clone_key(slot);
+            memcpy(slot + voff, val_ptr, vt->val_size);
+            if (vt->clone_val) vt->clone_val(slot + voff);
+            m->len++;
+            return;
+        }
+        pos += ZELO_MAP_GROUP;
+        if (pos >= cap) pos -= cap;
+    }
+}
+
+int8_t zelo_map_get_generic(void *mp, const void *key_ptr, void *out_val_ptr) {
+    ZeloMap *m = (ZeloMap *)mp;
+    if (__builtin_expect(!m || !m->vt || m->len == 0 || !key_ptr, 0)) return 0;
+    const ZeloMapVTable *vt = m->vt;
+    size_t cap = (size_t)m->cap;
+    size_t stride = vt->kv_stride;
+    const uint8_t *ctrl = m->ctrl;
+    const uint8_t *raw = (const uint8_t *)m->kvs;
+    uint64_t h = zelo_map_hash_i64(m->seed0, vt->hash_fn(key_ptr));
+    uint8_t h2 = (uint8_t)(h & 0x7Fu);
+    size_t pos = zelo_map_fastrange(h, cap);
+    for (;;) {
+        zelo_ctrl_grp_t grp = zelo_ctrl_load(ctrl + pos);
+        uint64_t match = zelo_ctrl_match_byte(grp, h2);
+        while (match) {
+            size_t idx = pos + zelo_ctrl_ctz(match);
+            if (idx >= cap) idx -= cap;
+            const uint8_t *slot = raw + idx * stride;
+            if (vt->eq_fn(slot, key_ptr)) {
+                if (out_val_ptr) {
+                    memcpy(out_val_ptr, slot + vt->val_offset, vt->val_size);
+                    if (vt->clone_val) vt->clone_val(out_val_ptr);
+                }
+                return 1;
+            }
+            match &= match - 1;
+        }
+        if (zelo_ctrl_match_byte(grp, ZELO_CTRL_EMPTY)) return 0;
+        pos += ZELO_MAP_GROUP;
+        if (pos >= cap) pos -= cap;
+    }
+}
+
+int8_t zelo_map_contains_generic(void *mp, const void *key_ptr) {
+    return zelo_map_get_generic(mp, key_ptr, NULL);
+}
+
+int8_t zelo_map_remove_generic(void *mp, const void *key_ptr) {
+    ZeloMap *m = (ZeloMap *)mp;
+    if (__builtin_expect(!m || !m->vt || m->len == 0 || !key_ptr, 0)) return 0;
+    const ZeloMapVTable *vt = m->vt;
+    size_t cap = (size_t)m->cap;
+    size_t stride = vt->kv_stride;
+    uint8_t *ctrl = m->ctrl;
+    uint8_t *raw = (uint8_t *)m->kvs;
+    uint64_t h = zelo_map_hash_i64(m->seed0, vt->hash_fn(key_ptr));
+    uint8_t h2 = (uint8_t)(h & 0x7Fu);
+    size_t pos = zelo_map_fastrange(h, cap);
+    for (;;) {
+        zelo_ctrl_grp_t grp = zelo_ctrl_load(ctrl + pos);
+        uint64_t match = zelo_ctrl_match_byte(grp, h2);
+        while (match) {
+            size_t idx = pos + zelo_ctrl_ctz(match);
+            if (idx >= cap) idx -= cap;
+            uint8_t *slot = raw + idx * stride;
+            if (vt->eq_fn(slot, key_ptr)) {
+                if (vt->drop_key) vt->drop_key(slot);
+                if (vt->drop_val) vt->drop_val(slot + vt->val_offset);
+                zelo_map_set_ctrl(ctrl, cap, idx, ZELO_CTRL_DELETED);
+                m->tombstones++;
+                m->len--;
+                return 1;
+            }
+            match &= match - 1;
+        }
+        if (zelo_ctrl_match_byte(grp, ZELO_CTRL_EMPTY)) return 0;
+        pos += ZELO_MAP_GROUP;
+        if (pos >= cap) pos -= cap;
+    }
+}
+
+void zelo_map_clear(void *mp) {
+    ZeloMap *m = (ZeloMap *)mp;
+    if (!m || !m->ctrl) return;
+    int64_t cap = m->cap;
+    if (m->len > 0) {
+        if (m->vt && m->kvs) {
+            const ZeloMapVTable *vt = m->vt;
+            uint8_t *raw = (uint8_t *)m->kvs;
+            for (int64_t i = 0; i < cap; i++) {
+                if ((m->ctrl[i] & 0x80u) == 0) {
+                    uint8_t *slot = raw + (size_t)i * vt->kv_stride;
+                    if (vt->drop_key) vt->drop_key(slot);
+                    if (vt->drop_val) vt->drop_val(slot + vt->val_offset);
+                }
+            }
+        } else if (m->key_is_str == 1 && m->kvs) {
+            for (int64_t i = 0; i < cap; i++) {
+                if ((m->ctrl[i] & 0x80u) == 0 && m->kvs[i].key != 0) {
+                    free((void *)(uintptr_t)m->kvs[i].key);
+                }
+            }
+        }
+    }
+    memset(m->ctrl, ZELO_CTRL_EMPTY, (size_t)cap + ZELO_MAP_GROUP);
+    m->len = 0;
+    m->tombstones = 0;
+    m->growth_left = (cap * 7) / 8;
+}
+
+int64_t zelo_map_next_slot(void *mp, int64_t start_slot) {
+    ZeloMap *m = (ZeloMap *)mp;
+    if (!m || m->len == 0 || start_slot >= m->cap) return -1;
+    if (start_slot < 0) start_slot = 0;
+    const uint8_t *ctrl = m->ctrl;
+    int64_t cap = m->cap;
+    for (int64_t i = start_slot; i < cap; i++) {
+        if ((ctrl[i] & 0x80u) == 0) return i;
+    }
+    return -1;
+}
+
+int64_t zelo_map_slot_key_i64(void *mp, int64_t slot) {
+    ZeloMap *m = (ZeloMap *)mp;
+    if (!m || slot < 0 || slot >= m->cap || (m->ctrl[slot] & 0x80u) != 0) return 0;
+    return m->kvs[slot].key;
+}
+
+char *zelo_map_slot_key_str(void *mp, int64_t slot) {
+    ZeloMap *m = (ZeloMap *)mp;
+    if (!m || slot < 0 || slot >= m->cap || (m->ctrl[slot] & 0x80u) != 0) return zelo_str_empty();
+    const char *s = (const char *)(uintptr_t)m->kvs[slot].key;
+    if (!s) return zelo_str_empty();
+    size_t n = strlen(s);
+    char *out = zelo_str_alloc(n + 1);
+    memcpy(out, s, n + 1);
+    return out;
+}
+
+int64_t zelo_map_slot_val_i64(void *mp, int64_t slot) {
+    ZeloMap *m = (ZeloMap *)mp;
+    if (!m || slot < 0 || slot >= m->cap || (m->ctrl[slot] & 0x80u) != 0) return 0;
+    return m->kvs[slot].val;
+}
+
+void zelo_map_slot_key_generic(void *mp, int64_t slot, void *out_key) {
+    ZeloMap *m = (ZeloMap *)mp;
+    if (!m || !m->vt || !out_key || slot < 0 || slot >= m->cap || (m->ctrl[slot] & 0x80u) != 0) return;
+    const ZeloMapVTable *vt = m->vt;
+    const uint8_t *sptr = (const uint8_t *)m->kvs + (size_t)slot * vt->kv_stride;
+    memcpy(out_key, sptr, vt->key_size);
+    if (vt->clone_key) vt->clone_key(out_key);
+}
+
+void zelo_map_slot_val_generic(void *mp, int64_t slot, void *out_val) {
+    ZeloMap *m = (ZeloMap *)mp;
+    if (!m || !m->vt || !out_val || slot < 0 || slot >= m->cap || (m->ctrl[slot] & 0x80u) != 0) return;
+    const ZeloMapVTable *vt = m->vt;
+    const uint8_t *sptr = (const uint8_t *)m->kvs + (size_t)slot * vt->kv_stride + vt->val_offset;
+    memcpy(out_val, sptr, vt->val_size);
+    if (vt->clone_val) vt->clone_val(out_val);
 }
 
 static void zelo_map_force_destroy(void *mp) {
@@ -4441,7 +4762,7 @@ void zelo_json_parse_tape(ZeloVecRT *out, const uint8_t *data, int64_t len) {
     size_t p = zelo_json_skip_ws(data, n, 0);
     if (p >= n) return;
 
-    int64_t init_cap = (len / 6) + 16;
+    int64_t init_cap = (len / 5) + 32;
     if (init_cap < 16) init_cap = 16;
     ZeloJsonTapeBuf tb;
     tb.len = 0;
@@ -4476,7 +4797,8 @@ void zelo_json_parse_tape(ZeloVecRT *out, const uint8_t *data, int64_t len) {
                 if (tag == 1ULL) {
                     if (data[p] == ']') {
                         depth--;
-                        tb.buf[tidx] = (int64_t)(1ULL << 56);
+                        if (tb.len > 0x0fffffffLL) { ok = 0; break; }
+                        tb.buf[tidx] = (int64_t)((1ULL << 56) | (((uint64_t)tb.len & 0x0fffffffULL) << 28));
                         p++;
                         expect_val = 0;
                     } else {
@@ -4485,7 +4807,8 @@ void zelo_json_parse_tape(ZeloVecRT *out, const uint8_t *data, int64_t len) {
                 } else {
                     if (data[p] == '}') {
                         depth--;
-                        tb.buf[tidx] = (int64_t)(2ULL << 56);
+                        if (tb.len > 0x0fffffffLL) { ok = 0; break; }
+                        tb.buf[tidx] = (int64_t)((2ULL << 56) | (((uint64_t)tb.len & 0x0fffffffULL) << 28));
                         p++;
                         expect_val = 0;
                     } else if (data[p] == '"') {
@@ -4545,8 +4868,9 @@ void zelo_json_parse_tape(ZeloVecRT *out, const uint8_t *data, int64_t len) {
                 } else if (c == ']') {
                     int64_t tidx = st_idx[depth - 1];
                     uint64_t cnt = (uint64_t)st_cnt[depth - 1];
+                    if (tb.len > 0x0fffffffLL || cnt > 0x0fffffffULL) { ok = 0; break; }
                     depth--;
-                    tb.buf[tidx] = (int64_t)((1ULL << 56) | (cnt & 0x00ffffffffffffffULL));
+                    tb.buf[tidx] = (int64_t)((1ULL << 56) | (((uint64_t)tb.len & 0x0fffffffULL) << 28) | (cnt & 0x0fffffffULL));
                     p++;
                     if (depth == 0) break;
                 } else {
@@ -4567,8 +4891,9 @@ void zelo_json_parse_tape(ZeloVecRT *out, const uint8_t *data, int64_t len) {
                 } else if (c == '}') {
                     int64_t tidx = st_idx[depth - 1];
                     uint64_t cnt = (uint64_t)st_cnt[depth - 1];
+                    if (tb.len > 0x0fffffffLL || cnt > 0x0fffffffULL) { ok = 0; break; }
                     depth--;
-                    tb.buf[tidx] = (int64_t)((2ULL << 56) | (cnt & 0x00ffffffffffffffULL));
+                    tb.buf[tidx] = (int64_t)((2ULL << 56) | (((uint64_t)tb.len & 0x0fffffffULL) << 28) | (cnt & 0x0fffffffULL));
                     p++;
                     if (depth == 0) break;
                 } else {
@@ -4586,4 +4911,435 @@ void zelo_json_parse_tape(ZeloVecRT *out, const uint8_t *data, int64_t len) {
     out->len = tb.len;
     out->cap = tb.cap;
     out->data = tb.buf;
+}
+
+void zelo_str_to_u8_vec(ZeloVecRT *out, const char *s) {
+    out->len = 0;
+    out->cap = 0;
+    out->data = NULL;
+    if (!s) return;
+    size_t n = strlen(s);
+    if (n == 0) return;
+    uint8_t *dst = (uint8_t *)zelo_alloc_cpu(n);
+    memcpy(dst, s, n);
+    out->len = (int64_t)n;
+    out->cap = (int64_t)n;
+    out->data = dst;
+}
+
+void zelo_empty_u8_slice(ZeloVecRT *out) {
+    out->len = 0;
+    out->cap = 0;
+    out->data = NULL;
+}
+
+static inline int zelo_hex_val(uint8_t c) {
+    if (c >= '0' && c <= '9') return (int)(c - '0');
+    if (c >= 'a' && c <= 'f') return (int)(c - 'a' + 10);
+    if (c >= 'A' && c <= 'F') return (int)(c - 'A' + 10);
+    return -1;
+}
+
+static inline uint32_t zelo_parse_u16_hex(const uint8_t *p) {
+    int a = zelo_hex_val(p[0]);
+    int b = zelo_hex_val(p[1]);
+    int c = zelo_hex_val(p[2]);
+    int d = zelo_hex_val(p[3]);
+    if ((a | b | c | d) < 0) return 0xfffdu;
+    return (uint32_t)((a << 12) | (b << 8) | (c << 4) | d);
+}
+
+static inline size_t zelo_encode_utf8(uint32_t cp, char out[4]) {
+    if (cp <= 0x7fu) {
+        out[0] = (char)cp;
+        return 1;
+    }
+    if (cp <= 0x7ffu) {
+        out[0] = (char)(0xc0u | (cp >> 6));
+        out[1] = (char)(0x80u | (cp & 0x3fu));
+        return 2;
+    }
+    if (cp <= 0xffffu) {
+        out[0] = (char)(0xe0u | (cp >> 12));
+        out[1] = (char)(0x80u | ((cp >> 6) & 0x3fu));
+        out[2] = (char)(0x80u | (cp & 0x3fu));
+        return 3;
+    }
+    out[0] = (char)(0xf0u | (cp >> 18));
+    out[1] = (char)(0x80u | ((cp >> 12) & 0x3fu));
+    out[2] = (char)(0x80u | ((cp >> 6) & 0x3fu));
+    out[3] = (char)(0x80u | (cp & 0x3fu));
+    return 4;
+}
+
+char *zelo_json_tape_unescape(const uint8_t *raw, int64_t raw_len, int64_t byte_off) {
+    if (!raw || raw_len <= 0 || byte_off < 0 || byte_off >= raw_len) return zelo_str_empty();
+    size_t n = (size_t)raw_len;
+    size_t start = (size_t)byte_off;
+    if (raw[start] != '"') return zelo_str_empty();
+    int64_t end_i = zelo_json_scan_str(raw, n, start);
+    if (end_i < 0) return zelo_str_empty();
+    size_t end = (size_t)end_i;
+    size_t p = start + 1;
+    size_t limit = end - 1;
+    if (p == limit) return zelo_str_empty();
+    const uint8_t *bs = (const uint8_t *)memchr(raw + p, '\\', limit - p);
+    if (!bs) {
+        size_t slen = limit - p;
+        char *out = zelo_str_alloc(slen + 1);
+        memcpy(out, raw + p, slen);
+        out[slen] = '\0';
+        return out;
+    }
+    size_t max_len = limit - p;
+    char *out = zelo_str_alloc(max_len + 1);
+    size_t o = 0;
+    while (p < limit) {
+        uint8_t c = raw[p];
+        if (c != '\\') {
+            out[o++] = (char)c;
+            p++;
+            continue;
+        }
+        p++;
+        if (p >= limit) break;
+        uint8_t e = raw[p++];
+        switch (e) {
+            case '"':  out[o++] = '"'; break;
+            case '\\': out[o++] = '\\'; break;
+            case '/':  out[o++] = '/'; break;
+            case 'b':  out[o++] = '\b'; break;
+            case 'f':  out[o++] = '\f'; break;
+            case 'n':  out[o++] = '\n'; break;
+            case 'r':  out[o++] = '\r'; break;
+            case 't':  out[o++] = '\t'; break;
+            case 'u': {
+                if (p + 4 > limit) break;
+                uint32_t u1 = zelo_parse_u16_hex(raw + p);
+                p += 4;
+                uint32_t cp = u1;
+                if (u1 >= 0xd800u && u1 <= 0xdbffu) {
+                    if (p + 6 <= limit && raw[p] == '\\' && raw[p + 1] == 'u') {
+                        uint32_t u2 = zelo_parse_u16_hex(raw + p + 2);
+                        if (u2 >= 0xdc00u && u2 <= 0xdfffu) {
+                            cp = 0x10000u + (((u1 - 0xd800u) << 10) | (u2 - 0xdc00u));
+                            p += 6;
+                        } else {
+                            cp = 0xfffdu;
+                        }
+                    } else {
+                        cp = 0xfffdu;
+                    }
+                } else if (u1 >= 0xdc00u && u1 <= 0xdfffu) {
+                    cp = 0xfffdu;
+                }
+                char u8[4];
+                size_t k = zelo_encode_utf8(cp, u8);
+                memcpy(out + o, u8, k);
+                o += k;
+                break;
+            }
+            default:
+                out[o++] = (char)e;
+                break;
+        }
+    }
+    out[o] = '\0';
+    return out;
+}
+
+int8_t zelo_json_tape_key_eq(const uint8_t *raw, int64_t raw_len, int64_t byte_off, const char *key) {
+    if (!raw || !key || raw_len <= 0 || byte_off < 0 || byte_off >= raw_len) return 0;
+    size_t n = (size_t)raw_len;
+    size_t p = (size_t)byte_off;
+    if (raw[p] != '"') return 0;
+    p++;
+    size_t ki = 0;
+    while (p < n) {
+        uint8_t c = raw[p];
+        if (c == '"') return key[ki] == '\0' ? 1 : 0;
+        if (c != '\\') {
+            if (key[ki] != (char)c) return 0;
+            ki++;
+            p++;
+            continue;
+        }
+        p++;
+        if (p >= n) return 0;
+        uint8_t e = raw[p++];
+        if (e == 'u') {
+            if (p + 4 > n) return 0;
+            uint32_t u1 = zelo_parse_u16_hex(raw + p);
+            p += 4;
+            uint32_t cp = u1;
+            if (u1 >= 0xd800u && u1 <= 0xdbffu) {
+                if (p + 6 <= n && raw[p] == '\\' && raw[p + 1] == 'u') {
+                    uint32_t u2 = zelo_parse_u16_hex(raw + p + 2);
+                    if (u2 >= 0xdc00u && u2 <= 0xdfffu) {
+                        cp = 0x10000u + (((u1 - 0xd800u) << 10) | (u2 - 0xdc00u));
+                        p += 6;
+                    } else {
+                        cp = 0xfffdu;
+                    }
+                } else {
+                    cp = 0xfffdu;
+                }
+            } else if (u1 >= 0xdc00u && u1 <= 0xdfffu) {
+                cp = 0xfffdu;
+            }
+            char u8[4];
+            size_t k = zelo_encode_utf8(cp, u8);
+            for (size_t j = 0; j < k; j++) {
+                if (key[ki] != u8[j]) return 0;
+                ki++;
+            }
+            continue;
+        }
+        char ch = (char)e;
+        switch (e) {
+            case '"':  ch = '"'; break;
+            case '\\': ch = '\\'; break;
+            case '/':  ch = '/'; break;
+            case 'b':  ch = '\b'; break;
+            case 'f':  ch = '\f'; break;
+            case 'n':  ch = '\n'; break;
+            case 'r':  ch = '\r'; break;
+            case 't':  ch = '\t'; break;
+            default:   ch = (char)e; break;
+        }
+        if (key[ki] != ch) return 0;
+        ki++;
+    }
+    return 0;
+}
+
+int64_t zelo_json_tape_i64(const uint8_t *raw, int64_t raw_len, int64_t byte_off, int64_t def_val) {
+    if (!raw || raw_len <= 0 || byte_off < 0 || byte_off >= raw_len) return def_val;
+    size_t start = (size_t)byte_off;
+    int64_t end_i = zelo_json_scan_num(raw, (size_t)raw_len, start);
+    if (end_i < 0) return def_val;
+    size_t slen = (size_t)end_i - start;
+    if (slen == 0 || slen >= 120) return def_val;
+    char buf[128];
+    memcpy(buf, raw + start, slen);
+    buf[slen] = '\0';
+    int has_float = (memchr(buf, '.', slen) != NULL) ||
+                    (memchr(buf, 'e', slen) != NULL) ||
+                    (memchr(buf, 'E', slen) != NULL);
+    if (!has_float) {
+        errno = 0;
+        char *endp = NULL;
+        long long v = strtoll(buf, &endp, 10);
+        if (errno == 0 && endp && *endp == '\0') return (int64_t)v;
+        return def_val;
+    }
+    errno = 0;
+    char *endp = NULL;
+    double dv = strtod(buf, &endp);
+    if (errno == 0 && endp && *endp == '\0' && dv >= -9223372036854775808.0 && dv < 9223372036854775808.0) {
+        int64_t iv = (int64_t)dv;
+        if ((double)iv == dv) return iv;
+    }
+    return def_val;
+}
+
+double zelo_json_tape_f64(const uint8_t *raw, int64_t raw_len, int64_t byte_off, double def_val) {
+    if (!raw || raw_len <= 0 || byte_off < 0 || byte_off >= raw_len) return def_val;
+    size_t start = (size_t)byte_off;
+    int64_t end_i = zelo_json_scan_num(raw, (size_t)raw_len, start);
+    if (end_i < 0) return def_val;
+    size_t slen = (size_t)end_i - start;
+    if (slen == 0) return def_val;
+    char sbuf[128];
+    char *buf = (slen < sizeof(sbuf)) ? sbuf : (char *)malloc(slen + 1);
+    if (!buf) return def_val;
+    memcpy(buf, raw + start, slen);
+    buf[slen] = '\0';
+    errno = 0;
+    char *endp = NULL;
+    double dv = strtod(buf, &endp);
+    int ok = (errno == 0 && endp && *endp == '\0');
+    if (buf != sbuf) free(buf);
+    return ok ? dv : def_val;
+}
+
+typedef struct {
+    char *buf;
+    size_t len;
+    size_t cap;
+} ZeloJsonStrBuf;
+
+static void zelo_jbuf_append(ZeloJsonStrBuf *sb, const char *s, size_t n) {
+    if (n == 0) return;
+    if (sb->len + n > sb->cap) {
+        size_t ncap = sb->cap == 0 ? 128 : sb->cap;
+        while (ncap < sb->len + n) ncap *= 2;
+        char *nb = (char *)realloc(sb->buf, ncap);
+        if (!nb) abort();
+        sb->buf = nb;
+        sb->cap = ncap;
+    }
+    memcpy(sb->buf + sb->len, s, n);
+    sb->len += n;
+}
+
+static int64_t zelo_json_stringify_node(
+    ZeloJsonStrBuf *sb,
+    const int64_t *tape,
+    int64_t tape_len,
+    const uint8_t *raw,
+    int64_t raw_len,
+    int64_t idx
+) {
+    if (idx < 0 || idx >= tape_len) return -1;
+    uint64_t entry = (uint64_t)tape[idx];
+    uint64_t tag = (entry >> 56) & 0xffULL;
+    if (tag == 1ULL) {
+        uint64_t cnt = entry & 0x0fffffffULL;
+        zelo_jbuf_append(sb, "[", 1);
+        int64_t cur = idx + 1;
+        for (uint64_t i = 0; i < cnt; i++) {
+            if (i > 0) zelo_jbuf_append(sb, ",", 1);
+            cur = zelo_json_stringify_node(sb, tape, tape_len, raw, raw_len, cur);
+            if (cur < 0) return -1;
+        }
+        zelo_jbuf_append(sb, "]", 1);
+        return (int64_t)((entry >> 28) & 0x0fffffffULL);
+    }
+    if (tag == 2ULL) {
+        uint64_t cnt = entry & 0x0fffffffULL;
+        zelo_jbuf_append(sb, "{", 1);
+        int64_t cur = idx + 1;
+        for (uint64_t i = 0; i < cnt; i++) {
+            if (i > 0) zelo_jbuf_append(sb, ",", 1);
+            if (cur < 0 || cur >= tape_len) return -1;
+            uint64_t ke = (uint64_t)tape[cur];
+            size_t koff = (size_t)(ke & 0x00ffffffffffffffULL);
+            int64_t kend = zelo_json_scan_str(raw, (size_t)raw_len, koff);
+            if (kend < 0) return -1;
+            zelo_jbuf_append(sb, (const char *)(raw + koff), (size_t)kend - koff);
+            zelo_jbuf_append(sb, ":", 1);
+            cur = zelo_json_stringify_node(sb, tape, tape_len, raw, raw_len, cur + 1);
+            if (cur < 0) return -1;
+        }
+        zelo_jbuf_append(sb, "}", 1);
+        return (int64_t)((entry >> 28) & 0x0fffffffULL);
+    }
+    if (tag == 3ULL) {
+        size_t off = (size_t)(entry & 0x00ffffffffffffffULL);
+        int64_t end_i = zelo_json_scan_str(raw, (size_t)raw_len, off);
+        if (end_i < 0) return -1;
+        zelo_jbuf_append(sb, (const char *)(raw + off), (size_t)end_i - off);
+        return idx + 1;
+    }
+    if (tag == 4ULL) {
+        zelo_jbuf_append(sb, "true", 4);
+        return idx + 1;
+    }
+    if (tag == 5ULL) {
+        zelo_jbuf_append(sb, "false", 5);
+        return idx + 1;
+    }
+    if (tag == 6ULL) {
+        zelo_jbuf_append(sb, "null", 4);
+        return idx + 1;
+    }
+    if (tag == 7ULL) {
+        size_t off = (size_t)(entry & 0x00ffffffffffffffULL);
+        int64_t end_i = zelo_json_scan_num(raw, (size_t)raw_len, off);
+        if (end_i < 0) return -1;
+        zelo_jbuf_append(sb, (const char *)(raw + off), (size_t)end_i - off);
+        return idx + 1;
+    }
+    return -1;
+}
+
+char *zelo_json_tape_stringify(
+    const int64_t *tape, int64_t tape_len,
+    const uint8_t *raw, int64_t raw_len,
+    int64_t start_idx
+) {
+    if (!tape || !raw || tape_len <= 0 || raw_len <= 0 || start_idx < 0 || start_idx >= tape_len) {
+        return zelo_str_empty();
+    }
+    ZeloJsonStrBuf sb = { NULL, 0, 0 };
+    int64_t rc = zelo_json_stringify_node(&sb, tape, tape_len, raw, raw_len, start_idx);
+    if (rc < 0 || !sb.buf) {
+        free(sb.buf);
+        return zelo_str_empty();
+    }
+    char *out = zelo_str_alloc(sb.len + 1);
+    memcpy(out, sb.buf, sb.len);
+    out[sb.len] = '\0';
+    free(sb.buf);
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// 12. Pure Closed-Form Algebraic & Euclidean Floor-Sum Helpers (zelo-opt)
+// ---------------------------------------------------------------------------
+int64_t zelo_rt_affine_pow_u64(int64_t x0, int64_t a, int64_t b, int64_t steps) {
+    if (steps <= 0) return x0;
+    uint64_t n = (uint64_t)steps;
+    uint64_t cur_a = (uint64_t)a;
+    uint64_t cur_b = (uint64_t)b;
+    uint64_t tot_a = 1ULL;
+    uint64_t tot_b = 0ULL;
+    while (n > 0) {
+        if (n & 1ULL) {
+            tot_b = cur_a * tot_b + cur_b;
+            tot_a = cur_a * tot_a;
+        }
+        cur_b = cur_a * cur_b + cur_b;
+        cur_a = cur_a * cur_a;
+        n >>= 1;
+    }
+    return (int64_t)(tot_a * (uint64_t)x0 + tot_b);
+}
+
+int64_t zelo_rt_arith_sum_i64(int64_t start, int64_t count, int64_t a, int64_t b) {
+    if (count <= 0) return 0;
+    uint64_t n = (uint64_t)count;
+    uint64_t c0 = (uint64_t)a * (uint64_t)start + (uint64_t)b;
+    uint64_t tri = (n & 1ULL) ? (((n - 1ULL) >> 1) * n) : ((n >> 1) * (n - 1ULL));
+    return (int64_t)(n * c0 + (uint64_t)a * tri);
+}
+
+int8_t zelo_rt_can_affine_mod_sum(int64_t start, int64_t count, int64_t a, int64_t b, int64_t m) {
+    if (count < 0 || m <= 0 || start < 0 || a < 0 || b < 0) return 0;
+    if (count == 0) return 1;
+    __int128 last_i = (__int128)start + (__int128)count - 1;
+    __int128 max_v = (__int128)a * last_i + (__int128)b;
+    return (max_v >= 0 && max_v <= (__int128)INT64_MAX) ? 1 : 0;
+}
+
+static uint64_t zelo_floor_sum_u64(uint64_t n, uint64_t m, uint64_t a, uint64_t b) {
+    uint64_t ans = 0;
+    for (;;) {
+        if (a >= m) {
+            uint64_t tri = (n & 1ULL) ? (((n - 1ULL) >> 1) * n) : ((n >> 1) * (n - 1ULL));
+            ans += tri * (a / m);
+            a %= m;
+        }
+        if (b >= m) {
+            ans += n * (b / m);
+            b %= m;
+        }
+        unsigned __int128 y_max = (unsigned __int128)a * n + b;
+        if (y_max < m) break;
+        n = (uint64_t)(y_max / m);
+        b = (uint64_t)(y_max % m);
+        uint64_t tmp = m;
+        m = a;
+        a = tmp;
+    }
+    return ans;
+}
+
+int64_t zelo_rt_affine_mod_sum(int64_t start, int64_t count, int64_t a, int64_t b, int64_t m) {
+    if (count <= 0 || m <= 0) return 0;
+    uint64_t b0 = (uint64_t)((unsigned __int128)a * (unsigned __int128)start + (unsigned __int128)b);
+    uint64_t lin = (uint64_t)zelo_rt_arith_sum_i64(start, count, a, b);
+    uint64_t fs = zelo_floor_sum_u64((uint64_t)count, (uint64_t)m, (uint64_t)a, b0);
+    return (int64_t)(lin - (uint64_t)m * fs);
 }
