@@ -1185,3 +1185,245 @@ int main(void) {
     let _ = fs::remove_dir_all(&tmp);
 }
 
+#[test]
+fn verifier_audit_regressions_stride_overflow_const_effects_and_c_symbol_conflicts() {
+    let tmp = make_temp_dir("verifier_audit_regressions");
+    let zelo_bin = env!("CARGO_BIN_EXE_zelo");
+
+    // =========================================================================
+    // 1. Soundness Finding #2: Top-level `const` cannot bypass `with ffi` / capabilities (`E0401`)
+    // =========================================================================
+    check_any_err_code(
+        r#"
+        extern "C" fn getenv(name: str) -> str
+        const SECRET: str = getenv("PATH")
+        fn main() -> i64 { 0 }
+        "#,
+        "E0401",
+    );
+    check_any_err_code(
+        r#"
+        const NOW_NS: i64 = clock_ns()
+        fn main() -> i64 { NOW_NS }
+        "#,
+        "E0401",
+    );
+    check_any_err_code(
+        r#"
+        extern "C" fn abs(x: i32) -> i32
+        fn ffi_wrap(x: i32) -> i32 with ffi { abs(x) }
+        const SNEAKY: i32 = ffi_wrap(-7)
+        fn main() -> i64 { SNEAKY as i64 }
+        "#,
+        "E0401",
+    );
+
+    // =========================================================================
+    // 2. Soundness Finding #3: Conflicting `extern "C"` ABI signatures on same `c_symbol` -> `E0233`
+    // =========================================================================
+    check_any_err_code(
+        r#"
+        extern "C" fn hypot(x: f64, y: f64) -> f64
+        @link_name("hypot")
+        extern "C" fn hypot_bad(x: i32) -> i32
+        fn main() -> i64 { 0 }
+        "#,
+        "E0233",
+    );
+    check_any_err_code(
+        r#"
+        extern "C" fn atoi(s: Ptr<u8>) -> i32
+        @link_name("atoi")
+        extern "C" fn atoi_bad_ret(s: Ptr<u8>) -> f64
+        fn main() -> i64 { 0 }
+        "#,
+        "E0233",
+    );
+    check_any_err_code(
+        r#"
+        extern "C" fn dup_fn(x: i32) -> i32
+        extern "C" fn dup_fn(x: i32) -> i32
+        fn main() -> i64 { 0 }
+        "#,
+        "E0233",
+    );
+    // Pointer-equivalent C signatures (`str` vs `Ptr<u8>`) sharing `c_symbol` remain valid!
+    let _ = check_ok(
+        r#"
+        extern "C" fn getenv(name: str) -> str
+        @link_name("getenv")
+        extern "C" fn getenv_raw(name: Ptr<u8>) -> Ptr<u8>
+        fn main() -> i64 { 0 }
+        "#,
+    );
+
+    // =========================================================================
+    // 3. Soundness Finding #1: 64-bit `i64` multiplication overflow in 2D/3D stride proof & `std.tensor`
+    // =========================================================================
+
+    // 3a. Non-`requires` `if` / `let` product checks without non-overflowing upper bounds MUST NOT elide bounds!
+    let rep_unbounded_if = check_ok(
+        r#"
+        fn if_2d(rows: i64, cols: i64) -> i64 {
+            var b = Vec<i64>::zeroed(1)
+            if rows > 0 && cols > 0 && b.len() >= rows * cols {
+                return b[1 * cols + 0]
+            }
+            0
+        }
+        fn if_3d(d0: i64, d1: i64, d2: i64) -> i64 {
+            var b = Vec<i64>::zeroed(1)
+            if d0 > 0 && d1 > 0 && d2 > 0 && b.len() >= d0 * d1 * d2 {
+                return b[(1 * d1 + 0) * d2 + 0]
+            }
+            0
+        }
+        fn let_wrap_neg(rows: i64, cols: i64) -> i64 {
+            var b = Vec<i64>::zeroed(10)
+            if rows >= 0 && cols >= 0 {
+                let p = rows * cols
+                if p < 10 {
+                    return b[p]
+                }
+            }
+            0
+        }
+        "#,
+    );
+    assert_eq!(
+        rep_unbounded_if.proved_bounds_count(),
+        0,
+        "unbounded 2D/3D `if`/`let` products that can overflow `i64` MUST retain runtime bounds checks"
+    );
+
+    // 3b. Literal overflow dimensions at call site are rejected statically with `E0503`!
+    check_any_err_code(
+        r#"
+        use std.tensor
+        fn main() -> i64 {
+            var b = Vec<i64>::zeroed(1)
+            let v = tensor.view2d(b[0..1], 4294967296, 4294967296)
+            v.get(0, 0)
+        }
+        "#,
+        "E0503",
+    );
+    check_any_err_code(
+        r#"
+        fn custom_2d(g: Vec<i64>, rows: i64, cols: i64) -> i64
+            requires rows > 0 && cols > 0 && g.len() >= rows * cols
+        {
+            g[0 * cols + 0]
+        }
+        fn main() -> i64 {
+            var g = Vec<i64>::zeroed(1)
+            custom_2d(g, 4294967296, 4294967296)
+        }
+        "#,
+        "E0503",
+    );
+
+    // 3c. Dynamic runtime overflow reproducers MUST trap cleanly (exit code, NEVER SIGBUS/SIGSEGV signal!)
+    let cases: &[(&str, &str)] = &[
+        // Exact @verifier 2D `std.tensor` reproducer (`2^32 * 2^32 == 0 mod 2^64`)
+        (
+            "tensor_2d_wrap_zero",
+            r#"
+use std.tensor
+fn leak(rows: i64, cols: i64) -> i64 {
+    var b = Vec<i64>::zeroed(1)
+    let v = tensor.view2d(b[0..1], rows, cols)
+    v.get(1, 0)
+}
+fn main() -> i64 { leak(4294967296, 4294967296) }
+"#,
+        ),
+        // 2D `std.tensor` negative wrap (`3037000500^2` wraps negative in `i64`)
+        (
+            "tensor_2d_wrap_neg",
+            r#"
+use std.tensor
+fn leak_neg(rows: i64, cols: i64) -> i64 {
+    var b = Vec<i64>::zeroed(1)
+    tensor.get2d(b[0..1], rows, cols, 1, 0)
+}
+fn main() -> i64 { leak_neg(3037000500, 3037000500) }
+"#,
+        ),
+        // 3D `std.tensor` overflow (`2097152 * 2097152 * 4194304 == 0 mod 2^64`)
+        (
+            "tensor_3d_wrap_zero",
+            r#"
+use std.tensor
+fn leak3(d0: i64, d1: i64, d2: i64) -> i64 {
+    var b = Vec<i64>::zeroed(1)
+    let v = tensor.view3d(b[0..1], d0, d1, d2)
+    v.get(1, 0, 0)
+}
+fn main() -> i64 { leak3(2097152, 2097152, 4194304) }
+"#,
+        ),
+        // Custom `requires` 2D function with asymmetric overflow `(2, 2^62)` (works on BOTH direct-arm64 & LLVM!)
+        (
+            "custom_requires_2d_asym",
+            r#"
+fn grid_leak(g: Vec<i64>, rows: i64, cols: i64) -> i64
+    requires rows > 0 && cols > 0 && g.len() >= rows * cols
+{
+    g[1 * cols + 0]
+}
+fn call_dyn(rows: i64, cols: i64) -> i64 {
+    var g = Vec<i64>::zeroed(1)
+    grid_leak(g, rows, cols)
+}
+fn main() -> i64 { call_dyn(2, 4611686018427387904) }
+"#,
+        ),
+        // Non-`requires` `if` branch overflow (`2^32 * 2^32 == 0`) — caught by retained runtime bounds trap!
+        (
+            "if_branch_2d_wrap_zero",
+            r#"
+fn if_leak(rows: i64, cols: i64) -> i64 {
+    var b = Vec<i64>::zeroed(1)
+    if rows > 0 && cols > 0 && b.len() >= rows * cols {
+        return b[1 * cols + 0]
+    }
+    0
+}
+fn main() -> i64 { if_leak(4294967296, 4294967296) }
+"#,
+        ),
+    ];
+
+    for (name, src) in cases {
+        let zl = tmp.join(format!("{}.zl", name));
+        fs::write(&zl, src).unwrap();
+        for mode in ["--dev", "--release"] {
+            let out = Command::new(zelo_bin)
+                .args(["run", mode, zl.to_str().unwrap()])
+                .env("ZELO_CACHE_DIR", tmp.join(format!("cache_{}_{}", name, &mode[2..])))
+                .output()
+                .unwrap();
+            assert!(
+                !out.status.success(),
+                "case `{}` ({}) unexpectedly succeeded without trapping!",
+                name,
+                mode
+            );
+            // On Unix, a process killed by SIGBUS/SIGSEGV has `status.code() == None`!
+            // A clean Zelo contract/bounds trap exits cleanly with a concrete exit code (e.g. 101).
+            assert!(
+                out.status.code().is_some(),
+                "case `{}` ({}) crashed via signal (SIGBUS/SIGSEGV) instead of clean trap! status={:?}, stderr={}",
+                name,
+                mode,
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+

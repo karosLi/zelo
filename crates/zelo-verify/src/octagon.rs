@@ -26,10 +26,10 @@ pub struct Octagon {
     pub bottom: bool,
     /// Explicit disequality facts `v != 0` (non-convex, tracked alongside DBM).
     pub nonzero_vars: HashSet<String>,
-    /// Symbolic product equalities `len_var >= a * b` (for 2D stride verification).
-    pub product_bounds: HashMap<String, (String, String)>,
-    /// Symbolic 3D product inequalities `len_var >= a * b * c` (for 3D tensor stride verification).
-    pub product3_bounds: HashMap<String, (String, String, String)>,
+    /// Symbolic product equalities `len_var >= a * b` `(a, b, checked_overflow)` (for 2D stride verification).
+    pub product_bounds: HashMap<String, (String, String, bool)>,
+    /// Symbolic 3D product inequalities `len_var >= a * b * c` `(a, b, c, checked_overflow)` (for 3D tensor stride verification).
+    pub product3_bounds: HashMap<String, (String, String, String, bool)>,
 }
 
 impl Default for Octagon {
@@ -167,9 +167,9 @@ impl Octagon {
     pub fn forget(&mut self, name: &str) {
         self.nonzero_vars.remove(name);
         self.product_bounds
-            .retain(|k, (a, b)| k != name && a != name && b != name);
+            .retain(|k, (a, b, _)| k != name && a != name && b != name);
         self.product3_bounds
-            .retain(|k, (a, b, c)| k != name && a != name && b != name && c != name);
+            .retain(|k, (a, b, c, _)| k != name && a != name && b != name && c != name);
         let Some(&id) = self.var_to_id.get(name) else {
             return;
         };
@@ -311,14 +311,20 @@ impl Octagon {
                 res.nonzero_vars.insert(v.clone());
             }
         }
-        for (k, val) in &self.product_bounds {
-            if other.product_bounds.get(k) == Some(val) {
-                res.product_bounds.insert(k.clone(), val.clone());
+        for (k, (a1, b1, c1)) in &self.product_bounds {
+            if let Some((a2, b2, c2)) = other.product_bounds.get(k) {
+                if a1 == a2 && b1 == b2 {
+                    res.product_bounds
+                        .insert(k.clone(), (a1.clone(), b1.clone(), *c1 && *c2));
+                }
             }
         }
-        for (k, val) in &self.product3_bounds {
-            if other.product3_bounds.get(k) == Some(val) {
-                res.product3_bounds.insert(k.clone(), val.clone());
+        for (k, (a1, b1, d1, c1)) in &self.product3_bounds {
+            if let Some((a2, b2, d2, c2)) = other.product3_bounds.get(k) {
+                if a1 == a2 && b1 == b2 && d1 == d2 {
+                    res.product3_bounds
+                        .insert(k.clone(), (a1.clone(), b1.clone(), d1.clone(), *c1 && *c2));
+                }
             }
         }
         res.close();
@@ -362,10 +368,24 @@ impl Octagon {
             }
         }
         res.nonzero_vars.retain(|v| next.nonzero_vars.contains(v));
-        res.product_bounds
-            .retain(|k, val| next.product_bounds.get(k) == Some(val));
-        res.product3_bounds
-            .retain(|k, val| next.product3_bounds.get(k) == Some(val));
+        res.product_bounds.retain(|k, (a1, b1, c1)| {
+            if let Some((a2, b2, c2)) = next.product_bounds.get(k) {
+                if a1 == a2 && b1 == b2 {
+                    *c1 = *c1 && *c2;
+                    return true;
+                }
+            }
+            false
+        });
+        res.product3_bounds.retain(|k, (a1, b1, d1, c1)| {
+            if let Some((a2, b2, d2, c2)) = next.product3_bounds.get(k) {
+                if a1 == a2 && b1 == b2 && d1 == d2 {
+                    *c1 = *c1 && *c2;
+                    return true;
+                }
+            }
+            false
+        });
         res.close();
         res
     }

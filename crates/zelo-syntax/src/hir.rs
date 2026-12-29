@@ -861,13 +861,27 @@ impl<'a> Lowerer<'a> {
             });
         }
 
-        // 3b. Lower & validate `extern "C" fn` declarations
+        // 3b. Lower & validate `extern "C" fn` declarations (including C-ABI symbol consistency)
+        let mut seen_extern_names: HashSet<String> = HashSet::new();
+        let mut seen_c_symbols: HashMap<String, (Vec<String>, String, String)> = HashMap::new();
         for ef in &self.prog.extern_fns {
+            if !seen_extern_names.insert(ef.name.clone()) || self.fn_templates.contains_key(&ef.name) {
+                self.errors.push(Diagnostic::error(
+                    "E0233",
+                    format!(
+                        "duplicate or conflicting function name `{}` in `extern \"C\"` declaration",
+                        ef.name
+                    ),
+                    ef.span,
+                ));
+            }
             let mut params = Vec::with_capacity(ef.params.len());
             let mut param_tys = Vec::with_capacity(ef.params.len());
+            let mut param_abi_keys = Vec::with_capacity(ef.params.len());
             for p in &ef.params {
                 let ty = self.resolve_type(&p.ty, &empty_subst, p.span);
                 self.validate_extern_c_ty(&ty, false, p.mode, p.span);
+                param_abi_keys.push(extern_c_param_abi_key(p.mode, &ty));
                 param_tys.push(ty.clone());
                 params.push(HirParam {
                     name: p.name.clone(),
@@ -879,8 +893,38 @@ impl<'a> Lowerer<'a> {
             }
             let ret_ty = self.resolve_type(&ef.ret_ty, &empty_subst, ef.span);
             self.validate_extern_c_ty(&ret_ty, true, ParamMode::Read, ef.span);
+            let ret_abi_key = extern_c_ret_abi_key(&ret_ty);
             self.fn_sigs.insert(ef.name.clone(), (param_tys, ret_ty.clone()));
             let c_symbol = ef.link_name.clone().unwrap_or_else(|| ef.name.clone());
+            if let Some((prev_params, prev_ret, prev_decl)) = seen_c_symbols.get(&c_symbol) {
+                if *prev_params != param_abi_keys || *prev_ret != ret_abi_key {
+                    self.errors.push(
+                        Diagnostic::error(
+                            "E0233",
+                            format!(
+                                "conflicting `extern \"C\"` ABI signature for C symbol `{}`: `{}` lowers to `({}) -> {}`, but earlier `{}` lowered to `({}) -> {}`",
+                                c_symbol,
+                                ef.name,
+                                param_abi_keys.join(", "),
+                                ret_abi_key,
+                                prev_decl,
+                                prev_params.join(", "),
+                                prev_ret
+                            ),
+                            ef.span,
+                        )
+                        .with_hint(format!(
+                            "ensure all `extern \"C\"` declarations targeting `{}` share compatible C-ABI parameter and return shapes",
+                            c_symbol
+                        )),
+                    );
+                }
+            } else {
+                seen_c_symbols.insert(
+                    c_symbol.clone(),
+                    (param_abi_keys, ret_abi_key, ef.name.clone()),
+                );
+            }
             self.hir_extern_fns.push(HirExternFn {
                 name: ef.name.clone(),
                 c_symbol,
@@ -991,7 +1035,7 @@ impl<'a> Lowerer<'a> {
             let requires: Vec<HirExpr> = decl
                 .requires
                 .iter()
-                .map(|r| self.lower_expr(r, &mut env, &subst))
+                .map(|r| guard_requires_mul_overflow(self.lower_expr(r, &mut env, &subst)))
                 .collect();
             env.push_scope();
             env.define("result".to_string(), ret_ty.clone());
@@ -4917,5 +4961,162 @@ fn hir_expr_diverges(expr: &HirExpr) -> bool {
             !arms.is_empty() && arms.iter().all(|a| hir_block_diverges(&a.body))
         }
         _ => false,
+    }
+}
+
+fn extern_c_param_abi_key(mode: ParamMode, ty: &Ty) -> String {
+    if matches!(mode, ParamMode::Mut | ParamMode::Ref) {
+        return "ptr".to_string();
+    }
+    extern_c_ret_abi_key(ty)
+}
+
+fn extern_c_ret_abi_key(ty: &Ty) -> String {
+    match ty {
+        Ty::Void => "void".to_string(),
+        Ty::Bool => "i1".to_string(),
+        Ty::U8 => "i8".to_string(),
+        Ty::I32 | Ty::U32 => "i32".to_string(),
+        Ty::I64 | Ty::U64 => "i64".to_string(),
+        Ty::F32 => "float".to_string(),
+        Ty::F64 => "double".to_string(),
+        Ty::Str | Ty::Ptr { .. } | Ty::Ref { .. } => "ptr".to_string(),
+        Ty::Struct(sname) => format!("struct:{}", sname),
+        other => format!("other:{}", other.mangle()),
+    }
+}
+
+fn is_requires_mul_term(e: &HirExpr) -> bool {
+    match &e.kind {
+        HirExprKind::IntLit(_) | HirExprKind::Var(_) => e.ty == Ty::I64,
+        HirExprKind::Field { base, .. } => e.ty == Ty::I64 && is_requires_mul_term(base),
+        HirExprKind::Binary {
+            op: BinOp::Mul,
+            lhs,
+            rhs,
+        } => e.ty == Ty::I64 && is_requires_mul_term(lhs) && is_requires_mul_term(rhs),
+        _ => false,
+    }
+}
+
+fn hir_int_lit(v: i64, span: Span) -> HirExpr {
+    HirExpr {
+        kind: HirExprKind::IntLit(v),
+        ty: Ty::I64,
+        span,
+    }
+}
+
+fn hir_bin(op: BinOp, lhs: HirExpr, rhs: HirExpr, ty: Ty, span: Span) -> HirExpr {
+    HirExpr {
+        kind: HirExprKind::Binary {
+            op,
+            lhs: Box::new(lhs),
+            rhs: Box::new(rhs),
+        },
+        ty,
+        span,
+    }
+}
+
+/// Builds an exact 64-bit two's-complement signed-multiplication non-overflow guard:
+/// `a == 0 || ((a != -1 || b != i64::MIN) && ((a * b) / a) == b)`.
+fn build_no_i64_mul_overflow_guard(a: &HirExpr, b: &HirExpr, span: Span) -> Option<HirExpr> {
+    if let (HirExprKind::IntLit(va), HirExprKind::IntLit(vb)) = (&a.kind, &b.kind) {
+        if va.checked_mul(*vb).is_some() {
+            return None;
+        }
+        return Some(HirExpr {
+            kind: HirExprKind::BoolLit(false),
+            ty: Ty::Bool,
+            span,
+        });
+    }
+    let a_eq_0 = hir_bin(BinOp::Eq, a.clone(), hir_int_lit(0, span), Ty::Bool, span);
+    let not_min_div = hir_bin(
+        BinOp::Or,
+        hir_bin(BinOp::Ne, a.clone(), hir_int_lit(-1, span), Ty::Bool, span),
+        hir_bin(
+            BinOp::Ne,
+            b.clone(),
+            hir_int_lit(i64::MIN, span),
+            Ty::Bool,
+            span,
+        ),
+        Ty::Bool,
+        span,
+    );
+    let prod = hir_bin(BinOp::Mul, a.clone(), b.clone(), Ty::I64, span);
+    let quot = hir_bin(BinOp::Div, prod, a.clone(), Ty::I64, span);
+    let roundtrip_ok = hir_bin(BinOp::Eq, quot, b.clone(), Ty::Bool, span);
+    Some(hir_bin(
+        BinOp::Or,
+        a_eq_0,
+        hir_bin(BinOp::And, not_min_div, roundtrip_ok, Ty::Bool, span),
+        Ty::Bool,
+        span,
+    ))
+}
+
+fn collect_i64_mul_guards(expr: &HirExpr, out: &mut Vec<HirExpr>) {
+    match &expr.kind {
+        HirExprKind::Binary { op, lhs, rhs } => {
+            collect_i64_mul_guards(lhs, out);
+            collect_i64_mul_guards(rhs, out);
+            if *op == BinOp::Mul && is_requires_mul_term(lhs) && is_requires_mul_term(rhs) {
+                if let Some(g) = build_no_i64_mul_overflow_guard(lhs, rhs, expr.span) {
+                    out.push(g);
+                }
+            }
+        }
+        HirExprKind::Unary { operand, .. } | HirExprKind::Cast { expr: operand, .. } => {
+            collect_i64_mul_guards(operand, out);
+        }
+        HirExprKind::Field { base, .. } | HirExprKind::VecLen { vec: base } => {
+            collect_i64_mul_guards(base, out);
+        }
+        _ => {}
+    }
+}
+
+/// Ensures `requires` preconditions containing `i64` multiplications (such as `data.len() >= rows * cols`
+/// or `data.len() >= d0 * d1 * d2`) trap cleanly via `zelo_contract_trap` on 64-bit signed overflow
+/// instead of silently wrapping modulo `2^64`.
+fn guard_requires_mul_overflow(req: HirExpr) -> HirExpr {
+    let span = req.span;
+    match req.kind {
+        HirExprKind::Binary {
+            op: op @ (BinOp::And | BinOp::Or),
+            lhs,
+            rhs,
+        } => HirExpr {
+            kind: HirExprKind::Binary {
+                op,
+                lhs: Box::new(guard_requires_mul_overflow(*lhs)),
+                rhs: Box::new(guard_requires_mul_overflow(*rhs)),
+            },
+            ty: req.ty,
+            span,
+        },
+        HirExprKind::Binary {
+            op: BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne,
+            ..
+        }
+        | HirExprKind::Unary {
+            op: UnaryOp::Not, ..
+        } => {
+            let mut guards = Vec::new();
+            collect_i64_mul_guards(&req, &mut guards);
+            if guards.is_empty() {
+                return req;
+            }
+            let mut iter = guards.into_iter();
+            let mut combined = iter.next().unwrap();
+            for g in iter {
+                combined = hir_bin(BinOp::And, combined, g, Ty::Bool, span);
+            }
+            hir_bin(BinOp::And, combined, req, Ty::Bool, span)
+        }
+        _ => req,
     }
 }

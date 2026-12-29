@@ -70,6 +70,18 @@ pub fn check_effects(prog: &HirProgram) -> Vec<Diagnostic> {
         }
     }
 
+    // Top-level `const` initializers MUST be strictly pure (zero FFI, I/O, FS, net, env, or clock effects)!
+    let pure_const_allowed: HashSet<String> = HashSet::new();
+    for c in &prog.consts {
+        check_expr_effects(
+            &c.value,
+            &format!("const {}", c.name),
+            &pure_const_allowed,
+            &fn_effects,
+            &mut errors,
+        );
+    }
+
     for f in &prog.functions {
         let allowed = fn_effects.get(&f.name).cloned().unwrap_or_default();
         // Enforce package-level capability sandbox ceiling from `zelo.toml` (`E0402`)!

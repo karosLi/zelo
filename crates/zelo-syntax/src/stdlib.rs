@@ -514,18 +514,18 @@ struct View3D<T> {
 }
 impl<T> View2D<T> {
     fn get(self, r: i64, c: i64) -> T
-        requires 0 <= r && r < self.rows && 0 <= c && c < self.cols && self.data.len() >= self.rows * self.cols
+        requires 0 <= r && r < self.rows && 0 <= c && c < self.cols && self.rows <= 3037000499 && self.cols <= 3037000499 && self.data.len() >= self.rows * self.cols
     {
         self.data[r * self.cols + c]
     }
     fn set(mut self, r: i64, c: i64, val: T)
-        requires 0 <= r && r < self.rows && 0 <= c && c < self.cols && self.data.len() >= self.rows * self.cols
+        requires 0 <= r && r < self.rows && 0 <= c && c < self.cols && self.rows <= 3037000499 && self.cols <= 3037000499 && self.data.len() >= self.rows * self.cols
     {
         var d = self.data
         d[r * self.cols + c] = val
     }
     fn row(self, r: i64) -> Slice<T>
-        requires 0 <= r && r < self.rows && self.cols >= 0 && self.data.len() >= self.rows * self.cols
+        requires 0 <= r && r < self.rows && self.cols >= 0 && self.rows <= 3037000499 && self.cols <= 3037000499 && self.data.len() >= self.rows * self.cols
     {
         let start = r * self.cols
         let d = self.data
@@ -537,12 +537,12 @@ impl<T> View2D<T> {
 }
 impl<T> View3D<T> {
     fn get(self, i: i64, j: i64, k: i64) -> T
-        requires 0 <= i && i < self.d0 && 0 <= j && j < self.d1 && 0 <= k && k < self.d2 && self.data.len() >= self.d0 * self.d1 * self.d2
+        requires 0 <= i && i < self.d0 && 0 <= j && j < self.d1 && 0 <= k && k < self.d2 && self.d0 <= 2097151 && self.d1 <= 2097151 && self.d2 <= 2097151 && self.data.len() >= self.d0 * self.d1 * self.d2
     {
         self.data[(i * self.d1 + j) * self.d2 + k]
     }
     fn set(mut self, i: i64, j: i64, k: i64, val: T)
-        requires 0 <= i && i < self.d0 && 0 <= j && j < self.d1 && 0 <= k && k < self.d2 && self.data.len() >= self.d0 * self.d1 * self.d2
+        requires 0 <= i && i < self.d0 && 0 <= j && j < self.d1 && 0 <= k && k < self.d2 && self.d0 <= 2097151 && self.d1 <= 2097151 && self.d2 <= 2097151 && self.data.len() >= self.d0 * self.d1 * self.d2
     {
         var d = self.data
         d[(i * self.d1 + j) * self.d2 + k] = val
@@ -552,42 +552,42 @@ impl<T> View3D<T> {
     }
 }
 fn std_tensor__view2d<T>(data: Slice<T>, rows: i64, cols: i64) -> View2D<T>
-    requires rows >= 0 && cols >= 0 && data.len() >= rows * cols
+    requires rows >= 0 && cols >= 0 && rows <= 3037000499 && cols <= 3037000499 && data.len() >= rows * cols
 {
     View2D<T> { data: data, rows: rows, cols: cols }
 }
 fn std_tensor__view3d<T>(data: Slice<T>, d0: i64, d1: i64, d2: i64) -> View3D<T>
-    requires d0 >= 0 && d1 >= 0 && d2 >= 0 && data.len() >= d0 * d1 * d2
+    requires d0 >= 0 && d1 >= 0 && d2 >= 0 && d0 <= 2097151 && d1 <= 2097151 && d2 <= 2097151 && data.len() >= d0 * d1 * d2
 {
     View3D<T> { data: data, d0: d0, d1: d1, d2: d2 }
 }
 fn std_tensor__idx2d(rows: i64, cols: i64, r: i64, c: i64) -> i64
-    requires 0 <= r && r < rows && 0 <= c && c < cols
+    requires 0 <= r && r < rows && 0 <= c && c < cols && rows <= 3037000499 && cols <= 3037000499
 {
     r * cols + c
 }
 fn std_tensor__get2d<T>(data: Slice<T>, rows: i64, cols: i64, r: i64, c: i64) -> T
-    requires 0 <= r && r < rows && 0 <= c && c < cols && data.len() >= rows * cols
+    requires 0 <= r && r < rows && 0 <= c && c < cols && rows <= 3037000499 && cols <= 3037000499 && data.len() >= rows * cols
 {
     data[r * cols + c]
 }
 fn std_tensor__set2d<T>(mut data: Slice<T>, rows: i64, cols: i64, r: i64, c: i64, val: T)
-    requires 0 <= r && r < rows && 0 <= c && c < cols && data.len() >= rows * cols
+    requires 0 <= r && r < rows && 0 <= c && c < cols && rows <= 3037000499 && cols <= 3037000499 && data.len() >= rows * cols
 {
     data[r * cols + c] = val
 }
 fn std_tensor__idx3d(d0: i64, d1: i64, d2: i64, i: i64, j: i64, k: i64) -> i64
-    requires 0 <= i && i < d0 && 0 <= j && j < d1 && 0 <= k && k < d2
+    requires 0 <= i && i < d0 && 0 <= j && j < d1 && 0 <= k && k < d2 && d0 <= 2097151 && d1 <= 2097151 && d2 <= 2097151
 {
     (i * d1 + j) * d2 + k
 }
 fn std_tensor__get3d<T>(data: Slice<T>, d0: i64, d1: i64, d2: i64, i: i64, j: i64, k: i64) -> T
-    requires 0 <= i && i < d0 && 0 <= j && j < d1 && 0 <= k && k < d2 && data.len() >= d0 * d1 * d2
+    requires 0 <= i && i < d0 && 0 <= j && j < d1 && 0 <= k && k < d2 && d0 <= 2097151 && d1 <= 2097151 && d2 <= 2097151 && data.len() >= d0 * d1 * d2
 {
     data[(i * d1 + j) * d2 + k]
 }
 fn std_tensor__set3d<T>(mut data: Slice<T>, d0: i64, d1: i64, d2: i64, i: i64, j: i64, k: i64, val: T)
-    requires 0 <= i && i < d0 && 0 <= j && j < d1 && 0 <= k && k < d2 && data.len() >= d0 * d1 * d2
+    requires 0 <= i && i < d0 && 0 <= j && j < d1 && 0 <= k && k < d2 && d0 <= 2097151 && d1 <= 2097151 && d2 <= 2097151 && data.len() >= d0 * d1 * d2
 {
     data[(i * d1 + j) * d2 + k] = val
 }

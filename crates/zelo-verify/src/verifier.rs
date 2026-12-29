@@ -133,6 +133,7 @@ pub fn verify_program(prog: &HirProgram) -> Result<ProofReport, Vec<Diagnostic>>
             unproved_ensures_spans: HashSet::new(),
             unproved_bounds_spans: HashSet::new(),
             unproved_div0_spans: HashSet::new(),
+            in_requires_assumption: false,
             loop_break_stack: Vec::new(),
             report: &mut report,
             errors: &mut errors,
@@ -168,6 +169,7 @@ struct FnVerifier<'a> {
     unproved_ensures_spans: HashSet<ProofKey>,
     unproved_bounds_spans: HashSet<ProofKey>,
     unproved_div0_spans: HashSet<ProofKey>,
+    in_requires_assumption: bool,
     loop_break_stack: Vec<Vec<Octagon>>,
     report: &'a mut ProofReport,
     errors: &'a mut Vec<Diagnostic>,
@@ -192,6 +194,7 @@ impl<'a> FnVerifier<'a> {
             }
         }
         // Apply `requires` contracts to entry Octagon (enforced by O(1) runtime entry check + caller static check!)
+        self.in_requires_assumption = true;
         for req in &func.requires {
             self.assume_cond(req, true, &mut oct);
             self.report.certificates.push(ProofCertificate {
@@ -202,6 +205,7 @@ impl<'a> FnVerifier<'a> {
                 witness: "enforced at entry & assumed into Octagon domain".into(),
             });
         }
+        self.in_requires_assumption = false;
         oct.close();
         self.verify_block(&func.body, &mut oct);
         if !oct.bottom {
@@ -1020,25 +1024,46 @@ impl<'a> FnVerifier<'a> {
         }
 
         // 4. Symbolic product `a * b` or `a * b * c` (for 2D & 3D stride verification!)
+        // Only assert `name >= 0` when `i128` upper bounds prove `i64` multiplication cannot wrap negative!
         if let Some((va, vb, vc)) = detect_3d_product(expr) {
             oct.product3_bounds
-                .insert(name.to_string(), (va.clone(), vb.clone(), vc.clone()));
+                .insert(name.to_string(), (va.clone(), vb.clone(), vc.clone(), false));
             if snap.lower_bound(&va).is_some_and(|l| l >= 0)
                 && snap.lower_bound(&vb).is_some_and(|l| l >= 0)
                 && snap.lower_bound(&vc).is_some_and(|l| l >= 0)
             {
-                oct.add_lower(name, 0);
+                if let (Some(ha), Some(hb), Some(hc)) = (
+                    snap.upper_bound(&va),
+                    snap.upper_bound(&vb),
+                    snap.upper_bound(&vc),
+                ) {
+                    if ha >= 0 && hb >= 0 && hc >= 0 {
+                        let prod_hi = (ha as i128) * (hb as i128) * (hc as i128);
+                        if prod_hi <= (i64::MAX as i128) {
+                            oct.add_lower(name, 0);
+                            oct.add_upper(name, prod_hi as i64);
+                        }
+                    }
+                }
             }
             oct.close();
             return;
         }
         if let Some((va, vb)) = detect_2d_product(expr) {
             oct.product_bounds
-                .insert(name.to_string(), (va.clone(), vb.clone()));
+                .insert(name.to_string(), (va.clone(), vb.clone(), false));
             if snap.lower_bound(&va).is_some_and(|l| l >= 0)
                 && snap.lower_bound(&vb).is_some_and(|l| l >= 0)
             {
-                oct.add_lower(name, 0);
+                if let (Some(ha), Some(hb)) = (snap.upper_bound(&va), snap.upper_bound(&vb)) {
+                    if ha >= 0 && hb >= 0 {
+                        let prod_hi = (ha as i128) * (hb as i128);
+                        if prod_hi <= (i64::MAX as i128) {
+                            oct.add_lower(name, 0);
+                            oct.add_upper(name, prod_hi as i64);
+                        }
+                    }
+                }
             }
             oct.close();
             return;
@@ -1195,11 +1220,17 @@ impl<'a> FnVerifier<'a> {
         if matches!(op, BinOp::Eq | BinOp::Ge) {
             if let Some((lv, 0)) = as_linear_var_offset(lhs, self.const_vals) {
                 if let Some((d0, d1, d2)) = detect_3d_product(rhs) {
-                    oct.add_lower(&lv, 0);
-                    oct.product3_bounds.insert(lv, (d0, d1, d2));
+                    if self.in_requires_assumption {
+                        oct.add_lower(&lv, 0);
+                    }
+                    oct.product3_bounds
+                        .insert(lv, (d0, d1, d2, self.in_requires_assumption));
                 } else if let Some((va, vb)) = detect_2d_product(rhs) {
-                    oct.add_lower(&lv, 0);
-                    oct.product_bounds.insert(lv, (va, vb));
+                    if self.in_requires_assumption {
+                        oct.add_lower(&lv, 0);
+                    }
+                    oct.product_bounds
+                        .insert(lv, (va, vb, self.in_requires_assumption));
                 }
             }
         }
@@ -1340,7 +1371,7 @@ impl<'a> FnVerifier<'a> {
                     .find(|(k, _)| oct.diff_upper(k, &lv).is_some_and(|d| d <= 0))
                     .map(|(_, pair)| pair.clone())
             });
-            if let Some((rows_v, cols_v)) = prod {
+            if let Some((rows_v, cols_v, checked_overflow)) = prod {
                 let (rows_match, cols_match) = if cols_v == cols {
                     (rows_v, cols_v)
                 } else if rows_v == cols {
@@ -1353,7 +1384,14 @@ impl<'a> FnVerifier<'a> {
                         && oct.diff_upper(&r, &rows_match).is_some_and(|d| d <= -1);
                     let c_ok = oct.lower_bound(&c).is_some_and(|l| l >= 0)
                         && oct.diff_upper(&c, &cols_match).is_some_and(|d| d <= -1);
-                    if r_ok && c_ok {
+                    let no_i64_overflow = checked_overflow
+                        || match (oct.upper_bound(&rows_match), oct.upper_bound(&cols_match)) {
+                            (Some(rh), Some(ch)) if rh >= 0 && ch >= 0 => {
+                                (rh as i128) * (ch as i128) <= (i64::MAX as i128)
+                            }
+                            _ => false,
+                        };
+                    if r_ok && c_ok && no_i64_overflow {
                         self.record_bounds_proof(
                             span,
                             container,
@@ -1375,7 +1413,7 @@ impl<'a> FnVerifier<'a> {
                     .find(|(k, _)| oct.diff_upper(k, &lv).is_some_and(|d| d <= 0))
                     .map(|(_, triple)| triple.clone())
             });
-            if let Some((d0_v, d1_v, d2_v)) = prod3 {
+            if let Some((d0_v, d1_v, d2_v, checked_overflow)) = prod3 {
                 if d1_idx == d1_v && d2_idx == d2_v {
                     let i_ok = oct.lower_bound(&iv).is_some_and(|l| l >= 0)
                         && oct.diff_upper(&iv, &d0_v).is_some_and(|d| d <= -1);
@@ -1383,7 +1421,18 @@ impl<'a> FnVerifier<'a> {
                         && oct.diff_upper(&jv, &d1_v).is_some_and(|d| d <= -1);
                     let k_ok = oct.lower_bound(&kv).is_some_and(|l| l >= 0)
                         && oct.diff_upper(&kv, &d2_v).is_some_and(|d| d <= -1);
-                    if i_ok && j_ok && k_ok {
+                    let no_i64_overflow = checked_overflow
+                        || match (
+                            oct.upper_bound(&d0_v),
+                            oct.upper_bound(&d1_v),
+                            oct.upper_bound(&d2_v),
+                        ) {
+                            (Some(h0), Some(h1), Some(h2)) if h0 >= 0 && h1 >= 0 && h2 >= 0 => {
+                                (h0 as i128) * (h1 as i128) * (h2 as i128) <= (i64::MAX as i128)
+                            }
+                            _ => false,
+                        };
+                    if i_ok && j_ok && k_ok && no_i64_overflow {
                         self.record_bounds_proof(
                             span,
                             container,
