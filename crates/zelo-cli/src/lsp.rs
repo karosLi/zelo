@@ -3305,7 +3305,7 @@ impl<'a> JsonParser<'a> {
                 break;
             }
         }
-        let s = &self.src[start..self.pos];
+        let s = self.src.get(start..self.pos)?;
         if !is_float {
             if let Ok(n) = s.parse::<i64>() {
                 return Some(JsonVal::Int(n));
@@ -3377,10 +3377,10 @@ impl<'a> JsonParser<'a> {
                             out.push(char::from_u32(u1 as u32).unwrap_or('\u{FFFD}'));
                         }
                     }
-                    other => out.push(other as char),
+                    _ => return None,
                 }
             } else {
-                let rem = &self.src[self.pos..];
+                let rem = self.src.get(self.pos..)?;
                 let ch = rem.chars().next()?;
                 out.push(ch);
                 self.pos += ch.len_utf8();

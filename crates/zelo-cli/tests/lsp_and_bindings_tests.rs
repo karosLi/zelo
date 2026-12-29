@@ -489,6 +489,45 @@ impl Config {
         missing_diag
     );
 
+    // 7. Malformed JSON with backslash before multi-byte UTF-8 (`\中` / `\🚀`) MUST NOT panic `zelo lsp`,
+    //    and `editors/vscode/*.json` must all be valid RFC 8259 JSON!
+    lsp.send("{\"jsonrpc\":\"2.0\",\"id\":701,\"method\":\"textDocument/hover\",\"params\":{\"x\":\"\\中\"}}");
+    let bad_esc_resp = lsp.recv();
+    assert!(
+        bad_esc_resp.contains("\"id\":701"),
+        "expected graceful response on malformed UTF-8 escape, got:\n{}",
+        bad_esc_resp
+    );
+    lsp.send("{\"jsonrpc\":\"2.0\",\"id\":702,\"method\":\"textDocument/hover\",\"params\":{\"x\":\"\\🚀\"}}");
+    let bad_emoji_resp = lsp.recv();
+    assert!(
+        bad_emoji_resp.contains("\"id\":702"),
+        "expected graceful response on malformed emoji escape, got:\n{}",
+        bad_emoji_resp
+    );
+    lsp.send("{\"jsonrpc\":\"2.0\",\"id\":703,\"method\":\"\\中\",\"params\":{}}");
+    let bad_method_resp = lsp.recv();
+    assert!(
+        bad_method_resp.contains("\"id\":703"),
+        "expected graceful response on malformed method UTF-8 escape, got:\n{}",
+        bad_method_resp
+    );
+
+    let json_val_check = Command::new("python3")
+        .args([
+            "-c",
+            "import json, pathlib, sys\nroot = pathlib.Path(sys.argv[1])\nfor rel in ['editors/vscode/package.json', 'editors/vscode/language-configuration.json', 'editors/vscode/syntaxes/zelo.tmLanguage.json']:\n    json.loads((root / rel).read_text(encoding='utf-8'))\nprint('VSCODE_JSON_OK')\n",
+            root.to_str().unwrap(),
+        ])
+        .output()
+        .expect("validate editors/vscode JSON files");
+    assert!(
+        json_val_check.status.success()
+            && String::from_utf8_lossy(&json_val_check.stdout).contains("VSCODE_JSON_OK"),
+        "editors/vscode JSON validation failed:\n{}",
+        String::from_utf8_lossy(&json_val_check.stderr)
+    );
+
     lsp.shutdown();
     let _ = fs::remove_dir_all(&tmp);
 }
