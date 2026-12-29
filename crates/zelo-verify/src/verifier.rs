@@ -533,6 +533,15 @@ impl<'a> FnVerifier<'a> {
                             }
                             _ => oct.forget(name),
                         }
+                    } else if let HirLValue::Field { .. } = target {
+                        if let Some(fpath) = lvalue_var_path(target) {
+                            if *op == AssignOp::Assign {
+                                self.assign_var_from_expr(&fpath, value, oct);
+                            } else {
+                                oct.forget(&fpath);
+                                oct.close();
+                            }
+                        }
                     }
                 }
                 HirStmt::If { cond, then_block, else_block, .. } => {
@@ -968,6 +977,30 @@ impl<'a> FnVerifier<'a> {
         }
 
         // Snapshot pre-assignment facts if rhs mentions `name` (e.g. `lo = lo + 1`)
+        if let HirExprKind::IfExpr { cond, then_block, else_block } = &expr.kind {
+            if then_block.stmts.is_empty() && else_block.stmts.is_empty() {
+                if let (Some(te), Some(ee)) = (&then_block.tail_expr, &else_block.tail_expr) {
+                    let mut m = HashSet::new();
+                    collect_mutated_vars_expr(expr, self.fn_param_modes, &mut m);
+                    if m.is_empty() {
+                        let mut t_oct = oct.clone();
+                        self.assume_cond(cond, true, &mut t_oct);
+                        t_oct.close();
+                        if !t_oct.bottom {
+                            self.assign_var_from_expr(name, te, &mut t_oct);
+                        }
+                        let mut e_oct = oct.clone();
+                        self.assume_cond(cond, false, &mut e_oct);
+                        e_oct.close();
+                        if !e_oct.bottom {
+                            self.assign_var_from_expr(name, ee, &mut e_oct);
+                        }
+                        *oct = join_reachable_oct(t_oct, e_oct);
+                        return;
+                    }
+                }
+            }
+        }
         let snap = oct.clone();
         oct.forget(name);
         if !name.starts_with("$len(") {
@@ -1041,6 +1074,95 @@ impl<'a> FnVerifier<'a> {
             }
             oct.close();
             return;
+        }
+
+        // 3b. Right-shift quotient `(x + c1) >> k` with `0 <= x + c1 <= i64::MAX`
+        if let HirExprKind::Binary { op: BinOp::Shr, lhs, rhs } = &expr.kind {
+            if let (Some((x, c1)), Some(k)) = (
+                as_linear_var_offset(lhs, self.const_vals),
+                eval_const_i64(rhs, self.const_vals),
+            ) {
+                if (1..=30).contains(&k) {
+                    let lo_ok = snap
+                        .lower_bound(&x)
+                        .and_then(|xl| xl.checked_add(c1))
+                        .filter(|&v| v >= 0);
+                    let no_hi_ov = c1 <= 0
+                        || snap
+                            .upper_bound(&x)
+                            .is_some_and(|xh| (xh as i128) + (c1 as i128) <= (i64::MAX as i128));
+                    if let (Some(xc_lo), true) = (lo_ok, no_hi_ov) {
+                        oct.add_lower(name, xc_lo >> (k as u32));
+                        if let Some(xh) = snap.upper_bound(&x) {
+                            let xc_hi = ((xh as i128) + (c1 as i128)) as i64;
+                            oct.add_upper(name, xc_hi >> (k as u32));
+                        }
+                        if x != name {
+                            if xc_lo >= 1 {
+                                oct.add_diff_le(name, &x, c1.saturating_sub(1));
+                            } else {
+                                oct.add_diff_le(name, &x, c1);
+                            }
+                            oct.shr_bounds.insert(name.to_string(), (x, c1, k as u32));
+                        }
+                        oct.close();
+                        return;
+                    }
+                }
+            }
+        }
+
+        // 3c. Left-shift affine `(v << k) + c` with `v >= 0`
+        if let Some((v, k, c)) = as_shifted_var_offset(expr, self.const_vals) {
+            if let Some(v_lo) = snap.lower_bound(&v) {
+                if v_lo >= 0 {
+                    let mut proved_no_ov = false;
+                    if let Some(v_hi) = snap.upper_bound(&v) {
+                        let lo128 = (v_lo as i128) * (1i128 << k) + (c as i128);
+                        let hi128 = (v_hi as i128) * (1i128 << k) + (c as i128);
+                        if lo128 >= (i64::MIN as i128) && hi128 <= (i64::MAX as i128) {
+                            proved_no_ov = true;
+                            oct.add_lower(name, lo128 as i64);
+                            oct.add_upper(name, hi128 as i64);
+                        }
+                    }
+                    for (q, (x, c1, k_q)) in &snap.shr_bounds {
+                        if *k_q != k || x == name {
+                            continue;
+                        }
+                        if let Some(d_vq) = snap.diff_upper(&v, q) {
+                            if d_vq <= 0 {
+                                let net_off =
+                                    (*c1 as i128) + (d_vq as i128) * (1i128 << k) + (c as i128);
+                                let lo128 = (v_lo as i128) * (1i128 << k) + (c as i128);
+                                let no_x_ov = net_off <= 0
+                                    || snap
+                                        .upper_bound(x)
+                                        .is_some_and(|xh| (xh as i128) + net_off <= (i64::MAX as i128));
+                                if no_x_ov
+                                    && lo128 >= (i64::MIN as i128)
+                                    && lo128 <= (i64::MAX as i128)
+                                    && net_off >= (-crate::octagon::INF as i128)
+                                    && net_off <= (crate::octagon::INF as i128)
+                                {
+                                    proved_no_ov = true;
+                                    oct.add_lower(name, lo128 as i64);
+                                    oct.add_diff_le(name, x, net_off as i64);
+                                }
+                            }
+                        }
+                    }
+                    if proved_no_ov && v != name {
+                        oct.add_diff_le(&v, name, c.saturating_neg());
+                        oct.close();
+                        return;
+                    }
+                    if proved_no_ov {
+                        oct.close();
+                        return;
+                    }
+                }
+            }
         }
 
         // 4. Symbolic product `a * b` or `a * b * c` (for 2D & 3D stride verification!)
@@ -1961,6 +2083,47 @@ fn as_linear_var_offset(expr: &HirExpr, consts: &HashMap<String, i64>) -> Option
     }
 }
 
+/// Detects affine power-of-2 shift `(v << k) + c` with `1 <= k <= 30`.
+fn as_shifted_var_offset(expr: &HirExpr, consts: &HashMap<String, i64>) -> Option<(String, u32, i64)> {
+    match &expr.kind {
+        HirExprKind::Binary { op: BinOp::Shl, lhs, rhs } => {
+            let k = eval_const_i64(rhs, consts)?;
+            if !(1..=30).contains(&k) {
+                return None;
+            }
+            let v = match &lhs.kind {
+                HirExprKind::Var(n) if !consts.contains_key(n) => n.clone(),
+                HirExprKind::Field { .. } => expr_var_path(lhs)?,
+                _ => return None,
+            };
+            Some((v, k as u32, 0))
+        }
+        HirExprKind::Binary { op: BinOp::Add, lhs, rhs } => {
+            if let (Some((v, k, c1)), Some(c2)) =
+                (as_shifted_var_offset(lhs, consts), eval_const_i64(rhs, consts))
+            {
+                Some((v, k, c1.saturating_add(c2)))
+            } else if let (Some(c1), Some((v, k, c2))) =
+                (eval_const_i64(lhs, consts), as_shifted_var_offset(rhs, consts))
+            {
+                Some((v, k, c1.saturating_add(c2)))
+            } else {
+                None
+            }
+        }
+        HirExprKind::Binary { op: BinOp::Sub, lhs, rhs } => {
+            if let (Some((v, k, c1)), Some(c2)) =
+                (as_shifted_var_offset(lhs, consts), eval_const_i64(rhs, consts))
+            {
+                Some((v, k, c1.saturating_sub(c2)))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Detects `lo + (hi - lo) / 2`, `lo + ((hi - lo) >> 1)`, or `(lo + hi) / 2`.
 fn detect_midpoint(expr: &HirExpr) -> Option<(String, String)> {
     if let HirExprKind::Binary { op: BinOp::Add, lhs, rhs } = &expr.kind {
@@ -2087,6 +2250,32 @@ fn join_reachable_oct(a: Octagon, b: Octagon) -> Octagon {
     }
 }
 
+fn collect_lvalue_index_expr_mutations(
+    lv: &HirLValue,
+    fn_param_modes: &HashMap<String, Vec<ParamMode>>,
+    out: &mut HashSet<String>,
+) {
+    match lv {
+        HirLValue::Var { .. } => {}
+        HirLValue::Field { base, .. } => {
+            collect_lvalue_index_expr_mutations(base, fn_param_modes, out);
+        }
+        HirLValue::VecIndex { base, index, .. } => {
+            collect_mutated_vars_expr(index, fn_param_modes, out);
+            collect_lvalue_index_expr_mutations(base, fn_param_modes, out);
+        }
+        HirLValue::TableColIndex { index, .. } => {
+            collect_mutated_vars_expr(index, fn_param_modes, out);
+        }
+        HirLValue::SharedIndex { row, col, .. } => {
+            collect_mutated_vars_expr(row, fn_param_modes, out);
+            if let Some(c) = col {
+                collect_mutated_vars_expr(c, fn_param_modes, out);
+            }
+        }
+    }
+}
+
 fn collect_mutated_vars_lvalue(
     lv: &HirLValue,
     fn_param_modes: &HashMap<String, Vec<ParamMode>>,
@@ -2097,14 +2286,16 @@ fn collect_mutated_vars_lvalue(
             out.insert(name.clone());
             out.insert(len_var(name));
         }
-        HirLValue::Field { base, .. } => {
-            collect_mutated_vars_lvalue(base, fn_param_modes, out);
-        }
-        HirLValue::VecIndex { base, index, .. } => {
-            collect_mutated_vars_expr(index, fn_param_modes, out);
-            if let HirLValue::VecIndex { .. } | HirLValue::Field { .. } = base.as_ref() {
-                collect_mutated_vars_lvalue(base, fn_param_modes, out);
+        HirLValue::Field { .. } => {
+            if let Some(fpath) = lvalue_var_path(lv) {
+                out.insert(fpath.clone());
+                out.insert(len_var(&fpath));
+            } else {
+                collect_lvalue_index_expr_mutations(lv, fn_param_modes, out);
             }
+        }
+        HirLValue::VecIndex { .. } => {
+            collect_lvalue_index_expr_mutations(lv, fn_param_modes, out);
         }
         HirLValue::TableColIndex { index, .. } => {
             collect_mutated_vars_expr(index, fn_param_modes, out);

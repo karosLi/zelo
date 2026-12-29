@@ -4,6 +4,24 @@ All notable changes to **Zelo** (`kiln-sh/Zelo`) are documented in this file.
 
 ---
 
+## [1.4.0] - 2026-12-30
+
+### Unsigned Semantics, Octagon Shift Proofs, Cross-Language Vectorized SwissTable IR Inlining & Hardware/SIMD Stdlib Accelerators
+
+- **Exact Unsigned Integer Semantics (`crates/zelo-syntax`, `crates/zelo-codegen-llvm`, `crates/zelo-codegen-native`, `crates/zelo-opt`)**: Added `Ty::is_unsigned()` and lowered `zext`, `lshr`, `udiv`/`urem`, `ult`/`ule`/`ugt`/`uge`, `uitofp`, and `fptoui` consistently across LLVM 22, Direct ARM64, E-graph, pure evaluator, and partial evaluator (skipping signed `INT_MIN / -1` traps on unsigned ops).
+- **Octagon Power-of-2 Shift Proofs & Field Mutation Precision (`crates/zelo-verify/src/{octagon,verifier}.rs`)**: Added `shr_bounds` quotient tracking, affine `(v << k) + c` transfer rules, pure `IfExpr` join transfer, and precise struct-field / `VecIndex` mutation tracking so `BinaryHeap::pop_or` / `pop` elide inner-loop bounds checks in safe Zelo code.
+- **Cross-Language Vectorized SwissTable IR Inlining (`crates/zelo-codegen-llvm/src/ir_gen.rs`, `runtime/zelo_rt.c`)**: Upgraded `ZeloMap` to a 16-way NEON mirrored-sentinel SwissTable with `_Static_assert`-verified ABI layout, outlined cold `rehash`/mismatch traps, and `available_externally` LLVM IR inlining for `Map<i64, V>` (`mapint`: **16.03 ms / 19.95 MiB** on M5 Pro, **1.19× faster** than Grace 0.2.11).
+- **Hardware & SIMD Stdlib Accelerators (`runtime/zelo_rt.c`, `crates/zelo-syntax/src/stdlib.rs`)**:
+  - Dual-pipeline ARMv8 `4x NEON 128-bit PMULL + 4x CRC32CX` `std.hash.crc32c_bytes` (**33.3 GB/s** warm, **10.51 ms** E2E on 100 MB, **1.16× faster** than Grace).
+  - IPS4o block-buffered MSD + 512 KiB LSD `std.sort.sort_i64` (**12.92 ms / 16.86 MiB** on 2M `i64`, **1.07× faster** than Grace) + generic Introsort `std.sort.sort_slice<T: Ord>`.
+  - ARM64 NEON `std.enc` (`base64_encode`, strict RFC 4648 `base64_decode` with 2-table `vqtbl4q_u8 + vqtbl1q_u8`, `hex_*`) — **13.20 ms** (**1.13× faster** than Grace).
+  - ARM64 NEON strict RFC 8259 flat-tape `std.json.JsonDoc` (**9.65 ms** on 100k records, **1.08× faster** than Grace).
+  - Prefetched 4-ary Floyd tournament `std.collections.BinaryHeap<T: Ord>` (**33.45 ms / 9.05 MiB**, **1.03× faster** than Grace).
+  - Hardware `std.crypto.sha256_into` / `sha256_hex` (`CommonCrypto` on macOS + portable fallback) — **28.02 ms / 65.42 MiB** on 64 MiB.
+  - 1-slot thread-local large-buffer reuse bin (`1 MiB..32 MiB`) with `pthread_key_t` and process destructor cleanup (`churn`: **214.97 ms / 9.06 MiB**, **3.88× faster** than Grace).
+
+---
+
 ## [1.3.0] - 2026-12-29
 
 ### Metal 4 Simdgroup Row-Parallel Lowering (4.4×–5.3× LLM Speedup), Capability-Gated Outbound C FFI, Recursive RAII Drop & DWARF v4, Zero-Copy Python/Swift Bindings & Multi-File LSP

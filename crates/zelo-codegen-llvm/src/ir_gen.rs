@@ -732,14 +732,9 @@ declare i64 @zelo_str_to_i64(ptr)
 declare i64 @zelo_str_hash(ptr)
 declare ptr @zelo_map_new(i64, i64)
 declare void @zelo_map_insert(ptr, i64, i64, i64)
-declare void @zelo_map_insert_i64(ptr, i64, i64) nounwind
 declare i64 @zelo_map_get_or(ptr, i64, i64, i64)
-declare i64 @zelo_map_get_or_i64(ptr, i64, i64) nounwind
 declare i8 @zelo_map_contains(ptr, i64, i64)
-declare i8 @zelo_map_contains_i64(ptr, i64) nounwind
 declare i8 @zelo_map_remove(ptr, i64, i64)
-declare i8 @zelo_map_remove_i64(ptr, i64) nounwind
-declare i64 @zelo_map_len(ptr)
 declare i8 @zelo_fs_exists(ptr)
 declare i64 @zelo_fs_file_size(ptr)
 declare ptr @zelo_fs_read_str(ptr)
@@ -816,6 +811,15 @@ declare double @llvm.maxnum.f64(double, double)
             let fn_ir = self.emit_fn(f);
             fns_ir.push_str(&fn_ir);
             fns_ir.push('\n');
+        }
+
+        if fns_ir.contains("@zelo_map_insert_i64")
+            || fns_ir.contains("@zelo_map_get_or_i64")
+            || fns_ir.contains("@zelo_map_contains_i64")
+            || fns_ir.contains("@zelo_map_remove_i64")
+            || fns_ir.contains("@zelo_map_len")
+        {
+            out.push_str(INLINE_ZELO_MAP_IR);
         }
 
         let mut metallib_glob = String::new();
@@ -7052,3 +7056,495 @@ fn expr_may_escape_str(
         _ => false,
     }
 }
+
+const INLINE_ZELO_MAP_IR: &str = r#"
+%ZeloMapKV = type { i64, i64 }
+%ZeloMapLayout = type { ptr, ptr, i64, i64, i64, i64, i64, i64, i64, i64 }
+declare void @zelo_map_grow_or_compact(ptr) cold nounwind
+declare void @zelo_map_key_mismatch_abort(ptr, i64) cold noreturn nounwind
+declare i64 @llvm.cttz.i64(i64, i1 immarg)
+
+define internal i64 @__zelo_swiss_match_byte(ptr %p, i8 %b) alwaysinline nounwind {
+  %g = load <16 x i8>, ptr %p, align 1
+  %i = insertelement <16 x i8> poison, i8 %b, i64 0
+  %s = shufflevector <16 x i8> %i, <16 x i8> poison, <16 x i32> zeroinitializer
+  %c = icmp eq <16 x i8> %g, %s
+  %c16 = sext <16 x i1> %c to <16 x i8>
+  %u16 = bitcast <16 x i8> %c16 to <8 x i16>
+  %sh = lshr <8 x i16> %u16, <i16 4, i16 4, i16 4, i16 4, i16 4, i16 4, i16 4, i16 4>
+  %nb = trunc <8 x i16> %sh to <8 x i8>
+  %m = bitcast <8 x i8> %nb to i64
+  %r = and i64 %m, 1229782938247303441
+  ret i64 %r
+}
+
+define internal i64 @__zelo_swiss_match_avail(ptr %p) alwaysinline nounwind {
+  %g = load <16 x i8>, ptr %p, align 1
+  %c = icmp slt <16 x i8> %g, zeroinitializer
+  %c16 = sext <16 x i1> %c to <16 x i8>
+  %u16 = bitcast <16 x i8> %c16 to <8 x i16>
+  %sh = lshr <8 x i16> %u16, <i16 4, i16 4, i16 4, i16 4, i16 4, i16 4, i16 4, i16 4>
+  %nb = trunc <8 x i16> %sh to <8 x i8>
+  %m = bitcast <8 x i8> %nb to i64
+  %r = and i64 %m, 1229782938247303441
+  ret i64 %r
+}
+
+define internal void @__zelo_swiss_set_ctrl(ptr %ctrl, i64 %cap, i64 %idx, i8 %val) alwaysinline nounwind {
+  %p0 = getelementptr inbounds i8, ptr %ctrl, i64 %idx
+  store i8 %val, ptr %p0, align 1
+  %mirror = icmp ult i64 %idx, 16
+  br i1 %mirror, label %do_m, label %done
+do_m:
+  %m_idx = add i64 %idx, %cap
+  %p1 = getelementptr inbounds i8, ptr %ctrl, i64 %m_idx
+  store i8 %val, ptr %p1, align 1
+  br label %done
+done:
+  ret void
+}
+
+define available_externally i64 @zelo_map_len(ptr %mp) alwaysinline nounwind {
+  %null = icmp eq ptr %mp, null
+  br i1 %null, label %ret0, label %ok
+ret0:
+  ret i64 0
+ok:
+  %lp = getelementptr inbounds %ZeloMapLayout, ptr %mp, i32 0, i32 2
+  %l = load i64, ptr %lp, align 8
+  ret i64 %l
+}
+
+define available_externally void @zelo_map_insert_i64(ptr %mp, i64 %key, i64 %val) alwaysinline nounwind {
+entry:
+  %null = icmp eq ptr %mp, null
+  br i1 %null, label %done, label %chk_kind
+chk_kind:
+  %kp = getelementptr inbounds %ZeloMapLayout, ptr %mp, i32 0, i32 6
+  %kis = load i64, ptr %kp, align 8
+  %bad = icmp ne i64 %kis, 0
+  br i1 %bad, label %mismatch, label %chk_growth
+mismatch:
+  call void @zelo_map_key_mismatch_abort(ptr %mp, i64 0)
+  unreachable
+chk_growth:
+  %gp = getelementptr inbounds %ZeloMapLayout, ptr %mp, i32 0, i32 4
+  %gl0 = load i64, ptr %gp, align 8
+  %need_grow = icmp sle i64 %gl0, 0
+  br i1 %need_grow, label %do_grow, label %hash
+do_grow:
+  call void @zelo_map_grow_or_compact(ptr %mp)
+  br label %hash
+hash:
+  %ctrl_p = getelementptr inbounds %ZeloMapLayout, ptr %mp, i32 0, i32 0
+  %ctrl = load ptr, ptr %ctrl_p, align 8
+  %kvs_p = getelementptr inbounds %ZeloMapLayout, ptr %mp, i32 0, i32 1
+  %kvs = load ptr, ptr %kvs_p, align 8
+  %len_p = getelementptr inbounds %ZeloMapLayout, ptr %mp, i32 0, i32 2
+  %cap_p = getelementptr inbounds %ZeloMapLayout, ptr %mp, i32 0, i32 3
+  %cap = load i64, ptr %cap_p, align 8
+  %tomb_p = getelementptr inbounds %ZeloMapLayout, ptr %mp, i32 0, i32 5
+  %tomb = load i64, ptr %tomb_p, align 8
+  %s0_p = getelementptr inbounds %ZeloMapLayout, ptr %mp, i32 0, i32 7
+  %s0 = load i64, ptr %s0_p, align 8
+  %x0 = xor i64 %key, %s0
+  %x0_sh = lshr i64 %x0, 30
+  %x1 = xor i64 %x0, %x0_sh
+  %x2 = mul i64 %x1, -4658895280553007687
+  %x2_sh = lshr i64 %x2, 27
+  %h = xor i64 %x2, %x2_sh
+  %h7 = and i64 %h, 127
+  %h2 = trunc i64 %h7 to i8
+  %h128 = zext i64 %h to i128
+  %c128 = zext i64 %cap to i128
+  %prod = mul nuw i128 %h128, %c128
+  %pos128 = lshr i128 %prod, 64
+  %pos0 = trunc i128 %pos128 to i64
+  %no_tomb = icmp eq i64 %tomb, 0
+  br i1 %no_tomb, label %fast_probe, label %slow_probe
+fast_probe:
+  %fpos = phi i64 [ %pos0, %hash ], [ %fnpos, %fast_next_grp ]
+  %fcg = getelementptr inbounds i8, ptr %ctrl, i64 %fpos
+  %fm0 = call i64 @__zelo_swiss_match_byte(ptr %fcg, i8 %h2)
+  %fhas_m = icmp ne i64 %fm0, 0
+  br i1 %fhas_m, label %fast_check_m, label %fast_after_m
+fast_check_m:
+  %fmask = phi i64 [ %fm0, %fast_probe ], [ %fnmask, %fast_next_m ]
+  %ftz = call i64 @llvm.cttz.i64(i64 %fmask, i1 true)
+  %flane = lshr i64 %ftz, 2
+  %fraw_idx = add i64 %fpos, %flane
+  %fov = icmp uge i64 %fraw_idx, %cap
+  %fw_idx = sub i64 %fraw_idx, %cap
+  %fidx = select i1 %fov, i64 %fw_idx, i64 %fraw_idx
+  %fep = getelementptr inbounds %ZeloMapKV, ptr %kvs, i64 %fidx
+  %fek = load i64, ptr %fep, align 8
+  %feq = icmp eq i64 %fek, %key
+  br i1 %feq, label %fast_update, label %fast_next_m
+fast_update:
+  %fvp = getelementptr inbounds %ZeloMapKV, ptr %kvs, i64 %fidx, i32 1
+  store i64 %val, ptr %fvp, align 8
+  br label %done
+fast_next_m:
+  %fm_sub = sub i64 %fmask, 1
+  %fnmask = and i64 %fmask, %fm_sub
+  %fmore = icmp ne i64 %fnmask, 0
+  br i1 %fmore, label %fast_check_m, label %fast_after_m
+fast_after_m:
+  %fem = call i64 @__zelo_swiss_match_byte(ptr %fcg, i8 -128)
+  %fhas_e = icmp ne i64 %fem, 0
+  br i1 %fhas_e, label %fast_insert, label %fast_next_grp
+fast_insert:
+  %fetz = call i64 @llvm.cttz.i64(i64 %fem, i1 true)
+  %felane = lshr i64 %fetz, 2
+  %feraw = add i64 %fpos, %felane
+  %feov = icmp uge i64 %feraw, %cap
+  %few = sub i64 %feraw, %cap
+  %fdst = select i1 %feov, i64 %few, i64 %feraw
+  call void @__zelo_swiss_set_ctrl(ptr %ctrl, i64 %cap, i64 %fdst, i8 %h2)
+  %fdk = getelementptr inbounds %ZeloMapKV, ptr %kvs, i64 %fdst
+  store i64 %key, ptr %fdk, align 8
+  %fdv = getelementptr inbounds %ZeloMapKV, ptr %kvs, i64 %fdst, i32 1
+  store i64 %val, ptr %fdv, align 8
+  %flen0 = load i64, ptr %len_p, align 8
+  %flen1 = add i64 %flen0, 1
+  store i64 %flen1, ptr %len_p, align 8
+  %fgl0 = load i64, ptr %gp, align 8
+  %fgl1 = sub i64 %fgl0, 1
+  store i64 %fgl1, ptr %gp, align 8
+  br label %done
+fast_next_grp:
+  %fp_add = add i64 %fpos, 16
+  %fp_ov = icmp uge i64 %fp_add, %cap
+  %fp_sub = sub i64 %fp_add, %cap
+  %fnpos = select i1 %fp_ov, i64 %fp_sub, i64 %fp_add
+  br label %fast_probe
+slow_probe:
+  %spos = phi i64 [ %pos0, %hash ], [ %snpos, %slow_next_grp ]
+  %fa_in = phi i64 [ -1, %hash ], [ %fa_next, %slow_next_grp ]
+  %scg = getelementptr inbounds i8, ptr %ctrl, i64 %spos
+  %sm0 = call i64 @__zelo_swiss_match_byte(ptr %scg, i8 %h2)
+  %shas_m = icmp ne i64 %sm0, 0
+  br i1 %shas_m, label %slow_check_m, label %slow_after_m
+slow_check_m:
+  %smask = phi i64 [ %sm0, %slow_probe ], [ %snmask, %slow_next_m ]
+  %stz = call i64 @llvm.cttz.i64(i64 %smask, i1 true)
+  %slane = lshr i64 %stz, 2
+  %sraw_idx = add i64 %spos, %slane
+  %sov = icmp uge i64 %sraw_idx, %cap
+  %sw_idx = sub i64 %sraw_idx, %cap
+  %sidx = select i1 %sov, i64 %sw_idx, i64 %sraw_idx
+  %sep = getelementptr inbounds %ZeloMapKV, ptr %kvs, i64 %sidx
+  %sek = load i64, ptr %sep, align 8
+  %seq = icmp eq i64 %sek, %key
+  br i1 %seq, label %slow_update, label %slow_next_m
+slow_update:
+  %svp = getelementptr inbounds %ZeloMapKV, ptr %kvs, i64 %sidx, i32 1
+  store i64 %val, ptr %svp, align 8
+  br label %done
+slow_next_m:
+  %sm_sub = sub i64 %smask, 1
+  %snmask = and i64 %smask, %sm_sub
+  %smore = icmp ne i64 %snmask, 0
+  br i1 %smore, label %slow_check_m, label %slow_after_m
+slow_after_m:
+  %fa_unset = icmp eq i64 %fa_in, -1
+  br i1 %fa_unset, label %slow_find_avail, label %slow_chk_emp
+slow_find_avail:
+  %sam = call i64 @__zelo_swiss_match_avail(ptr %scg)
+  %shas_a = icmp ne i64 %sam, 0
+  br i1 %shas_a, label %slow_set_avail, label %slow_chk_emp
+slow_set_avail:
+  %satz = call i64 @llvm.cttz.i64(i64 %sam, i1 true)
+  %salane = lshr i64 %satz, 2
+  %saraw = add i64 %spos, %salane
+  %saov = icmp uge i64 %saraw, %cap
+  %saw = sub i64 %saraw, %cap
+  %sa_idx = select i1 %saov, i64 %saw, i64 %saraw
+  br label %slow_chk_emp
+slow_chk_emp:
+  %fa_next = phi i64 [ %fa_in, %slow_after_m ], [ -1, %slow_find_avail ], [ %sa_idx, %slow_set_avail ]
+  %sem = call i64 @__zelo_swiss_match_byte(ptr %scg, i8 -128)
+  %shas_e = icmp ne i64 %sem, 0
+  br i1 %shas_e, label %slow_insert, label %slow_next_grp
+slow_insert:
+  %sc_ptr = getelementptr inbounds i8, ptr %ctrl, i64 %fa_next
+  %sc_old = load i8, ptr %sc_ptr, align 1
+  %was_emp = icmp eq i8 %sc_old, -128
+  br i1 %was_emp, label %dec_gl, label %dec_tomb
+dec_gl:
+  %sgl0 = load i64, ptr %gp, align 8
+  %sgl1 = sub i64 %sgl0, 1
+  store i64 %sgl1, ptr %gp, align 8
+  br label %slow_store
+dec_tomb:
+  %st0 = load i64, ptr %tomb_p, align 8
+  %st1 = sub i64 %st0, 1
+  store i64 %st1, ptr %tomb_p, align 8
+  br label %slow_store
+slow_store:
+  call void @__zelo_swiss_set_ctrl(ptr %ctrl, i64 %cap, i64 %fa_next, i8 %h2)
+  %sdk = getelementptr inbounds %ZeloMapKV, ptr %kvs, i64 %fa_next
+  store i64 %key, ptr %sdk, align 8
+  %sdv = getelementptr inbounds %ZeloMapKV, ptr %kvs, i64 %fa_next, i32 1
+  store i64 %val, ptr %sdv, align 8
+  %slen0 = load i64, ptr %len_p, align 8
+  %slen1 = add i64 %slen0, 1
+  store i64 %slen1, ptr %len_p, align 8
+  br label %done
+slow_next_grp:
+  %sp_add = add i64 %spos, 16
+  %sp_ov = icmp uge i64 %sp_add, %cap
+  %sp_sub = sub i64 %sp_add, %cap
+  %snpos = select i1 %sp_ov, i64 %sp_sub, i64 %sp_add
+  br label %slow_probe
+done:
+  ret void
+}
+
+define available_externally i64 @zelo_map_get_or_i64(ptr %mp, i64 %key, i64 %def_val) alwaysinline nounwind {
+entry:
+  %null = icmp eq ptr %mp, null
+  br i1 %null, label %ret_def, label %chk_kind
+chk_kind:
+  %kp = getelementptr inbounds %ZeloMapLayout, ptr %mp, i32 0, i32 6
+  %kis = load i64, ptr %kp, align 8
+  %bad = icmp ne i64 %kis, 0
+  br i1 %bad, label %mismatch, label %chk_len
+mismatch:
+  call void @zelo_map_key_mismatch_abort(ptr %mp, i64 0)
+  unreachable
+chk_len:
+  %lp = getelementptr inbounds %ZeloMapLayout, ptr %mp, i32 0, i32 2
+  %len = load i64, ptr %lp, align 8
+  %empty = icmp eq i64 %len, 0
+  br i1 %empty, label %ret_def, label %hash
+hash:
+  %ctrl_p = getelementptr inbounds %ZeloMapLayout, ptr %mp, i32 0, i32 0
+  %ctrl = load ptr, ptr %ctrl_p, align 8
+  %kvs_p = getelementptr inbounds %ZeloMapLayout, ptr %mp, i32 0, i32 1
+  %kvs = load ptr, ptr %kvs_p, align 8
+  %cap_p = getelementptr inbounds %ZeloMapLayout, ptr %mp, i32 0, i32 3
+  %cap = load i64, ptr %cap_p, align 8
+  %s0_p = getelementptr inbounds %ZeloMapLayout, ptr %mp, i32 0, i32 7
+  %s0 = load i64, ptr %s0_p, align 8
+  %x0 = xor i64 %key, %s0
+  %x0_sh = lshr i64 %x0, 30
+  %x1 = xor i64 %x0, %x0_sh
+  %x2 = mul i64 %x1, -4658895280553007687
+  %x2_sh = lshr i64 %x2, 27
+  %h = xor i64 %x2, %x2_sh
+  %h7 = and i64 %h, 127
+  %h2 = trunc i64 %h7 to i8
+  %h128 = zext i64 %h to i128
+  %c128 = zext i64 %cap to i128
+  %prod = mul nuw i128 %h128, %c128
+  %pos128 = lshr i128 %prod, 64
+  %pos0 = trunc i128 %pos128 to i64
+  br label %probe
+probe:
+  %pos = phi i64 [ %pos0, %hash ], [ %npos, %next_grp ]
+  %cg = getelementptr inbounds i8, ptr %ctrl, i64 %pos
+  %m0 = call i64 @__zelo_swiss_match_byte(ptr %cg, i8 %h2)
+  %has_m = icmp ne i64 %m0, 0
+  br i1 %has_m, label %check_m, label %after_m
+check_m:
+  %mask = phi i64 [ %m0, %probe ], [ %nmask, %next_m ]
+  %tz = call i64 @llvm.cttz.i64(i64 %mask, i1 true)
+  %lane = lshr i64 %tz, 2
+  %raw_idx = add i64 %pos, %lane
+  %ov = icmp uge i64 %raw_idx, %cap
+  %w_idx = sub i64 %raw_idx, %cap
+  %idx = select i1 %ov, i64 %w_idx, i64 %raw_idx
+  %ep = getelementptr inbounds %ZeloMapKV, ptr %kvs, i64 %idx
+  %ek = load i64, ptr %ep, align 8
+  %eq = icmp eq i64 %ek, %key
+  br i1 %eq, label %found, label %next_m
+found:
+  %vp = getelementptr inbounds %ZeloMapKV, ptr %kvs, i64 %idx, i32 1
+  %vv = load i64, ptr %vp, align 8
+  ret i64 %vv
+next_m:
+  %m_sub = sub i64 %mask, 1
+  %nmask = and i64 %mask, %m_sub
+  %more = icmp ne i64 %nmask, 0
+  br i1 %more, label %check_m, label %after_m
+after_m:
+  %em = call i64 @__zelo_swiss_match_byte(ptr %cg, i8 -128)
+  %has_e = icmp ne i64 %em, 0
+  br i1 %has_e, label %ret_def, label %next_grp
+next_grp:
+  %p_add = add i64 %pos, 16
+  %p_ov = icmp uge i64 %p_add, %cap
+  %p_sub = sub i64 %p_add, %cap
+  %npos = select i1 %p_ov, i64 %p_sub, i64 %p_add
+  br label %probe
+ret_def:
+  ret i64 %def_val
+}
+
+define available_externally i8 @zelo_map_contains_i64(ptr %mp, i64 %key) alwaysinline nounwind {
+entry:
+  %null = icmp eq ptr %mp, null
+  br i1 %null, label %ret0, label %chk_kind
+chk_kind:
+  %kp = getelementptr inbounds %ZeloMapLayout, ptr %mp, i32 0, i32 6
+  %kis = load i64, ptr %kp, align 8
+  %bad = icmp ne i64 %kis, 0
+  br i1 %bad, label %mismatch, label %chk_len
+mismatch:
+  call void @zelo_map_key_mismatch_abort(ptr %mp, i64 0)
+  unreachable
+chk_len:
+  %lp = getelementptr inbounds %ZeloMapLayout, ptr %mp, i32 0, i32 2
+  %len = load i64, ptr %lp, align 8
+  %empty = icmp eq i64 %len, 0
+  br i1 %empty, label %ret0, label %hash
+hash:
+  %ctrl_p = getelementptr inbounds %ZeloMapLayout, ptr %mp, i32 0, i32 0
+  %ctrl = load ptr, ptr %ctrl_p, align 8
+  %kvs_p = getelementptr inbounds %ZeloMapLayout, ptr %mp, i32 0, i32 1
+  %kvs = load ptr, ptr %kvs_p, align 8
+  %cap_p = getelementptr inbounds %ZeloMapLayout, ptr %mp, i32 0, i32 3
+  %cap = load i64, ptr %cap_p, align 8
+  %s0_p = getelementptr inbounds %ZeloMapLayout, ptr %mp, i32 0, i32 7
+  %s0 = load i64, ptr %s0_p, align 8
+  %x0 = xor i64 %key, %s0
+  %x0_sh = lshr i64 %x0, 30
+  %x1 = xor i64 %x0, %x0_sh
+  %x2 = mul i64 %x1, -4658895280553007687
+  %x2_sh = lshr i64 %x2, 27
+  %h = xor i64 %x2, %x2_sh
+  %h7 = and i64 %h, 127
+  %h2 = trunc i64 %h7 to i8
+  %h128 = zext i64 %h to i128
+  %c128 = zext i64 %cap to i128
+  %prod = mul nuw i128 %h128, %c128
+  %pos128 = lshr i128 %prod, 64
+  %pos0 = trunc i128 %pos128 to i64
+  br label %probe
+probe:
+  %pos = phi i64 [ %pos0, %hash ], [ %npos, %next_grp ]
+  %cg = getelementptr inbounds i8, ptr %ctrl, i64 %pos
+  %m0 = call i64 @__zelo_swiss_match_byte(ptr %cg, i8 %h2)
+  %has_m = icmp ne i64 %m0, 0
+  br i1 %has_m, label %check_m, label %after_m
+check_m:
+  %mask = phi i64 [ %m0, %probe ], [ %nmask, %next_m ]
+  %tz = call i64 @llvm.cttz.i64(i64 %mask, i1 true)
+  %lane = lshr i64 %tz, 2
+  %raw_idx = add i64 %pos, %lane
+  %ov = icmp uge i64 %raw_idx, %cap
+  %w_idx = sub i64 %raw_idx, %cap
+  %idx = select i1 %ov, i64 %w_idx, i64 %raw_idx
+  %ep = getelementptr inbounds %ZeloMapKV, ptr %kvs, i64 %idx
+  %ek = load i64, ptr %ep, align 8
+  %eq = icmp eq i64 %ek, %key
+  br i1 %eq, label %found, label %next_m
+found:
+  ret i8 1
+next_m:
+  %m_sub = sub i64 %mask, 1
+  %nmask = and i64 %mask, %m_sub
+  %more = icmp ne i64 %nmask, 0
+  br i1 %more, label %check_m, label %after_m
+after_m:
+  %em = call i64 @__zelo_swiss_match_byte(ptr %cg, i8 -128)
+  %has_e = icmp ne i64 %em, 0
+  br i1 %has_e, label %ret0, label %next_grp
+next_grp:
+  %p_add = add i64 %pos, 16
+  %p_ov = icmp uge i64 %p_add, %cap
+  %p_sub = sub i64 %p_add, %cap
+  %npos = select i1 %p_ov, i64 %p_sub, i64 %p_add
+  br label %probe
+ret0:
+  ret i8 0
+}
+
+define available_externally i8 @zelo_map_remove_i64(ptr %mp, i64 %key) alwaysinline nounwind {
+entry:
+  %null = icmp eq ptr %mp, null
+  br i1 %null, label %ret0, label %chk_kind
+chk_kind:
+  %kp = getelementptr inbounds %ZeloMapLayout, ptr %mp, i32 0, i32 6
+  %kis = load i64, ptr %kp, align 8
+  %bad = icmp ne i64 %kis, 0
+  br i1 %bad, label %mismatch, label %chk_len
+mismatch:
+  call void @zelo_map_key_mismatch_abort(ptr %mp, i64 0)
+  unreachable
+chk_len:
+  %lp = getelementptr inbounds %ZeloMapLayout, ptr %mp, i32 0, i32 2
+  %len = load i64, ptr %lp, align 8
+  %empty = icmp eq i64 %len, 0
+  br i1 %empty, label %ret0, label %hash
+hash:
+  %ctrl_p = getelementptr inbounds %ZeloMapLayout, ptr %mp, i32 0, i32 0
+  %ctrl = load ptr, ptr %ctrl_p, align 8
+  %kvs_p = getelementptr inbounds %ZeloMapLayout, ptr %mp, i32 0, i32 1
+  %kvs = load ptr, ptr %kvs_p, align 8
+  %cap_p = getelementptr inbounds %ZeloMapLayout, ptr %mp, i32 0, i32 3
+  %cap = load i64, ptr %cap_p, align 8
+  %tomb_p = getelementptr inbounds %ZeloMapLayout, ptr %mp, i32 0, i32 5
+  %s0_p = getelementptr inbounds %ZeloMapLayout, ptr %mp, i32 0, i32 7
+  %s0 = load i64, ptr %s0_p, align 8
+  %x0 = xor i64 %key, %s0
+  %x0_sh = lshr i64 %x0, 30
+  %x1 = xor i64 %x0, %x0_sh
+  %x2 = mul i64 %x1, -4658895280553007687
+  %x2_sh = lshr i64 %x2, 27
+  %h = xor i64 %x2, %x2_sh
+  %h7 = and i64 %h, 127
+  %h2 = trunc i64 %h7 to i8
+  %h128 = zext i64 %h to i128
+  %c128 = zext i64 %cap to i128
+  %prod = mul nuw i128 %h128, %c128
+  %pos128 = lshr i128 %prod, 64
+  %pos0 = trunc i128 %pos128 to i64
+  br label %probe
+probe:
+  %pos = phi i64 [ %pos0, %hash ], [ %npos, %next_grp ]
+  %cg = getelementptr inbounds i8, ptr %ctrl, i64 %pos
+  %m0 = call i64 @__zelo_swiss_match_byte(ptr %cg, i8 %h2)
+  %has_m = icmp ne i64 %m0, 0
+  br i1 %has_m, label %check_m, label %after_m
+check_m:
+  %mask = phi i64 [ %m0, %probe ], [ %nmask, %next_m ]
+  %tz = call i64 @llvm.cttz.i64(i64 %mask, i1 true)
+  %lane = lshr i64 %tz, 2
+  %raw_idx = add i64 %pos, %lane
+  %ov = icmp uge i64 %raw_idx, %cap
+  %w_idx = sub i64 %raw_idx, %cap
+  %idx = select i1 %ov, i64 %w_idx, i64 %raw_idx
+  %ep = getelementptr inbounds %ZeloMapKV, ptr %kvs, i64 %idx
+  %ek = load i64, ptr %ep, align 8
+  %eq = icmp eq i64 %ek, %key
+  br i1 %eq, label %found, label %next_m
+found:
+  call void @__zelo_swiss_set_ctrl(ptr %ctrl, i64 %cap, i64 %idx, i8 -2)
+  %t0 = load i64, ptr %tomb_p, align 8
+  %t1 = add i64 %t0, 1
+  store i64 %t1, ptr %tomb_p, align 8
+  %l0 = load i64, ptr %lp, align 8
+  %l1 = sub i64 %l0, 1
+  store i64 %l1, ptr %lp, align 8
+  ret i8 1
+next_m:
+  %m_sub = sub i64 %mask, 1
+  %nmask = and i64 %mask, %m_sub
+  %more = icmp ne i64 %nmask, 0
+  br i1 %more, label %check_m, label %after_m
+after_m:
+  %em = call i64 @__zelo_swiss_match_byte(ptr %cg, i8 -128)
+  %has_e = icmp ne i64 %em, 0
+  br i1 %has_e, label %ret0, label %next_grp
+next_grp:
+  %p_add = add i64 %pos, 16
+  %p_ov = icmp uge i64 %p_add, %cap
+  %p_sub = sub i64 %p_add, %cap
+  %npos = select i1 %p_ov, i64 %p_sub, i64 %p_add
+  br label %probe
+ret0:
+  ret i8 0
+}
+"#;

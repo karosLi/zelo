@@ -26,7 +26,7 @@ use zelo_syntax::{
 };
 use zelo_verify::verify_program;
 
-const VERSION: &str = "zelo 1.3.0 (extern-c-ffi, raii-drop-dwarf, metal4-simd-rowpar, py-swift-bindings, multi-file-lsp, direct-arm64-neon, llvm-22-inproc, octagon-dbm)";
+const VERSION: &str = "zelo 1.4.0 (extern-c-ffi, raii-drop-dwarf, metal4-simd-rowpar, py-swift-bindings, multi-file-lsp, direct-arm64-neon, llvm-22-inproc, octagon-dbm)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BuildMode {

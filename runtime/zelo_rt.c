@@ -28,6 +28,9 @@
 #endif
 #if defined(__APPLE__)
 #include <CommonCrypto/CommonDigest.h>
+#include <malloc/malloc.h>
+#elif defined(__GLIBC__)
+#include <malloc.h>
 #endif
 
 #if defined(__aarch64__)
@@ -436,9 +439,74 @@ void *zelo_realloc_aligned(void *old_ptr, size_t old_bytes, size_t new_bytes) {
     return p;
 }
 
-// Fast 16B-aligned pure-CPU heap allocator (avoids 16 KiB posix_memalign VM-page rounding & memcpy overhead!).
+// Fast 16B-aligned pure-CPU heap allocator + 1-slot TLS large-buffer reuse bin (1 MiB..32 MiB).
+#define ZELO_LARGE_BIN_MIN ((size_t)1u << 20)
+#define ZELO_LARGE_BIN_MAX ((size_t)32u << 20)
+
+typedef struct {
+    void *ptr;
+    size_t cap;
+} ZeloTlsLargeBin;
+
+static _Thread_local ZeloTlsLargeBin tls_cpu_large_bin = { NULL, 0 };
+static pthread_once_t g_large_bin_key_once = PTHREAD_ONCE_INIT;
+static pthread_key_t g_large_bin_key;
+
+static inline size_t zelo_usable_alloc_size(const void *ptr) {
+#if defined(__APPLE__)
+    return malloc_size(ptr);
+#elif defined(__GLIBC__)
+    return malloc_usable_size((void *)ptr);
+#else
+    (void)ptr;
+    return 0;
+#endif
+}
+
+static void zelo_large_bin_tls_dtor(void *p) {
+    (void)p;
+    if (tls_cpu_large_bin.ptr) {
+        free(tls_cpu_large_bin.ptr);
+        tls_cpu_large_bin.ptr = NULL;
+        tls_cpu_large_bin.cap = 0;
+    }
+}
+
+static void zelo_large_bin_init_key(void) {
+    pthread_key_create(&g_large_bin_key, zelo_large_bin_tls_dtor);
+}
+
+__attribute__((destructor))
+static void zelo_large_bin_proc_dtor(void) {
+    if (tls_cpu_large_bin.ptr) {
+        free(tls_cpu_large_bin.ptr);
+        tls_cpu_large_bin.ptr = NULL;
+        tls_cpu_large_bin.cap = 0;
+    }
+    if (g_recycle_ptr) {
+        free(g_recycle_ptr);
+        g_recycle_ptr = NULL;
+        g_recycle_cap = 0;
+    }
+}
+
 void *zelo_alloc_cpu(size_t bytes) {
     if (bytes < 16) bytes = 16;
+    if (__builtin_expect(tls_cpu_large_bin.ptr != NULL, 0)) {
+        if (bytes >= ZELO_LARGE_BIN_MIN && tls_cpu_large_bin.cap >= bytes && tls_cpu_large_bin.cap <= bytes * 2) {
+            void *p = tls_cpu_large_bin.ptr;
+            tls_cpu_large_bin.ptr = NULL;
+            tls_cpu_large_bin.cap = 0;
+            atomic_fetch_add_explicit(&g_zelo_live_allocs, 1, memory_order_relaxed);
+            zelo_trap_track_add(p, 0);
+            return p;
+        }
+        if (bytes >= ZELO_LARGE_BIN_MIN) {
+            free(tls_cpu_large_bin.ptr);
+            tls_cpu_large_bin.ptr = NULL;
+            tls_cpu_large_bin.cap = 0;
+        }
+    }
     void *p = malloc(bytes);
     if (!p) abort();
     atomic_fetch_add_explicit(&g_zelo_live_allocs, 1, memory_order_relaxed);
@@ -506,9 +574,27 @@ void zelo_free_aligned(void *ptr) {
     if (!ptr) return;
     zelo_trap_track_remove(ptr);
     zelo_free_hook_fn hook = atomic_load_explicit(&g_zelo_free_hook, memory_order_acquire);
-    if (hook) hook(ptr);
-    free(ptr);
+    if (hook) {
+        hook(ptr);
+        free(ptr);
+        atomic_fetch_sub_explicit(&g_zelo_live_allocs, 1, memory_order_relaxed);
+        return;
+    }
     atomic_fetch_sub_explicit(&g_zelo_live_allocs, 1, memory_order_relaxed);
+    size_t usz = zelo_usable_alloc_size(ptr);
+    if (__builtin_expect(usz >= ZELO_LARGE_BIN_MIN && usz <= ZELO_LARGE_BIN_MAX, 0)) {
+        pthread_once(&g_large_bin_key_once, zelo_large_bin_init_key);
+        if (pthread_getspecific(g_large_bin_key) == NULL) {
+            pthread_setspecific(g_large_bin_key, (const void *)1);
+        }
+        if (tls_cpu_large_bin.ptr) {
+            free(tls_cpu_large_bin.ptr);
+        }
+        tls_cpu_large_bin.ptr = ptr;
+        tls_cpu_large_bin.cap = usz;
+        return;
+    }
+    free(ptr);
 }
 
 // Public C ABI helpers for zero-copy Apple Silicon Unified Memory buffers (always 16 KiB VM-page aligned).
@@ -1336,6 +1422,12 @@ typedef struct {
     _Atomic int64_t rc;
 } ZeloMap;
 
+_Static_assert(offsetof(ZeloMap, ctrl) == 0 && offsetof(ZeloMap, kvs) == 8 &&
+               offsetof(ZeloMap, len) == 16 && offsetof(ZeloMap, cap) == 24 &&
+               offsetof(ZeloMap, growth_left) == 32 && offsetof(ZeloMap, tombstones) == 40 &&
+               offsetof(ZeloMap, key_is_str) == 48 && offsetof(ZeloMap, seed0) == 56 &&
+               sizeof(ZeloMap) == 80, "ZeloMap ABI layout must match LLVM %ZeloMapLayout");
+
 static pthread_once_t g_map_seed_once = PTHREAD_ONCE_INIT;
 static uint64_t g_map_seed_k0 = 0x736f6d6570736575ULL;
 static uint64_t g_map_seed_k1 = 0x646f72616e646f6dULL;
@@ -1507,9 +1599,10 @@ void *zelo_map_new(int64_t init_cap, int64_t key_is_str) {
 }
 
 __attribute__((noinline, cold, noreturn))
-static void zelo_map_key_mismatch_abort(const ZeloMap *m, int64_t req) {
+void zelo_map_key_mismatch_abort(const void *mp, int64_t req) {
+    const ZeloMap *m = (const ZeloMap *)mp;
     fprintf(stderr, "zelo: Map key-type mismatch (constructed key_is_str=%lld, called with %lld)\n",
-            (long long)m->key_is_str, (long long)req);
+            (long long)(m ? m->key_is_str : -1), (long long)req);
     abort();
 }
 
@@ -1561,7 +1654,8 @@ static void zelo_map_rehash(ZeloMap *m, int64_t new_cap) {
 }
 
 __attribute__((noinline, cold))
-static void zelo_map_grow_or_compact(ZeloMap *m) {
+void zelo_map_grow_or_compact(void *mp) {
+    ZeloMap *m = (ZeloMap *)mp;
     int64_t target_cap = (m->len * 2 >= m->cap) ? (m->cap * 2) : m->cap;
     zelo_map_rehash(m, target_cap);
 }
@@ -3373,7 +3467,95 @@ char *zelo_http_post_local(int64_t port, const char *path, const char *body) {
 //     `std.enc`, `std.sort`, `std.json`)
 // ---------------------------------------------------------------------------
 
-// --- 11a. Hardware 4-way parallel CRC-32C (Castagnoli 0x82f63b78) + Static Byte-Sliced Shift LUT ---
+// --- 11a. Dual-Pipeline ARMv8 (4x NEON 128-bit PMULL + 4x CRC32CX) / Byte-Sliced LUT Fallback ---
+#if defined(__aarch64__) && defined(__ARM_FEATURE_CRC32) && defined(__ARM_FEATURE_CRYPTO)
+static inline uint8x16_t zelo_crc_neon_fold(uint8x16_t acc, uint8x16_t data_vec, poly64x2_t k_lo_hi) {
+    poly128_t p0 = vmull_p64(vgetq_lane_p64(vreinterpretq_p64_u8(acc), 0), vgetq_lane_p64(k_lo_hi, 0));
+    poly128_t p1 = vmull_high_p64(vreinterpretq_p64_u8(acc), k_lo_hi);
+    return veorq_u8(veorq_u8(vreinterpretq_u8_p128(p0), vreinterpretq_u8_p128(p1)), data_vec);
+}
+
+static inline uint32_t zelo_crc_neon_reduce(uint8x16_t acc) {
+    uint64_t lo = vgetq_lane_u64(vreinterpretq_u64_u8(acc), 0);
+    uint64_t hi = vgetq_lane_u64(vreinterpretq_u64_u8(acc), 1);
+    return __crc32cd(__crc32cd(0, lo), hi);
+}
+
+uint32_t zelo_crc32c_slice(const uint8_t *data, int64_t len) {
+    if (!data || len <= 0) return 0u;
+    size_t n = (size_t)len;
+    const uint8_t *p = data;
+    uint32_t crc = 0xffffffffu;
+    if (__builtin_expect((((uintptr_t)p) & 7u) != 0, 0)) {
+        while (n > 0 && (((uintptr_t)p) & 7u) != 0) {
+            crc = __crc32cb(crc, *p++);
+            n--;
+        }
+    }
+    if (n >= 4096u) {
+        const poly64x2_t k64 = { (poly64_t)0x740eef02ULL, (poly64_t)0x9e4addf8ULL };
+        const poly64x2_t k48 = { (poly64_t)0x1c291d04ULL, (poly64_t)0x1d82c63daULL };
+        const poly64x2_t k32 = { (poly64_t)0x1384aa63aULL, (poly64_t)0xba4fc28eULL };
+        const poly64x2_t k16 = { (poly64_t)0xf20c0dfeULL, (poly64_t)0x14cd00bd6ULL };
+        const poly64_t s2048 = (poly64_t)0x1a0f717c4ULL;
+        const poly64_t s1536 = (poly64_t)0x19b1afbc4ULL;
+        const poly64_t s1024 = (poly64_t)0x170076faULL;
+        const poly64_t s512  = (poly64_t)0xdd7e3b0cULL;
+        while (n >= 4096u) {
+            uint8x16_t v0 = vld1q_u8(p);
+            uint8x16_t v1 = vld1q_u8(p + 16);
+            uint8x16_t v2 = vld1q_u8(p + 32);
+            uint8x16_t v3 = vld1q_u8(p + 48);
+            v0 = veorq_u8(v0, vreinterpretq_u8_u32(vsetq_lane_u32(crc, vdupq_n_u32(0), 0)));
+            uint32_t c0 = 0u, c1 = 0u, c2 = 0u, c3 = 0u;
+            const uint8_t *q0 = p + 2048, *q1 = p + 2560, *q2 = p + 3072, *q3 = p + 3584;
+            for (size_t step = 1; step < 32; step++) {
+                const uint8_t *np = p + step * 64;
+                v0 = zelo_crc_neon_fold(v0, vld1q_u8(np),      k64);
+                v1 = zelo_crc_neon_fold(v1, vld1q_u8(np + 16), k64);
+                v2 = zelo_crc_neon_fold(v2, vld1q_u8(np + 32), k64);
+                v3 = zelo_crc_neon_fold(v3, vld1q_u8(np + 48), k64);
+                size_t co = (step - 1) * 16;
+                uint64_t a, b;
+                memcpy(&a, q0 + co, 8); memcpy(&b, q0 + co + 8, 8); c0 = __crc32cd(__crc32cd(c0, a), b);
+                memcpy(&a, q1 + co, 8); memcpy(&b, q1 + co + 8, 8); c1 = __crc32cd(__crc32cd(c1, a), b);
+                memcpy(&a, q2 + co, 8); memcpy(&b, q2 + co + 8, 8); c2 = __crc32cd(__crc32cd(c2, a), b);
+                memcpy(&a, q3 + co, 8); memcpy(&b, q3 + co + 8, 8); c3 = __crc32cd(__crc32cd(c3, a), b);
+            }
+            {
+                uint64_t a, b;
+                memcpy(&a, q0 + 496, 8); memcpy(&b, q0 + 504, 8); c0 = __crc32cd(__crc32cd(c0, a), b);
+                memcpy(&a, q1 + 496, 8); memcpy(&b, q1 + 504, 8); c1 = __crc32cd(__crc32cd(c1, a), b);
+                memcpy(&a, q2 + 496, 8); memcpy(&b, q2 + 504, 8); c2 = __crc32cd(__crc32cd(c2, a), b);
+                memcpy(&a, q3 + 496, 8); memcpy(&b, q3 + 504, 8); c3 = __crc32cd(__crc32cd(c3, a), b);
+            }
+            v3 = zelo_crc_neon_fold(v0, v3, k48);
+            v3 = zelo_crc_neon_fold(v1, v3, k32);
+            v3 = zelo_crc_neon_fold(v2, v3, k16);
+            uint32_t cn = zelo_crc_neon_reduce(v3);
+            uint64_t f = (uint64_t)vmull_p64((poly64_t)cn, s2048)
+                       ^ (uint64_t)vmull_p64((poly64_t)c0, s1536)
+                       ^ (uint64_t)vmull_p64((poly64_t)c1, s1024)
+                       ^ (uint64_t)vmull_p64((poly64_t)c2, s512);
+            crc = __crc32cd(0, f) ^ c3;
+            p += 4096u;
+            n -= 4096u;
+        }
+    }
+    while (n >= 8) {
+        uint64_t v;
+        memcpy(&v, p, 8);
+        crc = __crc32cd(crc, v);
+        p += 8;
+        n -= 8;
+    }
+    while (n > 0) {
+        crc = __crc32cb(crc, *p++);
+        n--;
+    }
+    return crc ^ 0xffffffffu;
+}
+#else
 #define ZELO_CRC32C_BLK 1024u
 
 static _Atomic int g_zelo_crc32c_state = 0; // 0=uninit, 1=initing, 2=ready
@@ -3551,6 +3733,7 @@ uint32_t zelo_crc32c_slice(const uint8_t *data, int64_t len) {
 #endif
     return crc ^ 0xffffffffu;
 }
+#endif
 
 // --- 11b. Hardware SHA-256 (Apple CommonCrypto ARMv8 SHA2 + portable fallback) ---
 #if !defined(__APPLE__)

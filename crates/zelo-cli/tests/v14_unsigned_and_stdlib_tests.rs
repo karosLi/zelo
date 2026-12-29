@@ -374,3 +374,121 @@ fn main() -> i64 with io {
     assert_eq!(run_zelo_build_exec(&dir, "large_ips4o_map", src, &["--release"]), "LARGE_IPS4O_MAP_OK");
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_v14_octagon_shift_map_inline_and_crc32c_tails() {
+    let dir = tmp_dir("opt4_verify");
+
+    // 1. Verify BinaryHeap<i64> gets Octagon shift bounds-check elision on --release
+    let heap_src = r#"
+use std.collections
+
+fn main() -> i64 with io {
+    var h = collections.heap_with_capacity<i64>(128)
+    var st: i64 = 42
+    for i in 0..128 {
+        st = (st * 1103515245 + 12345) & 2147483647
+        h.push(st)
+    }
+    var prev: i64 = 9223372036854775807
+    for i in 0..128 {
+        let v = h.pop_or(-1)
+        assert v <= prev
+        prev = v
+    }
+    println_str("HEAP_OK")
+    0
+}
+"#;
+    let heap_zl = dir.join("heap_elide.zl");
+    let heap_bin = dir.join("heap_elide_bin");
+    fs::write(&heap_zl, heap_src).expect("write heap zl");
+    let hb = Command::new(zelo_bin())
+        .args(["build", "--release"])
+        .arg(&heap_zl)
+        .arg("-o")
+        .arg(&heap_bin)
+        .output()
+        .expect("build heap");
+    let hb_out = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&hb.stdout),
+        String::from_utf8_lossy(&hb.stderr)
+    );
+    assert!(hb.status.success(), "heap build failed:\n{}", hb_out);
+    assert!(
+        hb_out.contains("elided ") && !hb_out.contains("elided 0 bounds"),
+        "expected Octagon shift bounds elision on BinaryHeap, got:\n{}",
+        hb_out
+    );
+    let hr = Command::new(&heap_bin).output().expect("run heap bin");
+    assert_eq!(String::from_utf8_lossy(&hr.stdout).trim(), "HEAP_OK");
+
+    // 2. Verify emit-ir contains cross-language `available_externally @zelo_map_get_or_i64`
+    let map_src = r#"
+fn main() -> i64 with io {
+    let m = Map<i64, i64>::with_capacity(16)
+    m.insert(7, 42)
+    println_i64(m.get_or(7, 0))
+    0
+}
+"#;
+    let map_zl = dir.join("map_inline.zl");
+    fs::write(&map_zl, map_src).expect("write map zl");
+    let mi = Command::new(zelo_bin())
+        .args(["emit-ir"])
+        .arg(&map_zl)
+        .output()
+        .expect("emit-ir map");
+    assert!(mi.status.success(), "emit-ir failed: {}", String::from_utf8_lossy(&mi.stderr));
+    let ir = String::from_utf8_lossy(&mi.stdout);
+    assert!(
+        ir.contains("define available_externally i64 @zelo_map_get_or_i64"),
+        "expected available_externally ZeloMap IR in emit-ir output"
+    );
+
+    // 3. Verify hybrid NEON PMULL + CRC32CX across exact & odd block boundaries (4095, 4096, 4097, 8193)
+    let crc_src = r#"
+use std.hash
+
+fn check_len(n: i64) -> i64 {
+    var b = Vec<u8>::zeroed(n)
+    for i in 0..n {
+        b[i] = ((i * 37 + 11) & 255) as u8
+    }
+    hash.crc32c_bytes(b[0..n]) as i64
+}
+
+fn main() -> i64 with io {
+    let c0 = check_len(4095)
+    let c1 = check_len(4096)
+    let c2 = check_len(4097)
+    let c3 = check_len(8193)
+    println_i64(c0)
+    println_i64(c1)
+    println_i64(c2)
+    println_i64(c3)
+    0
+}
+"#;
+    let out = run_zelo_build_exec(&dir, "crc_tails", crc_src, &["--release"]);
+    let got: Vec<u32> = out.lines().map(|l| l.trim().parse().expect("u32")).collect();
+    assert_eq!(got.len(), 4);
+    for (idx, &n) in [4095usize, 4096, 4097, 8193].iter().enumerate() {
+        let mut crc: u32 = 0xffff_ffff;
+        for i in 0..n {
+            crc ^= ((i * 37 + 11) & 255) as u32;
+            for _ in 0..8 {
+                crc = if (crc & 1) != 0 {
+                    (crc >> 1) ^ 0x82f6_3b78
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        let expected = crc ^ 0xffff_ffff;
+        assert_eq!(got[idx], expected, "CRC32C mismatch for len={}", n);
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

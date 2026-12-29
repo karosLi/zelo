@@ -138,8 +138,8 @@ brew install --formula packaging/homebrew/zelo.rb
 ### VS Code Extension (`.vsix`)
 
 ```sh
-python3 scripts/package_vsix.py --out zelo-vscode-v1.3.0.vsix
-code --install-extension zelo-vscode-v1.3.0.vsix
+python3 scripts/package_vsix.py --out zelo-vscode-v1.4.0.vsix
+code --install-extension zelo-vscode-v1.4.0.vsix
 ```
 
 ---
@@ -149,7 +149,7 @@ code --install-extension zelo-vscode-v1.3.0.vsix
 - [**15-Minute Tour (`docs/TOUR.md`)**](docs/TOUR.md) — language tour covering `extern "C" fn` (`with ffi`), Python/Swift zero-copy `--lib` embedding, `std.tensor`, `trait`, closures, `Slice<T>`, `impl`, `Option`/`Result`/`?`, Octagon proofs, Metal 4 GPU, and DWARF debugging.
 - [**Compiler & Runtime Architecture (`docs/ARCHITECTURE.md`)**](docs/ARCHITECTURE.md) — 6-crate workspace, Dual-Tier Direct ARM64 + LLVM 22, recursive RAII Drop + DWARF v4, Miné Octagon DBM, Metal 4 row-parallel lowering & `simdgroup_float8x8` Q8_0/Q4_0 GEMM, and C/Python/Swift ABI.
 - [**Security Model & Hardening (`SECURITY.md`)**](SECURITY.md) — memory safety, 64-bit stride overflow proofs, `with ffi` capability firewall, race-free `par`, recursive RAII Drop + string-arena escape fixpoint, recoverable `zelo_try_call`, and `zelo.toml` sandboxing.
-- [**Changelog (`CHANGELOG.md`)**](CHANGELOG.md) — complete release history from `v0.4.0` to `v1.3.0`.
+- [**Changelog (`CHANGELOG.md`)**](CHANGELOG.md) — complete release history from `v0.4.0` to `v1.4.0`.
 
 ## Quick Start & Verification
 

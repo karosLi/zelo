@@ -30,6 +30,8 @@ pub struct Octagon {
     pub product_bounds: HashMap<String, (String, String, bool)>,
     /// Symbolic 3D product inequalities `len_var >= a * b * c` `(a, b, c, checked_overflow)` (for 3D tensor stride verification).
     pub product3_bounds: HashMap<String, (String, String, String, bool)>,
+    /// Right-shift quotient bounds `q -> (x, c1, k)` where `q = (x + c1) >> k` with `0 <= x + c1 <= i64::MAX`.
+    pub shr_bounds: HashMap<String, (String, i64, u32)>,
 }
 
 impl Default for Octagon {
@@ -49,6 +51,7 @@ impl Octagon {
             nonzero_vars: HashSet::new(),
             product_bounds: HashMap::new(),
             product3_bounds: HashMap::new(),
+            shr_bounds: HashMap::new(),
         }
     }
 
@@ -177,6 +180,9 @@ impl Octagon {
                 && !matches_var_or_subpath(a, name)
                 && !matches_var_or_subpath(b, name)
                 && !matches_var_or_subpath(c, name)
+        });
+        self.shr_bounds.retain(|k, (x, _, _)| {
+            !matches_var_or_subpath(k, name) && !matches_var_or_subpath(x, name)
         });
         for (id, vname) in self.id_to_var.iter().enumerate() {
             if !matches_var_or_subpath(vname, name) {
@@ -337,6 +343,11 @@ impl Octagon {
                 }
             }
         }
+        for (k, v1) in &self.shr_bounds {
+            if other.shr_bounds.get(k) == Some(v1) {
+                res.shr_bounds.insert(k.clone(), v1.clone());
+            }
+        }
         res.close();
         res
     }
@@ -396,6 +407,7 @@ impl Octagon {
             }
             false
         });
+        res.shr_bounds.retain(|k, v1| next.shr_bounds.get(k) == Some(v1));
         res.close();
         res
     }
