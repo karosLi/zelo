@@ -1049,9 +1049,11 @@ entry:
                 &fg.mctx.enum_map,
                 &fg.mctx.table_map,
             );
+        let param_names_set: HashSet<String> =
+            func.params.iter().map(|p| p.name.clone()).collect();
         let use_fn_str_arena = fn_allocs_str
             && !ret_has_other_str
-            && !block_may_escape_str(&func.body, &HashSet::new(), fg.mctx);
+            && !block_may_escape_str(&func.body, &HashSet::new(), &param_names_set, fg.mctx);
         fg.push_drop_scope(false, use_fn_str_arena);
         if let Some(scope) = fg.drop_scopes.last_mut() {
             for (slot, own_flag, ty) in take_param_drops {
@@ -1933,13 +1935,14 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 &self.mctx.enum_map,
                 &self.mctx.table_map,
             );
+        let outer_var_names: HashSet<String> = self.locals.keys().cloned().collect();
         let can_str_arena = !self.is_in_outlined_kernel()
             && crate::drop_gen::block_allocates_strings_with_fns(
                 body,
                 &self.mctx.str_allocating_fns,
             )
             && !ret_has_other_str
-            && !block_may_escape_str(body, &HashSet::new(), self.mctx);
+            && !block_may_escape_str(body, &HashSet::new(), &outer_var_names, self.mctx);
         let saved_locals = self.locals.clone();
         let saved_owns = self.local_own_flags.clone();
         self.push_drop_scope(true, can_str_arena);
@@ -6219,6 +6222,7 @@ fn ty_has_view_or_map(ty: &Ty, mctx: &ModuleCtx<'_>) -> bool {
 
 fn collect_declared_pure_containers_block(
     blk: &HirBlock,
+    outer_excluded: &HashSet<String>,
     mctx: &ModuleCtx<'_>,
     pure_containers: &mut HashSet<String>,
     all_decl_names: &mut HashSet<String>,
@@ -6226,21 +6230,41 @@ fn collect_declared_pure_containers_block(
     for stmt in &blk.stmts {
         match stmt {
             HirStmt::Let { name, ty, .. } => {
-                all_decl_names.insert(name.clone());
-                if !ty_has_view_or_map(ty, mctx) {
-                    pure_containers.insert(name.clone());
+                if !outer_excluded.contains(name) {
+                    all_decl_names.insert(name.clone());
+                    if !ty_has_view_or_map(ty, mctx) {
+                        pure_containers.insert(name.clone());
+                    }
                 }
             }
             HirStmt::If { then_block, else_block, .. } => {
-                collect_declared_pure_containers_block(then_block, mctx, pure_containers, all_decl_names);
+                collect_declared_pure_containers_block(
+                    then_block,
+                    outer_excluded,
+                    mctx,
+                    pure_containers,
+                    all_decl_names,
+                );
                 if let Some(eb) = else_block {
-                    collect_declared_pure_containers_block(eb, mctx, pure_containers, all_decl_names);
+                    collect_declared_pure_containers_block(
+                        eb,
+                        outer_excluded,
+                        mctx,
+                        pure_containers,
+                        all_decl_names,
+                    );
                 }
             }
             HirStmt::While { body, .. }
             | HirStmt::ForRange { body, .. }
             | HirStmt::GpuFor2D { body, .. } => {
-                collect_declared_pure_containers_block(body, mctx, pure_containers, all_decl_names);
+                collect_declared_pure_containers_block(
+                    body,
+                    outer_excluded,
+                    mctx,
+                    pure_containers,
+                    all_decl_names,
+                );
             }
             _ => {}
         }
@@ -6456,26 +6480,17 @@ fn propagate_tainted_views_call(
 ) -> bool {
     let mut changed = false;
     let fn_params = mctx.fn_map.get(callee).map(|f| f.params.as_slice());
-    let has_nonlocal_view_source = args.iter().enumerate().any(|(j, (_, oa))| {
-        ty_has_view_or_map(&oa.ty, mctx)
-            && !expr_view_is_bounded_local(oa, pure_containers, all_decl_names, tainted, mctx)
-            && j < args.len()
-    });
-    if has_nonlocal_view_source {
-        for (idx, (call_mode, a)) in args.iter().enumerate() {
-            let decl_mode = fn_params.and_then(|ps| ps.get(idx)).map(|p| p.mode);
-            let is_mut =
-                matches!(call_mode, ParamMode::Mut) || matches!(decl_mode, Some(ParamMode::Mut));
-            if is_mut && ty_has_view_or_map(&a.ty, mctx) {
-                if let Some(root) = expr_root_var(a) {
-                    if tainted.insert(root.to_string()) {
-                        changed = true;
-                    }
+    for (idx, (call_mode, a)) in args.iter().enumerate() {
+        let decl_mode = fn_params.and_then(|ps| ps.get(idx)).map(|p| p.mode);
+        let is_mut =
+            matches!(call_mode, ParamMode::Mut) || matches!(decl_mode, Some(ParamMode::Mut));
+        if is_mut && ty_has_view_or_map(&a.ty, mctx) {
+            if let Some(root) = expr_root_var(a) {
+                if tainted.insert(root.to_string()) {
+                    changed = true;
                 }
             }
         }
-    }
-    for (_, a) in args {
         if propagate_tainted_views_expr(a, pure_containers, all_decl_names, mctx, tainted) {
             changed = true;
         }
@@ -6615,12 +6630,19 @@ fn propagate_tainted_views_expr(
 fn block_may_escape_str(
     blk: &HirBlock,
     local_names: &HashSet<String>,
+    outer_excluded: &HashSet<String>,
     mctx: &ModuleCtx<'_>,
 ) -> bool {
     let mut pure_containers = local_names.clone();
     let mut all_decl_names = local_names.clone();
-    collect_declared_pure_containers_block(blk, mctx, &mut pure_containers, &mut all_decl_names);
-    let mut tainted_view_vars = HashSet::new();
+    collect_declared_pure_containers_block(
+        blk,
+        outer_excluded,
+        mctx,
+        &mut pure_containers,
+        &mut all_decl_names,
+    );
+    let mut tainted_view_vars = outer_excluded.clone();
     while propagate_tainted_views_block(
         blk,
         &pure_containers,

@@ -675,6 +675,38 @@ fn sneak_if_reassigned_map(outer_map: Map<i64, str>, cond: bool) {
     m.insert(77, f"sneaky_map_{cond}")
 }
 
+fn rebind_slice_from_vec(mut s: Slice<str>, src: Vec<str>) {
+    s = src[0..2]
+}
+
+fn sneak_rebind_from_vec_call(mut outer_words: Vec<str>, cond: bool) {
+    var local_v = Vec<str>::zeroed(2)
+    var sl = local_v[0..2]
+    if cond {
+        rebind_slice_from_vec(mut sl, outer_words)
+    }
+    sl[0] = f"only_rebind_from_vec_{cond}"
+}
+
+fn sneak_shadowed_param(mut outer_words: Vec<str>, cond: bool) {
+    if cond {
+        var outer_words = Vec<str>::zeroed(2)
+        outer_words[0] = "dead_shadow"
+    }
+    outer_words[1] = f"shadow_guarded_{cond}"
+}
+
+fn check_two_hop_mut_slice_isolated() {
+    var backing2 = Vec<str>::zeroed(2)
+    var b2_sl = backing2[1..2]
+    write_via_two_hop_slice(mut b2_sl, 99)
+    for j in 0..8 {
+        let clob = f"INNER_CLOBBER_TWO_HOP_{j}"
+        assert clob.len() > 10
+    }
+    assert backing2[1] == "two_hop_slice_99"
+}
+
 fn clone_from_borrow(v: Vec<i64>) -> Vec<i64> {
     v
 }
@@ -808,18 +840,20 @@ pub fn verify_adversarial_soundness(iters: i64) -> i64 {
         for i in 0..2 {
             write_via_slice_holder(SliceHolder { data: backing[i..(i + 1)] }, i + 7)
         }
-        var backing2 = Vec<str>::zeroed(2)
-        var b2_sl = backing2[1..2]
-        write_via_two_hop_slice(mut b2_sl, 99)
+        check_two_hop_mut_slice_isolated()
         var mh_map = Map<i64, str>::new()
         for i in 0..4 {
             write_via_map_holder(MapHolder { map: mh_map }, i)
         }
-        //   (d) Audit #28 regressions: `if`-branch & loop back-edge `Slice<str>` / `Map` reassignment
+        //   (d) Audit #28 & #31 regressions: `if`/loop `Slice<str>` & `Map` reassignment,
+        //       `rebind_slice_from_vec(mut sl, outer_words)`, and shadowed param guard
         var sneak_w = Vec<str>::zeroed(2)
         sneak_if_reassigned_slice(mut sneak_w, true)
         sneak_loop_backedge_slice(mut sneak_w)
         sneak_if_reassigned_map(mh_map, true)
+        var rebind_w = Vec<str>::zeroed(2)
+        sneak_rebind_from_vec_call(mut rebind_w, true)
+        sneak_shadowed_param(mut rebind_w, false)
         // Clobber string arena after all slice/map writes to verify zero premature arena free!
         for j in 0..40 {
             let clob = f"CLOBBER_ARENA_BUFFER_XXXX_{j}_{it}"
@@ -829,11 +863,12 @@ pub fn verify_adversarial_soundness(iters: i64) -> i64 {
         assert words[3] == "loop_escaped_word_3"
         assert backing[0] == "holder_slice_str_7"
         assert backing[1] == "holder_slice_str_8"
-        assert backing2[1] == "two_hop_slice_99"
         assert mh_map.get_or(2, "") == "map_holder_val_2"
         assert sneak_w[0] == "sneaky_after_if_true"
         assert sneak_w[1] == "backedge_step_1"
         assert mh_map.get_or(77, "") == "sneaky_map_true"
+        assert rebind_w[0] == "only_rebind_from_vec_true"
+        assert rebind_w[1] == "shadow_guarded_false"
 
         //   (c) `take` parameter referenced in `ensures result.len() == v.len()` (both tail & `return`)
         var tv1 = Vec<i64>::new()
