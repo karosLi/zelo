@@ -1323,8 +1323,36 @@ fn verifier_audit_regressions_stride_overflow_const_effects_and_c_symbol_conflic
         "E0503",
     );
 
-    // 3c. Dynamic runtime overflow reproducers MUST trap cleanly (exit code, NEVER SIGBUS/SIGSEGV signal!)
-    let cases: &[(&str, &str)] = &[
+    // 3c. Struct/View2D mutation sub-path invalidation MUST forget `v.rows`, `v.cols`, `$len(v.data)`, and `product_bounds`!
+    let rep_mutated_view = check_ok(
+        r#"
+        struct Grid { data: Vec<i64>, rows: i64, cols: i64 }
+        fn clobber_grid(mut g: Grid) {
+            g = Grid { data: Vec<i64>::zeroed(1), rows: 1, cols: 1 }
+        }
+        fn after_mut_call(mut g: Grid, r: i64, c: i64) -> i64
+            requires g.rows == 4 && g.cols == 4 && r == 3 && c == 3 && g.data.len() >= g.rows * g.cols
+        {
+            clobber_grid(mut g)
+            g.data[r * g.cols + c]
+        }
+        fn after_field_assign(mut g: Grid, r: i64, c: i64) -> i64
+            requires g.rows == 4 && g.cols == 4 && r == 3 && c == 3 && g.data.len() >= g.rows * g.cols
+        {
+            g.data = Vec<i64>::zeroed(1)
+            g.data[r * g.cols + c]
+        }
+        "#,
+    );
+    assert_eq!(
+        rep_mutated_view.proved_bounds_count(),
+        0,
+        "mutating a struct via `mut` call or field assignment MUST invalidate all struct sub-path Octagon bounds"
+    );
+
+    // 3d. Dynamic runtime overflow & struct-mutation reproducers MUST trap cleanly when built & run DIRECTLY
+    // (NOT via `zelo run`, so `SIGBUS`/`SIGSEGV` signals or silent `rc=0` OOB reads can NEVER hide!).
+    let cases: &[(&str, &str, &str)] = &[
         // Exact @verifier 2D `std.tensor` reproducer (`2^32 * 2^32 == 0 mod 2^64`)
         (
             "tensor_2d_wrap_zero",
@@ -1337,6 +1365,7 @@ fn leak(rows: i64, cols: i64) -> i64 {
 }
 fn main() -> i64 { leak(4294967296, 4294967296) }
 "#,
+            "zelo: contract violation",
         ),
         // 2D `std.tensor` negative wrap (`3037000500^2` wraps negative in `i64`)
         (
@@ -1349,6 +1378,7 @@ fn leak_neg(rows: i64, cols: i64) -> i64 {
 }
 fn main() -> i64 { leak_neg(3037000500, 3037000500) }
 "#,
+            "zelo: contract violation",
         ),
         // 3D `std.tensor` overflow (`2097152 * 2097152 * 4194304 == 0 mod 2^64`)
         (
@@ -1362,8 +1392,9 @@ fn leak3(d0: i64, d1: i64, d2: i64) -> i64 {
 }
 fn main() -> i64 { leak3(2097152, 2097152, 4194304) }
 "#,
+            "zelo: contract violation",
         ),
-        // Custom `requires` 2D function with asymmetric overflow `(2, 2^62)` (works on BOTH direct-arm64 & LLVM!)
+        // Custom `requires` 2D function with asymmetric overflow `(2, 2^62)` (Direct ARM64 `--dev` & LLVM `--release`!)
         (
             "custom_requires_2d_asym",
             r#"
@@ -1378,6 +1409,85 @@ fn call_dyn(rows: i64, cols: i64) -> i64 {
 }
 fn main() -> i64 { call_dyn(2, 4611686018427387904) }
 "#,
+            "zelo: contract violation",
+        ),
+        // Exact @verifier #20 Finding 1 (2D struct-field `requires g.data.len() >= g.rows * g.cols` overflow!)
+        (
+            "struct_field_2d_overflow",
+            r#"
+struct Grid { data: Vec<i64>, rows: i64, cols: i64 }
+fn read_grid(g: Grid, r: i64, c: i64) -> i64
+    requires 0 <= r && r < g.rows && 0 <= c && c < g.cols && g.data.len() >= g.rows * g.cols
+{ g.data[r * g.cols + c] }
+fn main() -> i64 {
+    let g = Grid { data: Vec<i64>::zeroed(1), rows: 4294967296, cols: 4294967296 }
+    read_grid(g, 1, 0)
+}
+"#,
+            "zelo: contract violation",
+        ),
+        // 3D struct-field `requires v.data.len() >= v.d0 * v.d1 * v.d2` overflow (`(2097152, 2097152, 4194304)`)!
+        (
+            "struct_field_3d_overflow",
+            r#"
+struct Vol { data: Vec<i64>, d0: i64, d1: i64, d2: i64 }
+fn read_vol(v: Vol, i: i64, j: i64, k: i64) -> i64
+    requires 0 <= i && i < v.d0 && 0 <= j && j < v.d1 && 0 <= k && k < v.d2 && v.data.len() >= v.d0 * v.d1 * v.d2
+{ v.data[(i * v.d1 + j) * v.d2 + k] }
+fn main() -> i64 {
+    let v = Vol { data: Vec<i64>::zeroed(1), d0: 2097152, d1: 2097152, d2: 4194304 }
+    read_vol(v, 1, 0, 0)
+}
+"#,
+            "zelo: contract violation",
+        ),
+        // Exact @verifier #20 Finding 2 (`View2D` mutated via `clobber(mut v, tiny)` MUST NOT silently read OOB `rc=0`!)
+        (
+            "mutated_view2d_subpath_forget",
+            r#"
+use std.tensor
+fn clobber(mut v: View2D<i64>, tiny: Slice<i64>) { v = tensor.view2d(tiny, 1, 1) }
+fn exploit_view(mut v: View2D<i64>, tiny: Slice<i64>, r: i64, c: i64) -> i64
+    requires v.rows == 4 && v.cols == 4 && r == 3 && c == 3 && v.data.len() >= v.rows * v.cols
+{
+    clobber(mut v, tiny)
+    let _ = v.data[r * v.cols + c]
+    0
+}
+fn main() -> i64 {
+    var big = Vec<i64>::zeroed(16)
+    var small = Vec<i64>::zeroed(1)
+    var v = tensor.view2d(big[0..16], 4, 4)
+    exploit_view(mut v, small[0..1], 3, 3)
+}
+"#,
+            "zelo: index out of bounds",
+        ),
+        // Loop mutation of `View2D` sub-paths (`for` loop calling `clobber(mut v, tiny)`)
+        (
+            "loop_mutated_view2d_subpath_forget",
+            r#"
+use std.tensor
+fn clobber(mut v: View2D<i64>, tiny: Slice<i64>) { v = tensor.view2d(tiny, 1, 1) }
+fn exploit_loop(mut v: View2D<i64>, tiny: Slice<i64>, r: i64, c: i64) -> i64
+    requires v.rows == 4 && v.cols == 4 && r == 3 && c == 3 && v.data.len() >= v.rows * v.cols
+{
+    for step in 0..2 {
+        if step == 1 {
+            let _ = v.data[r * v.cols + c]
+        }
+        clobber(mut v, tiny)
+    }
+    0
+}
+fn main() -> i64 {
+    var big = Vec<i64>::zeroed(16)
+    var small = Vec<i64>::zeroed(1)
+    var v = tensor.view2d(big[0..16], 4, 4)
+    exploit_loop(mut v, small[0..1], 3, 3)
+}
+"#,
+            "zelo: index out of bounds",
         ),
         // Non-`requires` `if` branch overflow (`2^32 * 2^32 == 0`) — caught by retained runtime bounds trap!
         (
@@ -1392,33 +1502,64 @@ fn if_leak(rows: i64, cols: i64) -> i64 {
 }
 fn main() -> i64 { if_leak(4294967296, 4294967296) }
 "#,
+            "zelo: index out of bounds",
         ),
     ];
 
-    for (name, src) in cases {
+    for (name, src, expected_trap) in cases {
         let zl = tmp.join(format!("{}.zl", name));
         fs::write(&zl, src).unwrap();
         for mode in ["--dev", "--release"] {
-            let out = Command::new(zelo_bin)
-                .args(["run", mode, zl.to_str().unwrap()])
+            let bin = tmp.join(format!("{}_{}_bin", name, &mode[2..]));
+            let build_out = Command::new(zelo_bin)
+                .args([
+                    "build",
+                    mode,
+                    zl.to_str().unwrap(),
+                    "-o",
+                    bin.to_str().unwrap(),
+                ])
                 .env("ZELO_CACHE_DIR", tmp.join(format!("cache_{}_{}", name, &mode[2..])))
                 .output()
                 .unwrap();
             assert!(
-                !out.status.success(),
-                "case `{}` ({}) unexpectedly succeeded without trapping!",
+                build_out.status.success(),
+                "zelo build {} failed for `{}`: {}",
+                mode,
                 name,
-                mode
+                String::from_utf8_lossy(&build_out.stderr)
             );
-            // On Unix, a process killed by SIGBUS/SIGSEGV has `status.code() == None`!
-            // A clean Zelo contract/bounds trap exits cleanly with a concrete exit code (e.g. 101).
+            let run_out = Command::new(&bin).output().unwrap();
+            let stderr = String::from_utf8_lossy(&run_out.stderr);
             assert!(
-                out.status.code().is_some(),
-                "case `{}` ({}) crashed via signal (SIGBUS/SIGSEGV) instead of clean trap! status={:?}, stderr={}",
+                !run_out.status.success(),
+                "direct binary `{}` ({}) unexpectedly exited 0 without trapping! stderr={}",
                 name,
                 mode,
-                out.status,
-                String::from_utf8_lossy(&out.stderr)
+                stderr
+            );
+            // Direct binary execution: `zelo_rt.c` traps via `abort()` (`SIGABRT = 6`) while Direct ARM64
+            // exits `101`/`103`; OOB memory faults kill the process with `SIGBUS = 10` or `SIGSEGV = 11`!
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::ExitStatusExt;
+                let sig = run_out.status.signal();
+                assert!(
+                    sig != Some(10) && sig != Some(11),
+                    "direct binary `{}` ({}) crashed via memory fault signal {:?} (SIGBUS/SIGSEGV) instead of clean trap! stderr={}",
+                    name,
+                    mode,
+                    sig,
+                    stderr
+                );
+            }
+            assert!(
+                stderr.contains(expected_trap),
+                "direct binary `{}` ({}) expected trap `{}` in stderr, got: {}",
+                name,
+                mode,
+                expected_trap,
+                stderr
             );
         }
     }

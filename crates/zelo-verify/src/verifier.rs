@@ -295,7 +295,9 @@ impl<'a> FnVerifier<'a> {
                     HirLValue::Field { .. } => {
                         if let Some(fpath) = lvalue_var_path(target) {
                             oct.forget(&fpath);
-                            oct.forget(&len_var(&fpath));
+                            oct.close();
+                        } else if let Some(root) = lvalue_root_var_name(target) {
+                            oct.forget(root);
                             oct.close();
                         }
                     }
@@ -412,7 +414,12 @@ impl<'a> FnVerifier<'a> {
                 self.verify_expr(r_end, oct);
                 self.verify_expr(c_start, oct);
                 self.verify_expr(c_end, oct);
+                let mut mutated = HashSet::new();
+                collect_mutated_vars(body, self.fn_param_modes, &mut mutated);
                 let mut loop_oct = oct.clone();
+                for m in &mutated {
+                    loop_oct.forget(m);
+                }
                 self.constrain_var_ge_expr(row_var, r_start, &mut loop_oct);
                 self.constrain_var_le_expr(row_var, r_end, -1, &mut loop_oct);
                 self.constrain_var_ge_expr(col_var, c_start, &mut loop_oct);
@@ -421,6 +428,12 @@ impl<'a> FnVerifier<'a> {
                 self.loop_break_stack.push(Vec::new());
                 self.verify_block(body, &mut loop_oct);
                 let _ = self.loop_break_stack.pop();
+                for m in &mutated {
+                    oct.forget(m);
+                }
+                oct.forget(row_var);
+                oct.forget(col_var);
+                oct.close();
             }
             HirStmt::Return { value, span } => {
                 if let Some(v) = value {
@@ -448,28 +461,6 @@ impl<'a> FnVerifier<'a> {
             }
             HirStmt::Expr(e) => {
                 self.verify_expr(e, oct);
-                // If `.push(...)` is called on Vec/Table, its length increases by 1!
-                match &e.kind {
-                    HirExprKind::VecPush { vec, .. } => {
-                        if let HirExprKind::Var(vname) = &vec.kind {
-                            let lv = len_var(vname);
-                            let prev_lo = oct.lower_bound(&lv).unwrap_or(0);
-                            oct.forget(&lv);
-                            oct.add_lower(&lv, prev_lo.saturating_add(1));
-                            oct.close();
-                        }
-                    }
-                    HirExprKind::TablePush { table, .. } => {
-                        if let HirExprKind::Var(tname) = &table.kind {
-                            let lv = len_var(tname);
-                            let prev_lo = oct.lower_bound(&lv).unwrap_or(0);
-                            oct.forget(&lv);
-                            oct.add_lower(&lv, prev_lo.saturating_add(1));
-                            oct.close();
-                        }
-                    }
-                    _ => {}
-                }
             }
             HirStmt::Break(_) => {
                 if let Some(top) = self.loop_break_stack.last_mut() {
@@ -730,6 +721,13 @@ impl<'a> FnVerifier<'a> {
             HirExprKind::VecPush { vec, value } => {
                 self.verify_expr(vec, oct);
                 self.verify_expr(value, oct);
+                if let Some(vpath) = expr_var_path(vec) {
+                    let lv = len_var(&vpath);
+                    let prev_lo = oct.lower_bound(&lv).unwrap_or(0);
+                    oct.forget(&lv);
+                    oct.add_lower(&lv, prev_lo.saturating_add(1));
+                    oct.close();
+                }
             }
             HirExprKind::VecIndex { vec, index } => {
                 self.verify_expr(vec, oct);
@@ -742,6 +740,13 @@ impl<'a> FnVerifier<'a> {
                 self.verify_expr(table, oct);
                 for v in values {
                     self.verify_expr(v, oct);
+                }
+                if let Some(tpath) = expr_var_path(table) {
+                    let lv = len_var(&tpath);
+                    let prev_lo = oct.lower_bound(&lv).unwrap_or(0);
+                    oct.forget(&lv);
+                    oct.add_lower(&lv, prev_lo.saturating_add(1));
+                    oct.close();
                 }
             }
             HirExprKind::TableColIndex { table, index, .. } => {
@@ -835,7 +840,12 @@ impl<'a> FnVerifier<'a> {
                 self.verify_expr(init, oct);
                 self.verify_expr(start, oct);
                 self.verify_expr(end, oct);
+                let mut mutated = HashSet::new();
+                collect_mutated_vars(body, self.fn_param_modes, &mut mutated);
                 let mut loop_oct = oct.clone();
+                for m in &mutated {
+                    loop_oct.forget(m);
+                }
                 self.constrain_var_ge_expr(var, start, &mut loop_oct);
                 self.constrain_var_le_expr(var, end, -1, &mut loop_oct);
                 loop_oct.close();
@@ -876,8 +886,8 @@ impl<'a> FnVerifier<'a> {
                 let snap = oct.clone();
                 oct.forget(&lv);
                 oct.add_lower(&lv, 0);
-                if let HirExprKind::Var(bname) = &base.kind {
-                    let blv = len_var(bname);
+                if let Some(bpath) = expr_var_path(base) {
+                    let blv = len_var(&bpath);
                     oct.add_diff_le(&lv, &blv, 0); // slice.len <= base.len
                 }
                 if let (Some(sc), Some(ec)) = (
@@ -1891,6 +1901,17 @@ fn lvalue_var_path(lv: &HirLValue) -> Option<String> {
     }
 }
 
+fn lvalue_root_var_name(lv: &HirLValue) -> Option<&str> {
+    match lv {
+        HirLValue::Var { name, .. } => Some(name.as_str()),
+        HirLValue::Field { base, .. } | HirLValue::VecIndex { base, .. } => {
+            lvalue_root_var_name(base)
+        }
+        HirLValue::TableColIndex { table_var, .. } => Some(table_var.as_str()),
+        HirLValue::SharedIndex { .. } => None,
+    }
+}
+
 /// Extracts linear form `var + offset` where `var` can be a variable, struct field path, or `container.len()`.
 fn as_linear_var_offset(expr: &HirExpr, consts: &HashMap<String, i64>) -> Option<(String, i64)> {
     match &expr.kind {
@@ -2196,15 +2217,15 @@ fn collect_mutated_vars_expr(
             }
         }
         HirExprKind::VecPush { vec, value } => {
-            if let HirExprKind::Var(vname) = &vec.kind {
-                out.insert(len_var(vname));
+            if let Some(vpath) = expr_var_path(vec) {
+                out.insert(len_var(&vpath));
             }
             collect_mutated_vars_expr(vec, fn_param_modes, out);
             collect_mutated_vars_expr(value, fn_param_modes, out);
         }
         HirExprKind::TablePush { table, values, .. } => {
-            if let HirExprKind::Var(tname) = &table.kind {
-                out.insert(len_var(tname));
+            if let Some(tpath) = expr_var_path(table) {
+                out.insert(len_var(&tpath));
             }
             collect_mutated_vars_expr(table, fn_param_modes, out);
             for v in values {

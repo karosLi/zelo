@@ -4986,15 +4986,26 @@ fn extern_c_ret_abi_key(ty: &Ty) -> String {
     }
 }
 
-fn is_requires_mul_term(e: &HirExpr) -> bool {
+fn is_var_or_field_base(e: &HirExpr) -> bool {
     match &e.kind {
-        HirExprKind::IntLit(_) | HirExprKind::Var(_) => e.ty == Ty::I64,
-        HirExprKind::Field { base, .. } => e.ty == Ty::I64 && is_requires_mul_term(base),
+        HirExprKind::Var(_) => true,
+        HirExprKind::Field { base, .. } => is_var_or_field_base(base),
+        _ => false,
+    }
+}
+
+fn is_requires_mul_term(e: &HirExpr) -> bool {
+    if e.ty != Ty::I64 {
+        return false;
+    }
+    match &e.kind {
+        HirExprKind::IntLit(_) | HirExprKind::Var(_) => true,
+        HirExprKind::Field { base, .. } => is_var_or_field_base(base),
         HirExprKind::Binary {
             op: BinOp::Mul,
             lhs,
             rhs,
-        } => e.ty == Ty::I64 && is_requires_mul_term(lhs) && is_requires_mul_term(rhs),
+        } => is_requires_mul_term(lhs) && is_requires_mul_term(rhs),
         _ => false,
     }
 }
