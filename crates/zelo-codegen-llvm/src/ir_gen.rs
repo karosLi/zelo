@@ -714,6 +714,7 @@ declare void @zelo_free_aligned(ptr) nounwind
 declare void @zelo_map_retain(ptr) nounwind
 declare void @zelo_map_free(ptr) nounwind
 declare void @llvm.memcpy.p0.p0.i64(ptr noalias nocapture writeonly, ptr noalias nocapture readonly, i64, i1 immarg)
+declare void @llvm.prefetch.p0(ptr nocapture readonly, i32 immarg, i32 immarg, i32 immarg)
 declare i64 @zelo_str_mark() nounwind
 declare void @zelo_str_release(i64) nounwind
 declare void @zelo_str_release_keep(i64, ptr) nounwind
@@ -731,9 +732,13 @@ declare i64 @zelo_str_to_i64(ptr)
 declare i64 @zelo_str_hash(ptr)
 declare ptr @zelo_map_new(i64, i64)
 declare void @zelo_map_insert(ptr, i64, i64, i64)
+declare void @zelo_map_insert_i64(ptr, i64, i64) nounwind
 declare i64 @zelo_map_get_or(ptr, i64, i64, i64)
+declare i64 @zelo_map_get_or_i64(ptr, i64, i64) nounwind
 declare i8 @zelo_map_contains(ptr, i64, i64)
+declare i8 @zelo_map_contains_i64(ptr, i64) nounwind
 declare i8 @zelo_map_remove(ptr, i64, i64)
+declare i8 @zelo_map_remove_i64(ptr, i64) nounwind
 declare i64 @zelo_map_len(ptr)
 declare i8 @zelo_fs_exists(ptr)
 declare i64 @zelo_fs_file_size(ptr)
@@ -756,6 +761,13 @@ declare i64 @zelo_json_count_keys(ptr)
 declare ptr @zelo_json_get_str(ptr, ptr)
 declare i64 @zelo_json_get_i64(ptr, ptr, i64)
 declare ptr @zelo_json_escape(ptr)
+declare i32 @zelo_crc32c_slice(ptr, i64)
+declare i64 @zelo_sha256_into_slice(ptr, i64, ptr, i64)
+declare ptr @zelo_sha256_hex_slice(ptr, i64)
+declare void @zelo_base64_encode_slice(ptr, ptr, i64)
+declare void @zelo_base64_decode_slice(ptr, ptr, i64)
+declare void @zelo_sort_i64_slice(ptr, i64)
+declare void @zelo_json_parse_tape(ptr, ptr, i64)
 declare i64 @zelo_http_listen(i64)
 declare i64 @zelo_http_local_port(i64)
 declare i64 @zelo_http_accept(i64)
@@ -1838,6 +1850,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
         span: Span,
         check_proof: bool,
         rhs_const: Option<i64>,
+        is_unsigned: bool,
     ) -> String {
         let proved_nz = check_proof && self.is_div0_proved(span);
         if !proved_nz {
@@ -1851,7 +1864,8 @@ impl<'a, 'b> FnGen<'a, 'b> {
             let _ = writeln!(self.body, "  unreachable");
             let _ = writeln!(self.body, "{}:", l_ok);
         }
-        let need_ovf = matches!(lty, "i64" | "i32")
+        let need_ovf = !is_unsigned
+            && matches!(lty, "i64" | "i32")
             && !matches!(rhs_const, Some(c) if c != 0 && c != -1);
         if need_ovf {
             let min_val = if lty == "i32" { "-2147483648" } else { "-9223372036854775808" };
@@ -1870,7 +1884,12 @@ impl<'a, 'b> FnGen<'a, 'b> {
             let _ = writeln!(self.body, "{}:", l_ok);
         }
         let res = self.fresh_tmp();
-        let inst = if is_rem { "srem" } else { "sdiv" };
+        let inst = match (is_unsigned, is_rem) {
+            (true, true) => "urem",
+            (true, false) => "udiv",
+            (false, true) => "srem",
+            (false, false) => "sdiv",
+        };
         let _ = writeln!(self.body, "  {} = {} {} {}, {}", res, inst, lty, lv, rv);
         res
     }
@@ -3579,7 +3598,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
         let is_fp = ty.is_float();
         let lty = llvm_ty(ty);
         if !is_fp && matches!(op, AssignOp::DivAssign) {
-            return self.emit_safe_int_div_rem(false, &lty, lhs, rhs, span, false, None);
+            return self.emit_safe_int_div_rem(false, &lty, lhs, rhs, span, false, None, ty.is_unsigned());
         }
         let res = self.fresh_tmp();
         let inst = if is_fp {
@@ -3676,9 +3695,9 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 }
                 let r = self.fresh_tmp();
                 let op = if inner.ty.is_int() && to.is_float() {
-                    "sitofp"
+                    if inner.ty.is_unsigned() { "uitofp" } else { "sitofp" }
                 } else if inner.ty.is_float() && to.is_int() {
-                    "fptosi"
+                    if to.is_unsigned() { "fptoui" } else { "fptosi" }
                 } else if inner.ty.is_float() && to.is_float() {
                     if inner.ty.byte_size() < to.byte_size() {
                         "fpext"
@@ -3686,7 +3705,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
                         "fptrunc"
                     }
                 } else if inner.ty.byte_size() < to.byte_size() {
-                    "sext"
+                    if inner.ty.is_unsigned() { "zext" } else { "sext" }
                 } else {
                     "trunc"
                 };
@@ -3773,29 +3792,45 @@ impl<'a, 'b> FnGen<'a, 'b> {
                         _ => {}
                     }
                 } else {
+                    let is_u = lhs.ty.is_unsigned();
                     match op {
                         BinOp::Add => writeln!(self.body, "  {} = add {} {}, {}", res, lty, lv, rv).unwrap(),
                         BinOp::Sub => writeln!(self.body, "  {} = sub {} {}, {}", res, lty, lv, rv).unwrap(),
                         BinOp::Mul => writeln!(self.body, "  {} = mul {} {}, {}", res, lty, lv, rv).unwrap(),
                         BinOp::Div => {
                             let rc = if let HirExprKind::IntLit(v) = rhs.kind { Some(v) } else { None };
-                            return self.emit_safe_int_div_rem(false, lty, &lv, &rv, expr.span, true, rc);
+                            return self.emit_safe_int_div_rem(false, lty, &lv, &rv, expr.span, true, rc, is_u);
                         }
                         BinOp::Rem => {
                             let rc = if let HirExprKind::IntLit(v) = rhs.kind { Some(v) } else { None };
-                            return self.emit_safe_int_div_rem(true, lty, &lv, &rv, expr.span, true, rc);
+                            return self.emit_safe_int_div_rem(true, lty, &lv, &rv, expr.span, true, rc, is_u);
                         }
                         BinOp::BitAnd | BinOp::And => writeln!(self.body, "  {} = and {} {}, {}", res, lty, lv, rv).unwrap(),
                         BinOp::BitOr | BinOp::Or => writeln!(self.body, "  {} = or {} {}, {}", res, lty, lv, rv).unwrap(),
                         BinOp::BitXor => writeln!(self.body, "  {} = xor {} {}, {}", res, lty, lv, rv).unwrap(),
                         BinOp::Shl => writeln!(self.body, "  {} = shl {} {}, {}", res, lty, lv, rv).unwrap(),
-                        BinOp::Shr => writeln!(self.body, "  {} = ashr {} {}, {}", res, lty, lv, rv).unwrap(),
+                        BinOp::Shr => {
+                            let sh = if is_u { "lshr" } else { "ashr" };
+                            writeln!(self.body, "  {} = {} {} {}, {}", res, sh, lty, lv, rv).unwrap();
+                        }
                         BinOp::Eq => writeln!(self.body, "  {} = icmp eq {} {}, {}", res, lty, lv, rv).unwrap(),
                         BinOp::Ne => writeln!(self.body, "  {} = icmp ne {} {}, {}", res, lty, lv, rv).unwrap(),
-                        BinOp::Lt => writeln!(self.body, "  {} = icmp slt {} {}, {}", res, lty, lv, rv).unwrap(),
-                        BinOp::Le => writeln!(self.body, "  {} = icmp sle {} {}, {}", res, lty, lv, rv).unwrap(),
-                        BinOp::Gt => writeln!(self.body, "  {} = icmp sgt {} {}, {}", res, lty, lv, rv).unwrap(),
-                        BinOp::Ge => writeln!(self.body, "  {} = icmp sge {} {}, {}", res, lty, lv, rv).unwrap(),
+                        BinOp::Lt => {
+                            let p = if is_u { "ult" } else { "slt" };
+                            writeln!(self.body, "  {} = icmp {} {} {}, {}", res, p, lty, lv, rv).unwrap();
+                        }
+                        BinOp::Le => {
+                            let p = if is_u { "ule" } else { "sle" };
+                            writeln!(self.body, "  {} = icmp {} {} {}, {}", res, p, lty, lv, rv).unwrap();
+                        }
+                        BinOp::Gt => {
+                            let p = if is_u { "ugt" } else { "sgt" };
+                            writeln!(self.body, "  {} = icmp {} {} {}, {}", res, p, lty, lv, rv).unwrap();
+                        }
+                        BinOp::Ge => {
+                            let p = if is_u { "uge" } else { "sge" };
+                            writeln!(self.body, "  {} = icmp {} {} {}, {}", res, p, lty, lv, rv).unwrap();
+                        }
                     }
                 }
                 res
@@ -5098,12 +5133,20 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let k_bits = self.pack_val_to_i64(&k, &args[1].1.ty);
                 let v = self.emit_expr(&args[2].1);
                 let v_bits = self.pack_val_to_i64(&v, &args[2].1.ty);
-                let kis = self.emit_expr(&args[3].1);
-                let _ = writeln!(
-                    self.body,
-                    "  call void @zelo_map_insert(ptr {}, i64 {}, i64 {}, i64 {})",
-                    m, k_bits, v_bits, kis
-                );
+                if matches!(args[3].1.kind, HirExprKind::IntLit(0)) {
+                    let _ = writeln!(
+                        self.body,
+                        "  call void @zelo_map_insert_i64(ptr {}, i64 {}, i64 {})",
+                        m, k_bits, v_bits
+                    );
+                } else {
+                    let kis = self.emit_expr(&args[3].1);
+                    let _ = writeln!(
+                        self.body,
+                        "  call void @zelo_map_insert(ptr {}, i64 {}, i64 {}, i64 {})",
+                        m, k_bits, v_bits, kis
+                    );
+                }
                 return "0".to_string();
             }
             "__map_get_or" => {
@@ -5112,27 +5155,43 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let k_bits = self.pack_val_to_i64(&k, &args[1].1.ty);
                 let def = self.emit_expr(&args[2].1);
                 let def_bits = self.pack_val_to_i64(&def, &args[2].1.ty);
-                let kis = self.emit_expr(&args[3].1);
                 let raw = self.fresh_tmp();
-                let _ = writeln!(
-                    self.body,
-                    "  {} = call i64 @zelo_map_get_or(ptr {}, i64 {}, i64 {}, i64 {})",
-                    raw, m, k_bits, def_bits, kis
-                );
+                if matches!(args[3].1.kind, HirExprKind::IntLit(0)) {
+                    let _ = writeln!(
+                        self.body,
+                        "  {} = call i64 @zelo_map_get_or_i64(ptr {}, i64 {}, i64 {})",
+                        raw, m, k_bits, def_bits
+                    );
+                } else {
+                    let kis = self.emit_expr(&args[3].1);
+                    let _ = writeln!(
+                        self.body,
+                        "  {} = call i64 @zelo_map_get_or(ptr {}, i64 {}, i64 {}, i64 {})",
+                        raw, m, k_bits, def_bits, kis
+                    );
+                }
                 return self.unpack_i64_to_ty(&raw, ret_ty);
             }
             "__map_contains" => {
                 let m = self.emit_expr(&args[0].1);
                 let k = self.emit_expr(&args[1].1);
                 let k_bits = self.pack_val_to_i64(&k, &args[1].1.ty);
-                let kis = self.emit_expr(&args[2].1);
                 let r8 = self.fresh_tmp();
                 let r1 = self.fresh_tmp();
-                let _ = writeln!(
-                    self.body,
-                    "  {} = call i8 @zelo_map_contains(ptr {}, i64 {}, i64 {})",
-                    r8, m, k_bits, kis
-                );
+                if matches!(args[2].1.kind, HirExprKind::IntLit(0)) {
+                    let _ = writeln!(
+                        self.body,
+                        "  {} = call i8 @zelo_map_contains_i64(ptr {}, i64 {})",
+                        r8, m, k_bits
+                    );
+                } else {
+                    let kis = self.emit_expr(&args[2].1);
+                    let _ = writeln!(
+                        self.body,
+                        "  {} = call i8 @zelo_map_contains(ptr {}, i64 {}, i64 {})",
+                        r8, m, k_bits, kis
+                    );
+                }
                 let _ = writeln!(self.body, "  {} = icmp ne i8 {}, 0", r1, r8);
                 return r1;
             }
@@ -5140,14 +5199,22 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let m = self.emit_expr(&args[0].1);
                 let k = self.emit_expr(&args[1].1);
                 let k_bits = self.pack_val_to_i64(&k, &args[1].1.ty);
-                let kis = self.emit_expr(&args[2].1);
                 let r8 = self.fresh_tmp();
                 let r1 = self.fresh_tmp();
-                let _ = writeln!(
-                    self.body,
-                    "  {} = call i8 @zelo_map_remove(ptr {}, i64 {}, i64 {})",
-                    r8, m, k_bits, kis
-                );
+                if matches!(args[2].1.kind, HirExprKind::IntLit(0)) {
+                    let _ = writeln!(
+                        self.body,
+                        "  {} = call i8 @zelo_map_remove_i64(ptr {}, i64 {})",
+                        r8, m, k_bits
+                    );
+                } else {
+                    let kis = self.emit_expr(&args[2].1);
+                    let _ = writeln!(
+                        self.body,
+                        "  {} = call i8 @zelo_map_remove(ptr {}, i64 {}, i64 {})",
+                        r8, m, k_bits, kis
+                    );
+                }
                 let _ = writeln!(self.body, "  {} = icmp ne i8 {}, 0", r1, r8);
                 return r1;
             }
@@ -5193,6 +5260,82 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let v = self.fresh_tmp();
                 let _ = writeln!(self.body, "  {} = load %ZeloVec, ptr {}", v, slot);
                 return v;
+            }
+            "__rt_crc32c_slice" => {
+                let s = self.emit_expr(&args[0].1);
+                let len = self.fresh_tmp();
+                let ptr = self.fresh_tmp();
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 0", len, s);
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 2", ptr, s);
+                let _ = writeln!(self.body, "  {} = call i32 @zelo_crc32c_slice(ptr {}, i64 {})", r, ptr, len);
+                return r;
+            }
+            "__rt_sha256_into" => {
+                let s = self.emit_expr(&args[0].1);
+                let o = self.emit_expr(&args[1].1);
+                let dlen = self.fresh_tmp();
+                let dptr = self.fresh_tmp();
+                let olen = self.fresh_tmp();
+                let optr = self.fresh_tmp();
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 0", dlen, s);
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 2", dptr, s);
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 0", olen, o);
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 2", optr, o);
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_sha256_into_slice(ptr {}, i64 {}, ptr {}, i64 {})", r, dptr, dlen, optr, olen);
+                return r;
+            }
+            "__rt_sha256_hex" => {
+                let s = self.emit_expr(&args[0].1);
+                let len = self.fresh_tmp();
+                let ptr = self.fresh_tmp();
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 0", len, s);
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 2", ptr, s);
+                let _ = writeln!(self.body, "  {} = call ptr @zelo_sha256_hex_slice(ptr {}, i64 {})", r, ptr, len);
+                return r;
+            }
+            "__rt_base64_encode_slice" | "__rt_base64_decode_slice" | "__rt_json_parse_tape" => {
+                let s = self.emit_expr(&args[0].1);
+                let len = self.fresh_tmp();
+                let ptr = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 0", len, s);
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 2", ptr, s);
+                let slot = self.alloca_entry("rt_vec", ret_ty);
+                let rt = match callee {
+                    "__rt_base64_encode_slice" => "@zelo_base64_encode_slice",
+                    "__rt_base64_decode_slice" => "@zelo_base64_decode_slice",
+                    _ => "@zelo_json_parse_tape",
+                };
+                let _ = writeln!(self.body, "  call void {}(ptr {}, ptr {}, i64 {})", rt, slot, ptr, len);
+                let v = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = load %ZeloVec, ptr {}", v, slot);
+                return v;
+            }
+            "__rt_sort_i64_slice" => {
+                let s = self.emit_expr(&args[0].1);
+                let len = self.fresh_tmp();
+                let ptr = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 0", len, s);
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 2", ptr, s);
+                let _ = writeln!(self.body, "  call void @zelo_sort_i64_slice(ptr {}, i64 {})", ptr, len);
+                return "0".to_string();
+            }
+            "__rt_prefetch_vec" => {
+                let v = self.emit_expr(&args[0].1);
+                let idx = self.emit_expr(&args[1].1);
+                let elem_ty = match &args[0].1.ty {
+                    Ty::Vec(inner) | Ty::Slice(inner) => inner.as_ref().clone(),
+                    _ => Ty::I64,
+                };
+                let elty = llvm_ty(&elem_ty);
+                let dptr = self.fresh_tmp();
+                let addr = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 2", dptr, v);
+                let _ = writeln!(self.body, "  {} = getelementptr {}, ptr {}, i64 {}", addr, elty, dptr, idx);
+                let _ = writeln!(self.body, "  call void @llvm.prefetch.p0(ptr {}, i32 0, i32 3, i32 1)", addr);
+                return "0".to_string();
             }
             "fs_read_u8_slice" => {
                 let p = self.emit_expr(&args[0].1);

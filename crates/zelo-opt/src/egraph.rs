@@ -158,23 +158,22 @@ impl EGraph {
                             let ra = self.find_ro(a);
                             let rb = self.find_ro(b);
 
-                            // Constant folding (integer)
-                            if let (Some(va), Some(vb)) = (self.int_const(ra), self.int_const(rb)) {
-                                let folded = match op {
-                                    BinOp::Add => Some(va.wrapping_add(vb)),
-                                    BinOp::Sub => Some(va.wrapping_sub(vb)),
-                                    BinOp::Mul => Some(va.wrapping_mul(vb)),
-                                    BinOp::Div if vb != 0 => Some(va.wrapping_div(vb)),
-                                    BinOp::Rem if vb != 0 => Some(va.wrapping_rem(vb)),
-                                    BinOp::BitAnd => Some(va & vb),
-                                    BinOp::BitOr => Some(va | vb),
-                                    BinOp::BitXor => Some(va ^ vb),
-                                    BinOp::Shl => Some(va.wrapping_shl(vb as u32)),
-                                    BinOp::Shr => Some(va.wrapping_shr(vb as u32)),
-                                    _ => None,
-                                };
-                                if let Some(v) = folded {
-                                    actions.push((cid, ENode::Int(v)));
+                            // Constant folding (integer; Div/Rem/Shr depend on signedness, handled by typed passes)
+                            if !is_float && !matches!(op, BinOp::Div | BinOp::Rem | BinOp::Shr) {
+                                if let (Some(va), Some(vb)) = (self.int_const(ra), self.int_const(rb)) {
+                                    let folded = match op {
+                                        BinOp::Add => Some(va.wrapping_add(vb)),
+                                        BinOp::Sub => Some(va.wrapping_sub(vb)),
+                                        BinOp::Mul => Some(va.wrapping_mul(vb)),
+                                        BinOp::BitAnd => Some(va & vb),
+                                        BinOp::BitOr => Some(va | vb),
+                                        BinOp::BitXor => Some(va ^ vb),
+                                        BinOp::Shl => Some(va.wrapping_shl(vb as u32)),
+                                        _ => None,
+                                    };
+                                    if let Some(v) = folded {
+                                        actions.push((cid, ENode::Int(v)));
+                                    }
                                 }
                             }
                             // Constant folding (float)

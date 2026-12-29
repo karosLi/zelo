@@ -163,17 +163,7 @@ fn std_hash__fnv1a_bytes(data: Slice<u8>) -> i64 {
     h
 }
 fn std_hash__crc32c_bytes(data: Slice<u8>) -> u32 {
-    var crc: i64 = 0xffffffff
-    let n = data.len()
-    for i in 0..n {
-        let b = (data[i] as i64) & 255
-        crc = crc ^ b
-        for bit in 0..8 {
-            let mask = -(crc & 1)
-            crc = (crc >> 1) ^ (0x82f63b78 & mask)
-        }
-    }
-    ((crc ^ 0xffffffff) & 0xffffffff) as u32
+    __rt_crc32c_slice(data)
 }
 "#,
     },
@@ -283,169 +273,156 @@ fn std_crypto__store_u32_be(mut out32: Slice<u8>, off: i64, word: i64) {
     out32[off + 3] = (word & 255) as u8
 }
 fn std_crypto__sha256_into(data: Slice<u8>, mut out32: Slice<u8>) -> i64 {
-    if out32.len() < 32 {
-        return -1
-    }
-    let msg_len = data.len()
-    let blocks = (msg_len + 72) / 64
-    let total_len = blocks * 64
-
-    var h0: i64 = 0x6a09e667
-    var h1: i64 = 0xbb67ae85
-    var h2: i64 = 0x3c6ef372
-    var h3: i64 = 0xa54ff53a
-    var h4: i64 = 0x510e527f
-    var h5: i64 = 0x9b05688c
-    var h6: i64 = 0x1f83d9ab
-    var h7: i64 = 0x5be0cd19
-
-    var w = Vec<i64>::zeroed(64)
-    for blk in 0..blocks {
-        let base = blk * 64
-        for t in 0..16 {
-            let p = base + t * 4
-            let b0 = std_crypto__padded_byte(data, msg_len, total_len, p)
-            let b1 = std_crypto__padded_byte(data, msg_len, total_len, p + 1)
-            let b2 = std_crypto__padded_byte(data, msg_len, total_len, p + 2)
-            let b3 = std_crypto__padded_byte(data, msg_len, total_len, p + 3)
-            w[t] = ((b0 << 24) | (b1 << 16) | (b2 << 8) | b3) & 0xffffffff
-        }
-        for t in 16..64 {
-            let w15 = w[t - 15]
-            let w2 = w[t - 2]
-            let s0 = std_crypto__rotr32(w15, 7) ^ std_crypto__rotr32(w15, 18) ^ ((w15 & 0xffffffff) >> 3)
-            let s1 = std_crypto__rotr32(w2, 17) ^ std_crypto__rotr32(w2, 19) ^ ((w2 & 0xffffffff) >> 10)
-            w[t] = (w[t - 16] + s0 + w[t - 7] + s1) & 0xffffffff
-        }
-
-        var a = h0
-        var b = h1
-        var c = h2
-        var d = h3
-        var e = h4
-        var f = h5
-        var g = h6
-        var h = h7
-
-        for t in 0..64 {
-            let big_s1 = std_crypto__rotr32(e, 6) ^ std_crypto__rotr32(e, 11) ^ std_crypto__rotr32(e, 25)
-            let ch = (e & f) ^ (((~e) & 0xffffffff) & g)
-            let temp1 = (h + big_s1 + ch + std_crypto__k(t) + w[t]) & 0xffffffff
-            let big_s0 = std_crypto__rotr32(a, 2) ^ std_crypto__rotr32(a, 13) ^ std_crypto__rotr32(a, 22)
-            let maj = (a & b) ^ (a & c) ^ (b & c)
-            let temp2 = (big_s0 + maj) & 0xffffffff
-
-            h = g
-            g = f
-            f = e
-            e = (d + temp1) & 0xffffffff
-            d = c
-            c = b
-            b = a
-            a = (temp1 + temp2) & 0xffffffff
-        }
-
-        h0 = (h0 + a) & 0xffffffff
-        h1 = (h1 + b) & 0xffffffff
-        h2 = (h2 + c) & 0xffffffff
-        h3 = (h3 + d) & 0xffffffff
-        h4 = (h4 + e) & 0xffffffff
-        h5 = (h5 + f) & 0xffffffff
-        h6 = (h6 + g) & 0xffffffff
-        h7 = (h7 + h) & 0xffffffff
-    }
-
-    std_crypto__store_u32_be(mut out32, 0, h0)
-    std_crypto__store_u32_be(mut out32, 4, h1)
-    std_crypto__store_u32_be(mut out32, 8, h2)
-    std_crypto__store_u32_be(mut out32, 12, h3)
-    std_crypto__store_u32_be(mut out32, 16, h4)
-    std_crypto__store_u32_be(mut out32, 20, h5)
-    std_crypto__store_u32_be(mut out32, 24, h6)
-    std_crypto__store_u32_be(mut out32, 28, h7)
-    32
+    __rt_sha256_into(data, mut out32)
 }
 fn std_crypto__sha256_hex(data: Slice<u8>) -> str {
-    var digest = Vec<u8>::zeroed(32)
-    let nw = std_crypto__sha256_into(data, mut digest[0..32])
-    if nw < 0 { return "" }
-    var out = ""
-    for i in 0..32 {
-        let byte_val = (digest[i] as i64) & 255
-        let hi = (byte_val >> 4) & 15
-        let lo = byte_val & 15
-        let chi = if hi < 10 { 48 + hi } else { 87 + hi }
-        let clo = if lo < 10 { 48 + lo } else { 87 + lo }
-        out = out + str_from_byte(chi) + str_from_byte(clo)
-    }
-    out
+    __rt_sha256_hex(data)
 }
 fn std_crypto__mix_round(a: i64, b: i64) -> i64 { splitmix64(a ^ b) }
 "#,
     },
     StdModuleSpec {
         name: "sort",
-        summary: "Generic in-place O(n log n) slice sort & Octagon-verified binary search (`sort_slice`, `binary_search_slice`, `is_sorted_slice`)",
+        summary: "Generic in-place Introsort, hardware-fast `sort_i64`, and Octagon-verified binary search",
         exports: &[
             ("sort_slice", "fn<T: Ord>(mut s: Slice<T>) -> void"),
+            ("sort_i64", "fn(mut s: Slice<i64>) -> void"),
             ("binary_search_slice", "fn<T: Ord>(s: Slice<T>, target: T) -> i64"),
             ("is_sorted_slice", "fn<T: Ord>(s: Slice<T>) -> bool"),
             ("binary_search", "fn(arr: Vec<i64>, target: i64) -> i64"),
             ("is_sorted", "fn(arr: Vec<i64>) -> bool"),
         ],
         source: r#"
-fn std_sort__sort_slice<T: Ord>(mut s: Slice<T>) {
-    let n = s.len()
-    if n <= 1 {
-        return
+fn std_sort__insertion<T: Ord>(mut s: Slice<T>, lo: i64, hi: i64) {
+    var i = lo + 1
+    while i <= hi {
+        let key = s[i]
+        var j = i - 1
+        while j >= lo && Ord::cmp(s[j], key) > 0 {
+            s[j + 1] = s[j]
+            j -= 1
+        }
+        s[j + 1] = key
+        i += 1
     }
+}
+fn std_sort__heapsort<T: Ord>(mut s: Slice<T>, lo: i64, hi: i64) {
+    let n = hi - lo + 1
+    if n <= 1 { return }
     var start = (n - 2) / 2
     while start >= 0 {
         var root = start
         while root * 2 + 1 < n {
             let left = root * 2 + 1
             var swap_idx = root
-            if Ord::cmp(s[swap_idx], s[left]) < 0 {
+            if Ord::cmp(s[lo + swap_idx], s[lo + left]) < 0 {
                 swap_idx = left
             }
-            if left + 1 < n && Ord::cmp(s[swap_idx], s[left + 1]) < 0 {
+            if left + 1 < n && Ord::cmp(s[lo + swap_idx], s[lo + left + 1]) < 0 {
                 swap_idx = left + 1
             }
-            if swap_idx == root {
-                break
-            }
-            let tmp = s[root]
-            s[root] = s[swap_idx]
-            s[swap_idx] = tmp
+            if swap_idx == root { break }
+            let tmp = s[lo + root]
+            s[lo + root] = s[lo + swap_idx]
+            s[lo + swap_idx] = tmp
             root = swap_idx
         }
         start -= 1
     }
     var end = n - 1
     while end > 0 {
-        let tmp0 = s[0]
-        s[0] = s[end]
-        s[end] = tmp0
+        let tmp0 = s[lo]
+        s[lo] = s[lo + end]
+        s[lo + end] = tmp0
         var root: i64 = 0
         while root * 2 + 1 < end {
             let left = root * 2 + 1
             var swap_idx = root
-            if Ord::cmp(s[swap_idx], s[left]) < 0 {
+            if Ord::cmp(s[lo + swap_idx], s[lo + left]) < 0 {
                 swap_idx = left
             }
-            if left + 1 < end && Ord::cmp(s[swap_idx], s[left + 1]) < 0 {
+            if left + 1 < end && Ord::cmp(s[lo + swap_idx], s[lo + left + 1]) < 0 {
                 swap_idx = left + 1
             }
-            if swap_idx == root {
-                break
-            }
-            let tmp = s[root]
-            s[root] = s[swap_idx]
-            s[swap_idx] = tmp
+            if swap_idx == root { break }
+            let tmp = s[lo + root]
+            s[lo + root] = s[lo + swap_idx]
+            s[lo + swap_idx] = tmp
             root = swap_idx
         }
         end -= 1
     }
+}
+fn std_sort__median3_idx<T: Ord>(s: Slice<T>, lo: i64, mid: i64, hi: i64) -> i64 {
+    let a = s[lo]
+    let b = s[mid]
+    let c = s[hi]
+    if Ord::cmp(a, b) < 0 {
+        if Ord::cmp(b, c) < 0 { return mid }
+        if Ord::cmp(a, c) < 0 { return hi }
+        return lo
+    } else {
+        if Ord::cmp(a, c) < 0 { return lo }
+        if Ord::cmp(b, c) < 0 { return hi }
+        return mid
+    }
+}
+fn std_sort__introsort<T: Ord>(mut s: Slice<T>, lo0: i64, hi0: i64, depth0: i64) {
+    var lo = lo0
+    var hi = hi0
+    var depth = depth0
+    while hi - lo > 24 {
+        if depth <= 0 {
+            std_sort__heapsort(mut s, lo, hi)
+            return
+        }
+        depth -= 1
+        let mid = lo + ((hi - lo) >> 1)
+        let pidx = std_sort__median3_idx(s, lo, mid, hi)
+        if pidx != mid {
+            let ptmp = s[mid]
+            s[mid] = s[pidx]
+            s[pidx] = ptmp
+        }
+        let pivot = s[mid]
+        var i = lo
+        var j = hi
+        while i <= j {
+            while Ord::cmp(s[i], pivot) < 0 { i += 1 }
+            while Ord::cmp(s[j], pivot) > 0 { j -= 1 }
+            if i <= j {
+                let tmp = s[i]
+                s[i] = s[j]
+                s[j] = tmp
+                i += 1
+                j -= 1
+            }
+        }
+        if j - lo < hi - i {
+            if lo < j { std_sort__introsort(mut s, lo, j, depth) }
+            lo = i
+        } else {
+            if i < hi { std_sort__introsort(mut s, i, hi, depth) }
+            hi = j
+        }
+    }
+    if lo < hi {
+        std_sort__insertion(mut s, lo, hi)
+    }
+}
+fn std_sort__sort_slice<T: Ord>(mut s: Slice<T>) {
+    let n = s.len()
+    if n <= 1 { return }
+    var dlimit: i64 = 0
+    var tmp = n
+    while tmp > 1 {
+        tmp = tmp >> 1
+        dlimit += 2
+    }
+    std_sort__introsort(mut s, 0, n - 1, dlimit)
+}
+fn std_sort__sort_i64(mut s: Slice<i64>) {
+    __rt_sort_i64_slice(mut s)
 }
 fn std_sort__binary_search_slice<T: Ord>(s: Slice<T>, target: T) -> i64 {
     var lo: i64 = 0
@@ -595,14 +572,188 @@ fn std_tensor__set3d<T>(mut data: Slice<T>, d0: i64, d1: i64, d2: i64, i: i64, j
     },
     StdModuleSpec {
         name: "collections",
-        summary: "Zero-overhead collection reductions (sum_i64, min_i64, max_i64, sum_f64)",
+        summary: "Zero-overhead collection reductions and generic 4-ary `BinaryHeap<T: Ord>`",
         exports: &[
             ("sum_i64", "fn(arr: Vec<i64>) -> i64"),
             ("max_i64", "fn(arr: Vec<i64>) -> i64"),
             ("min_i64", "fn(arr: Vec<i64>) -> i64"),
             ("sum_f64", "fn(arr: Vec<f64>) -> f64"),
+            ("heap_new", "fn<T: Ord>() -> BinaryHeap<T>"),
+            ("heap_with_capacity", "fn<T: Ord>(cap: i64) -> BinaryHeap<T>"),
         ],
         source: r#"
+struct BinaryHeap<T> {
+    data: Vec<T>,
+    size: i64,
+}
+impl<T: Ord> BinaryHeap<T> {
+    fn len(self) -> i64 {
+        self.size
+    }
+    fn is_empty(self) -> bool {
+        self.size <= 0
+    }
+    fn clear(mut self) {
+        self.size = 0
+    }
+    fn push(mut self, val: T) {
+        var idx = self.size
+        if idx < self.data.len() {
+            self.data[idx] = val
+        } else {
+            self.data.push(val)
+        }
+        self.size = idx + 1
+        while idx > 0 {
+            let parent = (idx - 1) >> 2
+            let pv = self.data[parent]
+            if Ord::cmp(val, pv) <= 0 {
+                break
+            }
+            self.data[idx] = pv
+            idx = parent
+        }
+        self.data[idx] = val
+    }
+    fn peek(self) -> Option<T> {
+        if self.size <= 0 {
+            return None
+        }
+        Some(self.data[0])
+    }
+    fn pop_or(mut self, default_val: T) -> T {
+        let dlen = self.data.len()
+        if self.size <= 0 || self.size > dlen {
+            return default_val
+        }
+        let top = self.data[0]
+        let new_len = self.size - 1
+        self.size = new_len
+        if new_len <= 0 {
+            return top
+        }
+        let last = self.data[new_len]
+        var idx: i64 = 0
+        let full_limit = (new_len - 1) >> 2
+        while idx < full_limit {
+            let c0 = (idx << 2) + 1
+            let gc = (c0 << 2) + 1
+            if gc < new_len {
+                __rt_prefetch_vec(self.data, gc)
+                __rt_prefetch_vec(self.data, gc + 8)
+            }
+            let v0 = self.data[c0]
+            let v1 = self.data[c0 + 1]
+            let v2 = self.data[c0 + 2]
+            let v3 = self.data[c0 + 3]
+            let b01 = if Ord::cmp(v1, v0) > 0 { c0 + 1 } else { c0 }
+            let m01 = if Ord::cmp(v1, v0) > 0 { v1 } else { v0 }
+            let b23 = if Ord::cmp(v3, v2) > 0 { c0 + 3 } else { c0 + 2 }
+            let m23 = if Ord::cmp(v3, v2) > 0 { v3 } else { v2 }
+            let best = if Ord::cmp(m23, m01) > 0 { b23 } else { b01 }
+            let best_v = if Ord::cmp(m23, m01) > 0 { m23 } else { m01 }
+            self.data[idx] = best_v
+            idx = best
+        }
+        let c0 = (idx << 2) + 1
+        if c0 < new_len {
+            var best = c0
+            var best_v = self.data[c0]
+            let c1 = c0 + 1
+            if c1 < new_len {
+                let v1 = self.data[c1]
+                if Ord::cmp(v1, best_v) > 0 { best = c1; best_v = v1 }
+                let c2 = c0 + 2
+                if c2 < new_len {
+                    let v2 = self.data[c2]
+                    if Ord::cmp(v2, best_v) > 0 { best = c2; best_v = v2 }
+                }
+            }
+            self.data[idx] = best_v
+            idx = best
+        }
+        while idx > 0 {
+            let parent = (idx - 1) >> 2
+            let pv = self.data[parent]
+            if Ord::cmp(last, pv) <= 0 {
+                break
+            }
+            self.data[idx] = pv
+            idx = parent
+        }
+        self.data[idx] = last
+        top
+    }
+    fn pop(mut self) -> Option<T> {
+        let dlen = self.data.len()
+        if self.size <= 0 || self.size > dlen {
+            return None
+        }
+        let top = self.data[0]
+        let new_len = self.size - 1
+        self.size = new_len
+        if new_len <= 0 {
+            return Some(top)
+        }
+        let last = self.data[new_len]
+        var idx: i64 = 0
+        let full_limit = (new_len - 1) >> 2
+        while idx < full_limit {
+            let c0 = (idx << 2) + 1
+            let gc = (c0 << 2) + 1
+            if gc < new_len {
+                __rt_prefetch_vec(self.data, gc)
+                __rt_prefetch_vec(self.data, gc + 8)
+            }
+            let v0 = self.data[c0]
+            let v1 = self.data[c0 + 1]
+            let v2 = self.data[c0 + 2]
+            let v3 = self.data[c0 + 3]
+            let b01 = if Ord::cmp(v1, v0) > 0 { c0 + 1 } else { c0 }
+            let m01 = if Ord::cmp(v1, v0) > 0 { v1 } else { v0 }
+            let b23 = if Ord::cmp(v3, v2) > 0 { c0 + 3 } else { c0 + 2 }
+            let m23 = if Ord::cmp(v3, v2) > 0 { v3 } else { v2 }
+            let best = if Ord::cmp(m23, m01) > 0 { b23 } else { b01 }
+            let best_v = if Ord::cmp(m23, m01) > 0 { m23 } else { m01 }
+            self.data[idx] = best_v
+            idx = best
+        }
+        let c0 = (idx << 2) + 1
+        if c0 < new_len {
+            var best = c0
+            var best_v = self.data[c0]
+            let c1 = c0 + 1
+            if c1 < new_len {
+                let v1 = self.data[c1]
+                if Ord::cmp(v1, best_v) > 0 { best = c1; best_v = v1 }
+                let c2 = c0 + 2
+                if c2 < new_len {
+                    let v2 = self.data[c2]
+                    if Ord::cmp(v2, best_v) > 0 { best = c2; best_v = v2 }
+                }
+            }
+            self.data[idx] = best_v
+            idx = best
+        }
+        while idx > 0 {
+            let parent = (idx - 1) >> 2
+            let pv = self.data[parent]
+            if Ord::cmp(last, pv) <= 0 {
+                break
+            }
+            self.data[idx] = pv
+            idx = parent
+        }
+        self.data[idx] = last
+        Some(top)
+    }
+}
+fn std_collections__heap_new<T: Ord>() -> BinaryHeap<T> {
+    BinaryHeap<T> { data: Vec<T>::new(), size: 0 }
+}
+fn std_collections__heap_with_capacity<T: Ord>(cap: i64) -> BinaryHeap<T> {
+    BinaryHeap<T> { data: Vec<T>::with_capacity(cap), size: 0 }
+}
 fn std_collections__sum_i64(arr: Vec<i64>) -> i64 {
     var acc: i64 = 0
     for i in 0..arr.len() { acc += arr[i] }
@@ -703,9 +854,61 @@ fn std_fs__write_f32_vec(path: str, data: Vec<f32>) -> i64 with fs.Write { fs_wr
 "#,
     },
     StdModuleSpec {
-        name: "json",
-        summary: "Fast RFC 8259 JSON validation, key counting, field extraction, and string escaping",
+        name: "enc",
+        summary: "ARM64 NEON strict RFC 4648 Base64 & hex encoding/decoding (`base64_encode`, `base64_decode`, `hex_encode`, `hex_decode`)",
         exports: &[
+            ("base64_encode", "fn(data: Slice<u8>) -> Vec<u8>"),
+            ("base64_decode", "fn(data: Slice<u8>) -> Vec<u8>"),
+            ("hex_encode", "fn(data: Slice<u8>) -> str"),
+            ("hex_decode", "fn(s: str) -> Vec<u8>"),
+        ],
+        source: r#"
+fn std_enc__base64_encode(data: Slice<u8>) -> Vec<u8> {
+    __rt_base64_encode_slice(data)
+}
+fn std_enc__base64_decode(data: Slice<u8>) -> Vec<u8> {
+    __rt_base64_decode_slice(data)
+}
+fn std_enc__hex_nibble(ch: i64) -> i64 {
+    if ch >= 48 && ch <= 57 { return ch - 48 }
+    if ch >= 97 && ch <= 102 { return ch - 87 }
+    if ch >= 65 && ch <= 70 { return ch - 55 }
+    -1
+}
+fn std_enc__hex_encode(data: Slice<u8>) -> str {
+    var out = ""
+    let n = data.len()
+    for i in 0..n {
+        let bv = data[i] as i64
+        let hi = (bv >> 4) & 15
+        let lo = bv & 15
+        let chi = if hi < 10 { 48 + hi } else { 87 + hi }
+        let clo = if lo < 10 { 48 + lo } else { 87 + lo }
+        out = out + str_from_byte(chi) + str_from_byte(clo)
+    }
+    out
+}
+fn std_enc__hex_decode(s: str) -> Vec<u8> {
+    let n = str_len(s)
+    if (n & 1) != 0 { return Vec<u8>::new() }
+    let out_len = n / 2
+    var out = Vec<u8>::zeroed(out_len)
+    for i in 0..out_len {
+        let hi = std_enc__hex_nibble(str_byte_at(s, i * 2))
+        let lo = std_enc__hex_nibble(str_byte_at(s, i * 2 + 1))
+        if hi < 0 || lo < 0 { return Vec<u8>::new() }
+        out[i] = ((hi << 4) | lo) as u8
+    }
+    out
+}
+"#,
+    },
+    StdModuleSpec {
+        name: "json",
+        summary: "ARM64 NEON strict RFC 8259 flat-tape JSON parser (`JsonDoc`), validation, key counting, field extraction, and string escaping",
+        exports: &[
+            ("parse_bytes", "fn(data: Slice<u8>) -> JsonDoc"),
+            ("parse", "fn(s: str) -> JsonDoc"),
             ("validate", "fn(s: str) -> bool"),
             ("count_keys", "fn(s: str) -> i64"),
             ("get_str", "fn(json: str, key: str) -> str"),
@@ -713,6 +916,29 @@ fn std_fs__write_f32_vec(path: str, data: Vec<f32>) -> i64 with fs.Write { fs_wr
             ("escape", "fn(s: str) -> str"),
         ],
         source: r#"
+struct JsonDoc {
+    tape: Vec<i64>,
+}
+impl JsonDoc {
+    fn is_valid(self) -> bool {
+        self.tape.len() > 0
+    }
+    fn len(self) -> i64 {
+        if self.tape.len() == 0 { return 0 }
+        self.tape[0] & 0x00ffffffffffffff
+    }
+}
+fn std_json__parse_bytes(data: Slice<u8>) -> JsonDoc {
+    JsonDoc { tape: __rt_json_parse_tape(data) }
+}
+fn std_json__parse(s: str) -> JsonDoc {
+    let n = str_len(s)
+    var buf = Vec<u8>::zeroed(n)
+    for i in 0..n {
+        buf[i] = str_byte_at(s, i) as u8
+    }
+    JsonDoc { tape: __rt_json_parse_tape(buf[0..n]) }
+}
 fn std_json__validate(s: str) -> bool { json_validate(s) }
 fn std_json__count_keys(s: str) -> i64 { json_count_keys(s) }
 fn std_json__get_str(json: str, key: str) -> str { json_get_str(json, key) }

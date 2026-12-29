@@ -329,11 +329,31 @@ impl<'a> Evaluator<'a> {
             }
             HirExprKind::Cast { expr: inner, to } => {
                 let v = self.eval_expr(inner, env)?;
-                Ok(match to {
-                    Ty::F64 | Ty::F32 => Val::Float(v.as_f64()),
-                    t if t.is_int() => Val::Int(v.as_i64()),
-                    Ty::Bool => Val::Bool(v.as_bool()),
-                    _ => v,
+                Ok(match (v, to) {
+                    (Val::Int(x), Ty::F64 | Ty::F32 | Ty::F16) => {
+                        if inner.ty == Ty::U8 {
+                            Val::Float(((x as u8) as u64) as f64)
+                        } else if inner.ty == Ty::U32 {
+                            Val::Float(((x as u32) as u64) as f64)
+                        } else if inner.ty == Ty::U64 {
+                            Val::Float((x as u64) as f64)
+                        } else {
+                            Val::Float(x as f64)
+                        }
+                    }
+                    (Val::Float(f), Ty::U8) => Val::Int((f as u8) as i64),
+                    (Val::Float(f), Ty::U32) => Val::Int((f as u32) as i64),
+                    (Val::Float(f), Ty::U64) => Val::Int((f as u64) as i64),
+                    (Val::Float(f), t) if t.is_int() => Val::Int(f as i64),
+                    (Val::Int(x), Ty::U8) => Val::Int(x & 0xff),
+                    (Val::Int(x), Ty::U32) => Val::Int(x & 0xffff_ffff),
+                    (Val::Int(x), Ty::I64 | Ty::U64) if inner.ty == Ty::U8 => Val::Int(x & 0xff),
+                    (Val::Int(x), Ty::I64 | Ty::U64) if inner.ty == Ty::U32 => Val::Int(x & 0xffff_ffff),
+                    (Val::Int(x), Ty::I32) if inner.ty == Ty::U8 => Val::Int(x & 0xff),
+                    (other, Ty::F64 | Ty::F32 | Ty::F16) => Val::Float(other.as_f64()),
+                    (other, t) if t.is_int() => Val::Int(other.as_i64()),
+                    (other, Ty::Bool) => Val::Bool(other.as_bool()),
+                    (other, _) => other,
                 })
             }
             HirExprKind::Binary { op, lhs, rhs } => {
@@ -353,7 +373,7 @@ impl<'a> Evaluator<'a> {
                 }
                 let l = self.eval_expr(lhs, env)?;
                 let r = self.eval_expr(rhs, env)?;
-                eval_binop(*op, l, r)
+                eval_binop(*op, l, r, &lhs.ty)
             }
             HirExprKind::Call { callee, args } => {
                 let mut vals = Vec::with_capacity(args.len());
@@ -433,6 +453,7 @@ impl<'a> Evaluator<'a> {
                         z ^= z >> 31;
                         Ok(Val::Int(z as i64))
                     }
+                    "__rt_prefetch_vec" => Ok(Val::Void),
                     other => {
                         if self.fn_map.contains_key(other) {
                             self.call_fn(other, vals)
@@ -676,37 +697,50 @@ fn apply_assign_op(cur: &Val, op: AssignOp, rhs: &Val) -> Val {
     }
 }
 
-fn eval_binop(op: BinOp, l: Val, r: Val) -> Result<Val, String> {
+fn eval_binop(op: BinOp, l: Val, r: Val, lty: &Ty) -> Result<Val, String> {
     match (l, r) {
-        (Val::Int(a), Val::Int(b)) => Ok(match op {
-            BinOp::Add => Val::Int(a.wrapping_add(b)),
-            BinOp::Sub => Val::Int(a.wrapping_sub(b)),
-            BinOp::Mul => Val::Int(a.wrapping_mul(b)),
-            BinOp::Div => {
-                if b == 0 {
-                    return Err("division by zero".into());
+        (Val::Int(a), Val::Int(b)) => {
+            let is_u = lty.is_unsigned();
+            let ua = match lty {
+                Ty::U8 => (a as u8) as u64,
+                Ty::U32 => (a as u32) as u64,
+                _ => a as u64,
+            };
+            let ub = match lty {
+                Ty::U8 => (b as u8) as u64,
+                Ty::U32 => (b as u32) as u64,
+                _ => b as u64,
+            };
+            Ok(match op {
+                BinOp::Add => Val::Int(if *lty == Ty::U8 { (a.wrapping_add(b)) & 0xff } else if *lty == Ty::U32 { (a.wrapping_add(b)) & 0xffff_ffff } else { a.wrapping_add(b) }),
+                BinOp::Sub => Val::Int(if *lty == Ty::U8 { (a.wrapping_sub(b)) & 0xff } else if *lty == Ty::U32 { (a.wrapping_sub(b)) & 0xffff_ffff } else { a.wrapping_sub(b) }),
+                BinOp::Mul => Val::Int(if *lty == Ty::U8 { (a.wrapping_mul(b)) & 0xff } else if *lty == Ty::U32 { (a.wrapping_mul(b)) & 0xffff_ffff } else { a.wrapping_mul(b) }),
+                BinOp::Div => {
+                    if if is_u { ub == 0 } else { b == 0 } {
+                        return Err("division by zero".into());
+                    }
+                    if is_u { Val::Int((ua / ub) as i64) } else { Val::Int(a.wrapping_div(b)) }
                 }
-                Val::Int(a.wrapping_div(b))
-            }
-            BinOp::Rem => {
-                if b == 0 {
-                    return Err("remainder by zero".into());
+                BinOp::Rem => {
+                    if if is_u { ub == 0 } else { b == 0 } {
+                        return Err("remainder by zero".into());
+                    }
+                    if is_u { Val::Int((ua % ub) as i64) } else { Val::Int(a.wrapping_rem(b)) }
                 }
-                Val::Int(a.wrapping_rem(b))
-            }
-            BinOp::BitAnd => Val::Int(a & b),
-            BinOp::BitOr => Val::Int(a | b),
-            BinOp::BitXor => Val::Int(a ^ b),
-            BinOp::Shl => Val::Int(a.wrapping_shl(b as u32)),
-            BinOp::Shr => Val::Int(a.wrapping_shr(b as u32)),
-            BinOp::Eq => Val::Bool(a == b),
-            BinOp::Ne => Val::Bool(a != b),
-            BinOp::Lt => Val::Bool(a < b),
-            BinOp::Le => Val::Bool(a <= b),
-            BinOp::Gt => Val::Bool(a > b),
-            BinOp::Ge => Val::Bool(a >= b),
-            _ => Val::Int(0),
-        }),
+                BinOp::BitAnd => Val::Int(a & b),
+                BinOp::BitOr => Val::Int(a | b),
+                BinOp::BitXor => Val::Int(a ^ b),
+                BinOp::Shl => Val::Int(if *lty == Ty::U8 { (a.wrapping_shl(b as u32)) & 0xff } else if *lty == Ty::U32 { (a.wrapping_shl(b as u32)) & 0xffff_ffff } else { a.wrapping_shl(b as u32) }),
+                BinOp::Shr => Val::Int(if is_u { (ua.wrapping_shr(b as u32)) as i64 } else { a.wrapping_shr(b as u32) }),
+                BinOp::Eq => Val::Bool(if is_u { ua == ub } else { a == b }),
+                BinOp::Ne => Val::Bool(if is_u { ua != ub } else { a != b }),
+                BinOp::Lt => Val::Bool(if is_u { ua < ub } else { a < b }),
+                BinOp::Le => Val::Bool(if is_u { ua <= ub } else { a <= b }),
+                BinOp::Gt => Val::Bool(if is_u { ua > ub } else { a > b }),
+                BinOp::Ge => Val::Bool(if is_u { ua >= ub } else { a >= b }),
+                _ => Val::Int(0),
+            })
+        }
         (Val::Float(a), Val::Float(b)) => Ok(match op {
             BinOp::Add => Val::Float(a + b),
             BinOp::Sub => Val::Float(a - b),

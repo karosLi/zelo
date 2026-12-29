@@ -630,34 +630,65 @@ fn try_eval_static(expr: &HirExpr, env: &HashMap<String, StaticVal>) -> Option<S
         HirExprKind::Cast { expr: inner, to } => {
             let v = try_eval_static(inner, env)?;
             match (v, to) {
-                (StaticVal::Int(x), Ty::F64 | Ty::F32) => Some(StaticVal::Float(x as f64)),
-                (StaticVal::Float(x), Ty::I64 | Ty::I32 | Ty::U64 | Ty::U32 | Ty::U8) => Some(StaticVal::Int(x as i64)),
+                (StaticVal::Int(x), Ty::F64 | Ty::F32 | Ty::F16) => {
+                    let f = if inner.ty == Ty::U8 {
+                        ((x as u8) as u64) as f64
+                    } else if inner.ty == Ty::U32 {
+                        ((x as u32) as u64) as f64
+                    } else if inner.ty == Ty::U64 {
+                        (x as u64) as f64
+                    } else {
+                        x as f64
+                    };
+                    Some(StaticVal::Float(f))
+                }
+                (StaticVal::Float(x), Ty::U8) => Some(StaticVal::Int((x as u8) as i64)),
+                (StaticVal::Float(x), Ty::U32) => Some(StaticVal::Int((x as u32) as i64)),
+                (StaticVal::Float(x), Ty::U64) => Some(StaticVal::Int((x as u64) as i64)),
+                (StaticVal::Float(x), Ty::I64 | Ty::I32) => Some(StaticVal::Int(x as i64)),
+                (StaticVal::Int(x), Ty::U8) => Some(StaticVal::Int(x & 0xff)),
+                (StaticVal::Int(x), Ty::U32) => Some(StaticVal::Int(x & 0xffff_ffff)),
+                (StaticVal::Int(x), Ty::I64 | Ty::U64) if inner.ty == Ty::U8 => Some(StaticVal::Int(x & 0xff)),
+                (StaticVal::Int(x), Ty::I64 | Ty::U64) if inner.ty == Ty::U32 => Some(StaticVal::Int(x & 0xffff_ffff)),
                 (other, _) => Some(other),
             }
         }
         HirExprKind::Binary { op, lhs, rhs } => {
             let l = try_eval_static(lhs, env)?;
             let r = try_eval_static(rhs, env)?;
+            let is_u = lhs.ty.is_unsigned();
             match (l, r) {
-                (StaticVal::Int(a), StaticVal::Int(b)) => match op {
-                    BinOp::Add => Some(StaticVal::Int(a.wrapping_add(b))),
-                    BinOp::Sub => Some(StaticVal::Int(a.wrapping_sub(b))),
-                    BinOp::Mul => Some(StaticVal::Int(a.wrapping_mul(b))),
-                    BinOp::Div if b != 0 => Some(StaticVal::Int(a.wrapping_div(b))),
-                    BinOp::Rem if b != 0 => Some(StaticVal::Int(a.wrapping_rem(b))),
-                    BinOp::BitAnd => Some(StaticVal::Int(a & b)),
-                    BinOp::BitOr => Some(StaticVal::Int(a | b)),
-                    BinOp::BitXor => Some(StaticVal::Int(a ^ b)),
-                    BinOp::Shl => Some(StaticVal::Int(a.wrapping_shl(b as u32))),
-                    BinOp::Shr => Some(StaticVal::Int(a.wrapping_shr(b as u32))),
-                    BinOp::Eq => Some(StaticVal::Bool(a == b)),
-                    BinOp::Ne => Some(StaticVal::Bool(a != b)),
-                    BinOp::Lt => Some(StaticVal::Bool(a < b)),
-                    BinOp::Le => Some(StaticVal::Bool(a <= b)),
-                    BinOp::Gt => Some(StaticVal::Bool(a > b)),
-                    BinOp::Ge => Some(StaticVal::Bool(a >= b)),
-                    _ => None,
-                },
+                (StaticVal::Int(a), StaticVal::Int(b)) => {
+                    let ua = match lhs.ty {
+                        Ty::U8 => (a as u8) as u64,
+                        Ty::U32 => (a as u32) as u64,
+                        _ => a as u64,
+                    };
+                    let ub = match lhs.ty {
+                        Ty::U8 => (b as u8) as u64,
+                        Ty::U32 => (b as u32) as u64,
+                        _ => b as u64,
+                    };
+                    match op {
+                        BinOp::Add => Some(StaticVal::Int(if lhs.ty == Ty::U8 { (a.wrapping_add(b)) & 0xff } else if lhs.ty == Ty::U32 { (a.wrapping_add(b)) & 0xffff_ffff } else { a.wrapping_add(b) })),
+                        BinOp::Sub => Some(StaticVal::Int(if lhs.ty == Ty::U8 { (a.wrapping_sub(b)) & 0xff } else if lhs.ty == Ty::U32 { (a.wrapping_sub(b)) & 0xffff_ffff } else { a.wrapping_sub(b) })),
+                        BinOp::Mul => Some(StaticVal::Int(if lhs.ty == Ty::U8 { (a.wrapping_mul(b)) & 0xff } else if lhs.ty == Ty::U32 { (a.wrapping_mul(b)) & 0xffff_ffff } else { a.wrapping_mul(b) })),
+                        BinOp::Div if (if is_u { ub != 0 } else { b != 0 }) => Some(StaticVal::Int(if is_u { (ua / ub) as i64 } else { a.wrapping_div(b) })),
+                        BinOp::Rem if (if is_u { ub != 0 } else { b != 0 }) => Some(StaticVal::Int(if is_u { (ua % ub) as i64 } else { a.wrapping_rem(b) })),
+                        BinOp::BitAnd => Some(StaticVal::Int(a & b)),
+                        BinOp::BitOr => Some(StaticVal::Int(a | b)),
+                        BinOp::BitXor => Some(StaticVal::Int(a ^ b)),
+                        BinOp::Shl => Some(StaticVal::Int(if lhs.ty == Ty::U8 { (a.wrapping_shl(b as u32)) & 0xff } else if lhs.ty == Ty::U32 { (a.wrapping_shl(b as u32)) & 0xffff_ffff } else { a.wrapping_shl(b as u32) })),
+                        BinOp::Shr => Some(StaticVal::Int(if is_u { (ua.wrapping_shr(b as u32)) as i64 } else { a.wrapping_shr(b as u32) })),
+                        BinOp::Eq => Some(StaticVal::Bool(if is_u { ua == ub } else { a == b })),
+                        BinOp::Ne => Some(StaticVal::Bool(if is_u { ua != ub } else { a != b })),
+                        BinOp::Lt => Some(StaticVal::Bool(if is_u { ua < ub } else { a < b })),
+                        BinOp::Le => Some(StaticVal::Bool(if is_u { ua <= ub } else { a <= b })),
+                        BinOp::Gt => Some(StaticVal::Bool(if is_u { ua > ub } else { a > b })),
+                        BinOp::Ge => Some(StaticVal::Bool(if is_u { ua >= ub } else { a >= b })),
+                        _ => None,
+                    }
+                }
                 (StaticVal::Float(a), StaticVal::Float(b)) => match op {
                     BinOp::Add => Some(StaticVal::Float(a + b)),
                     BinOp::Sub => Some(StaticVal::Float(a - b)),

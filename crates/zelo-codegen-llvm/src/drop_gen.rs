@@ -936,6 +936,7 @@ fn expr_allocates_strings_known(
                     | "http_req_path"
                     | "http_req_body"
                     | "http_post_local"
+                    | "__rt_sha256_hex"
             );
             let callee_allocs = is_str_alloc_builtin
                 || str_fns.contains(callee)

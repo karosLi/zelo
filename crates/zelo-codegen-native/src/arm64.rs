@@ -19,6 +19,10 @@ pub struct CompiledArm64 {
 // ARM64 condition codes
 pub const COND_EQ: u32 = 0x0;
 pub const COND_NE: u32 = 0x1;
+pub const COND_CS: u32 = 0x2; // unsigned >=
+pub const COND_CC: u32 = 0x3; // unsigned <
+pub const COND_HI: u32 = 0x8; // unsigned >
+pub const COND_LS: u32 = 0x9; // unsigned <=
 pub const COND_LT: u32 = 0xb;
 pub const COND_GE: u32 = 0xa;
 pub const COND_GT: u32 = 0xc;
@@ -245,8 +249,16 @@ impl Arm64Asm {
         self.emit(0x9e620000 | ((xn & 31) << 5) | (dd & 31));
     }
 
+    pub fn ucvtf_d_x(&mut self, dd: u32, xn: u32) {
+        self.emit(0x9e630000 | ((xn & 31) << 5) | (dd & 31));
+    }
+
     pub fn fcvtzs_x_d(&mut self, xd: u32, dn: u32) {
         self.emit(0x9e780000 | ((dn & 31) << 5) | (xd & 31));
+    }
+
+    pub fn fcvtzu_x_d(&mut self, xd: u32, dn: u32) {
+        self.emit(0x9e790000 | ((dn & 31) << 5) | (xd & 31));
     }
 
     pub fn fcvt_s_from_d(&mut self, sd: u32, dn: u32) {
@@ -1695,15 +1707,16 @@ impl<'a> FnCodegen<'a> {
     }
 
     /// Emits a runtime division-by-zero & `i64::MIN / -1` guard. Clobbers `x13`, `x14`.
-    fn emit_div_guard(
+    fn emit_div_guard_ex(
         &mut self,
         lhs_reg: u32,
         rhs_reg: u32,
         span: Option<zelo_syntax::diag::Span>,
         rhs_const: Option<i64>,
+        is_unsigned: bool,
     ) {
         if let Some(c) = rhs_const {
-            if c != 0 && c != -1 {
+            if c != 0 && (is_unsigned || c != -1) {
                 return;
             }
         }
@@ -1714,6 +1727,9 @@ impl<'a> FnCodegen<'a> {
         if !proved {
             self.asm.cbz(rhs_reg, "__zelo_trap_div0");
         }
+        if is_unsigned {
+            return;
+        }
         // Guard signed `i64::MIN / -1` overflow trap
         let l_div_ok = self.fresh_label("div_ok");
         self.asm.mov_imm64(13, -1);
@@ -1723,6 +1739,16 @@ impl<'a> FnCodegen<'a> {
         self.asm.cmp_reg(lhs_reg, 14);
         self.asm.b_cond(COND_EQ, "__zelo_trap_div0");
         self.asm.bind_label(&l_div_ok);
+    }
+
+    fn emit_div_guard(
+        &mut self,
+        lhs_reg: u32,
+        rhs_reg: u32,
+        span: Option<zelo_syntax::diag::Span>,
+        rhs_const: Option<i64>,
+    ) {
+        self.emit_div_guard_ex(lhs_reg, rhs_reg, span, rhs_const, false);
     }
 
     fn emit_ensures_checks(&mut self, ret_ty: &Ty) -> Result<(), String> {
@@ -3147,11 +3173,33 @@ impl<'a> FnCodegen<'a> {
                 }
             }
             HirExprKind::Cast { expr: inner, to } => {
+                if matches!(inner.ty, Ty::I32 | Ty::U32) || matches!(to, Ty::I32 | Ty::U32) {
+                    return Err("32-bit int cast uses LLVM backend".into());
+                }
                 self.compile_expr(inner)?;
                 if inner.ty.is_int() && to.is_float() {
-                    self.asm.scvtf_d_x(0, 0);
+                    if inner.ty == Ty::U8 {
+                        self.asm.mov_imm64(13, 0xff);
+                        self.asm.and_reg(0, 0, 13);
+                    }
+                    if inner.ty.is_unsigned() {
+                        self.asm.ucvtf_d_x(0, 0);
+                    } else {
+                        self.asm.scvtf_d_x(0, 0);
+                    }
                 } else if inner.ty.is_float() && to.is_int() {
-                    self.asm.fcvtzs_x_d(0, 0);
+                    if to.is_unsigned() {
+                        self.asm.fcvtzu_x_d(0, 0);
+                    } else {
+                        self.asm.fcvtzs_x_d(0, 0);
+                    }
+                    if *to == Ty::U8 {
+                        self.asm.mov_imm64(13, 0xff);
+                        self.asm.and_reg(0, 0, 13);
+                    }
+                } else if inner.ty == Ty::U8 || *to == Ty::U8 {
+                    self.asm.mov_imm64(13, 0xff);
+                    self.asm.and_reg(0, 0, 13);
                 }
             }
             HirExprKind::Binary { op, lhs, rhs } => {
@@ -3245,28 +3293,51 @@ impl<'a> FnCodegen<'a> {
                         _ => return Err(format!("unsupported float op {:?}", op)),
                     }
                 } else {
+                    if matches!(lhs.ty, Ty::I32 | Ty::U32) || matches!(rhs.ty, Ty::I32 | Ty::U32) {
+                        return Err("32-bit int binary op uses LLVM backend".into());
+                    }
+                    let is_u = lhs.ty.is_unsigned();
                     self.asm.mov_reg(1, 0);
                     self.asm.ldr_uoff(0, 31, spill_off);
+                    if lhs.ty == Ty::U8 {
+                        self.asm.mov_imm64(13, 0xff);
+                        self.asm.and_reg(0, 0, 13);
+                        self.asm.and_reg(1, 1, 13);
+                    }
                     match op {
                         BinOp::Add => self.asm.add_reg(0, 0, 1),
                         BinOp::Sub => self.asm.sub_reg(0, 0, 1),
                         BinOp::Mul => self.asm.mul_reg(0, 0, 1),
                         BinOp::Div => {
                             let rc = if let HirExprKind::IntLit(v) = rhs.kind { Some(v) } else { None };
-                            self.emit_div_guard(0, 1, Some(expr.span), rc);
-                            self.asm.sdiv_reg(0, 0, 1);
+                            self.emit_div_guard_ex(0, 1, Some(expr.span), rc, is_u);
+                            if is_u {
+                                self.asm.udiv_reg(0, 0, 1);
+                            } else {
+                                self.asm.sdiv_reg(0, 0, 1);
+                            }
                         }
                         BinOp::Rem => {
                             let rc = if let HirExprKind::IntLit(v) = rhs.kind { Some(v) } else { None };
-                            self.emit_div_guard(0, 1, Some(expr.span), rc);
-                            self.asm.sdiv_reg(2, 0, 1);
+                            self.emit_div_guard_ex(0, 1, Some(expr.span), rc, is_u);
+                            if is_u {
+                                self.asm.udiv_reg(2, 0, 1);
+                            } else {
+                                self.asm.sdiv_reg(2, 0, 1);
+                            }
                             self.asm.msub_reg(0, 2, 1, 0);
                         }
                         BinOp::BitAnd => self.asm.and_reg(0, 0, 1),
                         BinOp::BitOr => self.asm.orr_reg(0, 0, 1),
                         BinOp::BitXor => self.asm.eor_reg(0, 0, 1),
                         BinOp::Shl => self.asm.lslv_reg(0, 0, 1),
-                        BinOp::Shr => self.asm.asrv_reg(0, 0, 1),
+                        BinOp::Shr => {
+                            if is_u {
+                                self.asm.lsrv_reg(0, 0, 1);
+                            } else {
+                                self.asm.asrv_reg(0, 0, 1);
+                            }
+                        }
                         BinOp::And => {
                             self.asm.and_reg(0, 0, 1);
                             self.asm.cmp_imm(0, 0);
@@ -3279,17 +3350,25 @@ impl<'a> FnCodegen<'a> {
                         }
                         BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                             self.asm.cmp_reg(0, 1);
-                            let cond = match op {
-                                BinOp::Eq => COND_EQ,
-                                BinOp::Ne => COND_NE,
-                                BinOp::Lt => COND_LT,
-                                BinOp::Le => COND_LE,
-                                BinOp::Gt => COND_GT,
-                                BinOp::Ge => COND_GE,
+                            let cond = match (is_u, op) {
+                                (_, BinOp::Eq) => COND_EQ,
+                                (_, BinOp::Ne) => COND_NE,
+                                (true, BinOp::Lt) => COND_CC,
+                                (true, BinOp::Le) => COND_LS,
+                                (true, BinOp::Gt) => COND_HI,
+                                (true, BinOp::Ge) => COND_CS,
+                                (false, BinOp::Lt) => COND_LT,
+                                (false, BinOp::Le) => COND_LE,
+                                (false, BinOp::Gt) => COND_GT,
+                                (false, BinOp::Ge) => COND_GE,
                                 _ => COND_EQ,
                             };
                             self.asm.cset(0, cond);
                         }
+                    }
+                    if lhs.ty == Ty::U8 && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl) {
+                        self.asm.mov_imm64(13, 0xff);
+                        self.asm.and_reg(0, 0, 13);
                     }
                 }
             }
@@ -3714,6 +3793,10 @@ impl<'a> FnCodegen<'a> {
                 self.asm.bl("splitmix64");
                 return Ok(());
             }
+            "__rt_prefetch_vec" if args.len() == 2 => {
+                self.compile_expr(&args[1].1)?;
+                return Ok(());
+            }
             "crc32c_bench" | "sha256_bench" | "base64_bench" | "sort_bench" | "map_bench"
             | "heap_bench" | "json_bench" | "churn_bench" | "clock_ns" | "arg_count"
             | "arg_i64" | "arg_str" | "println_f64" | "print_f64" | "sin" | "cos" | "exp"
@@ -3729,7 +3812,10 @@ impl<'a> FnCodegen<'a> {
             | "fs_read_f16_slice" | "fs_read_f32_slice" | "fs_read_f16_into"
             | "fs_read_f32_into" | "fs_write_str" | "fs_write_bytes" | "fs_write_f16_vec"
             | "fs_write_f32_vec" | "__as_ptr" | "__as_mut_ptr" | "__str_as_ptr" | "__ptr_null"
-            | "__ptr_is_null" | "__ptr_addr" => {
+            | "__ptr_is_null" | "__ptr_addr"
+            | "__rt_crc32c_slice" | "__rt_sha256_into" | "__rt_sha256_hex"
+            | "__rt_base64_encode_slice" | "__rt_base64_decode_slice"
+            | "__rt_sort_i64_slice" | "__rt_json_parse_tape" => {
                 return Err(format!("builtin `{}` requires C/SIMD/Metal runtime (LLVM backend)", callee));
             }
             _ => {}
