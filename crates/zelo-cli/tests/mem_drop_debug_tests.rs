@@ -604,9 +604,49 @@ struct BoxedMat {
     names: Vec<str>,
 }
 
+struct SliceHolder {
+    data: Slice<str>,
+}
+
+struct MapHolder {
+    map: Map<i64, str>,
+}
+
 enum MaybeVec {
     Has(Vec<i64>),
     Empty,
+}
+
+fn pass_vec_with_ensures(take v: Vec<i64>) -> Vec<i64>
+    ensures result.len() == v.len()
+{
+    v
+}
+
+fn pass_vec_return_stmt_with_ensures(take v: Vec<i64>, flag: bool) -> Vec<i64>
+    ensures result.len() == v.len()
+{
+    if flag {
+        return v
+    }
+    v
+}
+
+fn write_via_slice_holder(h: SliceHolder, idx: i64) {
+    var s1 = h.data
+    var d = s1
+    d[0] = f"holder_slice_str_{idx}"
+}
+
+fn write_via_two_hop_slice(mut p_slice: Slice<str>, idx: i64) {
+    var s1 = p_slice
+    var s2 = s1
+    s2[0] = f"two_hop_slice_{idx}"
+}
+
+fn write_via_map_holder(mh: MapHolder, idx: i64) {
+    let m = mh.map
+    m.insert(idx, f"map_holder_val_{idx}")
 }
 
 fn clone_from_borrow(v: Vec<i64>) -> Vec<i64> {
@@ -730,7 +770,48 @@ pub fn verify_adversarial_soundness(iters: i64) -> i64 {
         assert b.mat[1][0] == 61
         assert b.names[0] == "hello_world_item_42"
 
-        checksum = (checksum + v[0] + va[0] + b.mat[0][1] + b.mat[0][2] + b.mat[1][0] + m2_val) & 2147483647
+        // (4) Audit #22 regressions:
+        //   (a) Loop `VecSlice` (`var sl = words[i..(i + 1)]; sl[0] = f"..."`) escape
+        var words = Vec<str>::zeroed(4)
+        for i in 0..4 {
+            var sl = words[i..(i + 1)]
+            sl[0] = f"loop_escaped_word_{i}"
+        }
+        //   (b) `SliceHolder` / 2-hop `Slice<str>` / `MapHolder` struct-field & transitive aliases
+        var backing = Vec<str>::zeroed(2)
+        for i in 0..2 {
+            write_via_slice_holder(SliceHolder { data: backing[i..(i + 1)] }, i + 7)
+        }
+        var backing2 = Vec<str>::zeroed(2)
+        var b2_sl = backing2[1..2]
+        write_via_two_hop_slice(mut b2_sl, 99)
+        var mh_map = Map<i64, str>::new()
+        for i in 0..4 {
+            write_via_map_holder(MapHolder { map: mh_map }, i)
+        }
+        // Clobber string arena after all slice/map writes to verify zero premature arena free!
+        for j in 0..40 {
+            let clob = f"CLOBBER_ARENA_BUFFER_XXXX_{j}_{it}"
+            assert clob.len() > 15
+        }
+        assert words[0] == "loop_escaped_word_0"
+        assert words[3] == "loop_escaped_word_3"
+        assert backing[0] == "holder_slice_str_7"
+        assert backing[1] == "holder_slice_str_8"
+        assert backing2[1] == "two_hop_slice_99"
+        assert mh_map.get_or(2, "") == "map_holder_val_2"
+
+        //   (c) `take` parameter referenced in `ensures result.len() == v.len()` (both tail & `return`)
+        var tv1 = Vec<i64>::new()
+        tv1.push(10)
+        tv1.push(20)
+        tv1.push(30)
+        let tv1_out = pass_vec_with_ensures(take tv1)
+        assert tv1_out.len() == 3 && tv1_out[2] == 30
+        let tv2_out = pass_vec_return_stmt_with_ensures(take tv1_out, (it & 1) == 0)
+        assert tv2_out.len() == 3 && tv2_out[1] == 20
+
+        checksum = (checksum + v[0] + va[0] + b.mat[0][1] + b.mat[0][2] + b.mat[1][0] + m2_val + tv2_out[0]) & 2147483647
     }
     checksum
 }

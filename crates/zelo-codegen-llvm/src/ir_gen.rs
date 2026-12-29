@@ -915,6 +915,7 @@ entry:
         let trap_file_glob = self.intern_file_cstr(&trap_fname);
 
         let dead_move_spans = crate::drop_gen::compute_dead_move_spans(func);
+        let ensures_vars = crate::drop_gen::collect_ensures_vars(&func.ensures);
         let fn_has_gpu = crate::block_uses_gpu(&func.body);
         let needs_entry_sync = self.uses_gpu && !fn_has_gpu && block_touches_containers(&func.body);
         let mut fg = FnGen {
@@ -930,6 +931,7 @@ entry:
             local_own_flags: HashMap::new(),
             pattern_origins: HashMap::new(),
             dead_move_spans,
+            ensures_vars,
             loop_stack: Vec::new(),
             terminated: false,
             pinned_table_cols: HashMap::new(),
@@ -1039,7 +1041,6 @@ entry:
             &func.body,
             &fg.mctx.str_allocating_fns,
         );
-        let fn_local_names = crate::drop_gen::collect_fn_local_names(func);
         let ret_is_plain_str = func.ret_ty == Ty::Str;
         let ret_has_other_str = !ret_is_plain_str
             && ty_may_contain_str(
@@ -1050,7 +1051,7 @@ entry:
             );
         let use_fn_str_arena = fn_allocs_str
             && !ret_has_other_str
-            && !block_may_escape_str(&func.body, &fn_local_names, fg.mctx);
+            && !block_may_escape_str(&func.body, &HashSet::new(), fg.mctx);
         fg.push_drop_scope(false, use_fn_str_arena);
         if let Some(scope) = fg.drop_scopes.last_mut() {
             for (slot, own_flag, ty) in take_param_drops {
@@ -1149,6 +1150,8 @@ struct FnGen<'a, 'b> {
     pattern_origins: HashMap<String, PatternOrigin>,
     /// Unique `Var` expression spans that are provably dead after evaluation (eligible for O(1) move).
     dead_move_spans: HashSet<Span>,
+    /// Variable names referenced in `ensures` postconditions (must stay live across `emit_ensures_check`).
+    ensures_vars: HashSet<String>,
     loop_stack: Vec<(String, String)>,
     terminated: bool,
     /// Used inside outlined `noalias align 64` SIMD kernels: maps `(table_var, col_idx) -> %col_ptr`
@@ -1770,7 +1773,10 @@ impl<'a, 'b> FnGen<'a, 'b> {
         if !self.terminated {
             if let Some(t) = &blk.tail_expr {
                 if consume_tail && self.needs_drop(&t.ty) {
-                    let force_mv = fn_exit_tail && matches!(t.kind, HirExprKind::Var(_));
+                    let force_mv = match &t.kind {
+                        HirExprKind::Var(n) => fn_exit_tail && !self.ensures_vars.contains(n),
+                        _ => false,
+                    };
                     return Some(self.emit_owned_value_mode(t, force_mv));
                 }
                 return Some(self.emit_expr(t));
@@ -1933,7 +1939,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 &self.mctx.str_allocating_fns,
             )
             && !ret_has_other_str
-            && !block_may_escape_str(body, &collect_block_local_names(body), self.mctx);
+            && !block_may_escape_str(body, &HashSet::new(), self.mctx);
         let saved_locals = self.locals.clone();
         let saved_owns = self.local_own_flags.clone();
         self.push_drop_scope(true, can_str_arena);
@@ -2393,7 +2399,10 @@ impl<'a, 'b> FnGen<'a, 'b> {
             HirStmt::Return { value, .. } => {
                 if let Some(v) = value {
                     let rv = if self.needs_drop(&self.ret_ty) {
-                        let force_mv = matches!(v.kind, HirExprKind::Var(_));
+                        let force_mv = match &v.kind {
+                            HirExprKind::Var(n) => !self.ensures_vars.contains(n),
+                            _ => false,
+                        };
                         self.emit_owned_value_mode(v, force_mv)
                     } else {
                         self.emit_expr(v)
@@ -2446,8 +2455,12 @@ impl<'a, 'b> FnGen<'a, 'b> {
                                 }
                             }
                         }
+                        let can_force = !matches!(
+                            &a.kind,
+                            HirExprKind::Var(n) if self.ensures_vars.contains(n)
+                        );
                         let v = if is_take && self.needs_drop(&a.ty) {
-                            self.emit_owned_value_mode(a, true)
+                            self.emit_owned_value_mode(a, can_force)
                         } else if !is_take && self.needs_drop(&a.ty) {
                             self.emit_temp_rvalue_for_cleanup(a)
                         } else {
@@ -2463,8 +2476,12 @@ impl<'a, 'b> FnGen<'a, 'b> {
                         arg_strs.push(format!("ptr {}", tmp_slot));
                         continue;
                     }
+                    let can_force = !matches!(
+                        &a.kind,
+                        HirExprKind::Var(n) if self.ensures_vars.contains(n)
+                    );
                     let v = if is_take && self.needs_drop(&a.ty) {
-                        self.emit_owned_value_mode(a, true)
+                        self.emit_owned_value_mode(a, can_force)
                     } else if !is_take && self.needs_drop(&a.ty) && !is_place_expr(a) {
                         let rv = self.emit_temp_rvalue_for_cleanup(a);
                         let tmp_slot = self.alloca_entry("become_tmp", &a.ty);
@@ -2942,6 +2959,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
             local_own_flags: HashMap::new(),
             pattern_origins: HashMap::new(),
             dead_move_spans: HashSet::new(),
+            ensures_vars: HashSet::new(),
             loop_stack: Vec::new(),
             terminated: false,
             pinned_table_cols: pinned_t,
@@ -3098,6 +3116,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
             local_own_flags: HashMap::new(),
             pattern_origins: HashMap::new(),
             dead_move_spans: HashSet::new(),
+            ensures_vars: HashSet::new(),
             loop_stack: Vec::new(),
             terminated: false,
             pinned_table_cols: pinned_t,
@@ -5856,9 +5875,9 @@ fn is_place_expr(expr: &HirExpr) -> bool {
 fn expr_root_var(expr: &HirExpr) -> Option<&str> {
     match &expr.kind {
         HirExprKind::Var(n) => Some(n.as_str()),
-        HirExprKind::Field { base, .. } | HirExprKind::VecIndex { vec: base, .. } => {
-            expr_root_var(base)
-        }
+        HirExprKind::Field { base, .. }
+        | HirExprKind::VecIndex { vec: base, .. }
+        | HirExprKind::VecSlice { base, .. } => expr_root_var(base),
         _ => None,
     }
 }
@@ -6154,42 +6173,70 @@ fn ty_may_contain_str(
     }
 }
 
-/// Only collects local variables initialized with a FRESH owning container (not aliases of outer containers!).
-fn collect_block_local_names(blk: &HirBlock) -> HashSet<String> {
-    let mut out = HashSet::new();
-    for s in &blk.stmts {
-        if let HirStmt::Let { name, value, .. } = s {
-            let is_alias = matches!(
-                value.kind,
-                HirExprKind::Var(_) | HirExprKind::Field { .. } | HirExprKind::VecIndex { .. }
-            );
-            if !is_alias {
-                out.insert(name.clone());
-            }
-        }
+/// Returns `true` iff `expr` is guaranteed to own/reference ONLY memory allocated inside the
+/// current arena scope (`scoped_locals`), never an outer/parameter `Slice<T>` view or `Map<K, V>`.
+fn expr_is_purely_local_sink(
+    expr: &HirExpr,
+    scoped_locals: &HashSet<String>,
+    mctx: &ModuleCtx<'_>,
+) -> bool {
+    let has_slice =
+        crate::drop_gen::ty_contains_slice(&expr.ty, &mctx.struct_map, &mctx.enum_map);
+    let has_map = crate::drop_gen::ty_contains_map(&expr.ty, &mctx.struct_map, &mctx.enum_map);
+    if !has_slice && !has_map {
+        return true;
     }
-    out
+    expr_backing_is_strictly_local(expr, scoped_locals, mctx)
 }
 
-/// Returns `true` if any statement inside `blk` might store a heap `str` into a binding
-/// or container declared outside `local_names` (so a loop/fn-scoped string arena must not free it).
+fn expr_backing_is_strictly_local(
+    expr: &HirExpr,
+    scoped_locals: &HashSet<String>,
+    mctx: &ModuleCtx<'_>,
+) -> bool {
+    match &expr.kind {
+        HirExprKind::Var(n) => scoped_locals.contains(n),
+        HirExprKind::Field { base, .. }
+        | HirExprKind::VecIndex { vec: base, .. }
+        | HirExprKind::VecSlice { base, .. } => {
+            expr_backing_is_strictly_local(base, scoped_locals, mctx)
+        }
+        HirExprKind::Call { callee, .. } if callee == "__map_new" => true,
+        HirExprKind::StructLit { fields, .. } => fields
+            .iter()
+            .all(|(_, fe)| expr_is_purely_local_sink(fe, scoped_locals, mctx)),
+        HirExprKind::EnumLit { payload, .. } => payload
+            .iter()
+            .all(|pe| expr_is_purely_local_sink(pe, scoped_locals, mctx)),
+        _ => false,
+    }
+}
+
+/// Returns `true` if any statement inside `blk` might store a heap `str` into a binding,
+/// `Slice<T>` view, or `Map` container declared outside `local_names` (so a loop/fn-scoped
+/// string arena must not free it). Processes `Let` & `Assign` in execution order!
 fn block_may_escape_str(
     blk: &HirBlock,
     local_names: &HashSet<String>,
     mctx: &ModuleCtx<'_>,
 ) -> bool {
     let mut scoped_locals = local_names.clone();
-    for s in &blk.stmts {
-        if let HirStmt::Let { name, value, .. } = s {
-            let aliases_outer = expr_root_var(value).is_some_and(|r| !scoped_locals.contains(r));
-            if !aliases_outer {
-                scoped_locals.insert(name.clone());
-            }
-        }
-    }
     for stmt in &blk.stmts {
         match stmt {
+            HirStmt::Let { name, value, .. } => {
+                if expr_may_escape_str(value, &scoped_locals, mctx) {
+                    return true;
+                }
+                if expr_is_purely_local_sink(value, &scoped_locals, mctx) {
+                    scoped_locals.insert(name.clone());
+                } else {
+                    scoped_locals.remove(name);
+                }
+            }
             HirStmt::Assign { target, value, .. } => {
+                if expr_may_escape_str(value, &scoped_locals, mctx) {
+                    return true;
+                }
                 if ty_may_contain_str(
                     &value.ty,
                     &mctx.struct_map,
@@ -6201,12 +6248,15 @@ fn block_may_escape_str(
                         return true;
                     }
                 }
-                if expr_may_escape_str(value, &scoped_locals, mctx) {
-                    return true;
+                if !expr_is_purely_local_sink(value, &scoped_locals, mctx) {
+                    if let Some(root) = lvalue_root_name(target) {
+                        scoped_locals.remove(root);
+                    }
                 }
             }
-            HirStmt::If { then_block, else_block, .. } => {
-                if block_may_escape_str(then_block, &scoped_locals, mctx)
+            HirStmt::If { cond, then_block, else_block, .. } => {
+                if expr_may_escape_str(cond, &scoped_locals, mctx)
+                    || block_may_escape_str(then_block, &scoped_locals, mctx)
                     || else_block
                         .as_ref()
                         .is_some_and(|e| block_may_escape_str(e, &scoped_locals, mctx))
@@ -6214,22 +6264,35 @@ fn block_may_escape_str(
                     return true;
                 }
             }
-            HirStmt::While { body, .. }
-            | HirStmt::ForRange { body, .. }
-            | HirStmt::GpuFor2D { body, .. } => {
-                if block_may_escape_str(body, &scoped_locals, mctx) {
+            HirStmt::While { cond, body, .. } => {
+                if expr_may_escape_str(cond, &scoped_locals, mctx)
+                    || block_may_escape_str(body, &scoped_locals, mctx)
+                {
                     return true;
                 }
             }
-            HirStmt::Let { value, .. }
-            | HirStmt::Expr(value)
-            | HirStmt::Assert { cond: value, .. } => {
+            HirStmt::ForRange { start, end, body, .. } => {
+                if expr_may_escape_str(start, &scoped_locals, mctx)
+                    || expr_may_escape_str(end, &scoped_locals, mctx)
+                    || block_may_escape_str(body, &scoped_locals, mctx)
+                {
+                    return true;
+                }
+            }
+            HirStmt::GpuFor2D { r_start, r_end, c_start, c_end, body, .. } => {
+                if expr_may_escape_str(r_start, &scoped_locals, mctx)
+                    || expr_may_escape_str(r_end, &scoped_locals, mctx)
+                    || expr_may_escape_str(c_start, &scoped_locals, mctx)
+                    || expr_may_escape_str(c_end, &scoped_locals, mctx)
+                    || block_may_escape_str(body, &scoped_locals, mctx)
+                {
+                    return true;
+                }
+            }
+            HirStmt::Expr(value)
+            | HirStmt::Assert { cond: value, .. }
+            | HirStmt::Return { value: Some(value), .. } => {
                 if expr_may_escape_str(value, &scoped_locals, mctx) {
-                    return true;
-                }
-            }
-            HirStmt::Return { value: Some(v), .. } => {
-                if expr_may_escape_str(v, &scoped_locals, mctx) {
                     return true;
                 }
             }
@@ -6264,20 +6327,26 @@ fn call_args_may_escape_str(
             &mctx.enum_map,
             &mctx.table_map,
         );
-        if inserts_str && expr_root_var(&args[0].1).is_none_or(|r| !local_names.contains(r)) {
+        if inserts_str && !expr_is_purely_local_sink(&args[0].1, local_names, mctx) {
             return true;
         }
     }
     let fn_params = mctx.fn_map.get(callee).map(|f| f.params.as_slice());
     let has_outer_str_sink = args.iter().enumerate().any(|(idx, (call_mode, a))| {
         let decl_mode = fn_params.and_then(|ps| ps.get(idx)).map(|p| p.mode);
-        let is_mut_or_map = matches!(call_mode, ParamMode::Mut)
-            || matches!(decl_mode, Some(ParamMode::Mut))
-            || crate::drop_gen::ty_contains_map(&a.ty, &mctx.struct_map, &mctx.enum_map);
-        let is_outer = expr_root_var(a).is_none_or(|r| !local_names.contains(r));
+        let is_mut =
+            matches!(call_mode, ParamMode::Mut) || matches!(decl_mode, Some(ParamMode::Mut));
+        let has_interior_write_view =
+            crate::drop_gen::ty_contains_map(&a.ty, &mctx.struct_map, &mctx.enum_map)
+                || crate::drop_gen::ty_contains_slice(&a.ty, &mctx.struct_map, &mctx.enum_map);
+        let is_outer = if is_mut {
+            expr_root_var(a).is_none_or(|r| !local_names.contains(r))
+        } else {
+            !expr_is_purely_local_sink(a, local_names, mctx)
+        };
         let can_hold_str =
             ty_may_contain_str(&a.ty, &mctx.struct_map, &mctx.enum_map, &mctx.table_map);
-        is_mut_or_map && is_outer && can_hold_str
+        (is_mut || has_interior_write_view) && is_outer && can_hold_str
     });
     if has_outer_str_sink {
         let callee_produces_or_passes_str = mctx.str_allocating_fns.contains(callee)
@@ -6351,14 +6420,25 @@ fn expr_may_escape_str(
         HirExprKind::EnumLit { payload, .. } => payload
             .iter()
             .any(|pe| expr_may_escape_str(pe, local_names, mctx)),
-        HirExprKind::Binary { lhs, rhs, .. } => {
+        HirExprKind::Binary { lhs, rhs, .. } | HirExprKind::VecIndex { vec: lhs, index: rhs } => {
             expr_may_escape_str(lhs, local_names, mctx)
                 || expr_may_escape_str(rhs, local_names, mctx)
         }
+        HirExprKind::VecSlice { base, start, end } | HirExprKind::StrSlice { base, start, end } => {
+            expr_may_escape_str(base, local_names, mctx)
+                || expr_may_escape_str(start, local_names, mctx)
+                || expr_may_escape_str(end, local_names, mctx)
+        }
+        HirExprKind::StrInterp { parts } => parts.iter().any(|p| match p {
+            HirInterpPart::Expr(e) => expr_may_escape_str(e, local_names, mctx),
+            HirInterpPart::Lit(_) => false,
+        }),
         HirExprKind::Unary { operand, .. }
         | HirExprKind::Cast { expr: operand, .. }
         | HirExprKind::Field { base: operand, .. }
-        | HirExprKind::VecIndex { vec: operand, .. } => {
+        | HirExprKind::VecLen { vec: operand }
+        | HirExprKind::TableLen { table: operand, .. }
+        | HirExprKind::StrLen { str_expr: operand } => {
             expr_may_escape_str(operand, local_names, mctx)
         }
         _ => false,

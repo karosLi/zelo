@@ -995,42 +995,69 @@ fn expr_allocates_strings_known(
     }
 }
 
-/// Collects all local `let`/`var` binding names declared inside `func.body` (excluding parameters)
-/// so `block_may_escape_str` permits function-scoped string arenas when local `var s: str` is mutated.
-pub fn collect_fn_local_names(func: &HirFn) -> HashSet<String> {
-    let param_names: HashSet<&str> = func.params.iter().map(|p| p.name.as_str()).collect();
-    let mut locals = HashSet::new();
-    collect_locals_in_block(&func.body, &param_names, &mut locals);
-    locals
+/// Collects all variable names referenced anywhere in `ensures` postcondition expressions.
+pub fn collect_ensures_vars(ensures: &[HirExpr]) -> HashSet<String> {
+    let mut vars = HashSet::new();
+    for e in ensures {
+        collect_all_var_names_expr(e, &mut vars);
+    }
+    vars
 }
 
-fn collect_locals_in_block(
-    blk: &HirBlock,
-    param_names: &HashSet<&str>,
-    out: &mut HashSet<String>,
-) {
-    for stmt in &blk.stmts {
-        match stmt {
-            HirStmt::Let { name, value, .. } => {
-                let aliases_param =
-                    matches!(&value.kind, HirExprKind::Var(n) if param_names.contains(n.as_str()));
-                if !param_names.contains(name.as_str()) && !aliases_param {
-                    out.insert(name.clone());
-                }
-            }
-            HirStmt::If { then_block, else_block, .. } => {
-                collect_locals_in_block(then_block, param_names, out);
-                if let Some(eb) = else_block {
-                    collect_locals_in_block(eb, param_names, out);
-                }
-            }
-            HirStmt::While { body, .. }
-            | HirStmt::ForRange { body, .. }
-            | HirStmt::GpuFor2D { body, .. } => {
-                collect_locals_in_block(body, param_names, out);
-            }
-            _ => {}
+/// Returns `true` iff `ty` transitively embeds a `Slice<T>` view (which can write through to an
+/// outer backing buffer even without `mut` parameter mode!).
+pub fn ty_contains_slice(
+    ty: &Ty,
+    structs: &HashMap<String, &HirStruct>,
+    enums: &HashMap<String, &HirEnum>,
+) -> bool {
+    let mut visiting = HashSet::new();
+    ty_contains_slice_inner(ty, structs, enums, &mut visiting)
+}
+
+fn ty_contains_slice_inner(
+    ty: &Ty,
+    structs: &HashMap<String, &HirStruct>,
+    enums: &HashMap<String, &HirEnum>,
+    visiting: &mut HashSet<String>,
+) -> bool {
+    match ty {
+        Ty::Slice(_) => true,
+        Ty::Vec(t) | Ty::Ref { inner: t, .. } => {
+            ty_contains_slice_inner(t, structs, enums, visiting)
         }
+        Ty::Map(k, v) => {
+            ty_contains_slice_inner(k, structs, enums, visiting)
+                || ty_contains_slice_inner(v, structs, enums, visiting)
+        }
+        Ty::Struct(sname) => {
+            let key = format!("S:{}", sname);
+            if !visiting.insert(key.clone()) {
+                return false;
+            }
+            let has = structs.get(sname).is_some_and(|sd| {
+                sd.fields
+                    .iter()
+                    .any(|(_, ft)| ty_contains_slice_inner(ft, structs, enums, visiting))
+            });
+            visiting.remove(&key);
+            has
+        }
+        Ty::Enum(ename) => {
+            let key = format!("E:{}", ename);
+            if !visiting.insert(key.clone()) {
+                return false;
+            }
+            let has = enums.get(ename).is_some_and(|ed| {
+                ed.variants.iter().any(|(_, fs)| {
+                    fs.iter()
+                        .any(|ft| ty_contains_slice_inner(ft, structs, enums, visiting))
+                })
+            });
+            visiting.remove(&key);
+            has
+        }
+        _ => false,
     }
 }
 
@@ -1370,24 +1397,67 @@ fn collect_all_var_names_expr(expr: &HirExpr, out: &mut HashSet<String>) {
         }
         HirExprKind::IfExpr { cond, then_block, else_block } => {
             collect_all_var_names_expr(cond, out);
-            for s in &then_block.stmts {
-                if let HirStmt::Expr(e) = s {
-                    collect_all_var_names_expr(e, out);
-                }
-            }
-            if let Some(t) = &then_block.tail_expr {
-                collect_all_var_names_expr(t, out);
-            }
-            for s in &else_block.stmts {
-                if let HirStmt::Expr(e) = s {
-                    collect_all_var_names_expr(e, out);
-                }
-            }
-            if let Some(t) = &else_block.tail_expr {
-                collect_all_var_names_expr(t, out);
+            collect_all_var_names_block(then_block, out);
+            collect_all_var_names_block(else_block, out);
+        }
+        HirExprKind::Match { scrutinee, arms } => {
+            collect_all_var_names_expr(scrutinee, out);
+            for arm in arms {
+                collect_all_var_names_block(&arm.body, out);
             }
         }
+        HirExprKind::StrInterp { parts } => {
+            for p in parts {
+                if let HirInterpPart::Expr(e) = p {
+                    collect_all_var_names_expr(e, out);
+                }
+            }
+        }
+        HirExprKind::ParReduce { init, start, end, body, .. } => {
+            collect_all_var_names_expr(init, out);
+            collect_all_var_names_expr(start, out);
+            collect_all_var_names_expr(end, out);
+            collect_all_var_names_block(body, out);
+        }
         _ => {}
+    }
+}
+
+fn collect_all_var_names_block(blk: &HirBlock, out: &mut HashSet<String>) {
+    for s in &blk.stmts {
+        match s {
+            HirStmt::Let { value, .. }
+            | HirStmt::Assign { value, .. }
+            | HirStmt::Expr(value)
+            | HirStmt::Assert { cond: value, .. }
+            | HirStmt::Return { value: Some(value), .. } => collect_all_var_names_expr(value, out),
+            HirStmt::If { cond, then_block, else_block, .. } => {
+                collect_all_var_names_expr(cond, out);
+                collect_all_var_names_block(then_block, out);
+                if let Some(eb) = else_block {
+                    collect_all_var_names_block(eb, out);
+                }
+            }
+            HirStmt::While { cond, body, .. } => {
+                collect_all_var_names_expr(cond, out);
+                collect_all_var_names_block(body, out);
+            }
+            HirStmt::ForRange { start, end, body, .. } => {
+                collect_all_var_names_expr(start, out);
+                collect_all_var_names_expr(end, out);
+                collect_all_var_names_block(body, out);
+            }
+            HirStmt::GpuFor2D { body, .. } => collect_all_var_names_block(body, out),
+            HirStmt::Become { args, .. } => {
+                for (_, a) in args {
+                    collect_all_var_names_expr(a, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(t) = &blk.tail_expr {
+        collect_all_var_names_expr(t, out);
     }
 }
 
