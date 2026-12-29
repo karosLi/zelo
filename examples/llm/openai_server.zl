@@ -436,21 +436,19 @@ fn decode_gqa(
     let kv_dim = n_kv_heads * head_dim
     let kv_group = n_heads / n_kv_heads
     let scale = 1.0 / sqrt_f32(head_dim as f32)
-    gpu for (head, k_pos) in 0..n_heads, 0..cur_len {
+    gpu for head in 0..n_heads {
         let kv_head = head / kv_group
         let q_base = head * head_dim
-        let k_base = layer_base + k_pos * kv_dim + kv_head * head_dim
-        var dot: f32 = 0.0
-        for d in 0..head_dim {
-            dot = dot + q_dec[q_base + d] * k_cache[k_base + d]
-        }
-        scores[head * max_seq + k_pos] = dot * scale
-    }
-    gpu for head in 0..n_heads {
         let row_base = head * max_seq
         var max_v: f32 = -1000000.0
         for k_pos in 0..cur_len {
-            let s = scores[row_base + k_pos]
+            let k_base = layer_base + k_pos * kv_dim + kv_head * head_dim
+            var dot: f32 = 0.0
+            for d in 0..head_dim {
+                dot = dot + q_dec[q_base + d] * k_cache[k_base + d]
+            }
+            let s = dot * scale
+            scores[row_base + k_pos] = s
             if s > max_v {
                 max_v = s
             }
@@ -465,16 +463,14 @@ fn decode_gqa(
         for k_pos in 0..cur_len {
             scores[row_base + k_pos] = scores[row_base + k_pos] * inv
         }
-    }
-    gpu for (head, d) in 0..n_heads, 0..head_dim {
-        let kv_head = head / kv_group
-        let row_base = head * max_seq
-        let v_off = kv_head * head_dim + d
-        var acc: f32 = 0.0
-        for k_pos in 0..cur_len {
-            acc = acc + scores[row_base + k_pos] * v_cache[layer_base + k_pos * kv_dim + v_off]
+        for d in 0..head_dim {
+            let v_off = kv_head * head_dim + d
+            var acc: f32 = 0.0
+            for k_pos in 0..cur_len {
+                acc = acc + scores[row_base + k_pos] * v_cache[layer_base + k_pos * kv_dim + v_off]
+            }
+            out_f16[q_base + d] = acc as f16
         }
-        out_f16[head * head_dim + d] = acc as f16
     }
 }
 

@@ -50,16 +50,87 @@ fn transpose_f16_2d(mut dst: Vec<f16>, src: Vec<f16>, rows: i64, cols: i64) {
     }
 }
 
-fn add_bias_f32(
-    mut dst: Vec<f32>,
-    bias_all: Vec<f32>,
-    bias_off: i64,
+fn pack_qkv_f16(
+    mut dst: Vec<f16>,
+    dst_off: i64,
+    wq: Vec<f16>,
+    wk: Vec<f16>,
+    wv: Vec<f16>,
+    rows: i64,
+    cq: i64,
+    ckv: i64,
+) {
+    let total_c = cq + ckv * 2
+    gpu for (r, c) in 0..rows, 0..total_c {
+        let v = if c < cq {
+            wq[r * cq + c]
+        } else if c < cq + ckv {
+            wk[r * ckv + (c - cq)]
+        } else {
+            wv[r * ckv + (c - cq - ckv)]
+        }
+        dst[dst_off + r * total_c + c] = v
+    }
+}
+
+fn pack_qkv_u8(
+    mut dst: Vec<u8>,
+    dst_off: i64,
+    wq: Vec<u8>,
+    wk: Vec<u8>,
+    wv: Vec<u8>,
+    rows: i64,
+    cq: i64,
+    ckv: i64,
+) {
+    let total_c = cq + ckv * 2
+    gpu for (r, c) in 0..rows, 0..total_c {
+        let v = if c < cq {
+            wq[r * cq + c]
+        } else if c < cq + ckv {
+            wk[r * ckv + (c - cq)]
+        } else {
+            wv[r * ckv + (c - cq - ckv)]
+        }
+        dst[dst_off + r * total_c + c] = v
+    }
+}
+
+fn pack_gu_f16(
+    mut dst: Vec<f16>,
+    dst_off: i64,
+    wg: Vec<f16>,
+    wu: Vec<f16>,
     rows: i64,
     cols: i64,
 ) {
-    gpu for (r, c) in 0..rows, 0..cols {
-        let idx = r * cols + c
-        dst[idx] = dst[idx] + bias_all[bias_off + c]
+    let total_c = cols * 2
+    gpu for (r, c) in 0..rows, 0..total_c {
+        let v = if c < cols {
+            wg[r * cols + c]
+        } else {
+            wu[r * cols + (c - cols)]
+        }
+        dst[dst_off + r * total_c + c] = v
+    }
+}
+
+fn pack_gu_u8(
+    mut dst: Vec<u8>,
+    dst_off: i64,
+    wg: Vec<u8>,
+    wu: Vec<u8>,
+    rows: i64,
+    cols: i64,
+) {
+    let total_c = cols * 2
+    gpu for (r, c) in 0..rows, 0..total_c {
+        let v = if c < cols {
+            wg[r * cols + c]
+        } else {
+            wu[r * cols + (c - cols)]
+        }
+        dst[dst_off + r * total_c + c] = v
     }
 }
 
@@ -88,58 +159,109 @@ fn rms_norm_layer_to_f16(
     }
 }
 
-fn apply_rope(
-    mut buf: Vec<f32>,
+fn residual_rms_norm_to_f16(
+    mut dst: Vec<f16>,
+    mut x: Vec<f32>,
+    delta: Vec<f32>,
+    gamma_all: Vec<f32>,
+    gamma_off: i64,
     seq_len: i64,
-    pos_offset: i64,
-    total_dim: i64,
-    head_dim: i64,
-    log_theta: f32,
-    rope_neox: i64,
+    d_model: i64,
+    rms_eps: f32,
 ) {
-    let half_d = total_dim / 2
-    let half_hd = head_dim / 2
-    gpu for (row, pair) in 0..seq_len, 0..half_d {
-        let head = pair / half_hd
-        let local_p = pair - head * half_hd
-        let head_base = row * total_dim + head * head_dim
-        let freq = exp_f32(-log_theta * ((local_p * 2) as f32) / (head_dim as f32))
-        let pos = pos_offset + row
-        let theta = ((pos as f32) * freq) as f64
-        let c_val = cos(theta) as f32
-        let s_val = sin(theta) as f32
-        if rope_neox == 1 {
-            let i0 = head_base + local_p
-            let i1 = i0 + half_hd
-            let x0 = buf[i0]
-            let x1 = buf[i1]
-            buf[i0] = x0 * c_val - x1 * s_val
-            buf[i1] = x0 * s_val + x1 * c_val
-        } else {
-            let base = head_base + local_p * 2
-            let x0 = buf[base]
-            let x1 = buf[base + 1]
-            buf[base] = x0 * c_val - x1 * s_val
-            buf[base + 1] = x0 * s_val + x1 * c_val
+    gpu for row in 0..seq_len {
+        let base = row * d_model
+        var sq: f32 = 0.0
+        for c in 0..d_model {
+            let v = x[base + c] + delta[base + c]
+            x[base + c] = v
+            sq = sq + v * v
+        }
+        let inv_rms = 1.0 / sqrt_f32(sq / (d_model as f32) + rms_eps)
+        for c in 0..d_model {
+            dst[base + c] = (x[base + c] * inv_rms * gamma_all[gamma_off + c]) as f16
         }
     }
 }
 
-fn kv_cache_write(
+fn qkv_rope_cache_write(
+    mut q_out: Vec<f32>,
     mut k_cache: Vec<f32>,
     mut v_cache: Vec<f32>,
-    k: Vec<f32>,
-    v: Vec<f32>,
+    qkv: Vec<f32>,
+    bq_all: Vec<f32>,
+    bk_all: Vec<f32>,
+    bv_all: Vec<f32>,
+    layer: i64,
+    has_bias: i64,
     layer_base: i64,
     pos_offset: i64,
     seq_len: i64,
+    d_model: i64,
     kv_dim: i64,
+    head_dim: i64,
+    log_theta: f32,
+    rope_neox: i64,
 ) {
-    gpu for (row, c) in 0..seq_len, 0..kv_dim {
-        let src_idx = row * kv_dim + c
-        let dst_idx = layer_base + (pos_offset + row) * kv_dim + c
-        k_cache[dst_idx] = k[src_idx]
-        v_cache[dst_idx] = v[src_idx]
+    let qkv_dim = d_model + kv_dim * 2
+    let half_q = d_model / 2
+    let half_kv = kv_dim / 2
+    let total_pairs = half_q + half_kv
+    let half_hd = head_dim / 2
+    let bq_off = layer * d_model
+    let bkv_off = layer * kv_dim
+
+    gpu for (row, pair) in 0..seq_len, 0..total_pairs {
+        let row_qkv = row * qkv_dim
+        let pos = pos_offset + row
+        if pair < half_q {
+            let head = pair / half_hd
+            let local_p = pair - head * half_hd
+            let h_off = head * head_dim
+            let freq = exp_f32(-log_theta * ((local_p * 2) as f32) / (head_dim as f32))
+            let theta = ((pos as f32) * freq) as f64
+            let c_val = cos(theta) as f32
+            let s_val = sin(theta) as f32
+            let i0 = if rope_neox == 1 { h_off + local_p } else { h_off + local_p * 2 }
+            let i1 = if rope_neox == 1 { i0 + half_hd } else { i0 + 1 }
+            var x0 = qkv[row_qkv + i0]
+            var x1 = qkv[row_qkv + i1]
+            if has_bias == 1 {
+                x0 = x0 + bq_all[bq_off + i0]
+                x1 = x1 + bq_all[bq_off + i1]
+            }
+            let q_base = row * d_model
+            q_out[q_base + i0] = x0 * c_val - x1 * s_val
+            q_out[q_base + i1] = x0 * s_val + x1 * c_val
+        } else {
+            let kv_pair = pair - half_q
+            let head = kv_pair / half_hd
+            let local_p = kv_pair - head * half_hd
+            let h_off = head * head_dim
+            let freq = exp_f32(-log_theta * ((local_p * 2) as f32) / (head_dim as f32))
+            let theta = ((pos as f32) * freq) as f64
+            let c_val = cos(theta) as f32
+            let s_val = sin(theta) as f32
+            let i0 = if rope_neox == 1 { h_off + local_p } else { h_off + local_p * 2 }
+            let i1 = if rope_neox == 1 { i0 + half_hd } else { i0 + 1 }
+            let k_src = row_qkv + d_model
+            let v_src = k_src + kv_dim
+            var k0 = qkv[k_src + i0]
+            var k1 = qkv[k_src + i1]
+            var v0 = qkv[v_src + i0]
+            var v1 = qkv[v_src + i1]
+            if has_bias == 1 {
+                k0 = k0 + bk_all[bkv_off + i0]
+                k1 = k1 + bk_all[bkv_off + i1]
+                v0 = v0 + bv_all[bkv_off + i0]
+                v1 = v1 + bv_all[bkv_off + i1]
+            }
+            let cache_base = layer_base + pos * kv_dim
+            k_cache[cache_base + i0] = k0 * c_val - k1 * s_val
+            k_cache[cache_base + i1] = k0 * s_val + k1 * c_val
+            v_cache[cache_base + i0] = v0
+            v_cache[cache_base + i1] = v1
+        }
     }
 }
 
@@ -232,22 +354,21 @@ fn decode_gqa_to_f16(
     let kv_group = n_heads / n_kv_heads
     let scale = 1.0 / sqrt_f32(head_dim as f32)
 
-    gpu for (head, k_pos) in 0..n_heads, 0..cur_len {
+    // Fused single-dispatch pure-Zelo GQA decode kernel: automatically lowered by `msl_gen.rs`
+    // into a 256-thread-per-head `zl_gpu_rowpar_` simdgroup kernel (`simd_max` + `simd_sum`)!
+    gpu for head in 0..n_heads {
         let kv_head = head / kv_group
         let q_base = head * head_dim
-        let k_base = layer_base + k_pos * kv_dim + kv_head * head_dim
-        var dot: f32 = 0.0
-        for d in 0..head_dim {
-            dot = dot + q_dec[q_base + d] * k_cache[k_base + d]
-        }
-        scores[head * max_seq + k_pos] = dot * scale
-    }
-
-    gpu for head in 0..n_heads {
         let row_base = head * max_seq
         var max_v: f32 = -1000000.0
         for k_pos in 0..cur_len {
-            let s = scores[row_base + k_pos]
+            let k_base = layer_base + k_pos * kv_dim + kv_head * head_dim
+            var dot: f32 = 0.0
+            for d in 0..head_dim {
+                dot = dot + q_dec[q_base + d] * k_cache[k_base + d]
+            }
+            let s = dot * scale
+            scores[row_base + k_pos] = s
             if s > max_v {
                 max_v = s
             }
@@ -262,25 +383,32 @@ fn decode_gqa_to_f16(
         for k_pos in 0..cur_len {
             scores[row_base + k_pos] = scores[row_base + k_pos] * inv
         }
-    }
-
-    gpu for (head, d) in 0..n_heads, 0..head_dim {
-        let kv_head = head / kv_group
-        let row_base = head * max_seq
-        let v_off = kv_head * head_dim + d
-        var acc: f32 = 0.0
-        for k_pos in 0..cur_len {
-            acc = acc + scores[row_base + k_pos] * v_cache[layer_base + k_pos * kv_dim + v_off]
+        for d in 0..head_dim {
+            let v_off = kv_head * head_dim + d
+            var acc: f32 = 0.0
+            for k_pos in 0..cur_len {
+                acc = acc + scores[row_base + k_pos] * v_cache[layer_base + k_pos * kv_dim + v_off]
+            }
+            out_f16[q_base + d] = acc as f16
         }
-        out_f16[head * head_dim + d] = acc as f16
     }
 }
 
-fn swiglu_to_f16(mut dst: Vec<f16>, gate: Vec<f32>, up: Vec<f32>, total: i64) {
-    gpu for i in 0..total {
-        let g = gate[i]
+fn swiglu_gu_2d_to_f16(mut dst: Vec<f16>, gu: Vec<f32>, rows: i64, d_ff: i64) {
+    let gu_dim = d_ff * 2
+    gpu for (r, c) in 0..rows, 0..d_ff {
+        let base = r * gu_dim
+        let g = gu[base + c]
         let silu = g / (1.0 + exp_f32(-g))
-        dst[i] = (silu * up[i]) as f16
+        dst[r * d_ff + c] = (silu * gu[base + d_ff + c]) as f16
+    }
+}
+
+fn swiglu_gu_1d_to_f16(mut dst: Vec<f16>, gu: Vec<f32>, d_ff: i64) {
+    gpu for c in 0..d_ff {
+        let g = gu[c]
+        let silu = g / (1.0 + exp_f32(-g))
+        dst[c] = (silu * gu[d_ff + c]) as f16
     }
 }
 
@@ -468,42 +596,57 @@ fn main() -> i64 with io, env, clock, fs.Read {
     var bk_all = Vec<f32>::zeroed(if has_qkv_bias { n_layers * kv_dim } else { 1 })
     var bv_all = Vec<f32>::zeroed(if has_qkv_bias { n_layers * kv_dim } else { 1 })
 
-    // FP16 weight stacks (size 1 when running Q8_0 or Q4_0!)
+    let qkv_dim = d_model + kv_dim * 2
+    let gu_dim = d_ff * 2
+    let has_bias_i64: i64 = if has_qkv_bias { 1 } else { 0 }
+
+    // FP16 weight stacks (horizontally fused QKV [d_model, d_model + 2*kv_dim] & Gate+Up [d_model, 2*d_ff]!)
+    let f16_qkv = if !is_quant { n_layers * d_model * qkv_dim } else { 1 }
     let f16_dd = if !is_quant { n_layers * d_model * d_model } else { 1 }
-    let f16_dkv = if !is_quant { n_layers * d_model * kv_dim } else { 1 }
-    let f16_dff = if !is_quant { n_layers * d_model * d_ff } else { 1 }
-    var wq_f16 = Vec<f16>::zeroed(f16_dd)
-    var wk_f16 = Vec<f16>::zeroed(f16_dkv)
-    var wv_f16 = Vec<f16>::zeroed(f16_dkv)
+    let f16_gu = if !is_quant { n_layers * d_model * gu_dim } else { 1 }
+    let f16_dff = if !is_quant { n_layers * d_ff * d_model } else { 1 }
+    var wqkv_f16 = Vec<f16>::zeroed(f16_qkv)
     var wo_f16 = Vec<f16>::zeroed(f16_dd)
-    var wg_f16 = Vec<f16>::zeroed(f16_dff)
-    var wu_f16 = Vec<f16>::zeroed(f16_dff)
+    var wgu_f16 = Vec<f16>::zeroed(f16_gu)
     var wd_f16 = Vec<f16>::zeroed(f16_dff)
 
-    // Quantized weight stacks (shared Vec<u8> buffers for Q8_0 [K, N] or Q4_0 [K, N/2] + FP16 block scales!)
+    // Quantized weight stacks (horizontally fused QKV & Gate+Up preserving exact 32-col Q8_0/Q4_0 block scales!)
     let q_div: i64 = if quant_q4 { 2 } else { 1 }
+    let q_qkv = if is_quant { n_layers * d_model * (qkv_dim / q_div) } else { 1 }
     let q_dd = if is_quant { n_layers * d_model * (d_model / q_div) } else { 1 }
-    let q_dkv = if is_quant { n_layers * d_model * (kv_dim / q_div) } else { 1 }
-    let q_dff = if is_quant { n_layers * d_model * (d_ff / q_div) } else { 1 }
+    let q_gu = if is_quant { n_layers * d_model * (gu_dim / q_div) } else { 1 }
     let q_ffd = if is_quant { n_layers * d_ff * (d_model / q_div) } else { 1 }
+    let sc_qkv = if is_quant { n_layers * d_model * (qkv_dim / 32) } else { 1 }
     let sc_dd = if is_quant { n_layers * d_model * (d_model / 32) } else { 1 }
-    let sc_dkv = if is_quant { n_layers * d_model * (kv_dim / 32) } else { 1 }
-    let sc_dff = if is_quant { n_layers * d_model * (d_ff / 32) } else { 1 }
+    let sc_gu = if is_quant { n_layers * d_model * (gu_dim / 32) } else { 1 }
     let sc_ffd = if is_quant { n_layers * d_ff * (d_model / 32) } else { 1 }
-    var wq_q = Vec<u8>::zeroed(q_dd)
-    var wq_sc = Vec<f16>::zeroed(sc_dd)
-    var wk_q = Vec<u8>::zeroed(q_dkv)
-    var wk_sc = Vec<f16>::zeroed(sc_dkv)
-    var wv_q = Vec<u8>::zeroed(q_dkv)
-    var wv_sc = Vec<f16>::zeroed(sc_dkv)
+    var wqkv_q = Vec<u8>::zeroed(q_qkv)
+    var wqkv_sc = Vec<f16>::zeroed(sc_qkv)
     var wo_q = Vec<u8>::zeroed(q_dd)
     var wo_sc = Vec<f16>::zeroed(sc_dd)
-    var wg_q = Vec<u8>::zeroed(q_dff)
-    var wg_sc = Vec<f16>::zeroed(sc_dff)
-    var wu_q = Vec<u8>::zeroed(q_dff)
-    var wu_sc = Vec<f16>::zeroed(sc_dff)
+    var wgu_q = Vec<u8>::zeroed(q_gu)
+    var wgu_sc = Vec<f16>::zeroed(sc_gu)
     var wd_q = Vec<u8>::zeroed(q_ffd)
     var wd_sc = Vec<f16>::zeroed(sc_ffd)
+
+    // Reusable 1-layer staging buffers for zero-overhead GPU weight packing at load time
+    var stg_wq_f16 = Vec<f16>::zeroed(if !is_quant { d_model * d_model } else { 1 })
+    var stg_wk_f16 = Vec<f16>::zeroed(if !is_quant { d_model * kv_dim } else { 1 })
+    var stg_wv_f16 = Vec<f16>::zeroed(if !is_quant { d_model * kv_dim } else { 1 })
+    var stg_wg_f16 = Vec<f16>::zeroed(if !is_quant { d_model * d_ff } else { 1 })
+    var stg_wu_f16 = Vec<f16>::zeroed(if !is_quant { d_model * d_ff } else { 1 })
+
+    var stg_wq_q = Vec<u8>::zeroed(if is_quant { d_model * (d_model / q_div) } else { 1 })
+    var stg_wk_q = Vec<u8>::zeroed(if is_quant { d_model * (kv_dim / q_div) } else { 1 })
+    var stg_wv_q = Vec<u8>::zeroed(if is_quant { d_model * (kv_dim / q_div) } else { 1 })
+    var stg_wg_q = Vec<u8>::zeroed(if is_quant { d_model * (d_ff / q_div) } else { 1 })
+    var stg_wu_q = Vec<u8>::zeroed(if is_quant { d_model * (d_ff / q_div) } else { 1 })
+
+    var stg_wq_sc = Vec<f16>::zeroed(if is_quant { d_model * (d_model / 32) } else { 1 })
+    var stg_wk_sc = Vec<f16>::zeroed(if is_quant { d_model * (kv_dim / 32) } else { 1 })
+    var stg_wv_sc = Vec<f16>::zeroed(if is_quant { d_model * (kv_dim / 32) } else { 1 })
+    var stg_wg_sc = Vec<f16>::zeroed(if is_quant { d_model * (d_ff / 32) } else { 1 })
+    var stg_wu_sc = Vec<f16>::zeroed(if is_quant { d_model * (d_ff / 32) } else { 1 })
 
     let q_ext = if quant_q4 { "q4" } else { "q8" }
     for layer in 0..n_layers {
@@ -515,29 +658,46 @@ fn main() -> i64 with io, env, clock, fs.Read {
             st.st_load_f32_into(mut bv_all, layer * kv_dim, model_path, data_base, header, f"model.layers.{layer}.self_attn.v_proj.bias")
         }
         if is_quant {
-            st.st_load_u8_into(mut wq_q, layer * d_model * (d_model / q_div), model_path, data_base, header, f"model.layers.{layer}.self_attn.q_proj.weight.{q_ext}")
-            st.st_load_f16_into(mut wq_sc, layer * d_model * (d_model / 32), model_path, data_base, header, f"model.layers.{layer}.self_attn.q_proj.weight.scale")
-            st.st_load_u8_into(mut wk_q, layer * d_model * (kv_dim / q_div), model_path, data_base, header, f"model.layers.{layer}.self_attn.k_proj.weight.{q_ext}")
-            st.st_load_f16_into(mut wk_sc, layer * d_model * (kv_dim / 32), model_path, data_base, header, f"model.layers.{layer}.self_attn.k_proj.weight.scale")
-            st.st_load_u8_into(mut wv_q, layer * d_model * (kv_dim / q_div), model_path, data_base, header, f"model.layers.{layer}.self_attn.v_proj.weight.{q_ext}")
-            st.st_load_f16_into(mut wv_sc, layer * d_model * (kv_dim / 32), model_path, data_base, header, f"model.layers.{layer}.self_attn.v_proj.weight.scale")
+            st.st_load_u8_into(mut stg_wq_q, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.q_proj.weight.{q_ext}")
+            st.st_load_f16_into(mut stg_wq_sc, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.q_proj.weight.scale")
+            st.st_load_u8_into(mut stg_wk_q, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.k_proj.weight.{q_ext}")
+            st.st_load_f16_into(mut stg_wk_sc, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.k_proj.weight.scale")
+            st.st_load_u8_into(mut stg_wv_q, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.v_proj.weight.{q_ext}")
+            st.st_load_f16_into(mut stg_wv_sc, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.v_proj.weight.scale")
+            pack_qkv_u8(mut wqkv_q, layer * d_model * (qkv_dim / q_div), stg_wq_q, stg_wk_q, stg_wv_q, d_model, d_model / q_div, kv_dim / q_div)
+            pack_qkv_f16(mut wqkv_sc, layer * d_model * (qkv_dim / 32), stg_wq_sc, stg_wk_sc, stg_wv_sc, d_model, d_model / 32, kv_dim / 32)
+
             st.st_load_u8_into(mut wo_q, layer * d_model * (d_model / q_div), model_path, data_base, header, f"model.layers.{layer}.self_attn.o_proj.weight.{q_ext}")
             st.st_load_f16_into(mut wo_sc, layer * d_model * (d_model / 32), model_path, data_base, header, f"model.layers.{layer}.self_attn.o_proj.weight.scale")
-            st.st_load_u8_into(mut wg_q, layer * d_model * (d_ff / q_div), model_path, data_base, header, f"model.layers.{layer}.mlp.gate_proj.weight.{q_ext}")
-            st.st_load_f16_into(mut wg_sc, layer * d_model * (d_ff / 32), model_path, data_base, header, f"model.layers.{layer}.mlp.gate_proj.weight.scale")
-            st.st_load_u8_into(mut wu_q, layer * d_model * (d_ff / q_div), model_path, data_base, header, f"model.layers.{layer}.mlp.up_proj.weight.{q_ext}")
-            st.st_load_f16_into(mut wu_sc, layer * d_model * (d_ff / 32), model_path, data_base, header, f"model.layers.{layer}.mlp.up_proj.weight.scale")
+
+            st.st_load_u8_into(mut stg_wg_q, 0, model_path, data_base, header, f"model.layers.{layer}.mlp.gate_proj.weight.{q_ext}")
+            st.st_load_f16_into(mut stg_wg_sc, 0, model_path, data_base, header, f"model.layers.{layer}.mlp.gate_proj.weight.scale")
+            st.st_load_u8_into(mut stg_wu_q, 0, model_path, data_base, header, f"model.layers.{layer}.mlp.up_proj.weight.{q_ext}")
+            st.st_load_f16_into(mut stg_wu_sc, 0, model_path, data_base, header, f"model.layers.{layer}.mlp.up_proj.weight.scale")
+            pack_gu_u8(mut wgu_q, layer * d_model * (gu_dim / q_div), stg_wg_q, stg_wu_q, d_model, d_ff / q_div)
+            pack_gu_f16(mut wgu_sc, layer * d_model * (gu_dim / 32), stg_wg_sc, stg_wu_sc, d_model, d_ff / 32)
+
             st.st_load_u8_into(mut wd_q, layer * d_ff * (d_model / q_div), model_path, data_base, header, f"model.layers.{layer}.mlp.down_proj.weight.{q_ext}")
             st.st_load_f16_into(mut wd_sc, layer * d_ff * (d_model / 32), model_path, data_base, header, f"model.layers.{layer}.mlp.down_proj.weight.scale")
+            gpu_sync()
         } else {
-            st.st_load_f16_into(mut wq_f16, layer * d_model * d_model, model_path, data_base, header, f"model.layers.{layer}.self_attn.q_proj.weight")
-            st.st_load_f16_into(mut wk_f16, layer * d_model * kv_dim, model_path, data_base, header, f"model.layers.{layer}.self_attn.k_proj.weight")
-            st.st_load_f16_into(mut wv_f16, layer * d_model * kv_dim, model_path, data_base, header, f"model.layers.{layer}.self_attn.v_proj.weight")
+            st.st_load_f16_into(mut stg_wq_f16, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.q_proj.weight")
+            st.st_load_f16_into(mut stg_wk_f16, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.k_proj.weight")
+            st.st_load_f16_into(mut stg_wv_f16, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.v_proj.weight")
+            pack_qkv_f16(mut wqkv_f16, layer * d_model * qkv_dim, stg_wq_f16, stg_wk_f16, stg_wv_f16, d_model, d_model, kv_dim)
+
             st.st_load_f16_into(mut wo_f16, layer * d_model * d_model, model_path, data_base, header, f"model.layers.{layer}.self_attn.o_proj.weight")
-            st.st_load_f16_into(mut wg_f16, layer * d_model * d_ff, model_path, data_base, header, f"model.layers.{layer}.mlp.gate_proj.weight")
-            st.st_load_f16_into(mut wu_f16, layer * d_model * d_ff, model_path, data_base, header, f"model.layers.{layer}.mlp.up_proj.weight")
+
+            st.st_load_f16_into(mut stg_wg_f16, 0, model_path, data_base, header, f"model.layers.{layer}.mlp.gate_proj.weight")
+            st.st_load_f16_into(mut stg_wu_f16, 0, model_path, data_base, header, f"model.layers.{layer}.mlp.up_proj.weight")
+            pack_gu_f16(mut wgu_f16, layer * d_model * gu_dim, stg_wg_f16, stg_wu_f16, d_model, d_ff)
+
             st.st_load_f16_into(mut wd_f16, layer * d_ff * d_model, model_path, data_base, header, f"model.layers.{layer}.mlp.down_proj.weight")
+            gpu_sync()
         }
+    }
+    if tie_emb {
+        gpu_sync()
     }
     let load_ms = (clock_ns() - t_load0) / 1000000
 
@@ -546,62 +706,85 @@ fn main() -> i64 with io, env, clock, fs.Read {
     var v_cache = Vec<f32>::zeroed(n_layers * max_seq * kv_dim)
 
     let sd = prompt_len * d_model
-    let skv = prompt_len * kv_dim
+    let sqkv = prompt_len * qkv_dim
     let sff = prompt_len * d_ff
+    let sgu = prompt_len * gu_dim
     var x = Vec<f32>::zeroed(sd)
     var x_norm = Vec<f16>::zeroed(sd)
+    var qkv_pf = Vec<f32>::zeroed(sqkv)
     var q = Vec<f32>::zeroed(sd)
-    var k = Vec<f32>::zeroed(skv)
-    var v = Vec<f32>::zeroed(skv)
     var scores_pf = Vec<f32>::zeroed(n_heads * prompt_len * prompt_len)
     var attn_f16 = Vec<f16>::zeroed(sd)
     var proj = Vec<f32>::zeroed(sd)
-    var gate = Vec<f32>::zeroed(sff)
-    var up = Vec<f32>::zeroed(sff)
+    var gu_pf = Vec<f32>::zeroed(sgu)
     var ffn_mid = Vec<f16>::zeroed(sff)
     var down = Vec<f32>::zeroed(sd)
 
     var x_dec = Vec<f32>::zeroed(d_model)
     var x_norm_dec = Vec<f16>::zeroed(d_model)
+    var qkv_dec = Vec<f32>::zeroed(qkv_dim)
     var q_dec = Vec<f32>::zeroed(d_model)
-    var k_dec = Vec<f32>::zeroed(kv_dim)
-    var v_dec = Vec<f32>::zeroed(kv_dim)
     var scores_dec = Vec<f32>::zeroed(n_heads * max_seq)
     var attn_dec_f16 = Vec<f16>::zeroed(d_model)
     var proj_dec = Vec<f32>::zeroed(d_model)
-    var gate_dec = Vec<f32>::zeroed(d_ff)
-    var up_dec = Vec<f32>::zeroed(d_ff)
+    var gu_dec = Vec<f32>::zeroed(gu_dim)
     var ffn_dec = Vec<f16>::zeroed(d_ff)
     var down_dec = Vec<f32>::zeroed(d_model)
     var logits = Vec<f32>::zeroed(vocab_size)
 
+    // Pre-warm all Metal 4 PSOs and zero-copy `MTLBuffer` cache bindings before starting prefill timer!
+    embed_lookup(mut x, embed_f16, all_ids, prompt_len, d_model)
+    rms_norm_layer_to_f16(mut x_norm, x, gamma1_all, 0, 0, prompt_len, d_model, rms_eps)
+    if quant_q4 {
+        gpu_matmul_q4_off(qkv_pf, 0, x_norm, 0, wqkv_q, 0, wqkv_sc, 0, prompt_len, qkv_dim, d_model)
+        gpu_matmul_q4_off(qkv_dec, 0, x_norm_dec, 0, wqkv_q, 0, wqkv_sc, 0, 1, qkv_dim, d_model)
+        gpu_matmul_q4_off(proj_dec, 0, attn_dec_f16, 0, wo_q, 0, wo_sc, 0, 1, d_model, d_model)
+        gpu_matmul_q4_off(gu_dec, 0, x_norm_dec, 0, wgu_q, 0, wgu_sc, 0, 1, gu_dim, d_model)
+        gpu_matmul_q4_off(down_dec, 0, ffn_dec, 0, wd_q, 0, wd_sc, 0, 1, d_model, d_ff)
+    } else if quant_q8 {
+        gpu_matmul_q8_off(qkv_pf, 0, x_norm, 0, wqkv_q, 0, wqkv_sc, 0, prompt_len, qkv_dim, d_model)
+        gpu_matmul_q8_off(qkv_dec, 0, x_norm_dec, 0, wqkv_q, 0, wqkv_sc, 0, 1, qkv_dim, d_model)
+        gpu_matmul_q8_off(proj_dec, 0, attn_dec_f16, 0, wo_q, 0, wo_sc, 0, 1, d_model, d_model)
+        gpu_matmul_q8_off(gu_dec, 0, x_norm_dec, 0, wgu_q, 0, wgu_sc, 0, 1, gu_dim, d_model)
+        gpu_matmul_q8_off(down_dec, 0, ffn_dec, 0, wd_q, 0, wd_sc, 0, 1, d_model, d_ff)
+    } else {
+        gpu_matmul_f16_off(qkv_pf, 0, x_norm, 0, wqkv_f16, 0, prompt_len, qkv_dim, d_model)
+        gpu_matmul_f16_off(qkv_dec, 0, x_norm_dec, 0, wqkv_f16, 0, 1, qkv_dim, d_model)
+        gpu_matmul_f16_off(proj_dec, 0, attn_dec_f16, 0, wo_f16, 0, 1, d_model, d_model)
+        gpu_matmul_f16_off(gu_dec, 0, x_norm_dec, 0, wgu_f16, 0, 1, gu_dim, d_model)
+        gpu_matmul_f16_off(down_dec, 0, ffn_dec, 0, wd_f16, 0, 1, d_model, d_ff)
+    }
+    qkv_rope_cache_write(mut q, mut k_cache, mut v_cache, qkv_pf, bq_all, bk_all, bv_all, 0, has_bias_i64, 0, 0, prompt_len, d_model, kv_dim, head_dim, log_theta, rope_neox)
+    prefill_gqa_to_f16(mut attn_f16, mut scores_pf, q, k_cache, v_cache, 0, prompt_len, n_heads, n_kv_heads, head_dim)
+    decode_gqa_to_f16(mut attn_dec_f16, mut scores_dec, q_dec, k_cache, v_cache, 0, 1, max_seq, n_heads, n_kv_heads, head_dim)
+    residual_rms_norm_to_f16(mut x_norm, mut x, proj, gamma2_all, 0, prompt_len, d_model, rms_eps)
+    swiglu_gu_2d_to_f16(mut ffn_mid, gu_pf, prompt_len, d_ff)
+    swiglu_gu_1d_to_f16(mut ffn_dec, gu_dec, d_ff)
+    residual_add(mut x, down, sd)
+    embed_lookup_one(mut x_dec, embed_f16, bos_id, d_model)
+    if quant_q4 && !tie_emb {
+        gpu_matmul_q4_off(logits, 0, x_norm_dec, 0, lm_head_q, 0, lm_head_sc, 0, 1, vocab_size, d_model)
+    } else if quant_q8 && !tie_emb {
+        gpu_matmul_q8_off(logits, 0, x_norm_dec, 0, lm_head_q, 0, lm_head_sc, 0, 1, vocab_size, d_model)
+    } else {
+        gpu_matmul_f16_off(logits, 0, x_norm_dec, 0, lm_head_f16, 0, 1, vocab_size, d_model)
+    }
+    gpu_sync()
+
     // 5. Prefill Phase
     let t_pf0 = clock_ns()
     embed_lookup(mut x, embed_f16, all_ids, prompt_len, d_model)
+    rms_norm_layer_to_f16(mut x_norm, x, gamma1_all, 0, 0, prompt_len, d_model, rms_eps)
     for layer in 0..n_layers {
         let l_kv_base = layer * max_seq * kv_dim
-        rms_norm_layer_to_f16(mut x_norm, x, gamma1_all, layer * d_model, 0, prompt_len, d_model, rms_eps)
         if quant_q4 {
-            gpu_matmul_q4_off(q, 0, x_norm, 0, wq_q, layer * d_model * (d_model / 2), wq_sc, layer * d_model * (d_model / 32), prompt_len, d_model, d_model)
-            gpu_matmul_q4_off(k, 0, x_norm, 0, wk_q, layer * d_model * (kv_dim / 2), wk_sc, layer * d_model * (kv_dim / 32), prompt_len, kv_dim, d_model)
-            gpu_matmul_q4_off(v, 0, x_norm, 0, wv_q, layer * d_model * (kv_dim / 2), wv_sc, layer * d_model * (kv_dim / 32), prompt_len, kv_dim, d_model)
+            gpu_matmul_q4_off(qkv_pf, 0, x_norm, 0, wqkv_q, layer * d_model * (qkv_dim / 2), wqkv_sc, layer * d_model * (qkv_dim / 32), prompt_len, qkv_dim, d_model)
         } else if quant_q8 {
-            gpu_matmul_q8_off(q, 0, x_norm, 0, wq_q, layer * d_model * d_model, wq_sc, layer * d_model * (d_model / 32), prompt_len, d_model, d_model)
-            gpu_matmul_q8_off(k, 0, x_norm, 0, wk_q, layer * d_model * kv_dim, wk_sc, layer * d_model * (kv_dim / 32), prompt_len, kv_dim, d_model)
-            gpu_matmul_q8_off(v, 0, x_norm, 0, wv_q, layer * d_model * kv_dim, wv_sc, layer * d_model * (kv_dim / 32), prompt_len, kv_dim, d_model)
+            gpu_matmul_q8_off(qkv_pf, 0, x_norm, 0, wqkv_q, layer * d_model * qkv_dim, wqkv_sc, layer * d_model * (qkv_dim / 32), prompt_len, qkv_dim, d_model)
         } else {
-            gpu_matmul_f16_off(q, 0, x_norm, 0, wq_f16, layer * d_model * d_model, prompt_len, d_model, d_model)
-            gpu_matmul_f16_off(k, 0, x_norm, 0, wk_f16, layer * d_model * kv_dim, prompt_len, kv_dim, d_model)
-            gpu_matmul_f16_off(v, 0, x_norm, 0, wv_f16, layer * d_model * kv_dim, prompt_len, kv_dim, d_model)
+            gpu_matmul_f16_off(qkv_pf, 0, x_norm, 0, wqkv_f16, layer * d_model * qkv_dim, prompt_len, qkv_dim, d_model)
         }
-        if has_qkv_bias {
-            add_bias_f32(mut q, bq_all, layer * d_model, prompt_len, d_model)
-            add_bias_f32(mut k, bk_all, layer * kv_dim, prompt_len, kv_dim)
-            add_bias_f32(mut v, bv_all, layer * kv_dim, prompt_len, kv_dim)
-        }
-        apply_rope(mut q, prompt_len, 0, d_model, head_dim, log_theta, rope_neox)
-        apply_rope(mut k, prompt_len, 0, kv_dim, head_dim, log_theta, rope_neox)
-        kv_cache_write(mut k_cache, mut v_cache, k, v, l_kv_base, 0, prompt_len, kv_dim)
+        qkv_rope_cache_write(mut q, mut k_cache, mut v_cache, qkv_pf, bq_all, bk_all, bv_all, layer, has_bias_i64, l_kv_base, 0, prompt_len, d_model, kv_dim, head_dim, log_theta, rope_neox)
         prefill_gqa_to_f16(mut attn_f16, mut scores_pf, q, k_cache, v_cache, l_kv_base, prompt_len, n_heads, n_kv_heads, head_dim)
         if quant_q4 {
             gpu_matmul_q4_off(proj, 0, attn_f16, 0, wo_q, layer * d_model * (d_model / 2), wo_sc, layer * d_model * (d_model / 32), prompt_len, d_model, d_model)
@@ -610,20 +793,16 @@ fn main() -> i64 with io, env, clock, fs.Read {
         } else {
             gpu_matmul_f16_off(proj, 0, attn_f16, 0, wo_f16, layer * d_model * d_model, prompt_len, d_model, d_model)
         }
-        residual_add(mut x, proj, sd)
+        residual_rms_norm_to_f16(mut x_norm, mut x, proj, gamma2_all, layer * d_model, prompt_len, d_model, rms_eps)
 
-        rms_norm_layer_to_f16(mut x_norm, x, gamma2_all, layer * d_model, 0, prompt_len, d_model, rms_eps)
         if quant_q4 {
-            gpu_matmul_q4_off(gate, 0, x_norm, 0, wg_q, layer * d_model * (d_ff / 2), wg_sc, layer * d_model * (d_ff / 32), prompt_len, d_ff, d_model)
-            gpu_matmul_q4_off(up, 0, x_norm, 0, wu_q, layer * d_model * (d_ff / 2), wu_sc, layer * d_model * (d_ff / 32), prompt_len, d_ff, d_model)
+            gpu_matmul_q4_off(gu_pf, 0, x_norm, 0, wgu_q, layer * d_model * (gu_dim / 2), wgu_sc, layer * d_model * (gu_dim / 32), prompt_len, gu_dim, d_model)
         } else if quant_q8 {
-            gpu_matmul_q8_off(gate, 0, x_norm, 0, wg_q, layer * d_model * d_ff, wg_sc, layer * d_model * (d_ff / 32), prompt_len, d_ff, d_model)
-            gpu_matmul_q8_off(up, 0, x_norm, 0, wu_q, layer * d_model * d_ff, wu_sc, layer * d_model * (d_ff / 32), prompt_len, d_ff, d_model)
+            gpu_matmul_q8_off(gu_pf, 0, x_norm, 0, wgu_q, layer * d_model * gu_dim, wgu_sc, layer * d_model * (gu_dim / 32), prompt_len, gu_dim, d_model)
         } else {
-            gpu_matmul_f16_off(gate, 0, x_norm, 0, wg_f16, layer * d_model * d_ff, prompt_len, d_ff, d_model)
-            gpu_matmul_f16_off(up, 0, x_norm, 0, wu_f16, layer * d_model * d_ff, prompt_len, d_ff, d_model)
+            gpu_matmul_f16_off(gu_pf, 0, x_norm, 0, wgu_f16, layer * d_model * gu_dim, prompt_len, gu_dim, d_model)
         }
-        swiglu_to_f16(mut ffn_mid, gate, up, sff)
+        swiglu_gu_2d_to_f16(mut ffn_mid, gu_pf, prompt_len, d_ff)
         if quant_q4 {
             gpu_matmul_q4_off(down, 0, ffn_mid, 0, wd_q, layer * d_ff * (d_model / 2), wd_sc, layer * d_ff * (d_model / 32), prompt_len, d_model, d_ff)
         } else if quant_q8 {
@@ -631,7 +810,11 @@ fn main() -> i64 with io, env, clock, fs.Read {
         } else {
             gpu_matmul_f16_off(down, 0, ffn_mid, 0, wd_f16, layer * d_ff * d_model, prompt_len, d_model, d_ff)
         }
-        residual_add(mut x, down, sd)
+        if layer + 1 < n_layers {
+            residual_rms_norm_to_f16(mut x_norm, mut x, down, gamma1_all, (layer + 1) * d_model, prompt_len, d_model, rms_eps)
+        } else {
+            residual_add(mut x, down, sd)
+        }
     }
     rms_norm_layer_to_f16(mut x_norm_dec, x, final_norm, 0, prompt_len - 1, 1, d_model, rms_eps)
     if quant_q4 && !tie_emb {
@@ -651,37 +834,24 @@ fn main() -> i64 with io, env, clock, fs.Read {
     }
     var generated: i64 = 1
 
-    // 6. Autoregressive Incremental KV-Cache Decode Phase (M == 1 Split-K=8 GEMV!)
+    // 6. Autoregressive Incremental KV-Cache Decode Phase (Fused 9-dispatch/layer barrier-free GEMV + simdgroup GQA!)
     let t_dec0 = clock_ns()
     var step: i64 = 1
     while step < max_new && next_tok != eos_id {
         let cur_pos = prompt_len + step - 1
         let cur_len = cur_pos + 1
         embed_lookup_one(mut x_dec, embed_f16, next_tok, d_model)
+        rms_norm_layer_to_f16(mut x_norm_dec, x_dec, gamma1_all, 0, 0, 1, d_model, rms_eps)
         for layer in 0..n_layers {
             let l_kv_base = layer * max_seq * kv_dim
-            rms_norm_layer_to_f16(mut x_norm_dec, x_dec, gamma1_all, layer * d_model, 0, 1, d_model, rms_eps)
             if quant_q4 {
-                gpu_matmul_q4_off(q_dec, 0, x_norm_dec, 0, wq_q, layer * d_model * (d_model / 2), wq_sc, layer * d_model * (d_model / 32), 1, d_model, d_model)
-                gpu_matmul_q4_off(k_dec, 0, x_norm_dec, 0, wk_q, layer * d_model * (kv_dim / 2), wk_sc, layer * d_model * (kv_dim / 32), 1, kv_dim, d_model)
-                gpu_matmul_q4_off(v_dec, 0, x_norm_dec, 0, wv_q, layer * d_model * (kv_dim / 2), wv_sc, layer * d_model * (kv_dim / 32), 1, kv_dim, d_model)
+                gpu_matmul_q4_off(qkv_dec, 0, x_norm_dec, 0, wqkv_q, layer * d_model * (qkv_dim / 2), wqkv_sc, layer * d_model * (qkv_dim / 32), 1, qkv_dim, d_model)
             } else if quant_q8 {
-                gpu_matmul_q8_off(q_dec, 0, x_norm_dec, 0, wq_q, layer * d_model * d_model, wq_sc, layer * d_model * (d_model / 32), 1, d_model, d_model)
-                gpu_matmul_q8_off(k_dec, 0, x_norm_dec, 0, wk_q, layer * d_model * kv_dim, wk_sc, layer * d_model * (kv_dim / 32), 1, kv_dim, d_model)
-                gpu_matmul_q8_off(v_dec, 0, x_norm_dec, 0, wv_q, layer * d_model * kv_dim, wv_sc, layer * d_model * (kv_dim / 32), 1, kv_dim, d_model)
+                gpu_matmul_q8_off(qkv_dec, 0, x_norm_dec, 0, wqkv_q, layer * d_model * qkv_dim, wqkv_sc, layer * d_model * (qkv_dim / 32), 1, qkv_dim, d_model)
             } else {
-                gpu_matmul_f16_off(q_dec, 0, x_norm_dec, 0, wq_f16, layer * d_model * d_model, 1, d_model, d_model)
-                gpu_matmul_f16_off(k_dec, 0, x_norm_dec, 0, wk_f16, layer * d_model * kv_dim, 1, kv_dim, d_model)
-                gpu_matmul_f16_off(v_dec, 0, x_norm_dec, 0, wv_f16, layer * d_model * kv_dim, 1, kv_dim, d_model)
+                gpu_matmul_f16_off(qkv_dec, 0, x_norm_dec, 0, wqkv_f16, layer * d_model * qkv_dim, 1, qkv_dim, d_model)
             }
-            if has_qkv_bias {
-                add_bias_f32(mut q_dec, bq_all, layer * d_model, 1, d_model)
-                add_bias_f32(mut k_dec, bk_all, layer * kv_dim, 1, kv_dim)
-                add_bias_f32(mut v_dec, bv_all, layer * kv_dim, 1, kv_dim)
-            }
-            apply_rope(mut q_dec, 1, cur_pos, d_model, head_dim, log_theta, rope_neox)
-            apply_rope(mut k_dec, 1, cur_pos, kv_dim, head_dim, log_theta, rope_neox)
-            kv_cache_write(mut k_cache, mut v_cache, k_dec, v_dec, l_kv_base, cur_pos, 1, kv_dim)
+            qkv_rope_cache_write(mut q_dec, mut k_cache, mut v_cache, qkv_dec, bq_all, bk_all, bv_all, layer, has_bias_i64, l_kv_base, cur_pos, 1, d_model, kv_dim, head_dim, log_theta, rope_neox)
             decode_gqa_to_f16(mut attn_dec_f16, mut scores_dec, q_dec, k_cache, v_cache, l_kv_base, cur_len, max_seq, n_heads, n_kv_heads, head_dim)
             if quant_q4 {
                 gpu_matmul_q4_off(proj_dec, 0, attn_dec_f16, 0, wo_q, layer * d_model * (d_model / 2), wo_sc, layer * d_model * (d_model / 32), 1, d_model, d_model)
@@ -690,20 +860,16 @@ fn main() -> i64 with io, env, clock, fs.Read {
             } else {
                 gpu_matmul_f16_off(proj_dec, 0, attn_dec_f16, 0, wo_f16, layer * d_model * d_model, 1, d_model, d_model)
             }
-            residual_add(mut x_dec, proj_dec, d_model)
+            residual_rms_norm_to_f16(mut x_norm_dec, mut x_dec, proj_dec, gamma2_all, layer * d_model, 1, d_model, rms_eps)
 
-            rms_norm_layer_to_f16(mut x_norm_dec, x_dec, gamma2_all, layer * d_model, 0, 1, d_model, rms_eps)
             if quant_q4 {
-                gpu_matmul_q4_off(gate_dec, 0, x_norm_dec, 0, wg_q, layer * d_model * (d_ff / 2), wg_sc, layer * d_model * (d_ff / 32), 1, d_ff, d_model)
-                gpu_matmul_q4_off(up_dec, 0, x_norm_dec, 0, wu_q, layer * d_model * (d_ff / 2), wu_sc, layer * d_model * (d_ff / 32), 1, d_ff, d_model)
+                gpu_matmul_q4_off(gu_dec, 0, x_norm_dec, 0, wgu_q, layer * d_model * (gu_dim / 2), wgu_sc, layer * d_model * (gu_dim / 32), 1, gu_dim, d_model)
             } else if quant_q8 {
-                gpu_matmul_q8_off(gate_dec, 0, x_norm_dec, 0, wg_q, layer * d_model * d_ff, wg_sc, layer * d_model * (d_ff / 32), 1, d_ff, d_model)
-                gpu_matmul_q8_off(up_dec, 0, x_norm_dec, 0, wu_q, layer * d_model * d_ff, wu_sc, layer * d_model * (d_ff / 32), 1, d_ff, d_model)
+                gpu_matmul_q8_off(gu_dec, 0, x_norm_dec, 0, wgu_q, layer * d_model * gu_dim, wgu_sc, layer * d_model * (gu_dim / 32), 1, gu_dim, d_model)
             } else {
-                gpu_matmul_f16_off(gate_dec, 0, x_norm_dec, 0, wg_f16, layer * d_model * d_ff, 1, d_ff, d_model)
-                gpu_matmul_f16_off(up_dec, 0, x_norm_dec, 0, wu_f16, layer * d_model * d_ff, 1, d_ff, d_model)
+                gpu_matmul_f16_off(gu_dec, 0, x_norm_dec, 0, wgu_f16, layer * d_model * gu_dim, 1, gu_dim, d_model)
             }
-            swiglu_to_f16(mut ffn_dec, gate_dec, up_dec, d_ff)
+            swiglu_gu_1d_to_f16(mut ffn_dec, gu_dec, d_ff)
             if quant_q4 {
                 gpu_matmul_q4_off(down_dec, 0, ffn_dec, 0, wd_q, layer * d_ff * (d_model / 2), wd_sc, layer * d_ff * (d_model / 32), 1, d_model, d_ff)
             } else if quant_q8 {
@@ -711,9 +877,12 @@ fn main() -> i64 with io, env, clock, fs.Read {
             } else {
                 gpu_matmul_f16_off(down_dec, 0, ffn_dec, 0, wd_f16, layer * d_ff * d_model, 1, d_model, d_ff)
             }
-            residual_add(mut x_dec, down_dec, d_model)
+            if layer + 1 < n_layers {
+                residual_rms_norm_to_f16(mut x_norm_dec, mut x_dec, down_dec, gamma1_all, (layer + 1) * d_model, 1, d_model, rms_eps)
+            } else {
+                residual_rms_norm_to_f16(mut x_norm_dec, mut x_dec, down_dec, final_norm, 0, 1, d_model, rms_eps)
+            }
         }
-        rms_norm_layer_to_f16(mut x_norm_dec, x_dec, final_norm, 0, 0, 1, d_model, rms_eps)
         if quant_q4 && !tie_emb {
             gpu_matmul_q4_off(logits, 0, x_norm_dec, 0, lm_head_q, 0, lm_head_sc, 0, 1, vocab_size, d_model)
         } else if quant_q8 && !tie_emb {
