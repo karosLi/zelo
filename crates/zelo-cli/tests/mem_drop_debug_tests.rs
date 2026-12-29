@@ -649,6 +649,32 @@ fn write_via_map_holder(mh: MapHolder, idx: i64) {
     m.insert(idx, f"map_holder_val_{idx}")
 }
 
+fn sneak_if_reassigned_slice(mut outer_words: Vec<str>, cond: bool) {
+    var local_v = Vec<str>::zeroed(2)
+    var sl = local_v[0..2]
+    if cond {
+        sl = outer_words[0..2]
+    }
+    sl[0] = f"sneaky_after_if_{cond}"
+}
+
+fn sneak_loop_backedge_slice(mut outer_words: Vec<str>) {
+    var local_v = Vec<str>::zeroed(2)
+    var sl = local_v[0..2]
+    for step in 0..2 {
+        sl[1] = f"backedge_step_{step}"
+        sl = outer_words[0..2]
+    }
+}
+
+fn sneak_if_reassigned_map(outer_map: Map<i64, str>, cond: bool) {
+    var m = Map<i64, str>::new()
+    if cond {
+        m = outer_map
+    }
+    m.insert(77, f"sneaky_map_{cond}")
+}
+
 fn clone_from_borrow(v: Vec<i64>) -> Vec<i64> {
     v
 }
@@ -789,6 +815,11 @@ pub fn verify_adversarial_soundness(iters: i64) -> i64 {
         for i in 0..4 {
             write_via_map_holder(MapHolder { map: mh_map }, i)
         }
+        //   (d) Audit #28 regressions: `if`-branch & loop back-edge `Slice<str>` / `Map` reassignment
+        var sneak_w = Vec<str>::zeroed(2)
+        sneak_if_reassigned_slice(mut sneak_w, true)
+        sneak_loop_backedge_slice(mut sneak_w)
+        sneak_if_reassigned_map(mh_map, true)
         // Clobber string arena after all slice/map writes to verify zero premature arena free!
         for j in 0..40 {
             let clob = f"CLOBBER_ARENA_BUFFER_XXXX_{j}_{it}"
@@ -800,6 +831,9 @@ pub fn verify_adversarial_soundness(iters: i64) -> i64 {
         assert backing[1] == "holder_slice_str_8"
         assert backing2[1] == "two_hop_slice_99"
         assert mh_map.get_or(2, "") == "map_holder_val_2"
+        assert sneak_w[0] == "sneaky_after_if_true"
+        assert sneak_w[1] == "backedge_step_1"
+        assert mh_map.get_or(77, "") == "sneaky_map_true"
 
         //   (c) `take` parameter referenced in `ensures result.len() == v.len()` (both tail & `return`)
         var tv1 = Vec<i64>::new()

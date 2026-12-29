@@ -6212,29 +6212,448 @@ fn expr_backing_is_strictly_local(
     }
 }
 
+fn ty_has_view_or_map(ty: &Ty, mctx: &ModuleCtx<'_>) -> bool {
+    crate::drop_gen::ty_contains_slice(ty, &mctx.struct_map, &mctx.enum_map)
+        || crate::drop_gen::ty_contains_map(ty, &mctx.struct_map, &mctx.enum_map)
+}
+
+fn collect_declared_pure_containers_block(
+    blk: &HirBlock,
+    mctx: &ModuleCtx<'_>,
+    pure_containers: &mut HashSet<String>,
+    all_decl_names: &mut HashSet<String>,
+) {
+    for stmt in &blk.stmts {
+        match stmt {
+            HirStmt::Let { name, ty, .. } => {
+                all_decl_names.insert(name.clone());
+                if !ty_has_view_or_map(ty, mctx) {
+                    pure_containers.insert(name.clone());
+                }
+            }
+            HirStmt::If { then_block, else_block, .. } => {
+                collect_declared_pure_containers_block(then_block, mctx, pure_containers, all_decl_names);
+                if let Some(eb) = else_block {
+                    collect_declared_pure_containers_block(eb, mctx, pure_containers, all_decl_names);
+                }
+            }
+            HirStmt::While { body, .. }
+            | HirStmt::ForRange { body, .. }
+            | HirStmt::GpuFor2D { body, .. } => {
+                collect_declared_pure_containers_block(body, mctx, pure_containers, all_decl_names);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn expr_view_is_bounded_local(
+    expr: &HirExpr,
+    pure_containers: &HashSet<String>,
+    all_decl_names: &HashSet<String>,
+    tainted_views: &HashSet<String>,
+    mctx: &ModuleCtx<'_>,
+) -> bool {
+    if !ty_has_view_or_map(&expr.ty, mctx) {
+        return true;
+    }
+    expr_view_backing_bounded(expr, pure_containers, all_decl_names, tainted_views, mctx)
+}
+
+fn expr_view_backing_bounded(
+    expr: &HirExpr,
+    pure_containers: &HashSet<String>,
+    all_decl_names: &HashSet<String>,
+    tainted_views: &HashSet<String>,
+    mctx: &ModuleCtx<'_>,
+) -> bool {
+    match &expr.kind {
+        HirExprKind::Var(n) => {
+            (pure_containers.contains(n) || all_decl_names.contains(n)) && !tainted_views.contains(n)
+        }
+        HirExprKind::Field { base, .. }
+        | HirExprKind::VecIndex { vec: base, .. }
+        | HirExprKind::VecSlice { base, .. } => {
+            expr_view_backing_bounded(base, pure_containers, all_decl_names, tainted_views, mctx)
+        }
+        HirExprKind::Call { callee, .. } if callee == "__map_new" => true,
+        HirExprKind::StructLit { fields, .. } => fields.iter().all(|(_, fe)| {
+            expr_view_is_bounded_local(fe, pure_containers, all_decl_names, tainted_views, mctx)
+        }),
+        HirExprKind::EnumLit { payload, .. } => payload.iter().all(|pe| {
+            expr_view_is_bounded_local(pe, pure_containers, all_decl_names, tainted_views, mctx)
+        }),
+        _ => false,
+    }
+}
+
+fn propagate_tainted_views_block(
+    blk: &HirBlock,
+    pure_containers: &HashSet<String>,
+    all_decl_names: &HashSet<String>,
+    mctx: &ModuleCtx<'_>,
+    tainted: &mut HashSet<String>,
+) -> bool {
+    let mut changed = false;
+    for stmt in &blk.stmts {
+        match stmt {
+            HirStmt::Let { name, value, .. } => {
+                if ty_has_view_or_map(&value.ty, mctx)
+                    && !expr_view_is_bounded_local(
+                        value,
+                        pure_containers,
+                        all_decl_names,
+                        tainted,
+                        mctx,
+                    )
+                    && tainted.insert(name.clone())
+                {
+                    changed = true;
+                }
+                if propagate_tainted_views_expr(
+                    value,
+                    pure_containers,
+                    all_decl_names,
+                    mctx,
+                    tainted,
+                ) {
+                    changed = true;
+                }
+            }
+            HirStmt::Assign { target, value, .. } => {
+                if ty_has_view_or_map(&value.ty, mctx)
+                    && !expr_view_is_bounded_local(
+                        value,
+                        pure_containers,
+                        all_decl_names,
+                        tainted,
+                        mctx,
+                    )
+                {
+                    if let Some(root) = lvalue_root_name(target) {
+                        if tainted.insert(root.to_string()) {
+                            changed = true;
+                        }
+                    }
+                }
+                if propagate_tainted_views_expr(
+                    value,
+                    pure_containers,
+                    all_decl_names,
+                    mctx,
+                    tainted,
+                ) {
+                    changed = true;
+                }
+            }
+            HirStmt::If { cond, then_block, else_block, .. } => {
+                if propagate_tainted_views_expr(cond, pure_containers, all_decl_names, mctx, tainted)
+                {
+                    changed = true;
+                }
+                if propagate_tainted_views_block(
+                    then_block,
+                    pure_containers,
+                    all_decl_names,
+                    mctx,
+                    tainted,
+                ) {
+                    changed = true;
+                }
+                if let Some(eb) = else_block {
+                    if propagate_tainted_views_block(
+                        eb,
+                        pure_containers,
+                        all_decl_names,
+                        mctx,
+                        tainted,
+                    ) {
+                        changed = true;
+                    }
+                }
+            }
+            HirStmt::While { cond, body, .. } => {
+                if propagate_tainted_views_expr(cond, pure_containers, all_decl_names, mctx, tainted)
+                    || propagate_tainted_views_block(
+                        body,
+                        pure_containers,
+                        all_decl_names,
+                        mctx,
+                        tainted,
+                    )
+                {
+                    changed = true;
+                }
+            }
+            HirStmt::ForRange { start, end, body, .. } => {
+                if propagate_tainted_views_expr(start, pure_containers, all_decl_names, mctx, tainted)
+                    || propagate_tainted_views_expr(
+                        end,
+                        pure_containers,
+                        all_decl_names,
+                        mctx,
+                        tainted,
+                    )
+                    || propagate_tainted_views_block(
+                        body,
+                        pure_containers,
+                        all_decl_names,
+                        mctx,
+                        tainted,
+                    )
+                {
+                    changed = true;
+                }
+            }
+            HirStmt::GpuFor2D { r_start, r_end, c_start, c_end, body, .. } => {
+                if propagate_tainted_views_expr(r_start, pure_containers, all_decl_names, mctx, tainted)
+                    || propagate_tainted_views_expr(r_end, pure_containers, all_decl_names, mctx, tainted)
+                    || propagate_tainted_views_expr(c_start, pure_containers, all_decl_names, mctx, tainted)
+                    || propagate_tainted_views_expr(c_end, pure_containers, all_decl_names, mctx, tainted)
+                    || propagate_tainted_views_block(body, pure_containers, all_decl_names, mctx, tainted)
+                {
+                    changed = true;
+                }
+            }
+            HirStmt::Expr(value)
+            | HirStmt::Assert { cond: value, .. }
+            | HirStmt::Return { value: Some(value), .. } => {
+                if propagate_tainted_views_expr(value, pure_containers, all_decl_names, mctx, tainted)
+                {
+                    changed = true;
+                }
+            }
+            HirStmt::Become { callee, args, .. } => {
+                if propagate_tainted_views_call(
+                    callee,
+                    args,
+                    pure_containers,
+                    all_decl_names,
+                    mctx,
+                    tainted,
+                ) {
+                    changed = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(t) = &blk.tail_expr {
+        if propagate_tainted_views_expr(t, pure_containers, all_decl_names, mctx, tainted) {
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn propagate_tainted_views_call(
+    callee: &str,
+    args: &[(ParamMode, HirExpr)],
+    pure_containers: &HashSet<String>,
+    all_decl_names: &HashSet<String>,
+    mctx: &ModuleCtx<'_>,
+    tainted: &mut HashSet<String>,
+) -> bool {
+    let mut changed = false;
+    let fn_params = mctx.fn_map.get(callee).map(|f| f.params.as_slice());
+    let has_nonlocal_view_source = args.iter().enumerate().any(|(j, (_, oa))| {
+        ty_has_view_or_map(&oa.ty, mctx)
+            && !expr_view_is_bounded_local(oa, pure_containers, all_decl_names, tainted, mctx)
+            && j < args.len()
+    });
+    if has_nonlocal_view_source {
+        for (idx, (call_mode, a)) in args.iter().enumerate() {
+            let decl_mode = fn_params.and_then(|ps| ps.get(idx)).map(|p| p.mode);
+            let is_mut =
+                matches!(call_mode, ParamMode::Mut) || matches!(decl_mode, Some(ParamMode::Mut));
+            if is_mut && ty_has_view_or_map(&a.ty, mctx) {
+                if let Some(root) = expr_root_var(a) {
+                    if tainted.insert(root.to_string()) {
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    for (_, a) in args {
+        if propagate_tainted_views_expr(a, pure_containers, all_decl_names, mctx, tainted) {
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn propagate_tainted_views_expr(
+    expr: &HirExpr,
+    pure_containers: &HashSet<String>,
+    all_decl_names: &HashSet<String>,
+    mctx: &ModuleCtx<'_>,
+    tainted: &mut HashSet<String>,
+) -> bool {
+    let mut changed = false;
+    match &expr.kind {
+        HirExprKind::VecPush { vec, value } => {
+            if ty_has_view_or_map(&value.ty, mctx)
+                && !expr_view_is_bounded_local(
+                    value,
+                    pure_containers,
+                    all_decl_names,
+                    tainted,
+                    mctx,
+                )
+            {
+                if let Some(root) = expr_root_var(vec) {
+                    if tainted.insert(root.to_string()) {
+                        changed = true;
+                    }
+                }
+            }
+            if propagate_tainted_views_expr(vec, pure_containers, all_decl_names, mctx, tainted)
+                || propagate_tainted_views_expr(value, pure_containers, all_decl_names, mctx, tainted)
+            {
+                changed = true;
+            }
+        }
+        HirExprKind::Call { callee, args } => {
+            if propagate_tainted_views_call(callee, args, pure_containers, all_decl_names, mctx, tainted)
+            {
+                changed = true;
+            }
+        }
+        HirExprKind::IfExpr { cond, then_block, else_block } => {
+            if propagate_tainted_views_expr(cond, pure_containers, all_decl_names, mctx, tainted)
+                || propagate_tainted_views_block(then_block, pure_containers, all_decl_names, mctx, tainted)
+                || propagate_tainted_views_block(else_block, pure_containers, all_decl_names, mctx, tainted)
+            {
+                changed = true;
+            }
+        }
+        HirExprKind::Match { scrutinee, arms } => {
+            if propagate_tainted_views_expr(scrutinee, pure_containers, all_decl_names, mctx, tainted)
+            {
+                changed = true;
+            }
+            for a in arms {
+                if propagate_tainted_views_block(&a.body, pure_containers, all_decl_names, mctx, tainted)
+                {
+                    changed = true;
+                }
+            }
+        }
+        HirExprKind::StructLit { fields, .. } => {
+            for (_, fe) in fields {
+                if propagate_tainted_views_expr(fe, pure_containers, all_decl_names, mctx, tainted)
+                {
+                    changed = true;
+                }
+            }
+        }
+        HirExprKind::EnumLit { payload, .. } | HirExprKind::TablePush { values: payload, .. } => {
+            for pe in payload {
+                if propagate_tainted_views_expr(pe, pure_containers, all_decl_names, mctx, tainted)
+                {
+                    changed = true;
+                }
+            }
+        }
+        HirExprKind::Binary { lhs, rhs, .. }
+        | HirExprKind::VecIndex { vec: lhs, index: rhs }
+        | HirExprKind::TableColIndex { table: lhs, index: rhs, .. } => {
+            if propagate_tainted_views_expr(lhs, pure_containers, all_decl_names, mctx, tainted)
+                || propagate_tainted_views_expr(rhs, pure_containers, all_decl_names, mctx, tainted)
+            {
+                changed = true;
+            }
+        }
+        HirExprKind::VecSlice { base, start, end } | HirExprKind::StrSlice { base, start, end } => {
+            if propagate_tainted_views_expr(base, pure_containers, all_decl_names, mctx, tainted)
+                || propagate_tainted_views_expr(start, pure_containers, all_decl_names, mctx, tainted)
+                || propagate_tainted_views_expr(end, pure_containers, all_decl_names, mctx, tainted)
+            {
+                changed = true;
+            }
+        }
+        HirExprKind::StrInterp { parts } => {
+            for p in parts {
+                if let HirInterpPart::Expr(e) = p {
+                    if propagate_tainted_views_expr(e, pure_containers, all_decl_names, mctx, tainted)
+                    {
+                        changed = true;
+                    }
+                }
+            }
+        }
+        HirExprKind::Unary { operand, .. }
+        | HirExprKind::Cast { expr: operand, .. }
+        | HirExprKind::Field { base: operand, .. }
+        | HirExprKind::VecLen { vec: operand }
+        | HirExprKind::TableLen { table: operand, .. }
+        | HirExprKind::StrLen { str_expr: operand } => {
+            if propagate_tainted_views_expr(operand, pure_containers, all_decl_names, mctx, tainted)
+            {
+                changed = true;
+            }
+        }
+        HirExprKind::ParReduce { init, start, end, body, .. } => {
+            if propagate_tainted_views_expr(init, pure_containers, all_decl_names, mctx, tainted)
+                || propagate_tainted_views_expr(start, pure_containers, all_decl_names, mctx, tainted)
+                || propagate_tainted_views_expr(end, pure_containers, all_decl_names, mctx, tainted)
+                || propagate_tainted_views_block(body, pure_containers, all_decl_names, mctx, tainted)
+            {
+                changed = true;
+            }
+        }
+        _ => {}
+    }
+    changed
+}
+
 /// Returns `true` if any statement inside `blk` might store a heap `str` into a binding,
 /// `Slice<T>` view, or `Map` container declared outside `local_names` (so a loop/fn-scoped
-/// string arena must not free it). Processes `Let` & `Assign` in execution order!
+/// string arena must not free it). Processes `Let` & `Assign` in execution order and runs a
+/// taint fixpoint excluding any `Slice`/`Map` variable reassigned to non-local views in branches/loops!
 fn block_may_escape_str(
     blk: &HirBlock,
     local_names: &HashSet<String>,
+    mctx: &ModuleCtx<'_>,
+) -> bool {
+    let mut pure_containers = local_names.clone();
+    let mut all_decl_names = local_names.clone();
+    collect_declared_pure_containers_block(blk, mctx, &mut pure_containers, &mut all_decl_names);
+    let mut tainted_view_vars = HashSet::new();
+    while propagate_tainted_views_block(
+        blk,
+        &pure_containers,
+        &all_decl_names,
+        mctx,
+        &mut tainted_view_vars,
+    ) {}
+    block_may_escape_str_inner(blk, local_names, &tainted_view_vars, mctx)
+}
+
+fn block_may_escape_str_inner(
+    blk: &HirBlock,
+    local_names: &HashSet<String>,
+    reassigned_view_vars: &HashSet<String>,
     mctx: &ModuleCtx<'_>,
 ) -> bool {
     let mut scoped_locals = local_names.clone();
     for stmt in &blk.stmts {
         match stmt {
             HirStmt::Let { name, value, .. } => {
-                if expr_may_escape_str(value, &scoped_locals, mctx) {
+                if expr_may_escape_str(value, &scoped_locals, reassigned_view_vars, mctx) {
                     return true;
                 }
-                if expr_is_purely_local_sink(value, &scoped_locals, mctx) {
+                if !reassigned_view_vars.contains(name)
+                    && expr_is_purely_local_sink(value, &scoped_locals, mctx)
+                {
                     scoped_locals.insert(name.clone());
                 } else {
                     scoped_locals.remove(name);
                 }
             }
             HirStmt::Assign { target, value, .. } => {
-                if expr_may_escape_str(value, &scoped_locals, mctx) {
+                if expr_may_escape_str(value, &scoped_locals, reassigned_view_vars, mctx) {
                     return true;
                 }
                 if ty_may_contain_str(
@@ -6255,36 +6674,36 @@ fn block_may_escape_str(
                 }
             }
             HirStmt::If { cond, then_block, else_block, .. } => {
-                if expr_may_escape_str(cond, &scoped_locals, mctx)
-                    || block_may_escape_str(then_block, &scoped_locals, mctx)
-                    || else_block
-                        .as_ref()
-                        .is_some_and(|e| block_may_escape_str(e, &scoped_locals, mctx))
+                if expr_may_escape_str(cond, &scoped_locals, reassigned_view_vars, mctx)
+                    || block_may_escape_str_inner(then_block, &scoped_locals, reassigned_view_vars, mctx)
+                    || else_block.as_ref().is_some_and(|e| {
+                        block_may_escape_str_inner(e, &scoped_locals, reassigned_view_vars, mctx)
+                    })
                 {
                     return true;
                 }
             }
             HirStmt::While { cond, body, .. } => {
-                if expr_may_escape_str(cond, &scoped_locals, mctx)
-                    || block_may_escape_str(body, &scoped_locals, mctx)
+                if expr_may_escape_str(cond, &scoped_locals, reassigned_view_vars, mctx)
+                    || block_may_escape_str_inner(body, &scoped_locals, reassigned_view_vars, mctx)
                 {
                     return true;
                 }
             }
             HirStmt::ForRange { start, end, body, .. } => {
-                if expr_may_escape_str(start, &scoped_locals, mctx)
-                    || expr_may_escape_str(end, &scoped_locals, mctx)
-                    || block_may_escape_str(body, &scoped_locals, mctx)
+                if expr_may_escape_str(start, &scoped_locals, reassigned_view_vars, mctx)
+                    || expr_may_escape_str(end, &scoped_locals, reassigned_view_vars, mctx)
+                    || block_may_escape_str_inner(body, &scoped_locals, reassigned_view_vars, mctx)
                 {
                     return true;
                 }
             }
             HirStmt::GpuFor2D { r_start, r_end, c_start, c_end, body, .. } => {
-                if expr_may_escape_str(r_start, &scoped_locals, mctx)
-                    || expr_may_escape_str(r_end, &scoped_locals, mctx)
-                    || expr_may_escape_str(c_start, &scoped_locals, mctx)
-                    || expr_may_escape_str(c_end, &scoped_locals, mctx)
-                    || block_may_escape_str(body, &scoped_locals, mctx)
+                if expr_may_escape_str(r_start, &scoped_locals, reassigned_view_vars, mctx)
+                    || expr_may_escape_str(r_end, &scoped_locals, reassigned_view_vars, mctx)
+                    || expr_may_escape_str(c_start, &scoped_locals, reassigned_view_vars, mctx)
+                    || expr_may_escape_str(c_end, &scoped_locals, reassigned_view_vars, mctx)
+                    || block_may_escape_str_inner(body, &scoped_locals, reassigned_view_vars, mctx)
                 {
                     return true;
                 }
@@ -6292,12 +6711,13 @@ fn block_may_escape_str(
             HirStmt::Expr(value)
             | HirStmt::Assert { cond: value, .. }
             | HirStmt::Return { value: Some(value), .. } => {
-                if expr_may_escape_str(value, &scoped_locals, mctx) {
+                if expr_may_escape_str(value, &scoped_locals, reassigned_view_vars, mctx) {
                     return true;
                 }
             }
             HirStmt::Become { callee, args, .. } => {
-                if call_args_may_escape_str(callee, args, &scoped_locals, mctx) {
+                if call_args_may_escape_str(callee, args, &scoped_locals, reassigned_view_vars, mctx)
+                {
                     return true;
                 }
             }
@@ -6306,13 +6726,14 @@ fn block_may_escape_str(
     }
     blk.tail_expr
         .as_ref()
-        .is_some_and(|t| expr_may_escape_str(t, &scoped_locals, mctx))
+        .is_some_and(|t| expr_may_escape_str(t, &scoped_locals, reassigned_view_vars, mctx))
 }
 
 fn call_args_may_escape_str(
     callee: &str,
     args: &[(ParamMode, HirExpr)],
     local_names: &HashSet<String>,
+    reassigned_view_vars: &HashSet<String>,
     mctx: &ModuleCtx<'_>,
 ) -> bool {
     if callee == "__map_insert" && args.len() >= 3 {
@@ -6358,7 +6779,7 @@ fn call_args_may_escape_str(
         }
     }
     args.iter()
-        .any(|(_, a)| expr_may_escape_str(a, local_names, mctx))
+        .any(|(_, a)| expr_may_escape_str(a, local_names, reassigned_view_vars, mctx))
 }
 
 fn lvalue_root_name(lv: &HirLValue) -> Option<&str> {
@@ -6373,6 +6794,7 @@ fn lvalue_root_name(lv: &HirLValue) -> Option<&str> {
 fn expr_may_escape_str(
     expr: &HirExpr,
     local_names: &HashSet<String>,
+    reassigned_view_vars: &HashSet<String>,
     mctx: &ModuleCtx<'_>,
 ) -> bool {
     match &expr.kind {
@@ -6386,8 +6808,8 @@ fn expr_may_escape_str(
             {
                 return true;
             }
-            expr_may_escape_str(vec, local_names, mctx)
-                || expr_may_escape_str(value, local_names, mctx)
+            expr_may_escape_str(vec, local_names, reassigned_view_vars, mctx)
+                || expr_may_escape_str(value, local_names, reassigned_view_vars, mctx)
         }
         HirExprKind::TablePush { table, values, .. } => {
             let pushes_str = values.iter().any(|v| {
@@ -6398,39 +6820,41 @@ fn expr_may_escape_str(
             }
             values
                 .iter()
-                .any(|v| expr_may_escape_str(v, local_names, mctx))
+                .any(|v| expr_may_escape_str(v, local_names, reassigned_view_vars, mctx))
         }
         HirExprKind::Call { callee, args } => {
-            call_args_may_escape_str(callee, args, local_names, mctx)
+            call_args_may_escape_str(callee, args, local_names, reassigned_view_vars, mctx)
         }
         HirExprKind::Match { scrutinee, arms } => {
-            expr_may_escape_str(scrutinee, local_names, mctx)
-                || arms
-                    .iter()
-                    .any(|a| block_may_escape_str(&a.body, local_names, mctx))
+            expr_may_escape_str(scrutinee, local_names, reassigned_view_vars, mctx)
+                || arms.iter().any(|a| {
+                    block_may_escape_str_inner(&a.body, local_names, reassigned_view_vars, mctx)
+                })
         }
         HirExprKind::IfExpr { cond, then_block, else_block } => {
-            expr_may_escape_str(cond, local_names, mctx)
-                || block_may_escape_str(then_block, local_names, mctx)
-                || block_may_escape_str(else_block, local_names, mctx)
+            expr_may_escape_str(cond, local_names, reassigned_view_vars, mctx)
+                || block_may_escape_str_inner(then_block, local_names, reassigned_view_vars, mctx)
+                || block_may_escape_str_inner(else_block, local_names, reassigned_view_vars, mctx)
         }
         HirExprKind::StructLit { fields, .. } => fields
             .iter()
-            .any(|(_, fe)| expr_may_escape_str(fe, local_names, mctx)),
+            .any(|(_, fe)| expr_may_escape_str(fe, local_names, reassigned_view_vars, mctx)),
         HirExprKind::EnumLit { payload, .. } => payload
             .iter()
-            .any(|pe| expr_may_escape_str(pe, local_names, mctx)),
+            .any(|pe| expr_may_escape_str(pe, local_names, reassigned_view_vars, mctx)),
         HirExprKind::Binary { lhs, rhs, .. } | HirExprKind::VecIndex { vec: lhs, index: rhs } => {
-            expr_may_escape_str(lhs, local_names, mctx)
-                || expr_may_escape_str(rhs, local_names, mctx)
+            expr_may_escape_str(lhs, local_names, reassigned_view_vars, mctx)
+                || expr_may_escape_str(rhs, local_names, reassigned_view_vars, mctx)
         }
         HirExprKind::VecSlice { base, start, end } | HirExprKind::StrSlice { base, start, end } => {
-            expr_may_escape_str(base, local_names, mctx)
-                || expr_may_escape_str(start, local_names, mctx)
-                || expr_may_escape_str(end, local_names, mctx)
+            expr_may_escape_str(base, local_names, reassigned_view_vars, mctx)
+                || expr_may_escape_str(start, local_names, reassigned_view_vars, mctx)
+                || expr_may_escape_str(end, local_names, reassigned_view_vars, mctx)
         }
         HirExprKind::StrInterp { parts } => parts.iter().any(|p| match p {
-            HirInterpPart::Expr(e) => expr_may_escape_str(e, local_names, mctx),
+            HirInterpPart::Expr(e) => {
+                expr_may_escape_str(e, local_names, reassigned_view_vars, mctx)
+            }
             HirInterpPart::Lit(_) => false,
         }),
         HirExprKind::Unary { operand, .. }
@@ -6439,7 +6863,7 @@ fn expr_may_escape_str(
         | HirExprKind::VecLen { vec: operand }
         | HirExprKind::TableLen { table: operand, .. }
         | HirExprKind::StrLen { str_expr: operand } => {
-            expr_may_escape_str(operand, local_names, mctx)
+            expr_may_escape_str(operand, local_names, reassigned_view_vars, mctx)
         }
         _ => false,
     }
