@@ -6203,10 +6203,7 @@ fn expr_is_purely_local_sink(
     scoped_locals: &HashSet<String>,
     mctx: &ModuleCtx<'_>,
 ) -> bool {
-    let has_slice =
-        crate::drop_gen::ty_contains_slice(&expr.ty, &mctx.struct_map, &mctx.enum_map);
-    let has_map = crate::drop_gen::ty_contains_map(&expr.ty, &mctx.struct_map, &mctx.enum_map);
-    if !has_slice && !has_map {
+    if !ty_has_view_or_map(&expr.ty, mctx) {
         return true;
     }
     expr_backing_is_strictly_local(expr, scoped_locals, mctx)
@@ -6238,6 +6235,7 @@ fn expr_backing_is_strictly_local(
 fn ty_has_view_or_map(ty: &Ty, mctx: &ModuleCtx<'_>) -> bool {
     crate::drop_gen::ty_contains_slice(ty, &mctx.struct_map, &mctx.enum_map)
         || crate::drop_gen::ty_contains_map(ty, &mctx.struct_map, &mctx.enum_map)
+        || crate::drop_gen::ty_contains_mut_ptr(ty, &mctx.struct_map, &mctx.enum_map)
 }
 
 fn collect_declared_pure_containers_block(
@@ -6802,7 +6800,7 @@ fn call_args_may_escape_str(
         let has_interior_write_view =
             crate::drop_gen::ty_contains_map(&a.ty, &mctx.struct_map, &mctx.enum_map)
                 || crate::drop_gen::ty_contains_slice(&a.ty, &mctx.struct_map, &mctx.enum_map)
-                || matches!(&a.ty, Ty::Ptr { inner, is_mut: true } if ty_may_contain_str(inner, &mctx.struct_map, &mctx.enum_map, &mctx.table_map));
+                || crate::drop_gen::ty_contains_mut_ptr(&a.ty, &mctx.struct_map, &mctx.enum_map);
         let is_outer = if is_mut {
             expr_root_var(a).is_none_or(|r| !local_names.contains(r))
         } else {

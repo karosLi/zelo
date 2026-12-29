@@ -455,11 +455,11 @@ fn cmd_build(args: &[String]) -> i32 {
                 header_path = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
-            "--emit-python" if i + 1 < args.len() => {
+            "--emit-python" | "--bindings-py" if i + 1 < args.len() => {
                 emit_python_path = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
-            "--emit-swift" if i + 1 < args.len() => {
+            "--emit-swift" | "--bindings-swift" if i + 1 < args.len() => {
                 emit_swift_path = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }

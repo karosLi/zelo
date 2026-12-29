@@ -1066,6 +1066,62 @@ fn ty_contains_slice_inner(
     }
 }
 
+/// Returns `true` iff `ty` transitively embeds a mutable raw pointer (`MutPtr<T>`).
+pub fn ty_contains_mut_ptr(
+    ty: &Ty,
+    structs: &HashMap<String, &HirStruct>,
+    enums: &HashMap<String, &HirEnum>,
+) -> bool {
+    let mut visiting = HashSet::new();
+    ty_contains_mut_ptr_inner(ty, structs, enums, &mut visiting)
+}
+
+fn ty_contains_mut_ptr_inner(
+    ty: &Ty,
+    structs: &HashMap<String, &HirStruct>,
+    enums: &HashMap<String, &HirEnum>,
+    visiting: &mut HashSet<String>,
+) -> bool {
+    match ty {
+        Ty::Ptr { is_mut: true, .. } => true,
+        Ty::Vec(t) | Ty::Slice(t) | Ty::Ref { inner: t, .. } => {
+            ty_contains_mut_ptr_inner(t, structs, enums, visiting)
+        }
+        Ty::Map(k, v) => {
+            ty_contains_mut_ptr_inner(k, structs, enums, visiting)
+                || ty_contains_mut_ptr_inner(v, structs, enums, visiting)
+        }
+        Ty::Struct(sname) => {
+            let key = format!("S:{}", sname);
+            if !visiting.insert(key.clone()) {
+                return false;
+            }
+            let has = structs.get(sname).is_some_and(|sd| {
+                sd.fields
+                    .iter()
+                    .any(|(_, ft)| ty_contains_mut_ptr_inner(ft, structs, enums, visiting))
+            });
+            visiting.remove(&key);
+            has
+        }
+        Ty::Enum(ename) => {
+            let key = format!("E:{}", ename);
+            if !visiting.insert(key.clone()) {
+                return false;
+            }
+            let has = enums.get(ename).is_some_and(|ed| {
+                ed.variants.iter().any(|(_, fs)| {
+                    fs.iter()
+                        .any(|ft| ty_contains_mut_ptr_inner(ft, structs, enums, visiting))
+                })
+            });
+            visiting.remove(&key);
+            has
+        }
+        _ => false,
+    }
+}
+
 /// Returns `true` iff `ty` transitively embeds an interior-mutable `Map` pointer.
 pub fn ty_contains_map(
     ty: &Ty,

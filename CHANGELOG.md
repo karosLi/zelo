@@ -25,7 +25,7 @@ All notable changes to **Zelo** (`kiln-sh/Zelo`) are documented in this file.
 
 #### Multi-File Workspace LSP & Zero-Copy Python / Swift Host Bindings
 - **Multi-File `zelo lsp` (`crates/zelo-cli/src/lsp.rs`)**: Resolves `use ./mod`, `zelo.toml` capability sandboxes (including `extern "C"` `with ffi` `E0402`), unsaved buffer overlays, cross-file `textDocument/definition`, hover, and cursor-aware `.` / `::` completion across modules, `std.*` (`View2D<T>`/`View3D<T>`), `table`, `struct`, `Vec`, `Slice`, `Map`, and `Ptr<T>`/`MutPtr<T>`, with panic-free RFC 8259 UTF-8/UTF-16 JSON parsing.
-- **Zero-Copy Python & Swift Bindings (`zelo build --lib --bindings-py <out.py> --bindings-swift <dir>`)**: Generates self-contained Python `ctypes` (`UnifiedArray` with `memoryview`, `weakref.finalize`, context manager, post-free UAF guard) and Swift (`ZeloUnifiedBuffer<T>` with ARC `deinit`, `withExtendedLifetime` overloads, `ZeloStruct_*`/`ZeloTable_*`) bindings, verified live on Metal 4 (`examples/c_abi_embed/host.{py,swift}`).
+- **Zero-Copy Python & Swift Bindings (`zelo build --lib --emit-python <out.py> --emit-swift <dir>`)**: Generates self-contained Python `ctypes` (`UnifiedArray` with `memoryview`, `weakref.finalize`, context manager, post-free UAF guard) and Swift (`ZeloUnifiedBuffer<T>` with ARC `deinit`, `withExtendedLifetime` overloads, `ZeloStruct_*`/`ZeloTable_*`) bindings, verified live on Metal 4 (`examples/c_abi_embed/host.{py,swift}`).
 
 ---
 

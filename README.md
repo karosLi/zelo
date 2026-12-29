@@ -10,7 +10,7 @@ Repository: [`https://github.com/kiln-sh/Zelo`](https://github.com/kiln-sh/Zelo)
 
 ## Core Architecture
 
-- **Embeddable C ABI & Zero-Copy Host Bindings (`zelo build --lib [--bindings-py] [--bindings-swift]`)**:
+- **Embeddable C ABI & Zero-Copy Host Bindings (`zelo build --lib [--emit-python] [--emit-swift]`)**:
   - Compiles `pub fn` kernels into a self-contained `.dylib` / `.a` plus a C99/C++ `.h` header (`ZeloSlice_<T>`, `ZeloTable_<Name>`, `ZeloStruct_<Name>`), an ergonomic zero-copy Python `ctypes` module (`UnifiedArray` with `memoryview` & `weakref.finalize`), and a Swift wrapper (`ZeloUnifiedBuffer<T>` with ARC `deinit` & `withExtendedLifetime`).
   - Exports 16 KiB Apple Silicon VM-page-aligned Unified Memory helpers (`zelo_alloc_unified`, `zelo_free_unified`), `zelo_gpu_sync()`, and thread-local `zelo_try_call` trap recovery so host processes can catch contract/OOB/div0 traps without aborting.
   - Verified end-to-end from C, Rust, Python, and Swift hosts on Apple Silicon Metal 4 in [`examples/c_abi_embed/`](examples/c_abi_embed/).
@@ -98,8 +98,8 @@ Head-to-head `pp=64, tg=64` on **real HuggingFace `SmolLM2-135M-Instruct`** (`ba
 # 1. Compile Zelo CPU SoA + Metal 4 GPU kernels into a C ABI dylib + C/Python/Swift bindings
 ./target/release/zelo build --lib --release examples/c_abi_embed/kernel.zl \
   -o /tmp/libzelo_embed.dylib \
-  --bindings-py /tmp/zelo_embed.py \
-  --bindings-swift /tmp/zelo_swift
+  --emit-python /tmp/zelo_embed.py \
+  --emit-swift /tmp/zelo_swift
 
 # 2. Link & run from C (16 KiB unified zero-copy buffers, CPU -> Metal 4 GPU -> CPU)
 clang -O3 -Wall -Wextra -Werror examples/c_abi_embed/host.c \

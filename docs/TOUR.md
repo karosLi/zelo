@@ -275,7 +275,7 @@ Or export Zelo CPU/GPU kernels to C, Rust, Python (`UnifiedArray`), and Swift (`
 
 ```sh
 ZELO_DSYM=1 zelo build --lib --release examples/c_abi_embed/kernel.zl \
-  -o /tmp/libzelo_embed.dylib --bindings-py /tmp/zelo_embed.py --bindings-swift /tmp/zelo_swift
+  -o /tmp/libzelo_embed.dylib --emit-python /tmp/zelo_embed.py --emit-swift /tmp/zelo_swift
 ```
 
 List all 12 built-in standard library modules:
