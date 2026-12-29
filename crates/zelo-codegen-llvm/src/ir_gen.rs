@@ -837,6 +837,9 @@ declare ptr @zelo_sha256_hex_slice(ptr, i64)
 declare void @zelo_base64_encode_slice(ptr, ptr, i64)
 declare void @zelo_base64_decode_slice(ptr, ptr, i64)
 declare void @zelo_sort_i64_slice(ptr, i64)
+declare void @zelo_sort_u32_slice(ptr, i64)
+declare void @zelo_par_sort_i64_slice(ptr, i64)
+declare void @zelo_par_sort_u32_slice(ptr, i64)
 declare void @zelo_json_parse_tape(ptr, ptr, i64)
 declare void @zelo_str_to_u8_vec(ptr, ptr)
 declare void @zelo_empty_u8_slice(ptr)
@@ -5732,13 +5735,19 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let _ = writeln!(self.body, "  {} = call i64 @zelo_rt_affine_mod_sum(i64 {}, i64 {}, i64 {}, i64 {}, i64 {})", r, st, cnt, a, b, m);
                 return r;
             }
-            "__rt_sort_i64_slice" => {
+            "__rt_sort_i64_slice" | "__rt_sort_u32_slice" | "__rt_par_sort_i64_slice" | "__rt_par_sort_u32_slice" => {
+                let sym = match callee {
+                    "__rt_sort_u32_slice" => "@zelo_sort_u32_slice",
+                    "__rt_par_sort_i64_slice" => "@zelo_par_sort_i64_slice",
+                    "__rt_par_sort_u32_slice" => "@zelo_par_sort_u32_slice",
+                    _ => "@zelo_sort_i64_slice",
+                };
                 let s = self.emit_expr(&args[0].1);
                 let len = self.fresh_tmp();
                 let ptr = self.fresh_tmp();
                 let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 0", len, s);
                 let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 2", ptr, s);
-                let _ = writeln!(self.body, "  call void @zelo_sort_i64_slice(ptr {}, i64 {})", ptr, len);
+                let _ = writeln!(self.body, "  call void {}(ptr {}, i64 {})", sym, ptr, len);
                 return "0".to_string();
             }
             "__rt_prefetch_vec" => {

@@ -287,6 +287,9 @@ fn std_crypto__mix_round(a: i64, b: i64) -> i64 { splitmix64(a ^ b) }
         exports: &[
             ("sort_slice", "fn<T: Ord>(mut s: Slice<T>) -> void"),
             ("sort_i64", "fn(mut s: Slice<i64>) -> void"),
+            ("sort_u32", "fn(mut s: Slice<u32>) -> void"),
+            ("par_sort_i64", "fn(mut s: Slice<i64>) -> void"),
+            ("par_sort_u32", "fn(mut s: Slice<u32>) -> void"),
             ("binary_search_slice", "fn<T: Ord>(s: Slice<T>, target: T) -> i64"),
             ("is_sorted_slice", "fn<T: Ord>(s: Slice<T>) -> bool"),
             ("binary_search", "fn(arr: Vec<i64>, target: i64) -> i64"),
@@ -423,6 +426,15 @@ fn std_sort__sort_slice<T: Ord>(mut s: Slice<T>) {
 }
 fn std_sort__sort_i64(mut s: Slice<i64>) {
     __rt_sort_i64_slice(mut s)
+}
+fn std_sort__sort_u32(mut s: Slice<u32>) {
+    __rt_sort_u32_slice(mut s)
+}
+fn std_sort__par_sort_i64(mut s: Slice<i64>) {
+    __rt_par_sort_i64_slice(mut s)
+}
+fn std_sort__par_sort_u32(mut s: Slice<u32>) {
+    __rt_par_sort_u32_slice(mut s)
 }
 fn std_sort__binary_search_slice<T: Ord>(s: Slice<T>, target: T) -> i64 {
     var lo: i64 = 0
@@ -1093,8 +1105,60 @@ fn std_json__parse_owned(take raw: Vec<u8>) -> JsonDoc {
 fn std_json__parse(s: str) -> JsonDoc {
     std_json__parse_owned(__rt_str_to_u8_vec(s))
 }
-fn std_json__validate(s: str) -> bool { json_validate(s) }
-fn std_json__count_keys(s: str) -> i64 { json_count_keys(s) }
+fn std_json__validate(s: str) -> bool {
+    let n = str_len(s)
+    var depth: i64 = 0
+    var in_str = false
+    var esc = false
+    var seen = false
+    for i in 0..n {
+        let c = str_byte_at(s, i)
+        if in_str {
+            if esc {
+                esc = false
+            } else if c == 92 {
+                esc = true
+            } else if c == 34 {
+                in_str = false
+            }
+        } else if c == 32 || c == 9 || c == 10 || c == 13 {
+        } else {
+            seen = true
+            if c == 34 {
+                in_str = true
+            } else if c == 123 || c == 91 {
+                depth += 1
+            } else if c == 125 || c == 93 {
+                depth -= 1
+                if depth < 0 { return false }
+            }
+        }
+    }
+    seen && !in_str && depth == 0
+}
+fn std_json__count_keys(s: str) -> i64 {
+    let n = str_len(s)
+    var keys: i64 = 0
+    var in_str = false
+    var esc = false
+    for i in 0..n {
+        let c = str_byte_at(s, i)
+        if in_str {
+            if esc {
+                esc = false
+            } else if c == 92 {
+                esc = true
+            } else if c == 34 {
+                in_str = false
+            }
+        } else if c == 34 {
+            in_str = true
+        } else if c == 58 {
+            keys += 1
+        }
+    }
+    keys
+}
 fn std_json__get_str(json: str, key: str) -> str { json_get_str(json, key) }
 fn std_json__get_i64(json: str, key: str, default: i64) -> i64 { json_get_i64(json, key, default) }
 fn std_json__escape(s: str) -> str { json_escape(s) }

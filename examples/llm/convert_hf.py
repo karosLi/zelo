@@ -459,6 +459,8 @@ def convert_hf_checkpoint(hf_dir: str, out_dir: str, quant: str) -> None:
         "quant_q4": "1" if quant == "q4_0" else "0",
         "has_qkv_bias": "1" if has_qkv_bias else "0",
         "tie_word_embeddings": "1" if tie_emb else "0",
+        "kv_f16": "1",
+        "quant_tied_lm_head": "1" if (tie_emb and quant in ("q8_0", "q4_0") and (vocab_size % 32 == 0)) else "0",
     }
     out_hdr = {"__metadata__": meta}
     off = 0

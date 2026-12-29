@@ -1553,10 +1553,15 @@ pub fn compile_program_arm64_with_proofs(
     if !prog.extern_fns.is_empty() {
         return Err("program uses `extern \"C\"` FFI; routing to in-process LLVM backend".into());
     }
+    if !prog.functions.iter().any(|f| f.name == "main") {
+        return Err("direct ARM64 requires `main` entry point".into());
+    }
+    let (reachable_fns, used_structs) = compute_arm64_reachability(prog);
     if prog.structs.iter().any(|s| {
-        s.fields
-            .iter()
-            .any(|(_, t)| matches!(t, Ty::Slice(_) | Ty::Vec(_)))
+        used_structs.contains(&s.name)
+            && s.fields
+                .iter()
+                .any(|(_, t)| matches!(t, Ty::Slice(_) | Ty::Vec(_)))
     }) {
         return Err("nested slice/vec struct fields defer to in-process LLVM backend".into());
     }
@@ -1584,7 +1589,10 @@ pub fn compile_program_arm64_with_proofs(
         enums.insert(e.name.clone(), max_fields);
     }
 
-    asm.b("fn__main");
+    asm.b("__zelo_entry");
+    emit_entry_helper(&mut asm);
+    emit_arg_str_helper(&mut asm);
+    emit_clock_ns_helper(&mut asm);
     emit_trap_helpers(&mut asm);
     emit_mmap_zero_helper(&mut asm);
     emit_memcpy_helper(&mut asm);
@@ -1608,6 +1616,9 @@ pub fn compile_program_arm64_with_proofs(
 
     let mut lbl_seq = 0usize;
     for func in &prog.functions {
+        if !reachable_fns.contains(&func.name) {
+            continue;
+        }
         let mut cg = FnCodegen {
             asm: &mut asm,
             fn_name: &func.name,
@@ -1633,7 +1644,370 @@ pub fn compile_program_arm64_with_proofs(
         cg.compile_fn(func)?;
     }
 
-    asm.finish("fn__main")
+    asm.finish("__zelo_entry")
+}
+
+fn emit_entry_helper(asm: &mut Arm64Asm) {
+    // `__zelo_entry(x0=argc, x1=argv) -> x0`: saves `[argc, argv]` on stack and pins `x28` to it.
+    asm.bind_label("__zelo_entry");
+    asm.sub_imm(31, 31, 48);
+    asm.str_uoff(29, 31, 0);
+    asm.str_uoff(30, 31, 8);
+    asm.str_uoff(28, 31, 16);
+    asm.str_uoff(0, 31, 24);
+    asm.str_uoff(1, 31, 32);
+    asm.mov_reg(29, 31);
+    asm.add_imm(28, 31, 24);
+    asm.bl("fn__main");
+    asm.ldr_uoff(28, 31, 16);
+    asm.ldr_uoff(29, 31, 0);
+    asm.ldr_uoff(30, 31, 8);
+    asm.add_imm(31, 31, 48);
+    asm.ret();
+}
+
+fn emit_arg_str_helper(asm: &mut Arm64Asm) {
+    let empty_ro = asm.add_rodata(b"\0");
+    asm.bind_label("__zelo_arg_str");
+    asm.cmp_imm(0, 0);
+    asm.b_cond(COND_LT, "__arg_str_empty");
+    asm.ldr_uoff(9, 28, 0);
+    asm.cmp_reg(0, 9);
+    asm.b_cond(COND_GE, "__arg_str_empty");
+    asm.ldr_uoff(10, 28, 8);
+    asm.cbz(10, "__arg_str_empty");
+    asm.add_reg_lsl(10, 10, 0, 3);
+    asm.ldr_uoff(0, 10, 0);
+    asm.cbz(0, "__arg_str_empty");
+    asm.ret();
+    asm.bind_label("__arg_str_empty");
+    asm.adr_rodata(0, empty_ro);
+    asm.ret();
+}
+
+fn emit_clock_ns_helper(asm: &mut Arm64Asm) {
+    asm.bind_label("__zelo_clock_ns");
+    asm.emit(0xd53be049); // mrs x9, cntvct_el0
+    asm.emit(0xd53be00a); // mrs x10, cntfrq_el0
+    asm.mov_imm64(11, 1_000_000_000);
+    asm.udiv_reg(12, 9, 10);
+    asm.msub_reg(13, 12, 10, 9);
+    asm.mul_reg(12, 12, 11);
+    asm.mul_reg(13, 13, 11);
+    asm.udiv_reg(13, 13, 10);
+    asm.add_reg(0, 12, 13);
+    asm.ret();
+}
+
+fn compute_arm64_reachability(prog: &HirProgram) -> (HashSet<String>, HashSet<String>) {
+    let fn_map: HashMap<&str, &HirFn> = prog
+        .functions
+        .iter()
+        .map(|f| (f.name.as_str(), f))
+        .collect();
+    let struct_map: HashMap<&str, &HirStruct> = prog
+        .structs
+        .iter()
+        .map(|s| (s.name.as_str(), s))
+        .collect();
+    let enum_map: HashMap<&str, &HirEnum> = prog
+        .enums
+        .iter()
+        .map(|e| (e.name.as_str(), e))
+        .collect();
+    let table_map: HashMap<&str, &HirTable> = prog
+        .tables
+        .iter()
+        .map(|t| (t.name.as_str(), t))
+        .collect();
+
+    fn record_ty(
+        ty: &Ty,
+        struct_map: &HashMap<&str, &HirStruct>,
+        enum_map: &HashMap<&str, &HirEnum>,
+        table_map: &HashMap<&str, &HirTable>,
+        used_structs: &mut HashSet<String>,
+        seen_enums: &mut HashSet<String>,
+        seen_tables: &mut HashSet<String>,
+    ) {
+        match ty {
+            Ty::Vec(inner) | Ty::Slice(inner) | Ty::Ptr { inner, .. } => {
+                record_ty(inner, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+            }
+            Ty::Map(k, v) => {
+                record_ty(k, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                record_ty(v, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+            }
+            Ty::Struct(sname) => {
+                if used_structs.insert(sname.clone()) {
+                    if let Some(st) = struct_map.get(sname.as_str()) {
+                        for (_, fty) in &st.fields {
+                            record_ty(fty, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                        }
+                    }
+                }
+            }
+            Ty::Enum(ename) => {
+                if seen_enums.insert(ename.clone()) {
+                    if let Some(en) = enum_map.get(ename.as_str()) {
+                        for (_, payload) in &en.variants {
+                            for pty in payload {
+                                record_ty(pty, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                            }
+                        }
+                    }
+                }
+            }
+            Ty::Table(tname) => {
+                if seen_tables.insert(tname.clone()) {
+                    if let Some(tb) = table_map.get(tname.as_str()) {
+                        for (_, cty) in &tb.columns {
+                            record_ty(cty, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn walk_block(
+        blk: &HirBlock,
+        work: &mut Vec<String>,
+        reachable: &mut HashSet<String>,
+        struct_map: &HashMap<&str, &HirStruct>,
+        enum_map: &HashMap<&str, &HirEnum>,
+        table_map: &HashMap<&str, &HirTable>,
+        used_structs: &mut HashSet<String>,
+        seen_enums: &mut HashSet<String>,
+        seen_tables: &mut HashSet<String>,
+    ) {
+        for s in &blk.stmts {
+            match s {
+                HirStmt::Let { ty, value, .. } => {
+                    record_ty(ty, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                    walk_expr(value, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                }
+                HirStmt::Assign { target, value, .. } => {
+                    walk_lvalue(target, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                    walk_expr(value, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                }
+                HirStmt::If { cond, then_block, else_block, .. } => {
+                    walk_expr(cond, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                    walk_block(then_block, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                    if let Some(eb) = else_block {
+                        walk_block(eb, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                    }
+                }
+                HirStmt::While { cond, body, .. } => {
+                    walk_expr(cond, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                    walk_block(body, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                }
+                HirStmt::ForRange { start, end, body, .. } => {
+                    walk_expr(start, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                    walk_expr(end, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                    walk_block(body, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                }
+                HirStmt::GpuFor2D { r_start, r_end, c_start, c_end, body, .. } => {
+                    walk_expr(r_start, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                    walk_expr(r_end, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                    walk_expr(c_start, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                    walk_expr(c_end, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                    walk_block(body, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                }
+                HirStmt::Return { value: Some(v), .. } | HirStmt::Assert { cond: v, .. } | HirStmt::Expr(v) => {
+                    walk_expr(v, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                }
+                HirStmt::Become { callee, args, .. } => {
+                    if reachable.insert(callee.clone()) {
+                        work.push(callee.clone());
+                    }
+                    for (_, a) in args {
+                        walk_expr(a, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(te) = &blk.tail_expr {
+            walk_expr(te, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+        }
+    }
+
+    fn walk_lvalue(
+        lv: &HirLValue,
+        work: &mut Vec<String>,
+        reachable: &mut HashSet<String>,
+        struct_map: &HashMap<&str, &HirStruct>,
+        enum_map: &HashMap<&str, &HirEnum>,
+        table_map: &HashMap<&str, &HirTable>,
+        used_structs: &mut HashSet<String>,
+        seen_enums: &mut HashSet<String>,
+        seen_tables: &mut HashSet<String>,
+    ) {
+        match lv {
+            HirLValue::Var { ty, .. } | HirLValue::Field { ty, .. } => {
+                record_ty(ty, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                if let HirLValue::Field { base, .. } = lv {
+                    walk_lvalue(base, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                }
+            }
+            HirLValue::TableColIndex { index, elem_ty, .. } => {
+                record_ty(elem_ty, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                walk_expr(index, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+            }
+            HirLValue::VecIndex { base, index, elem_ty, .. } => {
+                record_ty(elem_ty, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                walk_lvalue(base, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                walk_expr(index, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+            }
+            HirLValue::SharedIndex { row, col, elem_ty, .. } => {
+                record_ty(elem_ty, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                walk_expr(row, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                if let Some(c) = col {
+                    walk_expr(c, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                }
+            }
+        }
+    }
+
+    fn walk_expr(
+        e: &HirExpr,
+        work: &mut Vec<String>,
+        reachable: &mut HashSet<String>,
+        struct_map: &HashMap<&str, &HirStruct>,
+        enum_map: &HashMap<&str, &HirEnum>,
+        table_map: &HashMap<&str, &HirTable>,
+        used_structs: &mut HashSet<String>,
+        seen_enums: &mut HashSet<String>,
+        seen_tables: &mut HashSet<String>,
+    ) {
+        record_ty(&e.ty, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+        match &e.kind {
+            HirExprKind::Binary { lhs, rhs, .. } => {
+                walk_expr(lhs, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                walk_expr(rhs, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+            }
+            HirExprKind::Unary { operand, .. }
+            | HirExprKind::Cast { expr: operand, .. }
+            | HirExprKind::Field { base: operand, .. }
+            | HirExprKind::VecLen { vec: operand }
+            | HirExprKind::TableLen { table: operand, .. }
+            | HirExprKind::StrLen { str_expr: operand } => {
+                walk_expr(operand, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+            }
+            HirExprKind::VecNew { elem_ty, capacity, .. } => {
+                record_ty(elem_ty, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                if let Some(c) = capacity {
+                    walk_expr(c, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                }
+            }
+            HirExprKind::TableNew { capacity, .. } => {
+                walk_expr(capacity, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+            }
+            HirExprKind::VecPush { vec, value } | HirExprKind::VecIndex { vec, index: value } => {
+                walk_expr(vec, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                walk_expr(value, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+            }
+            HirExprKind::TablePush { table, values, .. } => {
+                walk_expr(table, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                for v in values {
+                    walk_expr(v, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                }
+            }
+            HirExprKind::TableColIndex { table, index, .. } => {
+                walk_expr(table, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                walk_expr(index, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+            }
+            HirExprKind::SharedIndex { row, col, .. } => {
+                walk_expr(row, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                if let Some(c) = col {
+                    walk_expr(c, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                }
+            }
+            HirExprKind::VecSlice { base, start, end } | HirExprKind::StrSlice { base, start, end } => {
+                walk_expr(base, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                walk_expr(start, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                walk_expr(end, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+            }
+            HirExprKind::StructLit { name: struct_name, fields } => {
+                if used_structs.insert(struct_name.clone()) {
+                    if let Some(st) = struct_map.get(struct_name.as_str()) {
+                        for (_, fty) in &st.fields {
+                            record_ty(fty, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                        }
+                    }
+                }
+                for (_, fe) in fields {
+                    walk_expr(fe, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                }
+            }
+            HirExprKind::EnumLit { payload, .. } => {
+                for pe in payload {
+                    walk_expr(pe, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                }
+            }
+            HirExprKind::Match { scrutinee, arms } => {
+                walk_expr(scrutinee, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                for arm in arms {
+                    walk_block(&arm.body, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                }
+            }
+            HirExprKind::StrInterp { parts } => {
+                for p in parts {
+                    if let HirInterpPart::Expr(ex) = p {
+                        walk_expr(ex, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                    }
+                }
+            }
+            HirExprKind::IfExpr { cond, then_block, else_block } => {
+                walk_expr(cond, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                walk_block(then_block, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                walk_block(else_block, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+            }
+            HirExprKind::ParReduce { init, start, end, body, .. } => {
+                walk_expr(init, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                walk_expr(start, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                walk_expr(end, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                walk_block(body, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+            }
+            HirExprKind::Call { callee, args } => {
+                if reachable.insert(callee.clone()) {
+                    work.push(callee.clone());
+                }
+                for (_, a) in args {
+                    walk_expr(a, work, reachable, struct_map, enum_map, table_map, used_structs, seen_enums, seen_tables);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut reachable = HashSet::new();
+    let mut used_structs = HashSet::new();
+    let mut seen_enums = HashSet::new();
+    let mut seen_tables = HashSet::new();
+    let mut work = vec!["main".to_string()];
+    reachable.insert("main".to_string());
+
+    while let Some(name) = work.pop() {
+        let Some(f) = fn_map.get(name.as_str()) else {
+            continue;
+        };
+        record_ty(&f.ret_ty, &struct_map, &enum_map, &table_map, &mut used_structs, &mut seen_enums, &mut seen_tables);
+        for p in &f.params {
+            record_ty(&p.ty, &struct_map, &enum_map, &table_map, &mut used_structs, &mut seen_enums, &mut seen_tables);
+        }
+        for req in &f.requires {
+            walk_expr(req, &mut work, &mut reachable, &struct_map, &enum_map, &table_map, &mut used_structs, &mut seen_enums, &mut seen_tables);
+        }
+        for ens in &f.ensures {
+            walk_expr(ens, &mut work, &mut reachable, &struct_map, &enum_map, &table_map, &mut used_structs, &mut seen_enums, &mut seen_tables);
+        }
+        walk_block(&f.body, &mut work, &mut reachable, &struct_map, &enum_map, &table_map, &mut used_structs, &mut seen_enums, &mut seen_tables);
+    }
+
+    (reachable, used_structs)
 }
 
 #[derive(Clone)]
@@ -1941,6 +2315,13 @@ impl<'a> FnCodegen<'a> {
             }
             HirExprKind::VecSlice { base, start, end } => {
                 5 + self.count_slots_expr(base) + self.count_slots_expr(start) + self.count_slots_expr(end)
+            }
+            HirExprKind::ParReduce { init, start, end, body, .. } => {
+                6 + self
+                    .count_slots_expr(init)
+                    .max(self.count_slots_expr(start))
+                    .max(self.count_slots_expr(end))
+                    .max(self.count_slots_block(body))
             }
             _ => 0,
         }
@@ -2475,8 +2856,8 @@ impl<'a> FnCodegen<'a> {
                 return Err("2D `gpu for` / `shared` tile requires Metal 4 runtime (LLVM backend)".into());
             }
             HirStmt::ForRange { var, start, end, inclusive, exec, body, .. } => {
-                if !matches!(exec, ExecSpace::Seq) {
-                    return Err("`par for` / `gpu for` requires multicore/Metal runtime (LLVM backend)".into());
+                if matches!(exec, ExecSpace::Gpu) {
+                    return Err("`gpu for` requires Metal runtime (LLVM backend)".into());
                 }
 
                 // Auto-NEON 128-bit SIMD Vectorizer for BOTH `table` AND `Vec<T>` loops!
@@ -3597,6 +3978,107 @@ impl<'a> FnCodegen<'a> {
             HirExprKind::Call { callee, args } => {
                 self.compile_call_raw(callee, args, &expr.ty)?;
             }
+            HirExprKind::ParReduce { op, init, var, start, end, exec, body }
+                if matches!(exec, ExecSpace::Seq | ExecSpace::Par)
+                    && matches!(expr.ty, Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32) =>
+            {
+                use zelo_syntax::ast::ReduceOp;
+                let saved_slot = self.next_slot;
+                let saved_locals = self.locals.clone();
+                let base_off = self.alloc_slots(3);
+                let acc_off = base_off;
+                let var_off = base_off + 8;
+                let end_off = base_off + 16;
+                self.locals.insert(var.clone(), (var_off, Ty::I64));
+
+                let is_float = expr.ty.is_float();
+                let is_unsigned = expr.ty.is_unsigned();
+                self.compile_expr(init)?;
+                if is_float {
+                    self.asm.fmov_x_from_d(9, 0);
+                    self.asm.str_uoff(9, 31, acc_off);
+                } else {
+                    self.asm.str_uoff(0, 31, acc_off);
+                }
+                self.compile_expr(start)?;
+                self.asm.str_uoff(0, 31, var_off);
+                self.compile_expr(end)?;
+                self.asm.str_uoff(0, 31, end_off);
+
+                let l_head = self.fresh_label("pred_head");
+                let l_end = self.fresh_label("pred_end");
+                self.asm.bind_label(&l_head);
+                self.asm.ldr_uoff(9, 31, var_off);
+                self.asm.ldr_uoff(10, 31, end_off);
+                self.asm.cmp_reg(9, 10);
+                self.asm.b_cond(COND_GE, &l_end);
+                self.compile_block(body)?;
+                if is_float {
+                    self.asm.ldr_uoff(9, 31, acc_off);
+                    self.asm.fmov_d_from_x(1, 9);
+                    match op {
+                        ReduceOp::Add => self.asm.fadd_d(0, 1, 0),
+                        ReduceOp::Mul => self.asm.fmul_d(0, 1, 0),
+                        ReduceOp::Min => {
+                            let l_keep = self.fresh_label("pred_fmin");
+                            self.asm.fcmp_d(0, 1);
+                            self.asm.b_cond(COND_LT, &l_keep);
+                            self.asm.fmov_x_from_d(9, 1);
+                            self.asm.fmov_d_from_x(0, 9);
+                            self.asm.bind_label(&l_keep);
+                        }
+                        ReduceOp::Max => {
+                            let l_keep = self.fresh_label("pred_fmax");
+                            self.asm.fcmp_d(0, 1);
+                            self.asm.b_cond(COND_GT, &l_keep);
+                            self.asm.fmov_x_from_d(9, 1);
+                            self.asm.fmov_d_from_x(0, 9);
+                            self.asm.bind_label(&l_keep);
+                        }
+                        ReduceOp::BitXor => {
+                            return Err("bitwise xor reduce on float unsupported in direct ARM64".into());
+                        }
+                    }
+                    self.asm.fmov_x_from_d(9, 0);
+                    self.asm.str_uoff(9, 31, acc_off);
+                } else {
+                    self.asm.ldr_uoff(9, 31, acc_off);
+                    match op {
+                        ReduceOp::Add => self.asm.add_reg(0, 9, 0),
+                        ReduceOp::Mul => self.asm.mul_reg(0, 9, 0),
+                        ReduceOp::BitXor => self.asm.eor_reg(0, 9, 0),
+                        ReduceOp::Min => {
+                            let l_keep = self.fresh_label("pred_min");
+                            self.asm.cmp_reg(0, 9);
+                            self.asm.b_cond(if is_unsigned { COND_CC } else { COND_LT }, &l_keep);
+                            self.asm.mov_reg(0, 9);
+                            self.asm.bind_label(&l_keep);
+                        }
+                        ReduceOp::Max => {
+                            let l_keep = self.fresh_label("pred_max");
+                            self.asm.cmp_reg(0, 9);
+                            self.asm.b_cond(if is_unsigned { COND_HI } else { COND_GT }, &l_keep);
+                            self.asm.mov_reg(0, 9);
+                            self.asm.bind_label(&l_keep);
+                        }
+                    }
+                    self.asm.str_uoff(0, 31, acc_off);
+                }
+                self.asm.ldr_uoff(9, 31, var_off);
+                self.asm.add_imm(9, 9, 1);
+                self.asm.str_uoff(9, 31, var_off);
+                self.asm.b(&l_head);
+                self.asm.bind_label(&l_end);
+
+                if is_float {
+                    self.asm.ldr_uoff(9, 31, acc_off);
+                    self.asm.fmov_d_from_x(0, 9);
+                } else {
+                    self.asm.ldr_uoff(0, 31, acc_off);
+                }
+                self.locals = saved_locals;
+                self.next_slot = saved_slot;
+            }
             HirExprKind::ParReduce { .. }
             | HirExprKind::VecNew { .. }
             | HirExprKind::TableNew { .. }
@@ -3618,6 +4100,53 @@ impl<'a> FnCodegen<'a> {
             "println_i64" | "println" if args.len() == 1 && args[0].1.ty.is_int() => {
                 self.compile_expr(&args[0].1)?;
                 self.asm.bl("__zelo_print_i64");
+                return Ok(());
+            }
+            "println_f64" => {
+                if args.len() == 1 {
+                    self.compile_expr(&args[0].1)?;
+                    self.asm.bl("__zelo_f64_to_str");
+                    self.asm.bl("__zelo_println_str");
+                    return Ok(());
+                }
+            }
+            "print_f64" => {
+                if args.len() == 1 {
+                    self.compile_expr(&args[0].1)?;
+                    self.asm.bl("__zelo_f64_to_str");
+                    self.asm.bl("__zelo_print_str");
+                    return Ok(());
+                }
+            }
+            "println" if args.len() == 1 && args[0].1.ty.is_float() => {
+                self.compile_expr(&args[0].1)?;
+                self.asm.bl("__zelo_f64_to_str");
+                self.asm.bl("__zelo_println_str");
+                return Ok(());
+            }
+            "print" if args.len() == 1 && args[0].1.ty.is_float() => {
+                self.compile_expr(&args[0].1)?;
+                self.asm.bl("__zelo_f64_to_str");
+                self.asm.bl("__zelo_print_str");
+                return Ok(());
+            }
+            "arg_count" if args.is_empty() => {
+                self.asm.ldr_uoff(0, 28, 0);
+                return Ok(());
+            }
+            "arg_str" if args.len() == 1 => {
+                self.compile_expr(&args[0].1)?;
+                self.asm.bl("__zelo_arg_str");
+                return Ok(());
+            }
+            "arg_i64" if args.len() == 1 => {
+                self.compile_expr(&args[0].1)?;
+                self.asm.bl("__zelo_arg_str");
+                self.asm.bl("__zelo_str_to_i64");
+                return Ok(());
+            }
+            "clock_ns" if args.is_empty() => {
+                self.asm.bl("__zelo_clock_ns");
                 return Ok(());
             }
             "print_str" | "print" if args.len() == 1 && args[0].1.ty == Ty::Str => {
@@ -3798,8 +4327,7 @@ impl<'a> FnCodegen<'a> {
                 return Ok(());
             }
             "crc32c_bench" | "sha256_bench" | "base64_bench" | "sort_bench" | "map_bench"
-            | "heap_bench" | "json_bench" | "churn_bench" | "clock_ns" | "arg_count"
-            | "arg_i64" | "arg_str" | "println_f64" | "print_f64" | "sin" | "cos" | "exp"
+            | "heap_bench" | "json_bench" | "churn_bench" | "sin" | "cos" | "exp"
             | "exp_f32" | "ln_f32" | "json_validate" | "json_count_keys" | "json_get_str"
             | "json_get_i64" | "json_escape" | "http_listen" | "http_local_port" | "http_accept"
             | "http_req_method" | "http_req_path" | "http_req_body" | "http_respond"
@@ -3816,7 +4344,9 @@ impl<'a> FnCodegen<'a> {
             | "__ptr_is_null" | "__ptr_addr"
             | "__rt_crc32c_slice" | "__rt_sha256_into" | "__rt_sha256_hex"
             | "__rt_base64_encode_slice" | "__rt_base64_decode_slice"
-            | "__rt_sort_i64_slice" | "__rt_json_parse_tape"
+            | "__rt_sort_i64_slice" | "__rt_sort_u32_slice"
+            | "__rt_par_sort_i64_slice" | "__rt_par_sort_u32_slice"
+            | "__rt_json_parse_tape"
             | "__rt_str_to_u8_vec" | "__rt_empty_u8_slice"
             | "__rt_json_tape_unescape" | "__rt_json_tape_key_eq"
             | "__rt_json_tape_i64" | "__rt_json_tape_f64"

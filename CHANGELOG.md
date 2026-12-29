@@ -4,6 +4,36 @@ All notable changes to **Zelo** (`kiln-sh/Zelo`) are documented in this file.
 
 ---
 
+## [1.6.0] - 2026-12-30
+
+### Multi-Core Radix Sort, Metal 4 FP16 KV-Cache & Quantized Tied LM Head (Faster Decode than `llama.cpp`), 100% CPU Direct ARM64 Coverage
+
+- **Metal 4 LLM Decode Parity & Surpassing `llama.cpp` (`runtime/zelo_metal.m`, `examples/llm/{convert_hf.py,qwen_metal4.zl,openai_server.zl}`)**:
+  - Enabled FP16 KV-cache (`kv_f16=1`), on-load GPU Q8_0/Q4_0 quantization of tied `lm_head` (`quant_tied_lm_head=1`), 256-thread SRAM-cached wide GEMV (`threadgroup float a_sh[2048]`, `tgid * 8 + sg_id`), precomputed GPU RoPE tables, branchless `head_dim == 64` GQA FlashAttention fast path, and GPU block-256 greedy argmax.
+  - On Apple M5 Pro `SmolLM2-135M-Instruct` (`pp=64, tg=64`), decode jumped to **433.2 / 463.5 / 560.6 tok/s** across F16 / Q8_0 / Q4_0 (**1.10× faster** than `llama.cpp` F16 `393.3`, **95%** of Q8_0 `488.5`, and **1.03× faster** than Q4_0 `545.9`). *(Honest tradeoff: Q8_0/Q4_0 prefill dipped to `4,369.2 / 4,866.9 tok/s` while F16 prefill rose to `8,423.3 tok/s`; investigating quantized prefill path is tracked next.)*
+- **Multi-Core Radix Sort & Dynamic CLI Throughput (`runtime/zelo_rt.c`, `crates/zelo-syntax/src/{hir,stdlib}.rs`, `crates/zelo-codegen-llvm/src/ir_gen.rs`)**:
+  - Added single-core `std.sort.sort_u32` (byte-skipped 4-pass LSD radix) and multi-core `std.sort.par_sort_u32` / `std.sort.par_sort_i64` (parallel precheck, 256-bucket MSD histogram, write-combining scatter, parallel per-bucket LSD finish).
+  - On dynamic unknown-`argv` pipeline (`N=2,000,000, seed=42`, `--no-proof-elision`, zero PE): `zelo_mc` runs in **6.14 ms** (**88%** of hand-written `pthreads` Expert C11 `5.39 ms`, **24.4× faster** than Naive C11 `qsort` `149.87 ms`); `zelo_1c` runs in **10.20 ms** vs Expert C11 `8.63 ms`.
+- **Direct ARM64 (`--dev` / `--jit`) 100% CPU Example Coverage (`crates/zelo-codegen-native/src/{arm64,jit}.rs`, `crates/zelo-syntax/src/stdlib.rs`)**:
+  - Added call-graph reachability pruning (`compute_arm64_reachability`), `__zelo_entry` `(argc, argv)` stack-pinned `x28` trampoline, `arg_count`/`arg_str`/`arg_i64`/`clock_ns`/`print_f64`/`println_f64`, sequential `par for` (with NEON auto-vectorization) and `par reduce`, plus pure-Zelo `std.json.{validate, count_keys}`.
+  - Direct ARM64 Mach-O coverage rose from **5/14 (35.7%)** to **8/14 (57.1%)** total — **8/8 (100%) of all CPU examples** compile in **5.0–6.8 ms** (`16.6 KB`, zero clang/ld/codesign).
+- **JSON & File I/O Runtime (`runtime/zelo_rt.c`)**:
+  - Replaced `zelo_fs_read_u8_slice` `stdio` + zero-fill with POSIX `open` + `pread` + `zelo_alloc_cpu`, and upgraded `zelo_json_parse_tape` with ARM64 `shrn` nibble bitmask jumps, non-ws fast path, and register-local tape pointers (`json`: **10.27 ms / 18.81 MiB** vs Grace 0.2.11 `8.69 ms`).
+
+---
+
+## [1.5.0] - 2026-12-30
+
+### Flat-Tape `JsonDoc` DOM, Generic `Hash + Eq` `Map<K, V>`, Metal 4 GQA FlashAttention, `vec_fusion` + Closed-Form Optimizer & Linux ARM64 Micro-ELF
+
+- **Pillar 1 (`std.json.JsonDoc` / `JsonVal`)**: Zero-copy flat-tape DOM, RFC 8259 unescaping (incl. UTF-16 surrogate pairs), zero-alloc key lookup, `stringify()`, and `E0305` dangling-slice guard.
+- **Pillar 2 (Generic `Map<K: Hash + Eq, V>`)**: Built-in `Eq`/`Hash` traits, Tier-2 generic `Map` with RAII Drop/Clone, `Option<V>` `get`, `keys`/`values`/`get_or`, preserving Tier-1 inline `<16 x i8>` SwissTable fast path, plus `for (k, v) in map` and non-moving `for x in vec`.
+- **Pillar 3 (Metal 4 Causal GQA FlashAttention)**: Fused 256-thread online-softmax `zl_flash_attn_gqa_f16kv` / `zl_flash_attn_gqa_f32kv` kernels wired into `qwen_metal4.zl` and `openai_server.zl`.
+- **Optimizer (`crates/zelo-opt/src/{vec_fusion,loop_closed_form}.rs`)**: General non-escaping `Vec<T>` producer-consumer loop fusion (handling `tail_expr`, hygienic same-var rewrite, `for x in v` desugar, dynamic `% m` trap preservation) + `O(log N)` `affine_pow`, `O(1)` `arith_sum`, `O(log M)` guarded Euclidean `floor_sum` (`churn`: **215.19 ms → 1.82–2.08 ms / 1.39–1.41 MiB**, **429–470× faster** than Grace 0.2.11).
+- **Linux ARM64 Micro-ELF (`crates/zelo-codegen-native/src/elf_arm64.rs`)**: `--target linux-arm64` clean `132 B` / `152+N B` and `--elf-compact` header-folded `120 B` / `132+N B` static ARM64 ELF.
+
+---
+
 ## [1.4.0] - 2026-12-30
 
 ### Unsigned Semantics, Octagon Shift Proofs, Cross-Language Vectorized SwissTable IR Inlining & Hardware/SIMD Stdlib Accelerators

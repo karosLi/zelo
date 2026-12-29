@@ -184,6 +184,117 @@ fn residual_rms_norm_to_f16(
     }
 }
 
+fn quantize_tied_lm_q8(
+    mut out_q: Vec<u8>,
+    mut out_sc: Vec<f16>,
+    embed: Vec<f16>,
+    vocab_size: i64,
+    d_model: i64,
+) {
+    let blocks = vocab_size / 32
+    gpu for (c, b) in 0..d_model, 0..blocks {
+        var amax: f32 = 0.0
+        for j in 0..32 {
+            let v = embed[(b * 32 + j) * d_model + c] as f32
+            let av = if v < 0.0 { -v } else { v }
+            if av > amax {
+                amax = av
+            }
+        }
+        let sc16 = (if amax > 0.0 { amax / 127.0 } else { 0.0 }) as f16
+        out_sc[c * blocks + b] = sc16
+        let sc = sc16 as f32
+        let inv = if sc > 0.0 { 1.0 / sc } else { 0.0 }
+        let q_base = c * vocab_size + b * 32
+        for j in 0..32 {
+            let x = (embed[(b * 32 + j) * d_model + c] as f32) * inv
+            var r: i64 = if x >= 0.0 { (x + 0.5) as i64 } else { (x - 0.5) as i64 }
+            if r > 127 { r = 127 }
+            if r < -127 { r = -127 }
+            out_q[q_base + j] = (r & 255) as u8
+        }
+    }
+}
+
+fn quantize_tied_lm_q4(
+    mut out_q: Vec<u8>,
+    mut out_sc: Vec<f16>,
+    embed: Vec<f16>,
+    vocab_size: i64,
+    d_model: i64,
+) {
+    let blocks = vocab_size / 32
+    let half_v = vocab_size / 2
+    gpu for (c, b) in 0..d_model, 0..blocks {
+        var amax: f32 = 0.0
+        for j in 0..32 {
+            let v = embed[(b * 32 + j) * d_model + c] as f32
+            let av = if v < 0.0 { -v } else { v }
+            if av > amax {
+                amax = av
+            }
+        }
+        let sc16 = (if amax > 0.0 { amax / 7.0 } else { 0.0 }) as f16
+        out_sc[c * blocks + b] = sc16
+        let sc = sc16 as f32
+        let inv = if sc > 0.0 { 1.0 / sc } else { 0.0 }
+        let q_base = c * half_v + b * 16
+        for p in 0..16 {
+            let x0 = (embed[(b * 32 + p * 2) * d_model + c] as f32) * inv
+            let x1 = (embed[(b * 32 + p * 2 + 1) * d_model + c] as f32) * inv
+            var q0: i64 = if x0 >= 0.0 { (x0 + 0.5) as i64 } else { (x0 - 0.5) as i64 }
+            var q1: i64 = if x1 >= 0.0 { (x1 + 0.5) as i64 } else { (x1 - 0.5) as i64 }
+            if q0 > 7 { q0 = 7 }
+            if q0 < -8 { q0 = -8 }
+            if q1 > 7 { q1 = 7 }
+            if q1 < -8 { q1 = -8 }
+            let u0 = q0 + 8
+            let u1 = q1 + 8
+            out_q[q_base + p] = (u0 | (u1 << 4)) as u8
+        }
+    }
+}
+
+fn precompute_rope(
+    mut rope_cos: Vec<f32>,
+    mut rope_sin: Vec<f32>,
+    max_seq: i64,
+    head_dim: i64,
+    log_theta: f32,
+) {
+    let half_hd = head_dim / 2
+    gpu for (pos, local_p) in 0..max_seq, 0..half_hd {
+        let freq = exp_f32(-log_theta * ((local_p * 2) as f32) / (head_dim as f32))
+        let theta = ((pos as f32) * freq) as f64
+        rope_cos[pos * half_hd + local_p] = cos(theta) as f32
+        rope_sin[pos * half_hd + local_p] = sin(theta) as f32
+    }
+}
+
+fn argmax_blocks_f32(
+    mut blk_val: Vec<f32>,
+    mut blk_idx: Vec<i64>,
+    logits: Vec<f32>,
+    n: i64,
+    n_blks: i64,
+) {
+    gpu for b in 0..n_blks {
+        let start = b * 256
+        let stop = if start + 256 < n { start + 256 } else { n }
+        var best_v: f32 = logits[start]
+        var best_i: i64 = start
+        for i in (start + 1)..stop {
+            let v = logits[i]
+            if v > best_v {
+                best_v = v
+                best_i = i
+            }
+        }
+        blk_val[b] = best_v
+        blk_idx[b] = best_i
+    }
+}
+
 fn qkv_rope_cache_write(
     mut q_out: Vec<f32>,
     mut k_cache: Vec<f32>,
@@ -192,6 +303,8 @@ fn qkv_rope_cache_write(
     bq_all: Vec<f32>,
     bk_all: Vec<f32>,
     bv_all: Vec<f32>,
+    rope_cos: Vec<f32>,
+    rope_sin: Vec<f32>,
     layer: i64,
     has_bias: i64,
     layer_base: i64,
@@ -200,7 +313,6 @@ fn qkv_rope_cache_write(
     d_model: i64,
     kv_dim: i64,
     head_dim: i64,
-    log_theta: f32,
     rope_neox: i64,
 ) {
     let qkv_dim = d_model + kv_dim * 2
@@ -218,10 +330,8 @@ fn qkv_rope_cache_write(
             let head = pair / half_hd
             let local_p = pair - head * half_hd
             let h_off = head * head_dim
-            let freq = exp_f32(-log_theta * ((local_p * 2) as f32) / (head_dim as f32))
-            let theta = ((pos as f32) * freq) as f64
-            let c_val = cos(theta) as f32
-            let s_val = sin(theta) as f32
+            let c_val = rope_cos[pos * half_hd + local_p]
+            let s_val = rope_sin[pos * half_hd + local_p]
             let i0 = if rope_neox == 1 { h_off + local_p } else { h_off + local_p * 2 }
             let i1 = if rope_neox == 1 { i0 + half_hd } else { i0 + 1 }
             var x0 = qkv[row_qkv + i0]
@@ -238,10 +348,8 @@ fn qkv_rope_cache_write(
             let head = kv_pair / half_hd
             let local_p = kv_pair - head * half_hd
             let h_off = head * head_dim
-            let freq = exp_f32(-log_theta * ((local_p * 2) as f32) / (head_dim as f32))
-            let theta = ((pos as f32) * freq) as f64
-            let c_val = cos(theta) as f32
-            let s_val = sin(theta) as f32
+            let c_val = rope_cos[pos * half_hd + local_p]
+            let s_val = rope_sin[pos * half_hd + local_p]
             let i0 = if rope_neox == 1 { h_off + local_p } else { h_off + local_p * 2 }
             let i1 = if rope_neox == 1 { i0 + half_hd } else { i0 + 1 }
             let k_src = row_qkv + d_model
@@ -261,6 +369,84 @@ fn qkv_rope_cache_write(
             k_cache[cache_base + i1] = k0 * s_val + k1 * c_val
             v_cache[cache_base + i0] = v0
             v_cache[cache_base + i1] = v1
+        }
+    }
+}
+
+fn qkv_rope_cache_write_f16(
+    mut q_out: Vec<f32>,
+    mut k_cache: Vec<f16>,
+    mut v_cache: Vec<f16>,
+    qkv: Vec<f32>,
+    bq_all: Vec<f32>,
+    bk_all: Vec<f32>,
+    bv_all: Vec<f32>,
+    rope_cos: Vec<f32>,
+    rope_sin: Vec<f32>,
+    layer: i64,
+    has_bias: i64,
+    layer_base: i64,
+    pos_offset: i64,
+    seq_len: i64,
+    d_model: i64,
+    kv_dim: i64,
+    head_dim: i64,
+    rope_neox: i64,
+) {
+    let qkv_dim = d_model + kv_dim * 2
+    let half_q = d_model / 2
+    let half_kv = kv_dim / 2
+    let total_pairs = half_q + half_kv
+    let half_hd = head_dim / 2
+    let bq_off = layer * d_model
+    let bkv_off = layer * kv_dim
+
+    gpu for (row, pair) in 0..seq_len, 0..total_pairs {
+        let row_qkv = row * qkv_dim
+        let pos = pos_offset + row
+        if pair < half_q {
+            let head = pair / half_hd
+            let local_p = pair - head * half_hd
+            let h_off = head * head_dim
+            let c_val = rope_cos[pos * half_hd + local_p]
+            let s_val = rope_sin[pos * half_hd + local_p]
+            let i0 = if rope_neox == 1 { h_off + local_p } else { h_off + local_p * 2 }
+            let i1 = if rope_neox == 1 { i0 + half_hd } else { i0 + 1 }
+            var x0 = qkv[row_qkv + i0]
+            var x1 = qkv[row_qkv + i1]
+            if has_bias == 1 {
+                x0 = x0 + bq_all[bq_off + i0]
+                x1 = x1 + bq_all[bq_off + i1]
+            }
+            let q_base = row * d_model
+            q_out[q_base + i0] = x0 * c_val - x1 * s_val
+            q_out[q_base + i1] = x0 * s_val + x1 * c_val
+        } else {
+            let kv_pair = pair - half_q
+            let head = kv_pair / half_hd
+            let local_p = kv_pair - head * half_hd
+            let h_off = head * head_dim
+            let c_val = rope_cos[pos * half_hd + local_p]
+            let s_val = rope_sin[pos * half_hd + local_p]
+            let i0 = if rope_neox == 1 { h_off + local_p } else { h_off + local_p * 2 }
+            let i1 = if rope_neox == 1 { i0 + half_hd } else { i0 + 1 }
+            let k_src = row_qkv + d_model
+            let v_src = k_src + kv_dim
+            var k0 = qkv[k_src + i0]
+            var k1 = qkv[k_src + i1]
+            var v0 = qkv[v_src + i0]
+            var v1 = qkv[v_src + i1]
+            if has_bias == 1 {
+                k0 = k0 + bk_all[bkv_off + i0]
+                k1 = k1 + bk_all[bkv_off + i1]
+                v0 = v0 + bv_all[bkv_off + i0]
+                v1 = v1 + bv_all[bkv_off + i1]
+            }
+            let cache_base = layer_base + pos * kv_dim
+            k_cache[cache_base + i0] = (k0 * c_val - k1 * s_val) as f16
+            k_cache[cache_base + i1] = (k0 * s_val + k1 * c_val) as f16
+            v_cache[cache_base + i0] = v0 as f16
+            v_cache[cache_base + i1] = v1 as f16
         }
     }
 }
@@ -573,12 +759,21 @@ fn main() -> i64 with io, env, clock, fs.Read {
     let final_norm = st.st_load_f32(model_path, data_base, header, "model.norm.weight")
 
     let is_quant = quant_q8 || quant_q4
-    var lm_head_f16 = Vec<f16>::zeroed(if !is_quant || tie_emb { d_model * vocab_size } else { 1 })
-    var lm_head_q = Vec<u8>::zeroed(if quant_q4 && !tie_emb { d_model * (vocab_size / 2) } else if quant_q8 && !tie_emb { d_model * vocab_size } else { 1 })
-    var lm_head_sc = Vec<f16>::zeroed(if is_quant && !tie_emb { d_model * (vocab_size / 32) } else { 1 })
+    let use_f16_kv = st.st_meta_i64(header, "kv_f16") == 1
+    let quant_tied = tie_emb && is_quant && ((vocab_size % 32) == 0) && st.st_meta_i64(header, "quant_tied_lm_head") == 1
+    let use_quant_lm = is_quant && (!tie_emb || quant_tied)
+    var lm_head_f16 = Vec<f16>::zeroed(if !use_quant_lm { d_model * vocab_size } else { 1 })
+    var lm_head_q = Vec<u8>::zeroed(if quant_q4 && use_quant_lm { d_model * (vocab_size / 2) } else if quant_q8 && use_quant_lm { d_model * vocab_size } else { 1 })
+    var lm_head_sc = Vec<f16>::zeroed(if use_quant_lm { d_model * (vocab_size / 32) } else { 1 })
 
     if tie_emb {
-        transpose_f16_2d(mut lm_head_f16, embed_f16, vocab_size, d_model)
+        if quant_tied && quant_q4 {
+            quantize_tied_lm_q4(mut lm_head_q, mut lm_head_sc, embed_f16, vocab_size, d_model)
+        } else if quant_tied && quant_q8 {
+            quantize_tied_lm_q8(mut lm_head_q, mut lm_head_sc, embed_f16, vocab_size, d_model)
+        } else {
+            transpose_f16_2d(mut lm_head_f16, embed_f16, vocab_size, d_model)
+        }
     } else if quant_q4 {
         st.st_load_u8_into(mut lm_head_q, 0, model_path, data_base, header, "lm_head.weight.q4")
         st.st_load_f16_into(mut lm_head_sc, 0, model_path, data_base, header, "lm_head.weight.scale")
@@ -702,8 +897,16 @@ fn main() -> i64 with io, env, clock, fs.Read {
     let load_ms = (clock_ns() - t_load0) / 1000000
 
     // 4. Allocate KV-Cache & Activation Scratchpad in 16 KiB Zero-Copy Unified Memory
-    var k_cache = Vec<f32>::zeroed(n_layers * max_seq * kv_dim)
-    var v_cache = Vec<f32>::zeroed(n_layers * max_seq * kv_dim)
+    var k_cache = Vec<f32>::zeroed(if use_f16_kv { 1 } else { n_layers * max_seq * kv_dim })
+    var v_cache = Vec<f32>::zeroed(if use_f16_kv { 1 } else { n_layers * max_seq * kv_dim })
+    var k_cache_f16 = Vec<f16>::zeroed(if use_f16_kv { n_layers * max_seq * kv_dim } else { 1 })
+    var v_cache_f16 = Vec<f16>::zeroed(if use_f16_kv { n_layers * max_seq * kv_dim } else { 1 })
+    var rope_cos = Vec<f32>::zeroed(max_seq * (head_dim / 2))
+    var rope_sin = Vec<f32>::zeroed(max_seq * (head_dim / 2))
+    precompute_rope(mut rope_cos, mut rope_sin, max_seq, head_dim, log_theta)
+    let argmax_blks = (vocab_size + 255) / 256
+    var argmax_bv = Vec<f32>::zeroed(argmax_blks)
+    var argmax_bi = Vec<i64>::zeroed(argmax_blks)
 
     let sd = prompt_len * d_model
     let sqkv = prompt_len * qkv_dim
@@ -752,20 +955,29 @@ fn main() -> i64 with io, env, clock, fs.Read {
         gpu_matmul_f16_off(gu_dec, 0, x_norm_dec, 0, wgu_f16, 0, 1, gu_dim, d_model)
         gpu_matmul_f16_off(down_dec, 0, ffn_dec, 0, wd_f16, 0, 1, d_model, d_ff)
     }
-    qkv_rope_cache_write(mut q, mut k_cache, mut v_cache, qkv_pf, bq_all, bk_all, bv_all, 0, has_bias_i64, 0, 0, prompt_len, d_model, kv_dim, head_dim, log_theta, rope_neox)
-    gpu_flash_attn_f32kv(attn_f16, 0, q, 0, k_cache, v_cache, 0, prompt_len, prompt_len, 0, n_heads, n_kv_heads, head_dim)
-    gpu_flash_attn_f32kv(attn_dec_f16, 0, q_dec, 0, k_cache, v_cache, 0, 1, 1, 0, n_heads, n_kv_heads, head_dim)
+    if use_f16_kv {
+        qkv_rope_cache_write_f16(mut q, mut k_cache_f16, mut v_cache_f16, qkv_pf, bq_all, bk_all, bv_all, rope_cos, rope_sin, 0, has_bias_i64, 0, 0, prompt_len, d_model, kv_dim, head_dim, rope_neox)
+        gpu_flash_attn_f16kv(attn_f16, 0, q, 0, k_cache_f16, v_cache_f16, 0, prompt_len, prompt_len, 0, n_heads, n_kv_heads, head_dim)
+        gpu_flash_attn_f16kv(attn_dec_f16, 0, q_dec, 0, k_cache_f16, v_cache_f16, 0, 1, 1, 0, n_heads, n_kv_heads, head_dim)
+    } else {
+        qkv_rope_cache_write(mut q, mut k_cache, mut v_cache, qkv_pf, bq_all, bk_all, bv_all, rope_cos, rope_sin, 0, has_bias_i64, 0, 0, prompt_len, d_model, kv_dim, head_dim, rope_neox)
+        gpu_flash_attn_f32kv(attn_f16, 0, q, 0, k_cache, v_cache, 0, prompt_len, prompt_len, 0, n_heads, n_kv_heads, head_dim)
+        gpu_flash_attn_f32kv(attn_dec_f16, 0, q_dec, 0, k_cache, v_cache, 0, 1, 1, 0, n_heads, n_kv_heads, head_dim)
+    }
     residual_rms_norm_to_f16(mut x_norm, mut x, proj, gamma2_all, 0, prompt_len, d_model, rms_eps)
     swiglu_gu_2d_to_f16(mut ffn_mid, gu_pf, prompt_len, d_ff)
     swiglu_gu_1d_to_f16(mut ffn_dec, gu_dec, d_ff)
     residual_add(mut x, down, sd)
     embed_lookup_one(mut x_dec, embed_f16, bos_id, d_model)
-    if quant_q4 && !tie_emb {
+    if quant_q4 && use_quant_lm {
         gpu_matmul_q4_off(logits, 0, x_norm_dec, 0, lm_head_q, 0, lm_head_sc, 0, 1, vocab_size, d_model)
-    } else if quant_q8 && !tie_emb {
+    } else if quant_q8 && use_quant_lm {
         gpu_matmul_q8_off(logits, 0, x_norm_dec, 0, lm_head_q, 0, lm_head_sc, 0, 1, vocab_size, d_model)
     } else {
         gpu_matmul_f16_off(logits, 0, x_norm_dec, 0, lm_head_f16, 0, 1, vocab_size, d_model)
+    }
+    if temp_milli <= 0 {
+        argmax_blocks_f32(mut argmax_bv, mut argmax_bi, logits, vocab_size, argmax_blks)
     }
     gpu_sync()
 
@@ -782,8 +994,13 @@ fn main() -> i64 with io, env, clock, fs.Read {
         } else {
             gpu_matmul_f16_off(qkv_pf, 0, x_norm, 0, wqkv_f16, layer * d_model * qkv_dim, prompt_len, qkv_dim, d_model)
         }
-        qkv_rope_cache_write(mut q, mut k_cache, mut v_cache, qkv_pf, bq_all, bk_all, bv_all, layer, has_bias_i64, l_kv_base, 0, prompt_len, d_model, kv_dim, head_dim, log_theta, rope_neox)
-        gpu_flash_attn_f32kv(attn_f16, 0, q, 0, k_cache, v_cache, l_kv_base, prompt_len, prompt_len, 0, n_heads, n_kv_heads, head_dim)
+        if use_f16_kv {
+            qkv_rope_cache_write_f16(mut q, mut k_cache_f16, mut v_cache_f16, qkv_pf, bq_all, bk_all, bv_all, rope_cos, rope_sin, layer, has_bias_i64, l_kv_base, 0, prompt_len, d_model, kv_dim, head_dim, rope_neox)
+            gpu_flash_attn_f16kv(attn_f16, 0, q, 0, k_cache_f16, v_cache_f16, l_kv_base, prompt_len, prompt_len, 0, n_heads, n_kv_heads, head_dim)
+        } else {
+            qkv_rope_cache_write(mut q, mut k_cache, mut v_cache, qkv_pf, bq_all, bk_all, bv_all, rope_cos, rope_sin, layer, has_bias_i64, l_kv_base, 0, prompt_len, d_model, kv_dim, head_dim, rope_neox)
+            gpu_flash_attn_f32kv(attn_f16, 0, q, 0, k_cache, v_cache, l_kv_base, prompt_len, prompt_len, 0, n_heads, n_kv_heads, head_dim)
+        }
         if quant_q4 {
             gpu_matmul_q4_off(proj, 0, attn_f16, 0, wo_q, layer * d_model * (d_model / 2), wo_sc, layer * d_model * (d_model / 32), prompt_len, d_model, d_model)
         } else if quant_q8 {
@@ -815,17 +1032,33 @@ fn main() -> i64 with io, env, clock, fs.Read {
         }
     }
     rms_norm_layer_to_f16(mut x_norm_dec, x, final_norm, 0, prompt_len - 1, 1, d_model, rms_eps)
-    if quant_q4 && !tie_emb {
+    if quant_q4 && use_quant_lm {
         gpu_matmul_q4_off(logits, 0, x_norm_dec, 0, lm_head_q, 0, lm_head_sc, 0, 1, vocab_size, d_model)
-    } else if quant_q8 && !tie_emb {
+    } else if quant_q8 && use_quant_lm {
         gpu_matmul_q8_off(logits, 0, x_norm_dec, 0, lm_head_q, 0, lm_head_sc, 0, 1, vocab_size, d_model)
     } else {
         gpu_matmul_f16_off(logits, 0, x_norm_dec, 0, lm_head_f16, 0, 1, vocab_size, d_model)
     }
+    if temp_milli <= 0 {
+        argmax_blocks_f32(mut argmax_bv, mut argmax_bi, logits, vocab_size, argmax_blks)
+    }
     gpu_sync()
     let pf_us = (clock_ns() - t_pf0) / 1000
 
-    var next_tok = sample_token(logits, vocab_size, temp_milli, top_p_milli, 1)
+    var next_tok: i64 = 0
+    if temp_milli <= 0 {
+        var bv: f32 = argmax_bv[0]
+        var bi: i64 = argmax_bi[0]
+        for j in 1..argmax_blks {
+            if argmax_bv[j] > bv {
+                bv = argmax_bv[j]
+                bi = argmax_bi[j]
+            }
+        }
+        next_tok = bi
+    } else {
+        next_tok = sample_token(logits, vocab_size, temp_milli, top_p_milli, 1)
+    }
     all_ids.push(next_tok)
     if stream == 1 && next_tok >= 0 && next_tok < id_to_tok.len() && next_tok != eos_id {
         print_str(id_to_tok[next_tok])
@@ -849,8 +1082,13 @@ fn main() -> i64 with io, env, clock, fs.Read {
             } else {
                 gpu_matmul_f16_off(qkv_dec, 0, x_norm_dec, 0, wqkv_f16, layer * d_model * qkv_dim, 1, qkv_dim, d_model)
             }
-            qkv_rope_cache_write(mut q_dec, mut k_cache, mut v_cache, qkv_dec, bq_all, bk_all, bv_all, layer, has_bias_i64, l_kv_base, cur_pos, 1, d_model, kv_dim, head_dim, log_theta, rope_neox)
-            gpu_flash_attn_f32kv(attn_dec_f16, 0, q_dec, 0, k_cache, v_cache, l_kv_base, 1, cur_len, cur_pos, n_heads, n_kv_heads, head_dim)
+            if use_f16_kv {
+                qkv_rope_cache_write_f16(mut q_dec, mut k_cache_f16, mut v_cache_f16, qkv_dec, bq_all, bk_all, bv_all, rope_cos, rope_sin, layer, has_bias_i64, l_kv_base, cur_pos, 1, d_model, kv_dim, head_dim, rope_neox)
+                gpu_flash_attn_f16kv(attn_dec_f16, 0, q_dec, 0, k_cache_f16, v_cache_f16, l_kv_base, 1, cur_len, cur_pos, n_heads, n_kv_heads, head_dim)
+            } else {
+                qkv_rope_cache_write(mut q_dec, mut k_cache, mut v_cache, qkv_dec, bq_all, bk_all, bv_all, rope_cos, rope_sin, layer, has_bias_i64, l_kv_base, cur_pos, 1, d_model, kv_dim, head_dim, rope_neox)
+                gpu_flash_attn_f32kv(attn_dec_f16, 0, q_dec, 0, k_cache, v_cache, l_kv_base, 1, cur_len, cur_pos, n_heads, n_kv_heads, head_dim)
+            }
             if quant_q4 {
                 gpu_matmul_q4_off(proj_dec, 0, attn_dec_f16, 0, wo_q, layer * d_model * (d_model / 2), wo_sc, layer * d_model * (d_model / 32), 1, d_model, d_model)
             } else if quant_q8 {
@@ -881,15 +1119,30 @@ fn main() -> i64 with io, env, clock, fs.Read {
                 residual_rms_norm_to_f16(mut x_norm_dec, mut x_dec, down_dec, final_norm, 0, 1, d_model, rms_eps)
             }
         }
-        if quant_q4 && !tie_emb {
+        if quant_q4 && use_quant_lm {
             gpu_matmul_q4_off(logits, 0, x_norm_dec, 0, lm_head_q, 0, lm_head_sc, 0, 1, vocab_size, d_model)
-        } else if quant_q8 && !tie_emb {
+        } else if quant_q8 && use_quant_lm {
             gpu_matmul_q8_off(logits, 0, x_norm_dec, 0, lm_head_q, 0, lm_head_sc, 0, 1, vocab_size, d_model)
         } else {
             gpu_matmul_f16_off(logits, 0, x_norm_dec, 0, lm_head_f16, 0, 1, vocab_size, d_model)
         }
+        if temp_milli <= 0 {
+            argmax_blocks_f32(mut argmax_bv, mut argmax_bi, logits, vocab_size, argmax_blks)
+        }
         gpu_sync()
-        next_tok = sample_token(logits, vocab_size, temp_milli, top_p_milli, step + 1)
+        if temp_milli <= 0 {
+            var bv: f32 = argmax_bv[0]
+            var bi: i64 = argmax_bi[0]
+            for j in 1..argmax_blks {
+                if argmax_bv[j] > bv {
+                    bv = argmax_bv[j]
+                    bi = argmax_bi[j]
+                }
+            }
+            next_tok = bi
+        } else {
+            next_tok = sample_token(logits, vocab_size, temp_milli, top_p_milli, step + 1)
+        }
         all_ids.push(next_tok)
         if stream == 1 && next_tok >= 0 && next_tok < id_to_tok.len() && next_tok != eos_id {
             print_str(id_to_tok[next_tok])

@@ -5311,7 +5311,8 @@ fn builtin_return_type(name: &str, _args: &[(ParamMode, HirExpr)]) -> Option<Ty>
         | "print_str" | "println_str" | "gpu_matmul_f32" | "gpu_matmul_f16"
         | "gpu_matmul_f16_off" | "gpu_matmul_q8_off" | "gpu_matmul_q4_off"
         | "gpu_flash_attn_f16kv" | "gpu_flash_attn_f32kv" | "gpu_sync"
-        | "gpu_barrier" | "__rt_sort_i64_slice" | "__rt_prefetch_vec" => Ty::Void,
+        | "gpu_barrier" | "__rt_sort_i64_slice" | "__rt_sort_u32_slice"
+        | "__rt_par_sort_i64_slice" | "__rt_par_sort_u32_slice" | "__rt_prefetch_vec" => Ty::Void,
         "clock_ns" | "arg_count" | "arg_i64" | "abs_i64" | "min_i64" | "max_i64" | "splitmix64"
         | "crc32c_bench" | "sha256_bench" | "base64_bench" | "sort_bench" | "map_bench" | "heap_bench"
         | "json_bench" | "churn_bench" | "str_len" | "str_byte_at" | "str_find" | "str_to_i64"

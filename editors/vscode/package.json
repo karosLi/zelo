@@ -2,7 +2,7 @@
   "name": "zelo-lang",
   "displayName": "Zelo Language",
   "description": "Syntax highlighting, multi-file Go-to-Definition, context-aware dot completion, and live Octagon/DBM static proof LSP (`zelo lsp`) for the Zelo programming language (.zl).",
-  "version": "1.4.0",
+  "version": "1.6.0",
   "publisher": "kiln-sh",
   "license": "MIT",
   "repository": {

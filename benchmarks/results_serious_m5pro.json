@@ -1,12 +1,12 @@
 {
   "system": {
-    "timestamp_utc": "2026-12-29T08:34:37Z",
+    "timestamp_utc": "2026-12-29T18:16:24Z",
     "cpu_brand": "Apple M5 Pro",
     "logical_cpus": 15,
     "memory_gib": 48.0,
     "macos_version": "26.7.3",
     "macos_build": "25G342",
-    "zelo_version": "zelo 1.3.0 (extern-c-ffi, raii-drop-dwarf, metal4-simd-rowpar, py-swift-bindings, multi-file-lsp, direct-arm64-neon, llvm-22-inproc, octagon-dbm)",
+    "zelo_version": "zelo 1.6.0 (par-sort, direct-arm64-cpu100, f16-kv-quant-lm-head, flash-attn-m4, json-dom, generic-map-iter, vec-fusion-closed-form, arm64-micro-elf, extern-c-ffi, raii-drop-dwarf, llvm-22-inproc, octagon-dbm)",
     "clang_version": "Apple clang version 21.0.0 (clang-2100.0.123.102)",
     "rustc_version": "rustc 1.90.0 (1159e78c4 2025-09-14)",
     "llama_bench_version": "version: 1.1.1-dev (build 13018, commit c053e54d6)"
@@ -17,108 +17,110 @@
       "input_arg": "50000000",
       "targets": {
         "zelo_dev_direct_arm64": {
-          "cold_compile_ms": 4.29,
+          "cold_compile_ms": 5.4,
           "binary_size_bytes": 16656,
-          "runtime_median_ms": 311.391,
+          "runtime_median_ms": 309.478,
           "runtime_samples_ms": [
-            316.615,
-            312.974,
-            311.391,
-            307.436,
-            310.041
+            310.955,
+            309.607,
+            302.786,
+            309.478,
+            304.508
           ],
           "checksum": "1042931114",
-          "cold_compile_internal_ms": 1.58,
-          "warm_cache_compile_ms": 3.87,
-          "warm_cache_internal_ms": 1.34,
-          "inproc_direct_per_file_ms": 0.369,
+          "cold_compile_internal_ms": 2.38,
+          "warm_cache_compile_ms": 4.29,
+          "warm_cache_internal_ms": 1.6,
+          "inproc_direct_per_file_ms": 0.731,
           "backend": "direct_arm64",
-          "arm64_instrs": 899,
+          "arm64_instrs": 937,
           "neon_loops": 0
         },
         "zelo_dev_argv": {
-          "cold_compile_ms": 45.2,
-          "binary_size_bytes": 34224,
-          "runtime_median_ms": 61.404,
+          "cold_compile_ms": 4.77,
+          "binary_size_bytes": 16640,
+          "runtime_median_ms": 302.603,
           "runtime_samples_ms": [
-            61.404,
-            61.238,
-            61.414,
-            61.941,
-            61.375
+            303.36,
+            301.482,
+            302.603,
+            302.524,
+            302.914
           ],
           "checksum": "1042931114",
-          "cold_compile_internal_ms": 41.68,
-          "warm_cache_compile_ms": 4.22,
-          "warm_cache_internal_ms": 1.31,
-          "backend": "llvm_22_O1_fallback"
+          "cold_compile_internal_ms": 2.09,
+          "warm_cache_compile_ms": 4.58,
+          "warm_cache_internal_ms": 1.86,
+          "backend": "direct_arm64",
+          "arm64_instrs": 951,
+          "neon_loops": 0
         },
         "zelo_release_O3": {
-          "cold_compile_ms": 49.17,
-          "binary_size_bytes": 34112,
-          "runtime_median_ms": 61.325,
+          "cold_compile_ms": 43.34,
+          "binary_size_bytes": 50960,
+          "runtime_median_ms": 62.837,
           "runtime_samples_ms": [
-            61.117,
-            61.421,
-            61.083,
-            61.325,
-            61.923
+            63.361,
+            62.303,
+            62.837,
+            61.76,
+            63.038
           ],
           "checksum": "1042931114",
-          "cold_compile_internal_ms": 45.29,
-          "warm_cache_compile_ms": 3.51,
-          "warm_cache_internal_ms": 0.98,
+          "cold_compile_internal_ms": 39.91,
+          "warm_cache_compile_ms": 3.87,
+          "warm_cache_internal_ms": 1.28,
           "backend": "llvm_22_O3"
         },
         "clang_O0": {
-          "cold_compile_ms": 46.28,
+          "cold_compile_ms": 48.33,
           "binary_size_bytes": 33504,
-          "runtime_median_ms": 62.08,
+          "runtime_median_ms": 61.304,
           "runtime_samples_ms": [
-            61.131,
-            64.762,
-            62.369,
-            62.08,
-            61.253
+            61.304,
+            60.846,
+            61.172,
+            63.993,
+            62.086
           ],
           "checksum": "1042931114"
         },
         "clang_O3_native": {
-          "cold_compile_ms": 46.18,
+          "cold_compile_ms": 49.52,
           "binary_size_bytes": 33488,
-          "runtime_median_ms": 60.466,
+          "runtime_median_ms": 58.43,
           "runtime_samples_ms": [
-            61.411,
-            61.478,
-            60.246,
-            59.771,
-            60.466
+            59.952,
+            58.931,
+            58.066,
+            58.43,
+            58.238
           ],
           "checksum": "1042931114"
         },
         "rustc_O0": {
-          "cold_compile_ms": 67.49,
+          "cold_compile_ms": 69.32,
           "binary_size_bytes": 466576,
-          "runtime_median_ms": 124.021,
+          "runtime_median_ms": 124.256,
           "runtime_samples_ms": [
-            124.544,
-            122.11,
-            123.729,
-            126.439,
-            124.021
+            125.021,
+            124.256,
+            122.878,
+            123.6,
+            124.679
           ],
           "checksum": "1042931114"
         },
         "rustc_O3_native": {
-          "cold_compile_ms": 83.43,
+          "cold_compile_ms": 80.96,
           "binary_size_bytes": 459696,
-          "runtime_median_ms": 62.292,
+          "runtime_median_ms": 58.96,
           "runtime_samples_ms": [
-            62.434,
-            61.643,
-            62.783,
-            62.292,
-            61.239
+            59.757,
+            58.647,
+            58.96,
+            58.61,
+            59.018
           ],
           "checksum": "1042931114"
         }
@@ -130,108 +132,110 @@
       "input_arg": "10000000",
       "targets": {
         "zelo_dev_direct_arm64": {
-          "cold_compile_ms": 4.26,
+          "cold_compile_ms": 5.14,
           "binary_size_bytes": 16656,
-          "runtime_median_ms": 100.619,
+          "runtime_median_ms": 100.507,
           "runtime_samples_ms": [
-            99.419,
-            100.619,
-            101.024,
-            104.508,
-            100.502
+            100.864,
+            101.628,
+            100.507,
+            99.947,
+            100.455
           ],
           "checksum": "2758218530",
-          "cold_compile_internal_ms": 1.67,
-          "warm_cache_compile_ms": 3.61,
-          "warm_cache_internal_ms": 1.21,
-          "inproc_direct_per_file_ms": 0.417,
+          "cold_compile_internal_ms": 2.1,
+          "warm_cache_compile_ms": 4.22,
+          "warm_cache_internal_ms": 1.67,
+          "inproc_direct_per_file_ms": 0.45,
           "backend": "direct_arm64",
-          "arm64_instrs": 1052,
+          "arm64_instrs": 1090,
           "neon_loops": 1
         },
         "zelo_dev_argv": {
-          "cold_compile_ms": 46.23,
-          "binary_size_bytes": 52176,
-          "runtime_median_ms": 41.791,
+          "cold_compile_ms": 4.81,
+          "binary_size_bytes": 16640,
+          "runtime_median_ms": 100.033,
           "runtime_samples_ms": [
-            44.81,
-            41.238,
-            42.454,
-            41.791,
-            41.221
+            101.01,
+            100.033,
+            98.558,
+            99.336,
+            100.824
           ],
           "checksum": "2758218530",
-          "cold_compile_internal_ms": 42.71,
-          "warm_cache_compile_ms": 3.74,
-          "warm_cache_internal_ms": 1.33,
-          "backend": "llvm_22_O1_fallback"
+          "cold_compile_internal_ms": 2.1,
+          "warm_cache_compile_ms": 4.1,
+          "warm_cache_internal_ms": 1.46,
+          "backend": "direct_arm64",
+          "arm64_instrs": 1102,
+          "neon_loops": 1
         },
         "zelo_release_O3": {
-          "cold_compile_ms": 53.57,
-          "binary_size_bytes": 52176,
-          "runtime_median_ms": 24.569,
+          "cold_compile_ms": 51.92,
+          "binary_size_bytes": 52832,
+          "runtime_median_ms": 24.564,
           "runtime_samples_ms": [
-            28.099,
-            25.148,
-            24.569,
-            23.325,
-            22.941
+            28.839,
+            27.089,
+            24.564,
+            23.708,
+            24.238
           ],
           "checksum": "2758218530",
-          "cold_compile_internal_ms": 49.68,
-          "warm_cache_compile_ms": 3.58,
-          "warm_cache_internal_ms": 1.23,
+          "cold_compile_internal_ms": 48.55,
+          "warm_cache_compile_ms": 4.25,
+          "warm_cache_internal_ms": 1.61,
           "backend": "llvm_22_O3"
         },
         "clang_O0": {
-          "cold_compile_ms": 43.4,
+          "cold_compile_ms": 43.78,
           "binary_size_bytes": 33568,
-          "runtime_median_ms": 74.997,
+          "runtime_median_ms": 78.869,
           "runtime_samples_ms": [
-            74.871,
-            75.031,
-            74.704,
-            74.997,
-            75.203
+            79.846,
+            78.196,
+            78.869,
+            78.987,
+            78.832
           ],
           "checksum": "2758218530"
         },
         "clang_O3_native": {
-          "cold_compile_ms": 53.68,
+          "cold_compile_ms": 57.93,
           "binary_size_bytes": 33568,
-          "runtime_median_ms": 27.867,
+          "runtime_median_ms": 28.896,
           "runtime_samples_ms": [
-            31.717,
-            28.246,
-            27.867,
-            27.482,
-            27.382
+            32.304,
+            29.108,
+            28.261,
+            27.963,
+            28.896
           ],
           "checksum": "2758218530"
         },
         "rustc_O0": {
-          "cold_compile_ms": 71.83,
+          "cold_compile_ms": 74.86,
           "binary_size_bytes": 469504,
-          "runtime_median_ms": 996.717,
+          "runtime_median_ms": 999.738,
           "runtime_samples_ms": [
-            993.213,
-            998.691,
-            989.471,
-            996.717,
-            1056.143
+            1030.374,
+            999.738,
+            993.256,
+            984.212,
+            1000.785
           ],
           "checksum": "2758218530"
         },
         "rustc_O3_native": {
-          "cold_compile_ms": 106.87,
+          "cold_compile_ms": 119.52,
           "binary_size_bytes": 459696,
-          "runtime_median_ms": 30.727,
+          "runtime_median_ms": 31.886,
           "runtime_samples_ms": [
-            30.971,
-            30.846,
-            30.727,
-            30.268,
-            30.239
+            31.959,
+            32.075,
+            31.886,
+            31.802,
+            31.713
           ],
           "checksum": "2758218530"
         }
@@ -243,108 +247,110 @@
       "input_arg": "2000000",
       "targets": {
         "zelo_dev_direct_arm64": {
-          "cold_compile_ms": 4.23,
+          "cold_compile_ms": 5.53,
           "binary_size_bytes": 16656,
-          "runtime_median_ms": 24.782,
+          "runtime_median_ms": 23.298,
           "runtime_samples_ms": [
-            27.026,
-            26.563,
-            23.317,
-            24.782,
-            23.568
+            22.893,
+            22.853,
+            23.404,
+            23.298,
+            26.287
           ],
           "checksum": "1808009157",
-          "cold_compile_internal_ms": 1.62,
-          "warm_cache_compile_ms": 4.33,
-          "warm_cache_internal_ms": 1.33,
-          "inproc_direct_per_file_ms": 0.39,
+          "cold_compile_internal_ms": 2.3,
+          "warm_cache_compile_ms": 4.93,
+          "warm_cache_internal_ms": 1.74,
+          "inproc_direct_per_file_ms": 0.5,
           "backend": "direct_arm64",
-          "arm64_instrs": 1009,
+          "arm64_instrs": 1047,
           "neon_loops": 0
         },
         "zelo_dev_argv": {
-          "cold_compile_ms": 65.28,
-          "binary_size_bytes": 52080,
-          "runtime_median_ms": 7.929,
+          "cold_compile_ms": 5.21,
+          "binary_size_bytes": 16640,
+          "runtime_median_ms": 22.564,
           "runtime_samples_ms": [
-            8.632,
-            8.127,
-            7.929,
-            7.272,
-            7.723
+            22.44,
+            22.564,
+            23.058,
+            22.75,
+            22.54
           ],
           "checksum": "1808009157",
-          "cold_compile_internal_ms": 60.01,
-          "warm_cache_compile_ms": 4.51,
-          "warm_cache_internal_ms": 1.45,
-          "backend": "llvm_22_O1_fallback"
+          "cold_compile_internal_ms": 2.12,
+          "warm_cache_compile_ms": 4.57,
+          "warm_cache_internal_ms": 1.61,
+          "backend": "direct_arm64",
+          "arm64_instrs": 1059,
+          "neon_loops": 0
         },
         "zelo_release_O3": {
-          "cold_compile_ms": 51.5,
-          "binary_size_bytes": 52064,
-          "runtime_median_ms": 7.477,
+          "cold_compile_ms": 51.67,
+          "binary_size_bytes": 52736,
+          "runtime_median_ms": 8.382,
           "runtime_samples_ms": [
-            7.29,
-            7.477,
-            8.176,
-            7.947,
-            7.399
+            8.466,
+            8.12,
+            8.382,
+            8.394,
+            8.332
           ],
           "checksum": "1808009157",
-          "cold_compile_internal_ms": 47.84,
-          "warm_cache_compile_ms": 4.53,
-          "warm_cache_internal_ms": 1.47,
+          "cold_compile_internal_ms": 47.42,
+          "warm_cache_compile_ms": 4.94,
+          "warm_cache_internal_ms": 1.75,
           "backend": "llvm_22_O3"
         },
         "clang_O0": {
-          "cold_compile_ms": 49.47,
+          "cold_compile_ms": 48.11,
           "binary_size_bytes": 33600,
-          "runtime_median_ms": 9.865,
+          "runtime_median_ms": 10.323,
           "runtime_samples_ms": [
-            10.041,
-            10.047,
-            9.865,
-            9.426,
-            9.006
+            10.432,
+            10.511,
+            10.054,
+            10.323,
+            10.197
           ],
           "checksum": "1808009157"
         },
         "clang_O3_native": {
-          "cold_compile_ms": 51.2,
+          "cold_compile_ms": 52.11,
           "binary_size_bytes": 33568,
-          "runtime_median_ms": 8.223,
+          "runtime_median_ms": 7.947,
           "runtime_samples_ms": [
-            8.981,
-            8.223,
-            9.19,
-            7.814,
-            7.482
+            8.091,
+            7.832,
+            7.947,
+            7.686,
+            8.185
           ],
           "checksum": "1808009157"
         },
         "rustc_O0": {
-          "cold_compile_ms": 74.16,
+          "cold_compile_ms": 73.23,
           "binary_size_bytes": 468768,
-          "runtime_median_ms": 32.642,
+          "runtime_median_ms": 33.263,
           "runtime_samples_ms": [
-            32.642,
-            32.95,
-            31.617,
-            32.352,
-            35.939
+            36.497,
+            33.263,
+            33.135,
+            33.427,
+            33.029
           ],
           "checksum": "1808009157"
         },
         "rustc_O3_native": {
-          "cold_compile_ms": 100.94,
+          "cold_compile_ms": 111.98,
           "binary_size_bytes": 459856,
-          "runtime_median_ms": 7.542,
+          "runtime_median_ms": 10.287,
           "runtime_samples_ms": [
-            7.118,
-            7.034,
-            8.915,
-            7.713,
-            7.542
+            12.109,
+            11.092,
+            9.809,
+            10.287,
+            9.067
           ],
           "checksum": "1808009157"
         }
@@ -356,56 +362,56 @@
     "summary": {
       "total_zl_files": 17,
       "executable_examples": 14,
-      "direct_arm64": 5,
-      "llvm_fallback": 9,
+      "direct_arm64": 8,
+      "llvm_fallback": 6,
       "library_module_no_main": 3,
       "build_error": 0,
-      "direct_arm64_pct_of_executables": 35.7,
-      "llvm_fallback_pct_of_executables": 64.3
+      "direct_arm64_pct_of_executables": 57.1,
+      "llvm_fallback_pct_of_executables": 42.9
     },
     "files": [
       {
         "file": "examples/c_abi_embed/kernel.zl",
         "has_main": false,
-        "cli_build_ms": 36.14,
+        "cli_build_ms": 43.63,
         "classification": "library_module_no_main"
       },
       {
         "file": "examples/direct_enum_str_match.zl",
         "has_main": true,
-        "cli_build_ms": 5.56,
+        "cli_build_ms": 6.25,
         "binary_size_bytes": 16640,
-        "internal_build_ms": 2.26,
+        "internal_build_ms": 2.59,
         "classification": "direct_arm64",
-        "arm64_instrs": 1213,
+        "arm64_instrs": 1251,
         "neon_loops": 0
       },
       {
         "file": "examples/direct_neon_table.zl",
         "has_main": true,
-        "cli_build_ms": 5.2,
+        "cli_build_ms": 5.1,
         "binary_size_bytes": 16640,
-        "internal_build_ms": 1.66,
+        "internal_build_ms": 1.93,
         "classification": "direct_arm64",
-        "arm64_instrs": 1028,
+        "arm64_instrs": 1066,
         "neon_loops": 1
       },
       {
         "file": "examples/direct_vec_struct_neon.zl",
         "has_main": true,
-        "cli_build_ms": 5.86,
+        "cli_build_ms": 5.6,
         "binary_size_bytes": 16640,
-        "internal_build_ms": 2.14,
+        "internal_build_ms": 2.38,
         "classification": "direct_arm64",
-        "arm64_instrs": 1226,
+        "arm64_instrs": 1216,
         "neon_loops": 2
       },
       {
         "file": "examples/gpu_fp16_shared.zl",
         "has_main": true,
-        "cli_build_ms": 125.3,
-        "binary_size_bytes": 141848,
-        "internal_build_ms": 120.51,
+        "cli_build_ms": 84.24,
+        "binary_size_bytes": 158696,
+        "internal_build_ms": 80.46,
         "classification": "llvm_fallback",
         "backend": "llvm_22_O1_fallback",
         "fallback_reasons": [
@@ -417,9 +423,9 @@
       {
         "file": "examples/gpu_gemm_2d.zl",
         "has_main": true,
-        "cli_build_ms": 98.81,
-        "binary_size_bytes": 124584,
-        "internal_build_ms": 94.51,
+        "cli_build_ms": 80.68,
+        "binary_size_bytes": 141704,
+        "internal_build_ms": 76.64,
         "classification": "llvm_fallback",
         "backend": "llvm_22_O1_fallback",
         "fallback_reasons": [
@@ -431,9 +437,9 @@
       {
         "file": "examples/gpu_particles_metal.zl",
         "has_main": true,
-        "cli_build_ms": 131.04,
-        "binary_size_bytes": 124328,
-        "internal_build_ms": 126.91,
+        "cli_build_ms": 78.63,
+        "binary_size_bytes": 141448,
+        "internal_build_ms": 74.7,
         "classification": "llvm_fallback",
         "backend": "llvm_22_O1_fallback",
         "fallback_reasons": [
@@ -444,9 +450,9 @@
       {
         "file": "examples/llm/openai_server.zl",
         "has_main": true,
-        "cli_build_ms": 246.96,
-        "binary_size_bytes": 262328,
-        "internal_build_ms": 242.11,
+        "cli_build_ms": 1332.4,
+        "binary_size_bytes": 296552,
+        "internal_build_ms": 1327.44,
         "classification": "llvm_fallback",
         "backend": "llvm_22_O1_fallback",
         "fallback_reasons": [
@@ -460,9 +466,9 @@
       {
         "file": "examples/llm/qwen_metal4.zl",
         "has_main": true,
-        "cli_build_ms": 240.49,
-        "binary_size_bytes": 293496,
-        "internal_build_ms": 235.78,
+        "cli_build_ms": 325.56,
+        "binary_size_bytes": 327128,
+        "internal_build_ms": 320.83,
         "classification": "llvm_fallback",
         "backend": "llvm_22_O1_fallback",
         "fallback_reasons": [
@@ -476,77 +482,71 @@
       {
         "file": "examples/llm/safetensors.zl",
         "has_main": false,
-        "cli_build_ms": 43.58,
+        "cli_build_ms": 32.44,
         "classification": "library_module_no_main"
       },
       {
         "file": "examples/llm/tokenizer.zl",
         "has_main": false,
-        "cli_build_ms": 36.17,
+        "cli_build_ms": 37.56,
         "classification": "library_module_no_main"
       },
       {
         "file": "examples/octagon_generics.zl",
         "has_main": true,
-        "cli_build_ms": 5.01,
+        "cli_build_ms": 5.44,
         "binary_size_bytes": 16640,
-        "internal_build_ms": 1.64,
+        "internal_build_ms": 2.12,
         "classification": "direct_arm64",
-        "arm64_instrs": 1268,
+        "arm64_instrs": 1306,
         "neon_loops": 0
       },
       {
         "file": "examples/particles_soa.zl",
         "has_main": true,
-        "cli_build_ms": 59.06,
-        "binary_size_bytes": 53544,
-        "internal_build_ms": 55.46,
-        "classification": "llvm_fallback",
-        "backend": "llvm_22_O1_fallback",
-        "fallback_reasons": [
-          "Multicore (`par for`/`par reduce`)"
-        ]
+        "cli_build_ms": 5.32,
+        "binary_size_bytes": 16640,
+        "internal_build_ms": 2.0,
+        "classification": "direct_arm64",
+        "arm64_instrs": 1596,
+        "neon_loops": 1
       },
       {
         "file": "examples/specialize_open.zl",
         "has_main": true,
-        "cli_build_ms": 64.22,
-        "binary_size_bytes": 51864,
-        "internal_build_ms": 60.01,
-        "classification": "llvm_fallback",
-        "backend": "llvm_22_O1_fallback",
-        "fallback_reasons": [
-          "Multicore (`par for`/`par reduce`)"
-        ]
+        "cli_build_ms": 5.12,
+        "binary_size_bytes": 16640,
+        "internal_build_ms": 2.18,
+        "classification": "direct_arm64",
+        "arm64_instrs": 1048,
+        "neon_loops": 0
       },
       {
         "file": "examples/stdlib_showcase.zl",
         "has_main": true,
-        "cli_build_ms": 87.4,
-        "binary_size_bytes": 52088,
-        "internal_build_ms": 81.5,
-        "classification": "llvm_fallback",
-        "backend": "llvm_22_O1_fallback",
-        "fallback_reasons": [
-          "C/SIMD/JSON/Math runtime builtins"
-        ]
+        "cli_build_ms": 6.84,
+        "binary_size_bytes": 16640,
+        "internal_build_ms": 3.71,
+        "classification": "direct_arm64",
+        "arm64_instrs": 1884,
+        "neon_loops": 0
       },
       {
         "file": "examples/tail_lcg.zl",
         "has_main": true,
-        "cli_build_ms": 7.52,
+        "cli_build_ms": 5.02,
         "binary_size_bytes": 16640,
-        "internal_build_ms": 2.87,
+        "internal_build_ms": 1.99,
         "classification": "direct_arm64",
-        "arm64_instrs": 901,
+        "arm64_instrs": 939,
         "neon_loops": 0
       },
       {
         "file": "examples/transformer_metal4.zl",
         "has_main": true,
-        "cli_build_ms": 115.97,
-        "binary_size_bytes": 224696,
-        "internal_build_ms": 110.78,
+        "cli_build_ms": 96.32,
+        "binary_size_bytes": 225032,
+        "internal_build_ms": 92.45,
         "classification": "llvm_fallback",
         "backend": "llvm_22_O1_fallback",
         "fallback_reasons": [
@@ -569,10 +569,10 @@
         "zelo_metal4": {
           "dtype": "fp16_to_fp32",
           "n": 1024,
-          "single_median_ms": 0.2525,
-          "single_tflops": 8.504,
-          "batched_median_ms": 0.1104,
-          "batched_tflops": 19.449,
+          "single_median_ms": 0.2486,
+          "single_tflops": 8.639,
+          "batched_median_ms": 0.106,
+          "batched_tflops": 20.254,
           "checksum": 822083584.0,
           "c0": 672.0,
           "cmid": 448.0,
@@ -581,24 +581,24 @@
         "apple_mps": {
           "dtype": "fp16_to_fp32",
           "n": 1024,
-          "single_median_ms": 0.255,
-          "single_tflops": 8.422,
-          "batched_median_ms": 0.1204,
-          "batched_tflops": 17.836,
+          "single_median_ms": 0.271,
+          "single_tflops": 7.924,
+          "batched_median_ms": 0.1203,
+          "batched_tflops": 17.851,
           "checksum": 822083584.0,
           "c0": 672.0,
           "cmid": 448.0,
           "clast": 672.0
         },
-        "zelo_vs_mps_single_ratio": 1.01,
-        "zelo_vs_mps_batched_ratio": 1.09,
+        "zelo_vs_mps_single_ratio": 1.09,
+        "zelo_vs_mps_batched_ratio": 1.135,
         "apple_mps_fp16_out_ref": {
           "dtype": "fp16_to_fp16",
           "n": 1024,
-          "single_median_ms": 0.255,
-          "single_tflops": 8.422,
-          "batched_median_ms": 0.1158,
-          "batched_tflops": 18.545,
+          "single_median_ms": 0.248,
+          "single_tflops": 8.659,
+          "batched_median_ms": 0.1204,
+          "batched_tflops": 17.836,
           "checksum": 822083584.0,
           "c0": 672.0,
           "cmid": 448.0,
@@ -613,10 +613,10 @@
         "zelo_metal4": {
           "dtype": "fp16_to_fp32",
           "n": 2048,
-          "single_median_ms": 0.9112,
-          "single_tflops": 18.854,
-          "batched_median_ms": 0.7627,
-          "batched_tflops": 22.524,
+          "single_median_ms": 0.8827,
+          "single_tflops": 19.463,
+          "batched_median_ms": 0.7734,
+          "batched_tflops": 22.215,
           "checksum": 6576668672.0,
           "c0": 1344.0,
           "cmid": 1344.0,
@@ -625,24 +625,24 @@
         "apple_mps": {
           "dtype": "fp16_to_fp32",
           "n": 2048,
-          "single_median_ms": 0.885,
-          "single_tflops": 19.412,
-          "batched_median_ms": 0.7264,
-          "batched_tflops": 23.651,
+          "single_median_ms": 0.875,
+          "single_tflops": 19.634,
+          "batched_median_ms": 0.7386,
+          "batched_tflops": 23.26,
           "checksum": 6576668672.0,
           "c0": 1344.0,
           "cmid": 1344.0,
           "clast": 1344.0
         },
-        "zelo_vs_mps_single_ratio": 0.971,
-        "zelo_vs_mps_batched_ratio": 0.952,
+        "zelo_vs_mps_single_ratio": 0.991,
+        "zelo_vs_mps_batched_ratio": 0.955,
         "apple_mps_fp16_out_ref": {
           "dtype": "fp16_to_fp16",
           "n": 2048,
-          "single_median_ms": 0.872,
-          "single_tflops": 19.702,
-          "batched_median_ms": 0.7066,
-          "batched_tflops": 24.313,
+          "single_median_ms": 0.878,
+          "single_tflops": 19.567,
+          "batched_median_ms": 0.7372,
+          "batched_tflops": 23.304,
           "checksum": 6576668672.0,
           "c0": 1344.0,
           "cmid": 1344.0,
@@ -657,10 +657,10 @@
         "zelo_metal4": {
           "dtype": "fp32",
           "n": 1024,
-          "single_median_ms": 0.5038,
-          "single_tflops": 4.263,
-          "batched_median_ms": 0.3716,
-          "batched_tflops": 5.78,
+          "single_median_ms": 0.5138,
+          "single_tflops": 4.18,
+          "batched_median_ms": 0.3996,
+          "batched_tflops": 5.374,
           "checksum": 251920384.0,
           "c0": 250.5,
           "cmid": 235.0,
@@ -669,28 +669,28 @@
         "apple_mps": {
           "dtype": "fp32",
           "n": 1024,
-          "single_median_ms": 0.535,
-          "single_tflops": 4.014,
-          "batched_median_ms": 0.39,
-          "batched_tflops": 5.506,
+          "single_median_ms": 0.543,
+          "single_tflops": 3.955,
+          "batched_median_ms": 0.3942,
+          "batched_tflops": 5.448,
           "checksum": 251920384.0,
           "c0": 250.5,
           "cmid": 235.0,
           "clast": 250.5
         },
-        "zelo_vs_mps_single_ratio": 1.062,
-        "zelo_vs_mps_batched_ratio": 1.05,
+        "zelo_vs_mps_single_ratio": 1.057,
+        "zelo_vs_mps_batched_ratio": 0.986,
         "apple_accelerate_amx": {
           "dtype": "fp32",
           "n": 1024,
-          "median_ms": 1.795,
-          "tflops": 1.196,
+          "median_ms": 1.491,
+          "tflops": 1.44,
           "checksum": 251920384.0,
           "c0": 250.5,
           "cmid": 235.0,
           "clast": 250.5
         },
-        "zelo_vs_accelerate_ratio": 3.564
+        "zelo_vs_accelerate_ratio": 2.903
       },
       "2048x2048_fp32": {
         "n": 2048,
@@ -700,10 +700,10 @@
         "zelo_metal4": {
           "dtype": "fp32",
           "n": 2048,
-          "single_median_ms": 2.975,
-          "single_tflops": 5.775,
-          "batched_median_ms": 2.7922,
-          "batched_tflops": 6.153,
+          "single_median_ms": 3.017,
+          "single_tflops": 5.694,
+          "batched_median_ms": 2.943,
+          "batched_tflops": 5.837,
           "checksum": 2015363072.0,
           "c0": 501.0,
           "cmid": 485.0,
@@ -712,28 +712,28 @@
         "apple_mps": {
           "dtype": "fp32",
           "n": 2048,
-          "single_median_ms": 3.045,
-          "single_tflops": 5.642,
-          "batched_median_ms": 2.8861,
-          "batched_tflops": 5.953,
+          "single_median_ms": 3.154,
+          "single_tflops": 5.447,
+          "batched_median_ms": 3.0434,
+          "batched_tflops": 5.645,
           "checksum": 2015363072.0,
           "c0": 501.0,
           "cmid": 485.0,
           "clast": 501.0
         },
-        "zelo_vs_mps_single_ratio": 1.024,
+        "zelo_vs_mps_single_ratio": 1.045,
         "zelo_vs_mps_batched_ratio": 1.034,
         "apple_accelerate_amx": {
           "dtype": "fp32",
           "n": 2048,
-          "median_ms": 9.582,
-          "tflops": 1.793,
+          "median_ms": 10.146,
+          "tflops": 1.693,
           "checksum": 2015363072.0,
           "c0": 501.0,
           "cmid": 485.0,
           "clast": 501.0
         },
-        "zelo_vs_accelerate_ratio": 3.221
+        "zelo_vs_accelerate_ratio": 3.363
       }
     }
   },
@@ -745,22 +745,22 @@
       "f16": {
         "zelo_metal4": {
           "model_size_mib": 256.66,
-          "load_ms_median": 407,
+          "load_ms_median": 383,
           "prompt_tokens": 64,
           "decode_tokens": 64,
-          "prefill_tok_s_median": 8141.5,
-          "prefill_us_median": 7861,
-          "decode_tok_s_median": 316.3,
-          "decode_us_median": 202340,
+          "prefill_tok_s_median": 8423.3,
+          "prefill_us_median": 7598,
+          "decode_tok_s_median": 433.2,
+          "decode_us_median": 147752,
           "samples_prefill_tok_s": [
-            8141.46,
-            11762.54,
-            6692.46
+            10431.95,
+            8423.27,
+            7708.99
           ],
           "samples_decode_tok_s": [
-            316.3,
-            325.66,
-            305.44
+            433.16,
+            428.05,
+            444.1
           ],
           "gen_text_preview": "Apple Silicon unified memory architecture enables zero-copy GPU compute for neural networks by using a combination of techniques to optimize"
         },
@@ -769,46 +769,46 @@
           "model_size_mib": 258.34,
           "prompt_tokens": 64,
           "decode_tokens": 64,
-          "prefill_tok_s_median": 10061.5,
-          "prefill_tok_s_avg": 9639.2,
-          "decode_tok_s_median": 424.1,
-          "decode_tok_s_avg": 423.2,
+          "prefill_tok_s_median": 9683.0,
+          "prefill_tok_s_avg": 9809.2,
+          "decode_tok_s_median": 393.3,
+          "decode_tok_s_avg": 394.4,
           "samples_prefill_tok_s": [
-            7485.9,
-            10061.5,
-            11370.3
+            9683.0,
+            9270.8,
+            10473.8
           ],
           "samples_decode_tok_s": [
-            419.8,
-            425.9,
-            424.1
+            393.3,
+            396.7,
+            393.3
           ],
           "backends": "MTL,BLAS",
           "flash_attn": -1,
           "kv_cache_type": "f16/f16"
         },
-        "llamacpp_vs_zelo_prefill_speedup": 1.24,
-        "llamacpp_vs_zelo_decode_speedup": 1.34
+        "llamacpp_vs_zelo_prefill_speedup": 1.15,
+        "llamacpp_vs_zelo_decode_speedup": 0.91
       },
       "q8_0": {
         "zelo_metal4": {
           "model_size_mib": 161.76,
-          "load_ms_median": 399,
+          "load_ms_median": 428,
           "prompt_tokens": 64,
           "decode_tokens": 64,
-          "prefill_tok_s_median": 8189.4,
-          "prefill_us_median": 7815,
-          "decode_tok_s_median": 356.6,
-          "decode_us_median": 179485,
+          "prefill_tok_s_median": 4369.2,
+          "prefill_us_median": 14648,
+          "decode_tok_s_median": 463.5,
+          "decode_us_median": 138092,
           "samples_prefill_tok_s": [
-            8189.38,
-            8933.56,
-            6184.77
+            4174.28,
+            4369.2,
+            4781.47
           ],
           "samples_decode_tok_s": [
-            356.58,
-            358.24,
-            353.32
+            511.15,
+            463.46,
+            419.76
           ],
           "gen_text_preview": "Apple Silicon unified memory architecture enables zero-copy GPU compute for neural networks by using a combination of techniques to optimize"
         },
@@ -817,80 +817,80 @@
           "model_size_mib": 138.1,
           "prompt_tokens": 64,
           "decode_tokens": 64,
-          "prefill_tok_s_median": 10561.3,
-          "prefill_tok_s_avg": 10688.0,
-          "decode_tok_s_median": 510.9,
-          "decode_tok_s_avg": 510.2,
+          "prefill_tok_s_median": 10564.2,
+          "prefill_tok_s_avg": 10448.9,
+          "decode_tok_s_median": 488.5,
+          "decode_tok_s_avg": 488.1,
           "samples_prefill_tok_s": [
-            10447.5,
-            11055.3,
-            10561.3
+            10162.6,
+            10619.9,
+            10564.2
           ],
           "samples_decode_tok_s": [
-            510.9,
-            511.8,
-            507.8
+            488.5,
+            492.0,
+            483.7
           ],
           "backends": "MTL,BLAS",
           "flash_attn": -1,
           "kv_cache_type": "f16/f16"
         },
-        "llamacpp_vs_zelo_prefill_speedup": 1.29,
-        "llamacpp_vs_zelo_decode_speedup": 1.43
+        "llamacpp_vs_zelo_prefill_speedup": 2.42,
+        "llamacpp_vs_zelo_decode_speedup": 1.05
       },
       "q4_0": {
         "zelo_metal4": {
           "model_size_mib": 111.14,
-          "load_ms_median": 400,
+          "load_ms_median": 430,
           "prompt_tokens": 64,
           "decode_tokens": 64,
-          "prefill_tok_s_median": 7747.2,
-          "prefill_us_median": 8261,
-          "decode_tok_s_median": 381.0,
-          "decode_us_median": 167990,
+          "prefill_tok_s_median": 4866.9,
+          "prefill_us_median": 13150,
+          "decode_tok_s_median": 560.6,
+          "decode_us_median": 114157,
           "samples_prefill_tok_s": [
-            7747.25,
-            5999.25,
-            8137.32
+            9267.3,
+            4159.63,
+            4866.92
           ],
           "samples_decode_tok_s": [
-            380.98,
-            382.41,
-            380.21
+            560.63,
+            577.89,
+            544.59
           ],
-          "gen_text_preview": "Apple Silicon, the company that developed the neural network architecture, has achieved zero-copy memory architecture by implementing the fo"
+          "gen_text_preview": "To achieve zero-copy GPU compute, Apple Silicon has adopted a unique approach that utilizes the power of zero-copy GPU, which enables the CP"
         },
         "llama_cpp": {
           "gguf_file": "SmolLM2-135M-Instruct-Q4_0.gguf",
           "model_size_mib": 87.64,
           "prompt_tokens": 64,
           "decode_tokens": 64,
-          "prefill_tok_s_median": 10808.9,
-          "prefill_tok_s_avg": 10757.1,
-          "decode_tok_s_median": 593.2,
-          "decode_tok_s_avg": 590.5,
+          "prefill_tok_s_median": 10747.7,
+          "prefill_tok_s_avg": 10758.2,
+          "decode_tok_s_median": 545.9,
+          "decode_tok_s_avg": 545.4,
           "samples_prefill_tok_s": [
-            10808.9,
-            11002.1,
-            10460.4
+            11279,
+            10247.9,
+            10747.7
           ],
           "samples_decode_tok_s": [
-            583.7,
-            593.2,
-            594.7
+            528.9,
+            561.3,
+            545.9
           ],
           "backends": "MTL,BLAS",
           "flash_attn": -1,
           "kv_cache_type": "f16/f16"
         },
-        "llamacpp_vs_zelo_prefill_speedup": 1.4,
-        "llamacpp_vs_zelo_decode_speedup": 1.56
+        "llamacpp_vs_zelo_prefill_speedup": 2.21,
+        "llamacpp_vs_zelo_decode_speedup": 0.97
       }
     },
     "diagnostic_why_zelo_differs_from_llamacpp": [
-      "1. Remaining dispatch count (~272 Metal dispatches/token, down from ~542 in v1.2.0): Even after packing QKV and Gate+Up projections and fusing `residual_rms_norm_to_f16`, `qkv_rope_cache_write`, and single-dispatch `decode_gqa_to_f16`, each of SmolLM2's 30 layers still issues ~9 discrete Metal dispatches versus llama.cpp's hand-fused C++/MSL compute graph.",
-      "2. Unquantized tied FP16 LM head (~54 MiB): Because SmolLM2 sets `tie_word_embeddings=true`, `qwen_metal4.zl` keeps the 576x49,152 tied token/output table in FP16 across Q8_0 (161.76 vs 138.10 MiB GGUF) and Q4_0 (111.14 vs 87.64 MiB GGUF), so the final 49,152-row vocabulary GEMV reads ~54 MiB of FP16 weights per token rather than 4-bit/8-bit quantized blocks.",
-      "3. FP32 KV-cache & compiler-lowered GQA vs hand-written Metal FlashDecoding: `decode_gqa_to_f16` compiles pure Zelo `gpu for` source into a 256-thread row-parallel simdgroup kernel over an FP32 KV-cache rather than llama.cpp's specialized Metal FlashDecoding kernel over an FP16 KV-cache."
+      "1. v1.6.0 upgrades applied: FP16 KV-cache (`kv_f16=1`), on-load GPU Q8_0/Q4_0 quantization of tied `lm_head` (`quant_tied_lm_head=1`), 256-thread SRAM-cached wide GEMV (`a_sh[2048]`), precomputed GPU RoPE tables, branchless `head_dim==64` GQA FlashAttention, and GPU block-256 greedy argmax.",
+      "2. Remaining dispatch count (~273 Metal dispatches/token across 30 layers) versus llama.cpp's hand-fused C++/MSL graph.",
+      "3. On-disk model size still includes the FP16 tied embedding table (`model.embed_tokens.weight`) for exact lookup and on-load GPU quantization into Q8_0/Q4_0 `lm_head`."
     ]
   }
 }

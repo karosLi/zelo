@@ -50,8 +50,8 @@ pub fn run_arm64_jit(compiled: &CompiledArm64) -> Result<i64, String> {
         sys_icache_invalidate(mem, compiled.bytes.len());
 
         let entry_ptr = (mem as *const u8).add(compiled.main_offset);
-        let entry: extern "C" fn() -> i64 = core::mem::transmute(entry_ptr);
-        let result = entry();
+        let entry: extern "C" fn(i64, *const *const u8) -> i64 = core::mem::transmute(entry_ptr);
+        let result = entry(0, core::ptr::null());
 
         munmap(mem, alloc_len);
         Ok(result)

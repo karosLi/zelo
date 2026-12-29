@@ -1213,22 +1213,17 @@ def bench_llm_smollm2(work_dir: Path) -> Dict[str, Any]:
         quants_out[quant] = q_entry
 
     diagnostic = [
-        "1. Remaining dispatch count (~272 Metal dispatches/token, down from ~542 in v1.2.0): "
-        "Even after packing QKV and Gate+Up projections and fusing `residual_rms_norm_to_f16`, "
-        "`qkv_rope_cache_write`, and single-dispatch `decode_gqa_to_f16`, each of SmolLM2's 30 "
-        "layers still issues ~9 discrete Metal dispatches versus llama.cpp's hand-fused C++/MSL "
-        "compute graph.",
-        "2. Unquantized tied FP16 LM head (~54 MiB): Because SmolLM2 sets `tie_word_embeddings=true`, "
-        "`qwen_metal4.zl` keeps the 576x49,152 tied token/output table in FP16 across Q8_0 (161.76 vs "
-        "138.10 MiB GGUF) and Q4_0 (111.14 vs 87.64 MiB GGUF), so the final 49,152-row vocabulary "
-        "GEMV reads ~54 MiB of FP16 weights per token rather than 4-bit/8-bit quantized blocks.",
-        "3. FP32 KV-cache & compiler-lowered GQA vs hand-written Metal FlashDecoding: "
-        "`decode_gqa_to_f16` compiles pure Zelo `gpu for` source into a 256-thread row-parallel "
-        "simdgroup kernel over an FP32 KV-cache rather than llama.cpp's specialized Metal "
-        "FlashDecoding kernel over an FP16 KV-cache.",
+        "1. v1.6.0 upgrades applied: FP16 KV-cache (`kv_f16=1`), on-load GPU Q8_0/Q4_0 quantization "
+        "of tied `lm_head` (`quant_tied_lm_head=1`), 256-thread SRAM-cached wide GEMV (`a_sh[2048]`), "
+        "precomputed GPU RoPE tables, branchless `head_dim==64` GQA FlashAttention, and GPU block-256 "
+        "greedy argmax.",
+        "2. Remaining dispatch count (~273 Metal dispatches/token across 30 layers) versus "
+        "llama.cpp's hand-fused C++/MSL graph.",
+        "3. On-disk model size still includes the FP16 tied embedding table (`model.embed_tokens.weight`) "
+        "for exact lookup and on-load GPU quantization into Q8_0/Q4_0 `lm_head`.",
     ]
 
-    print("\n  Diagnostic — Why Zelo's SmolLM2-135M tok/s trails llama.cpp:")
+    print("\n  Diagnostic — v1.6.0 SmolLM2-135M Metal 4 notes vs llama.cpp:")
     for line in diagnostic:
         print(f"    - {line}")
 
