@@ -1,3 +1,5 @@
+pub mod drop_gen;
+pub mod dwarf_gen;
 pub mod ir_gen;
 pub mod llvm_api;
 pub mod msl_gen;
@@ -10,7 +12,9 @@ use zelo_syntax::ast::ExecSpace;
 use zelo_syntax::hir::*;
 use zelo_verify::ProofReport;
 
-pub use ir_gen::{emit_c_header, emit_llvm_ir, exported_library_fns};
+pub use ir_gen::{
+    emit_c_header, emit_llvm_ir, emit_llvm_ir_with_source, exported_library_fns,
+};
 
 pub fn program_uses_gpu(prog: &HirProgram) -> bool {
     prog.functions.iter().any(|f| block_uses_gpu(&f.body))
@@ -87,11 +91,18 @@ pub fn build_release_llvm(
 ) -> Result<LlvmBuildStats, String> {
     let uses_gpu = program_uses_gpu(prog);
     fs::create_dir_all(cache_dir).map_err(|e| e.to_string())?;
+    let src_path = dwarf_gen::infer_source_path(Some(out_path));
     let t0 = std::time::Instant::now();
-    let initial = ir_gen::emit_llvm_ir_with_metal(prog, proofs, None);
+    let initial = ir_gen::emit_llvm_ir_with_metal_and_source(prog, proofs, None, Some(&src_path));
     let ir_text = if uses_gpu && !initial.combined_msl.is_empty() {
         if let Ok(metallib_bytes) = compile_aot_metallib(&initial.combined_msl, cache_dir) {
-            ir_gen::emit_llvm_ir_with_metal(prog, proofs, Some(&metallib_bytes)).ir
+            ir_gen::emit_llvm_ir_with_metal_and_source(
+                prog,
+                proofs,
+                Some(&metallib_bytes),
+                Some(&src_path),
+            )
+            .ir
         } else {
             initial.ir
         }
@@ -111,23 +122,22 @@ pub fn build_release_llvm(
         None
     };
 
-    let obj_path = cache_dir.join(format!(
-        "zelo_mod_{}.o",
-        std::process::id()
-    ));
+    let ir_hash = zelo_syntax::cache::fnv1a_64(ir_text.as_bytes());
+    let obj_path = cache_dir.join(format!("zelo_mod_{:016x}.o", ir_hash));
+    let tmp_obj_path = cache_dir.join(format!("zelo_mod_{:016x}_{}.o", ir_hash, std::process::id()));
 
     let t1 = std::time::Instant::now();
-    let used_in_process = match llvm_api::compile_ir_in_process(&ir_text, &obj_path, opt_level) {
+    let used_in_process = match llvm_api::compile_ir_in_process(&ir_text, &tmp_obj_path, opt_level) {
         Ok(()) => true,
         Err(_e) => {
             // Clean fallback to Homebrew clang if libLLVM.dylib is absent on another host
             let ll_path = cache_dir.join(format!("zelo_mod_{}.ll", std::process::id()));
             fs::write(&ll_path, &ir_text).map_err(|e| e.to_string())?;
             let status = Command::new("clang")
-                .args(["-c", "-O3", "-mcpu=native", "-Wno-override-module"])
+                .args(["-c", "-g", "-O3", "-mcpu=native", "-Wno-override-module"])
                 .arg(&ll_path)
                 .arg("-o")
-                .arg(&obj_path)
+                .arg(&tmp_obj_path)
                 .status()
                 .map_err(|e| format!("failed to invoke clang fallback: {}", e))?;
             let _ = fs::remove_file(&ll_path);
@@ -137,11 +147,19 @@ pub fn build_release_llvm(
             false
         }
     };
+    let _ = fs::rename(&tmp_obj_path, &obj_path);
+    let link_obj = if obj_path.exists() { &obj_path } else { &tmp_obj_path };
     let llvm_opt_emit_us = t1.elapsed().as_micros() as u64;
 
     let t2 = std::time::Instant::now();
-    link_native_binary(&obj_path, &rt_obj, metal_obj.as_deref(), out_path)?;
-    let _ = fs::remove_file(&obj_path);
+    link_native_binary(link_obj, &rt_obj, metal_obj.as_deref(), out_path)?;
+    if link_obj == &tmp_obj_path {
+        let _ = fs::remove_file(&tmp_obj_path);
+    }
+    #[cfg(target_os = "macos")]
+    if std::env::var("ZELO_DSYM").ok().as_deref() == Some("1") {
+        let _ = Command::new("/usr/bin/dsymutil").arg(out_path).status();
+    }
     let link_us = t2.elapsed().as_micros() as u64;
 
     Ok(LlvmBuildStats {
@@ -166,11 +184,18 @@ pub fn build_c_library_llvm(
     ir_gen::validate_c_abi_exports(prog)?;
     let uses_gpu = program_uses_gpu(prog);
     fs::create_dir_all(cache_dir).map_err(|e| e.to_string())?;
+    let src_path = dwarf_gen::infer_source_path(Some(out_path));
     let t0 = std::time::Instant::now();
-    let initial = ir_gen::emit_llvm_ir_for_library(prog, proofs, None);
+    let initial = ir_gen::emit_llvm_ir_for_library_with_source(prog, proofs, None, Some(&src_path));
     let ir_text = if uses_gpu && !initial.combined_msl.is_empty() {
         if let Ok(metallib_bytes) = compile_aot_metallib(&initial.combined_msl, cache_dir) {
-            ir_gen::emit_llvm_ir_for_library(prog, proofs, Some(&metallib_bytes)).ir
+            ir_gen::emit_llvm_ir_for_library_with_source(
+                prog,
+                proofs,
+                Some(&metallib_bytes),
+                Some(&src_path),
+            )
+            .ir
         } else {
             initial.ir
         }
@@ -207,18 +232,20 @@ pub fn build_c_library_llvm(
         None
     };
 
-    let obj_path = cache_dir.join(format!("zelo_lib_{}.o", std::process::id()));
+    let ir_hash = zelo_syntax::cache::fnv1a_64(ir_text.as_bytes());
+    let obj_path = cache_dir.join(format!("zelo_lib_{:016x}.o", ir_hash));
+    let tmp_obj_path = cache_dir.join(format!("zelo_lib_{:016x}_{}.o", ir_hash, std::process::id()));
     let t1 = std::time::Instant::now();
-    let used_in_process = match llvm_api::compile_ir_in_process(&ir_text, &obj_path, opt_level) {
+    let used_in_process = match llvm_api::compile_ir_in_process(&ir_text, &tmp_obj_path, opt_level) {
         Ok(()) => true,
         Err(_e) => {
             let ll_path = cache_dir.join(format!("zelo_lib_{}.ll", std::process::id()));
             fs::write(&ll_path, &ir_text).map_err(|e| e.to_string())?;
             let status = Command::new("clang")
-                .args(["-c", "-O3", "-fPIC", "-mcpu=native", "-Wno-override-module"])
+                .args(["-c", "-g", "-O3", "-fPIC", "-mcpu=native", "-Wno-override-module"])
                 .arg(&ll_path)
                 .arg("-o")
-                .arg(&obj_path)
+                .arg(&tmp_obj_path)
                 .status()
                 .map_err(|e| format!("failed to invoke clang fallback: {}", e))?;
             let _ = fs::remove_file(&ll_path);
@@ -228,16 +255,24 @@ pub fn build_c_library_llvm(
             false
         }
     };
+    let _ = fs::rename(&tmp_obj_path, &obj_path);
+    let link_obj = if obj_path.exists() { &obj_path } else { &tmp_obj_path };
     let llvm_opt_emit_us = t1.elapsed().as_micros() as u64;
 
     let t2 = std::time::Instant::now();
     let is_static = out_path.extension().and_then(|s| s.to_str()) == Some("a");
     if is_static {
-        link_static_archive(&obj_path, &rt_obj, metal_obj.as_deref(), out_path)?;
+        link_static_archive(link_obj, &rt_obj, metal_obj.as_deref(), out_path)?;
     } else {
-        link_shared_library(&obj_path, &rt_obj, metal_obj.as_deref(), out_path)?;
+        link_shared_library(link_obj, &rt_obj, metal_obj.as_deref(), out_path)?;
     }
-    let _ = fs::remove_file(&obj_path);
+    if link_obj == &tmp_obj_path {
+        let _ = fs::remove_file(&tmp_obj_path);
+    }
+    #[cfg(target_os = "macos")]
+    if !is_static && std::env::var("ZELO_DSYM").ok().as_deref() == Some("1") {
+        let _ = Command::new("/usr/bin/dsymutil").arg(out_path).status();
+    }
     let link_us = t2.elapsed().as_micros() as u64;
 
     Ok(LlvmBuildStats {
