@@ -3441,3 +3441,986 @@ fn main() -> i64 with io, net {{
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn v12_traits_bounded_generics_and_default_methods() {
+    let zelo = env!("CARGO_BIN_EXE_zelo");
+    let tmp = std::env::temp_dir().join(format!("zelo_v12_traits_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // 1. Trait with required + default method, struct impl, primitive `i64` impl,
+    //    bounded generic `<T: Metric>`, and static `Metric::score(p)` dispatch — BOTH backends!
+    let ok_src = tmp.join("traits_ok.zl");
+    fs::write(
+        &ok_src,
+        r#"
+trait Metric {
+    fn score(self) -> i64
+    fn scaled(self, k: i64) -> i64 {
+        self.score() * k
+    }
+}
+
+struct Vec2 {
+    x: i64,
+    y: i64,
+}
+
+impl Metric for Vec2 {
+    fn score(self) -> i64 {
+        self.x * self.x + self.y * self.y
+    }
+}
+
+impl Metric for i64 {
+    fn score(self) -> i64 {
+        if self < 0 { -self } else { self }
+    }
+}
+
+fn best_scaled<T: Metric>(a: T, b: T, k: i64) -> i64 {
+    let sa = a.scaled(k)
+    let sb = b.scaled(k)
+    if sa > sb { sa } else { sb }
+}
+
+fn main() -> i64 with io {
+    let p1 = Vec2 { x: 3, y: 4 }
+    let p2 = Vec2 { x: 5, y: 12 }
+    let r1 = best_scaled(p1, p2, 2)
+    let r2 = Metric::score(p1)
+    let r3 = best_scaled(-7, 4, 3)
+    println_i64(r1 + r2 + r3)
+    0
+}
+"#,
+    )
+    .unwrap();
+
+    for mode in ["--dev", "--release"] {
+        let out = Command::new(&zelo)
+            .args(["run", mode, ok_src.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "traits ({}) failed: {}",
+            mode,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        // p2.scaled(2) = (25+144)*2 = 338; Metric::score(p1) = 25; (-7).scaled(3) = 21 => 384
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "384");
+    }
+
+    // 2. Missing required trait method -> E0228
+    let missing_src = tmp.join("trait_missing.zl");
+    fs::write(
+        &missing_src,
+        r#"
+trait Named { fn tag(self) -> i64 }
+struct Foo { v: i64 }
+impl Named for Foo {}
+fn main() -> i64 { 0 }
+"#,
+    )
+    .unwrap();
+    let out = Command::new(&zelo).args(["check", missing_src.to_str().unwrap()]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("E0228"));
+
+    // 3. Signature mismatch in `impl Trait for Type` -> E0229
+    let sig_src = tmp.join("trait_sig.zl");
+    fs::write(
+        &sig_src,
+        r#"
+trait Metric { fn score(self) -> i64 }
+struct Foo { v: i64 }
+impl Metric for Foo { fn score(self, extra: i64) -> i64 { self.v + extra } }
+fn main() -> i64 { 0 }
+"#,
+    )
+    .unwrap();
+    let out = Command::new(&zelo).args(["check", sig_src.to_str().unwrap()]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("E0229"));
+
+    // 4. Unsatisfied trait bound `<T: Metric>` -> E0230
+    let bound_src = tmp.join("trait_bound.zl");
+    fs::write(
+        &bound_src,
+        r#"
+trait Metric { fn score(self) -> i64 }
+struct Plain { v: i64 }
+fn get_score<T: Metric>(x: T) -> i64 { x.score() }
+fn main() -> i64 {
+    let p = Plain { v: 1 }
+    get_score(p)
+}
+"#,
+    )
+    .unwrap();
+    let out = Command::new(&zelo).args(["check", bound_src.to_str().unwrap()]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("E0230"));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn v12_zero_cost_closures_and_zero_copy_slice_safety() {
+    let zelo = env!("CARGO_BIN_EXE_zelo");
+    let tmp = std::env::temp_dir().join(format!("zelo_v12_clos_slice_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // 1. Capturing closures, 0-arg closures, typed `fn(i64) -> i64` HOF with type inference,
+    //    named function values, generic HOF over zero-copy `Slice<T>`, in-place `mut Slice<T>` write,
+    //    sub-slicing `s[1..3]`, and Octagon DBM proofs — BOTH Direct ARM64 and LLVM 22!
+    let ok_src = tmp.join("clos_slice_ok.zl");
+    fs::write(
+        &ok_src,
+        r#"
+fn triple(x: i64) -> i64 {
+    x * 3
+}
+
+fn apply(x: i64, f: fn(i64) -> i64) -> i64 {
+    f(x)
+}
+
+fn fold_slice<F>(s: Slice<i64>, init: i64, f: F) -> i64 {
+    var acc = init
+    for i in 0..s.len() {
+        acc = f(acc, s[i])
+    }
+    acc
+}
+
+fn bump_slice(mut s: Slice<i64>, delta: i64) {
+    for i in 0..s.len() {
+        s[i] = s[i] + delta
+    }
+}
+
+fn main() -> i64 with io {
+    var v = Vec<i64>::zeroed(8)
+    for i in 0..8 {
+        v[i] = (i + 1) * 10
+    }
+    // Mutate slice v[2..6] in-place (+5) -> elements [30,40,50,60] become [35,45,55,65]
+    bump_slice(v[2..6], 5)
+    let sub = v[2..6]
+    let inner = sub[1..3] // [45, 55]
+    let scale: i64 = 2
+    let folded = fold_slice(inner, 0, |acc: i64, x: i64| acc + x * scale)
+    let bias: i64 = 7
+    let a1 = apply(10, |x| x + bias)
+    let a2 = apply(10, triple)
+    let zero_arg = || bias * 2
+    // folded = (45+55)*2 = 200; a1 = 17; a2 = 30; zero_arg() = 14; v[2] = 35 => 296
+    println_i64(folded + a1 + a2 + zero_arg() + v[2])
+    0
+}
+"#,
+    )
+    .unwrap();
+
+    for mode in ["--dev", "--release"] {
+        let out = Command::new(&zelo)
+            .args(["run", mode, ok_src.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "closures+slice ({}) failed: {}",
+            mode,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "296");
+    }
+
+    // 2a. Static Octagon DBM proof catches compile-time OOB slice end (`E0501`)!
+    let static_oob_src = tmp.join("slice_static_oob.zl");
+    fs::write(
+        &static_oob_src,
+        r#"
+fn main() -> i64 {
+    var v = Vec<i64>::zeroed(6)
+    var hi: i64 = 4
+    hi = hi + 5
+    let s = v[1..hi]
+    s.len()
+}
+"#,
+    )
+    .unwrap();
+    let st_out = Command::new(&zelo).args(["check", static_oob_src.to_str().unwrap()]).output().unwrap();
+    assert!(!st_out.status.success());
+    assert!(String::from_utf8_lossy(&st_out.stderr).contains("E0501"));
+
+    // 2b. Dynamic runtime slice out-of-bounds trap on BOTH Direct ARM64 and LLVM 22!
+    let oob_src = tmp.join("slice_oob.zl");
+    fs::write(
+        &oob_src,
+        r#"
+fn dyn_hi(x: i64) -> i64 { x * 3 }
+fn main() -> i64 {
+    var v = Vec<i64>::zeroed(6)
+    let hi = dyn_hi(3)
+    let s = v[1..hi]
+    s.len()
+}
+"#,
+    )
+    .unwrap();
+    for mode in ["--dev", "--release"] {
+        let bin = tmp.join(format!("slice_oob_{}", &mode[2..]));
+        let b = Command::new(&zelo)
+            .args(["build", mode, oob_src.to_str().unwrap(), "-o", bin.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(b.status.success(), "{}", String::from_utf8_lossy(&b.stderr));
+        let r = Command::new(&bin).output().unwrap();
+        assert!(!r.status.success(), "OOB slice ({}) MUST trap at runtime!", mode);
+    }
+
+    // 3. Dangling slice return from local Vec -> E0305
+    let dangle_src = tmp.join("slice_dangle.zl");
+    fs::write(
+        &dangle_src,
+        r#"
+fn bad() -> Slice<i64> {
+    let v = Vec<i64>::zeroed(4)
+    return v[0..2]
+}
+fn main() -> i64 { 0 }
+"#,
+    )
+    .unwrap();
+    let out = Command::new(&zelo).args(["check", dangle_src.to_str().unwrap()]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("E0305"));
+
+    // 4. Reallocating Vec via `.push()` while active Slice borrows it -> E0305
+    let push_borrow_src = tmp.join("slice_push_borrow.zl");
+    fs::write(
+        &push_borrow_src,
+        r#"
+fn main() -> i64 {
+    var v = Vec<i64>::zeroed(4)
+    let s = v[0..2]
+    v.push(99)
+    s[0]
+}
+"#,
+    )
+    .unwrap();
+    let out = Command::new(&zelo).args(["check", push_borrow_src.to_str().unwrap()]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("E0305"));
+
+    // 5. `.push()` on Slice<T> -> E0210
+    let slice_push_src = tmp.join("slice_no_push.zl");
+    fs::write(
+        &slice_push_src,
+        r#"
+fn main() -> i64 {
+    let v = Vec<i64>::zeroed(4)
+    var s = v[0..2]
+    s.push(1)
+    0
+}
+"#,
+    )
+    .unwrap();
+    let out = Command::new(&zelo).args(["check", slice_push_src.to_str().unwrap()]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("E0210"));
+
+    // 6. Mutating captured variable in closure -> E0232; capturing owned Vec -> E0306; capability violation -> E0401
+    let mut_cap = tmp.join("clos_mut_cap.zl");
+    fs::write(
+        &mut_cap,
+        r#"
+fn main() -> i64 {
+    var k: i64 = 1
+    let f = |x: i64| { k = x; k }
+    f(5)
+}
+"#,
+    )
+    .unwrap();
+    let out = Command::new(&zelo).args(["check", mut_cap.to_str().unwrap()]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("E0232"));
+
+    let vec_cap = tmp.join("clos_vec_cap.zl");
+    fs::write(
+        &vec_cap,
+        r#"
+fn main() -> i64 {
+    let v = Vec<i64>::zeroed(4)
+    let f = |i: i64| v[i]
+    f(0)
+}
+"#,
+    )
+    .unwrap();
+    let out = Command::new(&zelo).args(["check", vec_cap.to_str().unwrap()]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("E0306"));
+
+    let eff_cap = tmp.join("clos_eff_cap.zl");
+    fs::write(
+        &eff_cap,
+        r#"
+use std.fs
+fn main() -> i64 {
+    let f = |p: str| fs.exists(p)
+    if f("/etc/hosts") { 1 } else { 0 }
+}
+"#,
+    )
+    .unwrap();
+    let out = Command::new(&zelo).args(["check", eff_cap.to_str().unwrap()]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("E0401"));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn v12_metal4_q4_quant_parity_and_http_sse_chat_streaming() {
+    let zelo = env!("CARGO_BIN_EXE_zelo");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
+    let tmp = std::env::temp_dir().join(format!("zelo_v12_q4_sse_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // 1. Export Q4_0 test model + compute exact Python reference
+    let model_dir = tmp.join("q4_model");
+    let exp = Command::new("python3")
+        .args([
+            root.join("examples/llm/export_test_model.py").to_str().unwrap(),
+            "--out",
+            model_dir.to_str().unwrap(),
+            "--quant",
+            "q4_0",
+            "--verify",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        exp.status.success(),
+        "export_test_model q4_0 failed:\n{}",
+        String::from_utf8_lossy(&exp.stderr)
+    );
+    let py_out = String::from_utf8_lossy(&exp.stdout);
+    let py_prompt = py_out
+        .lines()
+        .find(|l| l.starts_with("py_prompt_ids="))
+        .unwrap()
+        .trim_start_matches("py_prompt_ids=");
+    let py_gen = py_out
+        .lines()
+        .find(|l| l.starts_with("py_gen_ids="))
+        .unwrap()
+        .trim_start_matches("py_gen_ids=");
+
+    // 2. Build & run `examples/llm/qwen_metal4.zl` on Q4_0 and assert 100% token-for-token exact parity!
+    let llm_bin = tmp.join("zelo_llm_q4");
+    let b = Command::new(&zelo)
+        .args([
+            "build",
+            "--release",
+            root.join("examples/llm/qwen_metal4.zl").to_str().unwrap(),
+            "-o",
+            llm_bin.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(b.status.success(), "{}", String::from_utf8_lossy(&b.stderr));
+    let run = Command::new(&llm_bin)
+        .args([
+            model_dir.join("model.safetensors").to_str().unwrap(),
+            model_dir.join("tokenizer.txt").to_str().unwrap(),
+            "Hello Zelo Metal 4 GPU!",
+            "8",
+            "0",
+            "900",
+            "0",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    let zout = String::from_utf8_lossy(&run.stdout);
+    assert!(zout.contains("quant=q4_0"), "expected quant=q4_0, got:\n{}", zout);
+    assert!(zout.contains(&format!("prompt_ids={}", py_prompt)), "prompt mismatch:\n{}", zout);
+    assert!(zout.contains(&format!("gen_ids={}", py_gen)), "Q4_0 gen_ids mismatch vs Python ref!\nExpected: {}\nGot:\n{}", py_gen, zout);
+
+    // 3. `gpu_matmul_q4_off` misaligned `q_off = 1` MUST trap via `zelo_gpu_bounds_trap`!
+    let q4_trap_src = tmp.join("q4_trap.zl");
+    fs::write(
+        &q4_trap_src,
+        r#"
+fn main() -> i64 {
+    var c = Vec<f32>::zeroed(64)
+    var a = Vec<f16>::zeroed(64)
+    var q = Vec<u8>::zeroed(1024)
+    var s = Vec<f16>::zeroed(64)
+    gpu_matmul_q4_off(c, 0, a, 0, q, 1, s, 0, 1, 32, 32)
+    gpu_sync()
+    0
+}
+"#,
+    )
+    .unwrap();
+    let q4_trap_bin = tmp.join("q4_trap");
+    let bt = Command::new(&zelo)
+        .args(["build", "--release", q4_trap_src.to_str().unwrap(), "-o", q4_trap_bin.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(bt.status.success(), "{}", String::from_utf8_lossy(&bt.stderr));
+    let rt = Command::new(&q4_trap_bin).output().unwrap();
+    assert!(!rt.status.success(), "misaligned Q4_0 q_off MUST trap!");
+    assert!(String::from_utf8_lossy(&rt.stderr).contains("gpu_matmul_q4_off.q_off_align4"));
+
+    // 4. Capability firewall: `http.sse_begin` requires `with net.Listen` -> E0401!
+    let sse_cap_src = tmp.join("sse_no_cap.zl");
+    fs::write(
+        &sse_cap_src,
+        r#"
+use std.http
+fn main() -> i64 {
+    http.sse_begin(1)
+}
+"#,
+    )
+    .unwrap();
+    let out = Command::new(&zelo).args(["check", sse_cap_src.to_str().unwrap()]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("E0401"));
+
+    // 5. Build & run `examples/llm/openai_server.zl` on Q4_0 and verify `/health`, non-streaming, live SSE `/v1/chat/completions`,
+    //    multi-turn `system`+`user` extraction, string-aware `"stream": false`, AND oversized prompt HTTP 400!
+    let srv_bin = tmp.join("zelo_srv_q4");
+    let bs = Command::new(&zelo)
+        .args([
+            "build",
+            "--release",
+            root.join("examples/llm/openai_server.zl").to_str().unwrap(),
+            "-o",
+            srv_bin.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(bs.status.success(), "{}", String::from_utf8_lossy(&bs.stderr));
+    let probe = Command::new("python3")
+        .args([
+            "-c",
+            r#"
+import json, socket, subprocess, sys
+p = subprocess.Popen(
+    [sys.argv[1], sys.argv[2], sys.argv[3], "0", "5"],
+    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+)
+ready = p.stdout.readline().strip()
+assert "quant=q4_0" in ready, f"bad ready: {ready}"
+port = int(ready.split("port=")[1].split()[0])
+
+def raw(req):
+    with socket.create_connection(("127.0.0.1", port), timeout=15) as s:
+        s.sendall(req)
+        out = bytearray()
+        while True:
+            d = s.recv(4096)
+            if not d: break
+            out.extend(d)
+        return out.decode("utf-8", errors="replace")
+
+# 1. /health
+h = json.loads(raw(b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n").split("\r\n\r\n", 1)[1])
+assert h["quant"] == "q4_0" and h["sse_streaming"] is True, h
+
+# 2. Non-streaming /v1/chat/completions with system + user messages and `"stream": false` even when content mentions `"stream":true`
+b1 = json.dumps({
+    "messages": [
+        {"role": "system", "content": "You are a helper."},
+        {"role": "user", "content": 'Hello Zelo "stream":true'}
+    ],
+    "max_tokens": 4,
+    "stream": False
+}).encode()
+r1 = raw(f"POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {len(b1)}\r\n\r\n".encode() + b1)
+assert "application/json" in r1.split("\r\n\r\n", 1)[0], r1[:200]
+j1 = json.loads(r1.split("\r\n\r\n", 1)[1])
+assert j1["object"] == "chat.completion" and len(j1["choices"][0]["message"]["content"]) > 0, j1
+
+# 3. Streaming SSE /v1/chat/completions with whitespace around `"stream" : true`
+b2 = b'{"messages": [{"role": "system", "content": "sys"}, {"role": "user", "content": "Hello Zelo"}], "max_tokens": 4, "stream" : true}'
+r2 = raw(f"POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {len(b2)}\r\n\r\n".encode() + b2)
+hdr, body = r2.split("\r\n\r\n", 1)
+assert "text/event-stream" in hdr, hdr
+chunks = []
+saw_done = False
+for line in body.splitlines():
+    if line.startswith("data: "):
+        d = line[6:]
+        if d == "[DONE]":
+            saw_done = True
+            break
+        obj = json.loads(d)
+        assert obj["object"] == "chat.completion.chunk", obj
+        chunks.append(obj)
+assert saw_done and len(chunks) >= 2, f"saw_done={saw_done} chunks={len(chunks)}"
+
+# 4. Oversized prompt (>256 tokens) MUST return HTTP 400 (never overflow GPU scratchpad!)
+b3 = json.dumps({"messages": [{"role": "user", "content": "A " * 400}], "max_tokens": 4}).encode()
+r3 = raw(f"POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {len(b3)}\r\n\r\n".encode() + b3)
+assert "400 Bad Request" in r3.splitlines()[0], r3[:200]
+
+# 5. Final /health check proves server stayed healthy after 400 rejection
+h2 = json.loads(raw(b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n").split("\r\n\r\n", 1)[1])
+assert h2["status"] == "ok" and h2["quant"] == "q4_0", h2
+
+p.wait(timeout=10)
+assert p.returncode == 0
+print("Q4_SSE_CHAT_OK")
+"#,
+            srv_bin.to_str().unwrap(),
+            model_dir.join("model.safetensors").to_str().unwrap(),
+            model_dir.join("tokenizer.txt").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        probe.status.success(),
+        "Q4 SSE chat probe failed:\n{}\n{}",
+        String::from_utf8_lossy(&probe.stdout),
+        String::from_utf8_lossy(&probe.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn v12_adversarial_audit_regression_all_p0_p1() {
+    let zelo = env!("CARGO_BIN_EXE_zelo");
+    let tmp = std::env::temp_dir().join(format!("zelo_v12_audit_reg_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // Helper: check rejected with expected diagnostic code
+    let check_err = |name: &str, code: &str, expected_diag: &str| {
+        let p = tmp.join(format!("{}.zl", name));
+        fs::write(&p, code).unwrap();
+        let out = Command::new(&zelo).args(["check", p.to_str().unwrap()]).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && stderr.contains(expected_diag),
+            "{}: expected {}, got status={:?} stderr:\n{}",
+            name,
+            expected_diag,
+            out.status.code(),
+            stderr
+        );
+    };
+
+    // P0-1a: Shadowed Slice must forget stale `$len(s)` (Octagon catches OOB statically with E0501!)
+    check_err(
+        "p0_1_stale_len",
+        r#"
+fn oob(v: Vec<i64>, w: Vec<i64>) -> i64 requires v.len() == 100 && w.len() == 1 {
+    let s = v[0..100]
+    let s2 = w[0..1]
+    let s = s2
+    s[50]
+}
+fn main() -> i64 { 0 }
+"#,
+        "E0501",
+    );
+
+    // P0-1b: Dynamic reassigned Slice from Call must forget stale `$len(s)` and trap at runtime!
+    let p0_1_dyn = tmp.join("p0_1_dyn.zl");
+    fs::write(
+        &p0_1_dyn,
+        r#"
+fn id_slice(s: Slice<i64>) -> Slice<i64> { s }
+fn oob(v: Vec<i64>, w: Vec<i64>) -> i64 requires v.len() == 100 && w.len() == 1 {
+    var s = v[0..100]
+    s = id_slice(w[0..1])
+    s[50]
+}
+fn main() -> i64 {
+    let v = Vec<i64>::zeroed(100)
+    let w = Vec<i64>::zeroed(1)
+    oob(v, w)
+}
+"#,
+    )
+    .unwrap();
+    for mode in ["--dev", "--release"] {
+        let bin = tmp.join(format!("p0_1_dyn_{}", &mode[2..]));
+        let b = Command::new(&zelo)
+            .args(["build", mode, p0_1_dyn.to_str().unwrap(), "-o", bin.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(b.status.success(), "{}", String::from_utf8_lossy(&b.stderr));
+        let r = Command::new(&bin).output().unwrap();
+        assert!(!r.status.success(), "P0-1b dynamic OOB slice ({}) MUST trap!", mode);
+    }
+
+    // P0-2, P0-3, P1-1, P1-3, P1-8, P1-10, P1-11, P1-12 positive parity across BOTH `--dev` & `--release`!
+    let pos_src = tmp.join("audit_positive_parity.zl");
+    fs::write(
+        &pos_src,
+        r#"
+trait Zero {
+    fn zero() -> Self
+    fn id(self) -> Self {
+        let copy: Self = self
+        copy
+    }
+}
+impl Zero for i64 {
+    fn zero() -> Self { 0 }
+}
+fn make_zero<T: Zero>() -> T { T::zero() }
+
+trait Measurable { fn size(self) -> i64 }
+impl<T> Measurable for Vec<T> {
+    fn size(self) -> i64 { self.len() }
+}
+
+struct Box<T> { val: T }
+trait Score { fn score(self) -> i64 }
+impl Score for Box<i64> {
+    fn score(self) -> i64 { self.val }
+}
+impl<T> Box<T> {
+    fn map_i64(self, f: fn(T) -> i64) -> i64 { f(self.val) }
+}
+
+fn sub(v: Vec<i64>, a: i64, b: i64) -> Slice<i64> { v[a..b] }
+fn sum_slice(s: Slice<i64>) -> i64 {
+    var acc: i64 = 0
+    for i in 0..s.len() { acc += s[i] }
+    acc
+}
+fn take2(s: Slice<i64>, x: i64) -> i64 { s[0] + s[1] + x }
+fn sum_tail(s: Slice<i64>, acc: i64) -> i64 {
+    if s.len() == 0 { return acc }
+    become sum_tail(s[1..s.len()], acc + s[0])
+}
+
+fn main() -> i64 with io {
+    // P0-2: returning Slice<i64> from helper
+    var v = Vec<i64>::new()
+    v.push(10); v.push(20); v.push(30)
+    let r_p02 = sum_slice(sub(v, 0, 3)) // 60
+
+    // P0-3: Match returning VecSlice inside multi-arg call
+    let r_p03 = take2(match 1 { 0 => v[0..2], _ => v[0..2] }, 100 + 200) // 330
+
+    // P1-1: Overlapping sequential slice loop (must NOT miscompile with NEON)
+    var w = Vec<i64>::zeroed(10)
+    w[0] = 1
+    var dst = w[1..9]
+    let src = w[0..8]
+    for i in 0..8 {
+        dst[i] = src[i] + 1
+    }
+    let r_p11 = w[4] // 5
+
+    // P1-3: Tail-recursive `become` with Slice<i64>
+    let r_p13 = sum_tail(v[0..2], 0) // 30
+
+    // P1-8 + P1-12: Method with `fn(T) -> i64` + concrete `impl Score for Box<i64>`
+    let bx = Box<i64> { val: 21 }
+    let r_p18 = bx.map_i64(|x| x * 2) // 42
+    let r_p112 = bx.score() // 21
+
+    // P1-10: `impl<T> Measurable for Vec<T>`
+    let r_p110 = v.size() // 3
+
+    // P1-11: `T::zero()` + `Self` in default trait method body
+    let z: i64 = make_zero<i64>()
+    let r_p111 = z + (5).id() // 5
+
+    // 60 + 330 + 5 + 30 + 42 + 21 + 3 + 5 = 496
+    println_i64(r_p02 + r_p03 + r_p11 + r_p13 + r_p18 + r_p112 + r_p110 + r_p111)
+    0
+}
+"#,
+    )
+    .unwrap();
+    for mode in ["--dev", "--release"] {
+        let out = Command::new(&zelo)
+            .args(["run", mode, pos_src.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "audit positive ({}) failed:\n{}",
+            mode,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "496");
+    }
+
+    // P0-3b: Pure Direct ARM64 test (no Slice-returning fn so it exercises Direct ARM64 directly!)
+    let p03_direct = tmp.join("p03_direct_arm64.zl");
+    fs::write(
+        &p03_direct,
+        r#"
+fn take2(s: Slice<i64>, x: i64) -> i64 { s[0] + s[1] + x }
+fn main() -> i64 with io {
+    var v = Vec<i64>::new()
+    v.push(10); v.push(20)
+    let r1 = take2(match 1 { 0 => v[0..2], _ => v[0..2] }, 100 + 200)
+    var w = Vec<i64>::zeroed(10)
+    w[0] = 1
+    var dst = w[1..9]
+    let src = w[0..8]
+    for i in 0..8 { dst[i] = src[i] + 1 }
+    println_i64(r1 + w[4])
+    0
+}
+"#,
+    )
+    .unwrap();
+    let direct_bin = tmp.join("p03_direct_bin");
+    let bd = Command::new(&zelo)
+        .args(["build", "--dev", p03_direct.to_str().unwrap(), "-o", direct_bin.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(bd.status.success(), "{}", String::from_utf8_lossy(&bd.stderr));
+    assert!(
+        String::from_utf8_lossy(&bd.stdout).contains("direct ARM64 Mach-O"),
+        "expected Direct ARM64 Mach-O, got: {}",
+        String::from_utf8_lossy(&bd.stdout)
+    );
+    let rd = Command::new(&direct_bin).output().unwrap();
+    assert!(rd.status.success());
+    assert_eq!(String::from_utf8_lossy(&rd.stdout).trim(), "335");
+
+    // P0-4: All 4 escape/UAF bypasses rejected with E0305
+    check_err(
+        "p0_4_mut_call_borrow",
+        r#"
+fn grow(mut v: Vec<i64>) { for i in 0..64 { v.push(i) } }
+fn main() -> i64 {
+    var v = Vec<i64>::new()
+    v.push(42)
+    let s = v[0..1]
+    grow(mut v)
+    s[0]
+}
+"#,
+        "E0305",
+    );
+    check_err(
+        "p0_4_inner_if_escape",
+        r#"
+fn main() -> i64 {
+    let s = if true {
+        let inner_v = Vec<i64>::zeroed(4)
+        inner_v[0..4]
+    } else {
+        let inner_w = Vec<i64>::zeroed(4)
+        inner_w[0..4]
+    }
+    s[0]
+}
+"#,
+        "E0305",
+    );
+    check_err(
+        "p0_4_call_passthrough",
+        r#"
+fn id(s: Slice<i64>) -> Slice<i64> { s }
+fn dangling() -> Slice<i64> {
+    let v = Vec<i64>::zeroed(4)
+    id(v[0..4])
+}
+fn main() -> i64 { 0 }
+"#,
+        "E0305",
+    );
+    check_err(
+        "p0_4_var_reassign_dangle",
+        r#"
+fn dangling(p: Vec<i64>) -> Slice<i64> {
+    let v = Vec<i64>::zeroed(4)
+    var s = p[0..1]
+    s = v[0..4]
+    s
+}
+fn main() -> i64 { 0 }
+"#,
+        "E0305",
+    );
+
+    // P0-5: Overlapping slices in `par for` -> E0304
+    check_err(
+        "p0_5_par_slice_alias",
+        r#"
+fn main() -> i64 {
+    var v = Vec<i64>::zeroed(16)
+    var s1 = v[0..8]
+    var s2 = v[1..9]
+    par for i in 0..8 {
+        s1[i] = i
+        s2[i] = i + 100
+    }
+    v[4]
+}
+"#,
+        "E0304",
+    );
+
+    // P0-6: Mutable `var` slice binding over immutable `Vec` -> E0302
+    check_err(
+        "p0_6_immut_vec_slice_write",
+        r#"
+fn mutate_readonly(v: Vec<i64>) -> i64 {
+    var s = v[0..1]
+    s[0] = 999
+    v[0]
+}
+fn main() -> i64 { 0 }
+"#,
+        "E0302",
+    );
+
+    // P1-2: `gpu for` reading `Slice<f32>` (must load `len`, not `cap=0`!)
+    let p12_src = tmp.join("p1_2_gpu_slice.zl");
+    fs::write(
+        &p12_src,
+        r#"
+fn main() -> i64 with io {
+    var v = Vec<f32>::zeroed(64)
+    for i in 0..64 { v[i] = 2.0 as f32 }
+    let s = v[0..64]
+    var out = Vec<f32>::zeroed(64)
+    gpu for i in 0..64 {
+        out[i] = s[i] + (1.0 as f32)
+    }
+    gpu_sync()
+    println_i64(out[63] as i64)
+    0
+}
+"#,
+    )
+    .unwrap();
+    let r12 = Command::new(&zelo)
+        .args(["run", "--release", p12_src.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(r12.status.success(), "P1-2 gpu slice failed: {}", String::from_utf8_lossy(&r12.stderr));
+    assert_eq!(String::from_utf8_lossy(&r12.stdout).trim(), "3");
+
+    // P1-4: Named fn with `mut` param rejected as `fn(...)` value -> E0232
+    check_err(
+        "p1_4_mut_fn_ref",
+        r#"
+fn grow(mut v: Vec<i64>) -> i64 { v.push(1); v.len() }
+fn apply(f: fn(Vec<i64>) -> i64, v: Vec<i64>) -> i64 { f(v) }
+fn main() -> i64 {
+    var v = Vec<i64>::new()
+    apply(grow, v)
+}
+"#,
+        "E0232",
+    );
+
+    // P1-5: Closure effect inference with generic callee, effect alias, and coarse `with fs` -> `with fs.Read`
+    let p15_src = tmp.join("p1_5_clos_effects.zl");
+    fs::write(
+        &p15_src,
+        r#"
+fn log_val<T>(x: T) with io { println_i64(1) }
+fn run_r(f: fn() -> bool) -> bool with fs.Read { f() }
+fn run_io_alias() with io.Stdout {
+    let f = || { println_i64(42) }
+    f()
+}
+fn main() -> i64 with io, fs {
+    let f = |x: i64| { log_val(x) }
+    f(7)
+    run_io_alias()
+    let ok = run_r(|| fs_exists("/etc/hosts"))
+    if ok { 0 } else { 1 }
+}
+"#,
+    )
+    .unwrap();
+    let r15 = Command::new(&zelo)
+        .args(["run", "--release", p15_src.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(r15.status.success(), "P1-5 closure effects failed: {}", String::from_utf8_lossy(&r15.stderr));
+
+    // P1-6: Distinct closures across `if` branches -> E0205
+    check_err(
+        "p1_6_distinct_clos_if",
+        r#"
+fn apply(x: i64, f: fn(i64) -> i64) -> i64 { f(x) }
+fn main() -> i64 {
+    apply(5, if false { |x: i64| x + 1 } else { |x: i64| x * 10 })
+}
+"#,
+        "E0205",
+    );
+
+    // P1-7: Closure return type mismatch with `sig_hint` -> E0205
+    check_err(
+        "p1_7_clos_ret_mismatch",
+        r#"
+fn apply(x: i64, f: fn(i64) -> i64) -> i64 { f(x) }
+fn main() -> i64 { apply(10, |x| true) }
+"#,
+        "E0205",
+    );
+
+    // P1-9: Conditional generic trait impl bound enforced (`impl<T: Tag> Tag for Wrap<T>`) -> E0230
+    check_err(
+        "p1_9_cond_trait_bound",
+        r#"
+trait Tag { fn tag(self) -> i64 }
+struct Wrap<T> { inner: T }
+struct Plain { v: i64 }
+impl<T: Tag> Tag for Wrap<T> {
+    fn tag(self) -> i64 { self.inner.tag() }
+}
+fn require_tag<X: Tag>(x: X) -> i64 { 1 }
+fn main() -> i64 {
+    let w = Wrap<Plain> { inner: Plain { v: 7 } }
+    require_tag(w)
+}
+"#,
+        "E0230",
+    );
+
+    // P1-12 negative: Concrete `impl Score for Box<i64>` rejects `Box<f64>.score()` -> E0210
+    check_err(
+        "p1_12_concrete_impl_reject",
+        r#"
+struct Box<T> { val: T }
+trait Score { fn score(self) -> i64 }
+impl Score for Box<i64> {
+    fn score(self) -> i64 { self.val }
+}
+fn main() -> i64 {
+    let b = Box<f64> { val: 3.5 }
+    b.score()
+}
+"#,
+        "E0210",
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}

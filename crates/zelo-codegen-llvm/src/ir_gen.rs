@@ -33,15 +33,411 @@ pub fn emit_llvm_ir_with_metal(
     proofs: &ProofReport,
     aot_metallib: Option<&[u8]>,
 ) -> EmittedLlvm {
-    let mut ctx = ModuleCtx::new(prog, proofs);
+    let mut ctx = ModuleCtx::new(prog, proofs, false);
     let ir = ctx.emit_module(aot_metallib);
     let combined_msl = ctx.build_combined_msl();
     EmittedLlvm { ir, combined_msl }
 }
 
+pub fn emit_llvm_ir_for_library(
+    prog: &HirProgram,
+    proofs: &ProofReport,
+    aot_metallib: Option<&[u8]>,
+) -> EmittedLlvm {
+    let mut ctx = ModuleCtx::new(prog, proofs, true);
+    let ir = ctx.emit_module(aot_metallib);
+    let combined_msl = ctx.build_combined_msl();
+    EmittedLlvm { ir, combined_msl }
+}
+
+/// Returns root-module functions exported by a C ABI library (`pub fn` if any exist, else
+/// all non-`main` top-level user functions; never imported `mod_*`/`std_*` or `__`-mangled helpers).
+pub fn exported_library_fns(prog: &HirProgram) -> Vec<&HirFn> {
+    let is_root_user_fn = |f: &&HirFn| {
+        f.name != "main"
+            && !f.name.starts_with("__")
+            && !f.name.starts_with("mod_")
+            && !f.name.starts_with("std_")
+            && !f.name.contains("__")
+    };
+    let has_pub = prog.functions.iter().any(|f| is_root_user_fn(&f) && f.is_pub);
+    prog.functions
+        .iter()
+        .filter(|f| {
+            if !is_root_user_fn(f) {
+                return false;
+            }
+            if has_pub {
+                f.is_pub
+            } else {
+                true
+            }
+        })
+        .collect()
+}
+
+fn c_safe_ident(name: &str) -> String {
+    const C_KEYWORDS: &[&str] = &[
+        "auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else",
+        "enum", "extern", "float", "for", "goto", "if", "inline", "int", "long", "register",
+        "restrict", "return", "short", "signed", "sizeof", "static", "struct", "switch", "typedef",
+        "union", "unsigned", "void", "volatile", "while", "class", "namespace", "template",
+        "typename", "operator", "new", "delete", "this", "public", "private", "protected",
+        "virtual", "bool", "true", "false", "nullptr",
+    ];
+    if C_KEYWORDS.contains(&name) {
+        format!("{}_p", name)
+    } else {
+        name.to_string()
+    }
+}
+
+/// Scalar C types whose register ABI matches LLVM `ccc` identically across ARM64 AAPCS64 & x86-64 SysV.
+/// `Ty::F16` is intentionally excluded from direct scalar passing (`half` in `h0` vs `uint16_t` in `w0`);
+/// use `Slice<f16>` or `ZeloStruct` fields for 16-bit half storage in memory.
+fn c_abi_scalar_ty(ty: &Ty) -> Option<&'static str> {
+    Some(match ty {
+        Ty::I64 => "int64_t",
+        Ty::I32 => "int32_t",
+        Ty::U64 => "uint64_t",
+        Ty::U32 => "uint32_t",
+        Ty::U8 => "uint8_t",
+        Ty::F64 => "double",
+        Ty::F32 => "float",
+        Ty::Bool => "bool",
+        Ty::Str => "const char*",
+        Ty::Void => "void",
+        _ => return None,
+    })
+}
+
+/// Memory element C types (includes `Ty::F16 -> uint16_t` for 2-byte IEEE 754 binary16 storage in slices/tables/structs).
+fn c_mem_scalar_ty(ty: &Ty) -> Option<&'static str> {
+    if *ty == Ty::F16 {
+        return Some("uint16_t");
+    }
+    c_abi_scalar_ty(ty)
+}
+
+fn c_slice_struct_name(elem: &Ty) -> Option<&'static str> {
+    Some(match elem {
+        Ty::F32 => "ZeloSlice_f32",
+        Ty::F64 => "ZeloSlice_f64",
+        Ty::I64 => "ZeloSlice_i64",
+        Ty::I32 => "ZeloSlice_i32",
+        Ty::U64 => "ZeloSlice_u64",
+        Ty::U32 => "ZeloSlice_u32",
+        Ty::U8 => "ZeloSlice_u8",
+        Ty::F16 => "ZeloSlice_f16",
+        Ty::Bool => "ZeloSlice_bool",
+        _ => return None,
+    })
+}
+
+fn validate_c_abi_struct(
+    sname: &str,
+    struct_map: &HashMap<&str, &HirStruct>,
+    visiting: &mut HashSet<String>,
+    valid: &mut HashSet<String>,
+    order: &mut Vec<String>,
+) -> Result<(), String> {
+    if valid.contains(sname) {
+        return Ok(());
+    }
+    if !visiting.insert(sname.to_string()) {
+        return Err(format!("C ABI struct `{}` contains a cyclic definition", sname));
+    }
+    let Some(st) = struct_map.get(sname) else {
+        return Err(format!("C ABI references unknown struct `{}`", sname));
+    };
+    for (fname, fty) in &st.fields {
+        match fty {
+            Ty::Struct(inner) if !inner.starts_with("__") => {
+                validate_c_abi_struct(inner, struct_map, visiting, valid, order)?;
+            }
+            Ty::Slice(elem) | Ty::Vec(elem) if c_slice_struct_name(elem).is_some() => {}
+            other if c_mem_scalar_ty(other).is_some() && *other != Ty::Void => {}
+            other => {
+                return Err(format!(
+                    "C ABI struct `{}` field `{}` has unsupported C ABI type `{:?}`",
+                    sname, fname, other
+                ));
+            }
+        }
+    }
+    visiting.remove(sname);
+    valid.insert(sname.to_string());
+    order.push(sname.to_string());
+    Ok(())
+}
+
+/// Validates that every exported function in `--lib` mode uses strictly cross-platform-safe C ABI types
+/// (rejecting by-value aggregate/slice returns, by-value struct params, `mut Vec<T>` host-free risks,
+/// bare `f16` scalars, and structs with unsupported fields instead of emitting broken C headers).
+pub fn validate_c_abi_exports(prog: &HirProgram) -> Result<(), String> {
+    let struct_map: HashMap<&str, &HirStruct> =
+        prog.structs.iter().map(|s| (s.name.as_str(), s)).collect();
+    let mut visiting = HashSet::new();
+    let mut valid_structs = HashSet::new();
+    let mut order = Vec::new();
+
+    for f in exported_library_fns(prog) {
+        if c_abi_scalar_ty(&f.ret_ty).is_none() {
+            return Err(format!(
+                "C ABI export `pub fn {}` cannot return `{:?}` directly across C ABI; write results into a `mut Slice<T>` or `mut Struct` parameter instead",
+                f.name, f.ret_ty
+            ));
+        }
+        for p in &f.params {
+            match &p.ty {
+                Ty::Vec(elem) => {
+                    if matches!(p.mode, ParamMode::Mut) {
+                        return Err(format!(
+                            "C ABI export `pub fn {}` parameter `{}` cannot be `mut Vec<{:?}>` (resizing would free host-owned memory); use `mut Slice<{:?}>` for fixed-length in-place mutation",
+                            f.name, p.name, elem, elem
+                        ));
+                    }
+                    if c_slice_struct_name(elem).is_none() {
+                        return Err(format!(
+                            "C ABI export `pub fn {}` parameter `{}` has unsupported Vec element type `{:?}`",
+                            f.name, p.name, elem
+                        ));
+                    }
+                }
+                Ty::Slice(elem) => {
+                    if c_slice_struct_name(elem).is_none() {
+                        return Err(format!(
+                            "C ABI export `pub fn {}` parameter `{}` has unsupported Slice element type `{:?}`",
+                            f.name, p.name, elem
+                        ));
+                    }
+                }
+                Ty::Table(_) => {}
+                Ty::Struct(sname) if !sname.starts_with("__") => {
+                    if !is_by_ref_param(p) {
+                        return Err(format!(
+                            "C ABI export `pub fn {}` must pass struct `{}` as `ref` or `mut` pointer (`ref {}` / `mut {}`) for cross-platform C ABI compatibility",
+                            f.name, sname, p.name, p.name
+                        ));
+                    }
+                    validate_c_abi_struct(
+                        sname,
+                        &struct_map,
+                        &mut visiting,
+                        &mut valid_structs,
+                        &mut order,
+                    )?;
+                }
+                other => {
+                    if c_abi_scalar_ty(other).is_none() || *other == Ty::Void {
+                        return Err(format!(
+                            "C ABI export `pub fn {}` parameter `{}` has unsupported C ABI type `{:?}` (for `f16`, pass `Slice<f16>` or cast via `f32`)",
+                            f.name, p.name, other
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn c_param_decl(p: &HirParam) -> Option<String> {
+    let by_ref = is_by_ref_param(p);
+    let is_const = !matches!(p.mode, ParamMode::Mut);
+    let pname = c_safe_ident(&p.name);
+    match &p.ty {
+        Ty::Slice(elem) | Ty::Vec(elem) => {
+            if matches!(&p.ty, Ty::Vec(_)) && !is_const {
+                return None;
+            }
+            let sname = c_slice_struct_name(elem)?;
+            let qual = if is_const { "const " } else { "" };
+            Some(format!("{}{}* {}", qual, sname, pname))
+        }
+        Ty::Table(tname) => {
+            let qual = if is_const { "const " } else { "" };
+            Some(format!("{}ZeloTable_{}* {}", qual, tname, pname))
+        }
+        Ty::Struct(sname) if !sname.starts_with("__") => {
+            if !by_ref {
+                return None;
+            }
+            let qual = if is_const { "const " } else { "" };
+            Some(format!("{}ZeloStruct_{}* {}", qual, sname, pname))
+        }
+        other => {
+            let cty = c_abi_scalar_ty(other)?;
+            if *other == Ty::Void {
+                return None;
+            }
+            if by_ref {
+                if *other == Ty::Str {
+                    if is_const {
+                        Some(format!("const char* const* {}", pname))
+                    } else {
+                        Some(format!("const char** {}", pname))
+                    }
+                } else {
+                    let qual = if is_const { "const " } else { "" };
+                    Some(format!("{}{}* {}", qual, cty, pname))
+                }
+            } else {
+                Some(format!("{} {}", cty, pname))
+            }
+        }
+    }
+}
+
+fn c_ret_ty(ty: &Ty) -> Option<String> {
+    c_abi_scalar_ty(ty).map(|s| s.to_string())
+}
+
+/// Generates a self-contained C99/C11 + C++ header matching the exact LLVM ABI of `--lib`.
+pub fn emit_c_header(prog: &HirProgram, guard: &str, uses_gpu: bool) -> String {
+    let mut out = String::with_capacity(2048);
+    let _ = writeln!(out, "/* Auto-generated by Zelo C ABI (`zelo build --lib`). Do not edit manually. */");
+    let _ = writeln!(out, "/*");
+    let _ = writeln!(out, " * ABI & Ownership Contract:");
+    let _ = writeln!(out, " *  - `ZeloSlice_<T>`, `ZeloTable_<Name>`, and `ZeloStruct_<Name>` are caller-owned descriptors passed by pointer.");
+    let _ = writeln!(out, " *  - Allocate buffers with `zelo_alloc_unified(bytes)` (16 KiB VM-page-aligned) for zero-copy");
+    let _ = writeln!(out, " *    Apple Silicon Metal 4 GPU access without host-to-device copies, and free with `zelo_free_unified`.");
+    let _ = writeln!(out, " *  - Read-only `const` host inputs (including static `.rodata`) are never written back by Metal staging.");
+    let _ = writeln!(out, " *  - Call `zelo_gpu_sync()` (or sync inside the Zelo kernel) before reading GPU-written buffers on CPU.");
+    let _ = writeln!(out, " */");
+    let _ = writeln!(out, "#ifndef {}", guard);
+    let _ = writeln!(out, "#define {}\n", guard);
+    out.push_str("#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n\n");
+    out.push_str("#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n");
+
+    // Standard slice/vec ABI descriptors (exact match for LLVM `%ZeloVec = type { i64, i64, ptr }`)
+    for (sname, c_elem) in [
+        ("ZeloSlice_f32", "float"),
+        ("ZeloSlice_f64", "double"),
+        ("ZeloSlice_i64", "int64_t"),
+        ("ZeloSlice_i32", "int32_t"),
+        ("ZeloSlice_u64", "uint64_t"),
+        ("ZeloSlice_u32", "uint32_t"),
+        ("ZeloSlice_u8", "uint8_t"),
+        ("ZeloSlice_f16", "uint16_t"),
+        ("ZeloSlice_bool", "bool"),
+    ] {
+        let _ = writeln!(
+            out,
+            "typedef struct {{ int64_t len; int64_t cap; {}* data; }} {};",
+            c_elem, sname
+        );
+    }
+    out.push('\n');
+
+    // User SoA `table` descriptors (exact match for LLVM `%table.<Name> = type { i64, i64, ptr, ... }`)
+    for tbl in &prog.tables {
+        let _ = writeln!(out, "typedef struct {{");
+        out.push_str("    int64_t len;\n    int64_t cap;\n");
+        for (cname, cty) in &tbl.columns {
+            let elem = c_mem_scalar_ty(cty).unwrap_or("void");
+            let _ = writeln!(out, "    {}* {};", elem, c_safe_ident(cname));
+        }
+        let _ = writeln!(out, "}} ZeloTable_{};\n", tbl.name);
+    }
+
+    // Valid C-ABI user structs emitted in topological dependency order (zero dropped fields!)
+    let struct_map: HashMap<&str, &HirStruct> =
+        prog.structs.iter().map(|s| (s.name.as_str(), s)).collect();
+    let mut visiting = HashSet::new();
+    let mut valid_structs = HashSet::new();
+    let mut struct_order = Vec::new();
+    for st in &prog.structs {
+        if st.name.starts_with("__") {
+            continue;
+        }
+        let _ = validate_c_abi_struct(
+            &st.name,
+            &struct_map,
+            &mut visiting,
+            &mut valid_structs,
+            &mut struct_order,
+        );
+    }
+    for sname in &struct_order {
+        if let Some(st) = struct_map.get(sname.as_str()) {
+            let _ = writeln!(out, "typedef struct {{");
+            if st.fields.is_empty() {
+                out.push_str("    uint8_t _empty;\n");
+            } else {
+                for (fname, fty) in &st.fields {
+                    let safe_f = c_safe_ident(fname);
+                    match fty {
+                        Ty::Struct(inner) => {
+                            let _ = writeln!(out, "    ZeloStruct_{} {};", inner, safe_f);
+                        }
+                        Ty::Slice(elem) | Ty::Vec(elem) => {
+                            if let Some(sn) = c_slice_struct_name(elem) {
+                                let _ = writeln!(out, "    {} {};", sn, safe_f);
+                            }
+                        }
+                        other => {
+                            if let Some(cty) = c_mem_scalar_ty(other) {
+                                let _ = writeln!(out, "    {} {};", cty, safe_f);
+                            }
+                        }
+                    }
+                }
+            }
+            let _ = writeln!(out, "}} ZeloStruct_{};\n", st.name);
+        }
+    }
+
+    // Runtime unified-memory & GPU sync helpers
+    out.push_str("/* Runtime lifecycle, 16 KiB page-aligned Unified Memory, and Metal 4 synchronization */\n");
+    out.push_str("void  zelo_lib_init(void);\n");
+    out.push_str("void* zelo_alloc_unified(size_t bytes);\n");
+    out.push_str("void  zelo_free_unified(void* ptr);\n");
+    if uses_gpu {
+        out.push_str("void  zelo_gpu_sync(void);\n\n");
+    } else {
+        out.push_str("void  zelo_gpu_sync(void); /* no-op on CPU-only libraries */\n\n");
+    }
+
+    // Exported Zelo functions
+    out.push_str("/* Exported Zelo kernels */\n");
+    for f in exported_library_fns(prog) {
+        let Some(ret_c) = c_ret_ty(&f.ret_ty) else {
+            let _ = writeln!(out, "/* skipped `zl_{}`: non-C-ABI return type `{:?}` */", f.name, f.ret_ty);
+            continue;
+        };
+        let mut cparams = Vec::with_capacity(f.params.len());
+        let mut ok = true;
+        for p in &f.params {
+            if let Some(decl) = c_param_decl(p) {
+                cparams.push(decl);
+            } else {
+                ok = false;
+                break;
+            }
+        }
+        if !ok {
+            let _ = writeln!(out, "/* skipped `zl_{}`: non-C-ABI parameter type */", f.name);
+            continue;
+        }
+        let params_str = if cparams.is_empty() {
+            "void".to_string()
+        } else {
+            cparams.join(", ")
+        };
+        let _ = writeln!(out, "{} zl_{}({});", ret_c, f.name, params_str);
+    }
+
+    out.push_str("\n#ifdef __cplusplus\n}\n#endif\n\n");
+    let _ = writeln!(out, "#endif /* {} */", guard);
+    out
+}
+
 struct ModuleCtx<'a> {
     prog: &'a HirProgram,
     proofs: &'a ProofReport,
+    is_library: bool,
+    exported_names: HashSet<String>,
     table_map: HashMap<String, &'a HirTable>,
     struct_map: HashMap<String, &'a HirStruct>,
     enum_map: HashMap<String, &'a HirEnum>,
@@ -61,7 +457,7 @@ struct ModuleCtx<'a> {
 }
 
 impl<'a> ModuleCtx<'a> {
-    fn new(prog: &'a HirProgram, proofs: &'a ProofReport) -> Self {
+    fn new(prog: &'a HirProgram, proofs: &'a ProofReport, is_library: bool) -> Self {
         let mut table_map = HashMap::new();
         for t in &prog.tables {
             table_map.insert(t.name.clone(), t);
@@ -74,12 +470,21 @@ impl<'a> ModuleCtx<'a> {
         for e in &prog.enums {
             enum_map.insert(e.name.clone(), e);
         }
+        let exported_names: HashSet<String> = if is_library {
+            exported_library_fns(prog)
+                .into_iter()
+                .map(|f| f.name.clone())
+                .collect()
+        } else {
+            HashSet::new()
+        };
         let mut fn_map = HashMap::new();
         let mut tail_fns = BTreeSet::new();
         let mut fresh_return_fns = HashSet::new();
         for f in &prog.functions {
             fn_map.insert(f.name.clone(), f);
-            if block_has_become(&f.body) {
+            // Exported C ABI functions MUST stay on standard C calling convention (`ccc`), never `fastcc`!
+            if block_has_become(&f.body) && !exported_names.contains(&f.name) {
                 tail_fns.insert(f.name.clone());
             }
         }
@@ -120,6 +525,8 @@ impl<'a> ModuleCtx<'a> {
         Self {
             prog,
             proofs,
+            is_library,
+            exported_names,
             table_map,
             struct_map,
             enum_map,
@@ -298,18 +705,22 @@ declare ptr @zelo_http_req_method(i64)
 declare ptr @zelo_http_req_path(i64)
 declare ptr @zelo_http_req_body(i64)
 declare i64 @zelo_http_respond(i64, i64, ptr, ptr)
+declare i64 @zelo_http_sse_begin(i64)
+declare i64 @zelo_http_sse_send(i64, ptr)
+declare i64 @zelo_http_sse_end(i64)
 declare i64 @zelo_http_close(i64)
 declare ptr @zelo_http_post_local(i64, ptr, ptr)
 declare i64 @zelo_sort_bench(i64)
 declare i64 @zelo_sha256_bench(i64, i64)
 declare void @zelo_gpu_register_metallib(ptr, i64)
 declare void @zelo_gpu_sync()
-declare void @zelo_gpu_for(ptr, ptr, i64, i64, ptr, ptr, i32, ptr, i32)
-declare void @zelo_gpu_for_2d(ptr, ptr, i64, i64, i64, i64, ptr, ptr, i32, ptr, i32, i32)
+declare void @zelo_gpu_for(ptr, ptr, i64, i64, ptr, ptr, i32, ptr, i32, i64)
+declare void @zelo_gpu_for_2d(ptr, ptr, i64, i64, i64, i64, ptr, ptr, i32, ptr, i32, i32, i64)
 declare void @zelo_gpu_matmul_f32(ptr, i64, ptr, i64, ptr, i64, i64, i64, i64)
 declare void @zelo_gpu_matmul_f16(ptr, i64, ptr, i64, ptr, i64, i64, i64, i64)
 declare void @zelo_gpu_matmul_f16_off(ptr, i64, i64, ptr, i64, i64, ptr, i64, i64, i64, i64, i64)
 declare void @zelo_gpu_matmul_q8_off(ptr, i64, i64, ptr, i64, i64, ptr, i64, i64, ptr, i64, i64, i64, i64, i64)
+declare void @zelo_gpu_matmul_q4_off(ptr, i64, i64, ptr, i64, i64, ptr, i64, i64, ptr, i64, i64, i64, i64, i64)
 declare double @zelo_gpu_reduce_f64(ptr, ptr, i64, i64, i32, double, ptr, ptr, i32, ptr, i32)
 declare float @zelo_gpu_reduce_f32(ptr, ptr, i64, i64, i32, float, ptr, ptr, i32, ptr, i32)
 declare i64 @zelo_gpu_reduce_i64(ptr, ptr, i64, i64, i32, i64, ptr, ptr, i32, ptr, i32)
@@ -358,9 +769,26 @@ declare double @llvm.maxnum.f64(double, double)
             }
         }
 
-        // C entry point wrapper calling `@zelo_set_args`, registering embedded AOT `.metallib`, then `@zl_main()`
-        let entry_wrapper = format!(
-            r#"
+        let entry_wrapper = if self.is_library {
+            format!(
+                r#"
+define internal void @__zelo_lib_ctor() {{
+entry:
+{}  ret void
+}}
+define weak_odr void @zelo_lib_init() {{
+entry:
+  call void @__zelo_lib_ctor()
+  ret void
+}}
+@llvm.global_ctors = appending global [1 x {{ i32, ptr, ptr }}] [{{ i32, ptr, ptr }} {{ i32 65535, ptr @__zelo_lib_ctor, ptr null }}]
+"#,
+                metallib_init
+            )
+        } else {
+            // C entry point wrapper calling `@zelo_set_args`, registering embedded AOT `.metallib`, then `@zl_main()`
+            format!(
+                r#"
 define i32 @main(i32 %argc, ptr %argv) {{
 entry:
   call void @zelo_set_args(i32 %argc, ptr %argv)
@@ -369,8 +797,9 @@ entry:
   ret i32 %code
 }}
 "#,
-            metallib_init
-        );
+                metallib_init
+            )
+        };
 
         out.push_str(&self.globals);
         out.push_str(&metallib_glob);
@@ -402,6 +831,8 @@ entry:
         }
 
         let escaped_vars = collect_escaped_vars(func);
+        let fn_has_gpu = crate::block_uses_gpu(&func.body);
+        let needs_entry_sync = self.uses_gpu && !fn_has_gpu && block_touches_containers(&func.body);
         let mut fg = FnGen {
             mctx: self,
             fn_name: func.name.clone(),
@@ -422,7 +853,12 @@ entry:
             current_ensures: func.ensures.clone(),
             escaped_vars,
             drop_scopes: Vec::new(),
+            gpu_dirty: fn_has_gpu,
+            in_loop_depth: 0,
         };
+        if needs_entry_sync {
+            fg.body.push_str("  call void @zelo_gpu_sync()\n");
+        }
 
         for p in &func.params {
             if is_by_ref_param(p) {
@@ -495,7 +931,11 @@ entry:
         }
 
         let mut res = String::new();
-        let linkage = if func.name == "main" { "" } else { "internal " };
+        let linkage = if func.name == "main" || fg.mctx.exported_names.contains(&func.name) {
+            ""
+        } else {
+            "internal "
+        };
         let attrs = if func.name.contains("__spec_") {
             " alwaysinline nounwind"
         } else {
@@ -560,9 +1000,21 @@ struct FnGen<'a, 'b> {
     escaped_vars: HashSet<String>,
     /// LIFO stack of deterministic RAII drop scopes + thread-local scoped string arenas.
     drop_scopes: Vec<DropScope>,
+    /// True iff async Metal GPU work may still be in flight for this function's CPU accesses.
+    gpu_dirty: bool,
+    in_loop_depth: usize,
 }
 
 impl<'a, 'b> FnGen<'a, 'b> {
+    fn emit_gpu_sync_if_dirty(&mut self) {
+        if self.gpu_dirty && self.pinned_vec_ptrs.is_empty() && self.pinned_table_cols.is_empty() {
+            let _ = writeln!(self.body, "  call void @zelo_gpu_sync()");
+            if self.in_loop_depth == 0 {
+                self.gpu_dirty = false;
+            }
+        }
+    }
+
     fn is_bounds_proved(&self, span: Span) -> bool {
         self.mctx
             .proofs
@@ -904,6 +1356,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
                         span: lv_span,
                         ..
                     } => {
+                        self.emit_gpu_sync_if_dirty();
                         let idx_v = self.emit_expr(index);
                         let col_ptr = self.load_table_col_ptr(table_var, table_name, *col_idx);
                         if !self.is_bounds_proved(*lv_span) {
@@ -929,6 +1382,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
                     }
                     HirLValue::VecIndex { base, elem_ty, index, span: lv_span } => {
                         if let HirLValue::Var { name, .. } = base.as_ref() {
+                            self.emit_gpu_sync_if_dirty();
                             let idx_v = self.emit_expr(index);
                             let data_ptr = self.load_vec_data_ptr(name);
                             if !self.is_bounds_proved(*lv_span) {
@@ -991,6 +1445,12 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 }
             }
             HirStmt::While { cond, body, .. } => {
+                let body_has_gpu = crate::block_uses_gpu(body);
+                if !body_has_gpu && block_touches_containers(body) {
+                    self.emit_gpu_sync_if_dirty();
+                } else if body_has_gpu {
+                    self.gpu_dirty = true;
+                }
                 let l_cond = self.fresh_lbl("while_cond");
                 let l_body = self.fresh_lbl("while_body");
                 let l_end = self.fresh_lbl("while_end");
@@ -1001,23 +1461,35 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}", cv, l_body, l_end);
                 let _ = writeln!(self.body, "{}:", l_body);
                 self.loop_stack.push((l_cond.clone(), l_end.clone()));
+                self.in_loop_depth += 1;
                 self.terminated = false;
                 self.emit_loop_body_scoped(body);
+                self.in_loop_depth -= 1;
                 if !self.terminated {
                     let _ = writeln!(self.body, "  br label %{}", l_cond);
                 }
                 self.loop_stack.pop();
+                if body_has_gpu {
+                    self.gpu_dirty = true;
+                }
                 let _ = writeln!(self.body, "{}:", l_end);
                 self.terminated = false;
             }
             HirStmt::ForRange { var, start, end, inclusive, exec, body, .. } => {
                 if matches!(exec, ExecSpace::Par) {
+                    self.emit_gpu_sync_if_dirty();
                     self.emit_par_for(var, start, end, body);
                     return;
                 }
                 if matches!(exec, ExecSpace::Gpu) {
                     self.emit_gpu_for(var, start, end, body);
                     return;
+                }
+                let body_has_gpu = crate::block_uses_gpu(body);
+                if !body_has_gpu && block_touches_containers(body) {
+                    self.emit_gpu_sync_if_dirty();
+                } else if body_has_gpu {
+                    self.gpu_dirty = true;
                 }
                 let s_val = self.emit_expr(start);
                 let e_val = self.emit_expr(end);
@@ -1047,12 +1519,17 @@ impl<'a, 'b> FnGen<'a, 'b> {
 
                 let _ = writeln!(self.body, "{}:", l_body);
                 self.loop_stack.push((l_step.clone(), l_end.clone()));
+                self.in_loop_depth += 1;
                 self.terminated = false;
                 self.emit_loop_body_scoped(body);
+                self.in_loop_depth -= 1;
                 if !self.terminated {
                     let _ = writeln!(self.body, "  br label %{}", l_step);
                 }
                 self.loop_stack.pop();
+                if body_has_gpu {
+                    self.gpu_dirty = true;
+                }
 
                 let _ = writeln!(self.body, "{}:", l_step);
                 let i_cur = self.fresh_tmp();
@@ -1086,13 +1563,35 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 self.terminated = true;
             }
             HirStmt::Become { callee, args, .. } => {
+                let target_params: Vec<bool> = self
+                    .mctx
+                    .fn_map
+                    .get(callee)
+                    .map(|f| f.params.iter().map(is_by_ref_param).collect())
+                    .unwrap_or_default();
                 let mut arg_strs = Vec::new();
-                for (mode, a) in args {
-                    if matches!(mode, ParamMode::Mut) {
+                let mut uses_local_alloca = false;
+                for (idx, (mode, a)) in args.iter().enumerate() {
+                    let pass_ref = target_params.get(idx).copied().unwrap_or_else(|| {
+                        matches!(mode, ParamMode::Mut | ParamMode::Ref)
+                            || matches!(a.ty, Ty::Table(_) | Ty::Vec(_) | Ty::Slice(_))
+                    });
+                    if pass_ref {
                         if let HirExprKind::Var(n) = &a.kind {
-                            arg_strs.push(format!("ptr {}", self.locals[n].ptr));
+                            let p = self.locals[n].ptr.clone();
+                            if !p.starts_with("%arg_") {
+                                uses_local_alloca = true;
+                            }
+                            arg_strs.push(format!("ptr {}", p));
                             continue;
                         }
+                        let v = self.emit_expr(a);
+                        let ltty = llvm_ty(&a.ty);
+                        let tmp_slot = self.alloca_entry("become_ref", &a.ty);
+                        let _ = writeln!(self.body, "  store {} {}, ptr {}", ltty, v, tmp_slot);
+                        uses_local_alloca = true;
+                        arg_strs.push(format!("ptr {}", tmp_slot));
+                        continue;
                     }
                     let v = self.emit_expr(a);
                     arg_strs.push(format!("{} {}", llvm_ty(&a.ty), v));
@@ -1100,12 +1599,20 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let llvm_callee = format!("zl_{}", callee);
                 let cc = if self.mctx.tail_fns.contains(callee) { "fastcc " } else { "" };
                 let must_check_or_drop = !self.current_ensures.is_empty() || self.has_active_cleanups();
+                let congruent_sig = self
+                    .mctx
+                    .fn_map
+                    .get(&self.fn_name)
+                    .zip(self.mctx.fn_map.get(callee))
+                    .is_some_and(|(caller_f, callee_f)| musttail_compatible(caller_f, callee_f));
                 let kw = if !must_check_or_drop
+                    && !uses_local_alloca
+                    && congruent_sig
                     && self.mctx.tail_fns.contains(callee)
                     && self.mctx.tail_fns.contains(&self.fn_name)
                 {
                     "musttail call"
-                } else if !must_check_or_drop {
+                } else if !must_check_or_drop && !uses_local_alloca {
                     "tail call"
                 } else {
                     "call"
@@ -1215,11 +1722,13 @@ impl<'a, 'b> FnGen<'a, 'b> {
             self.pack_gpu_args(gid, &msl.ptr_bindings, &msl.scalar_bindings);
 
         let use_tg = if msl.uses_shared { 1 } else { 0 };
+        let write_mask = compute_gpu_write_mask(body, &msl.ptr_bindings);
         let _ = writeln!(
             self.body,
-            "  call void @zelo_gpu_for_2d(ptr {}, ptr {}, i64 {}, i64 {}, i64 {}, i64 {}, ptr {}, ptr {}, i32 {}, ptr {}, i32 {}, i32 {})",
-            msl_glob, kname_glob, r0, r1, c0, c1, ptrs_arg, lens_arg, n_ptrs, scalars_arg, n_scalars, use_tg
+            "  call void @zelo_gpu_for_2d(ptr {}, ptr {}, i64 {}, i64 {}, i64 {}, i64 {}, ptr {}, ptr {}, i32 {}, ptr {}, i32 {}, i32 {}, i64 {})",
+            msl_glob, kname_glob, r0, r1, c0, c1, ptrs_arg, lens_arg, n_ptrs, scalars_arg, n_scalars, use_tg, write_mask as i64
         );
+        self.gpu_dirty = true;
     }
 
     fn emit_gpu_for(&mut self, var: &str, start: &HirExpr, end: &HirExpr, body: &HirBlock) {
@@ -1239,11 +1748,13 @@ impl<'a, 'b> FnGen<'a, 'b> {
         let (ptrs_arg, lens_arg, n_ptrs, scalars_arg, n_scalars) =
             self.pack_gpu_args(gid, &msl.ptr_bindings, &msl.scalar_bindings);
 
+        let write_mask = compute_gpu_write_mask(body, &msl.ptr_bindings);
         let _ = writeln!(
             self.body,
-            "  call void @zelo_gpu_for(ptr {}, ptr {}, i64 {}, i64 {}, ptr {}, ptr {}, i32 {}, ptr {}, i32 {})",
-            msl_glob, kname_glob, s_val, e_val, ptrs_arg, lens_arg, n_ptrs, scalars_arg, n_scalars
+            "  call void @zelo_gpu_for(ptr {}, ptr {}, i64 {}, i64 {}, ptr {}, ptr {}, i32 {}, ptr {}, i32 {}, i64 {})",
+            msl_glob, kname_glob, s_val, e_val, ptrs_arg, lens_arg, n_ptrs, scalars_arg, n_scalars, write_mask as i64
         );
+        self.gpu_dirty = true;
     }
 
     fn emit_gpu_reduce(
@@ -1352,20 +1863,22 @@ impl<'a, 'b> FnGen<'a, 'b> {
                     GpuPtrBinding::TableCol { table_var, table_name, col_idx, elem_ty, .. } => {
                         let cp = self.load_table_col_ptr(table_var, table_name, *col_idx);
                         let slot = self.locals[table_var].ptr.clone();
-                        let cap_p = self.fresh_tmp();
-                        let cap_v = self.fresh_tmp();
+                        let len_p = self.fresh_tmp();
+                        let len_v = self.fresh_tmp();
                         let bytes_v = self.fresh_tmp();
+                        // Load field 0 (`len`) rather than `cap` so host-constructed C ABI `ZeloTable_*`
+                        // descriptors with `.cap = 0` work seamlessly on Metal 4 GPU too!
                         let _ = writeln!(
                             self.body,
-                            "  {} = getelementptr inbounds %table.{}, ptr {}, i32 0, i32 1",
-                            cap_p, table_name, slot
+                            "  {} = getelementptr inbounds %table.{}, ptr {}, i32 0, i32 0",
+                            len_p, table_name, slot
                         );
-                        let _ = writeln!(self.body, "  {} = load i64, ptr {}", cap_v, cap_p);
+                        let _ = writeln!(self.body, "  {} = load i64, ptr {}", len_v, len_p);
                         let _ = writeln!(
                             self.body,
                             "  {} = mul i64 {}, {}",
                             bytes_v,
-                            cap_v,
+                            len_v,
                             elem_ty.byte_size().max(1)
                         );
                         (cp, bytes_v)
@@ -1373,13 +1886,18 @@ impl<'a, 'b> FnGen<'a, 'b> {
                     GpuPtrBinding::VecBuf { vec_var, elem_ty, .. } => {
                         let dp = self.load_vec_data_ptr(vec_var);
                         let slot = self.locals[vec_var].ptr.clone();
+                        let is_slice = matches!(
+                            self.locals.get(vec_var).map(|s| &s.ty),
+                            Some(Ty::Slice(_))
+                        );
+                        let len_field = if is_slice { 0 } else { 1 };
                         let cap_p = self.fresh_tmp();
                         let cap_v = self.fresh_tmp();
                         let bytes_v = self.fresh_tmp();
                         let _ = writeln!(
                             self.body,
-                            "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 1",
-                            cap_p, slot
+                            "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 {}",
+                            cap_p, slot, len_field
                         );
                         let _ = writeln!(self.body, "  {} = load i64, ptr {}", cap_v, cap_p);
                         let _ = writeln!(
@@ -1513,6 +2031,8 @@ impl<'a, 'b> FnGen<'a, 'b> {
             current_ensures: Vec::new(),
             escaped_vars: HashSet::new(),
             drop_scopes: Vec::new(),
+            gpu_dirty: false,
+            in_loop_depth: 0,
         };
 
         let iv_slot = inner_fg.alloca_entry(var, &Ty::I64);
@@ -1659,6 +2179,8 @@ impl<'a, 'b> FnGen<'a, 'b> {
             current_ensures: Vec::new(),
             escaped_vars: HashSet::new(),
             drop_scopes: Vec::new(),
+            gpu_dirty: false,
+            in_loop_depth: 0,
         };
 
         let neutral = if is_fp {
@@ -1882,7 +2404,14 @@ impl<'a, 'b> FnGen<'a, 'b> {
             }
         }
 
-        // 2. Captured Vec data buffers -> `ptr noalias align 64` + `i64` length
+        // 2. Captured Vec/Slice data buffers:
+        //    - Owned `Vec<T>` gets `ptr noalias align 64` when no `Slice<T>` is captured (disjoint allocations).
+        //    - `Slice<T>` views may have unaligned element offsets or alias another captured Vec/Slice,
+        //      so omit `align 64` on `Slice<T>` and omit `noalias` across Vec/Slice captures if any slice is present.
+        let has_slice_capture = cap
+            .vecs
+            .iter()
+            .any(|v| matches!(self.locals.get(v).map(|s| &s.ty), Some(Ty::Slice(_))));
         for vvar in &cap.vecs {
             let data_ptr = self.load_vec_data_ptr(vvar);
             let gep = self.fresh_tmp();
@@ -1895,7 +2424,14 @@ impl<'a, 'b> FnGen<'a, 'b> {
             ctx_fields.push("ptr".to_string());
 
             let pname = format!("%pvec_{}", sanitize(vvar));
-            kernel_params.push(format!("ptr noalias align 64 {}", pname));
+            let is_slice = matches!(self.locals.get(vvar).map(|s| &s.ty), Some(Ty::Slice(_)));
+            if is_slice {
+                kernel_params.push(format!("ptr {}", pname));
+            } else if has_slice_capture {
+                kernel_params.push(format!("ptr align 64 {}", pname));
+            } else {
+                kernel_params.push(format!("ptr noalias align 64 {}", pname));
+            }
             let _ = writeln!(
                 tramp_loads,
                 "  %cg_{} = getelementptr inbounds {}, ptr %ctx, i32 0, i32 {}",
@@ -2419,9 +2955,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 "0".to_string()
             }
             HirExprKind::VecIndex { vec, index } => {
-                if self.mctx.uses_gpu && self.pinned_vec_ptrs.is_empty() {
-                    let _ = writeln!(self.body, "  call void @zelo_gpu_sync()");
-                }
+                self.emit_gpu_sync_if_dirty();
                 let idx_v = self.emit_expr(index);
                 if let HirExprKind::Var(n) = &vec.kind {
                     let dp = self.load_vec_data_ptr(n);
@@ -2441,7 +2975,38 @@ impl<'a, 'b> FnGen<'a, 'b> {
                     let _ = writeln!(self.body, "  {} = load {}, ptr {}", res, llvm_ty(&expr.ty), ep);
                     res
                 } else {
-                    zero_literal(&expr.ty)
+                    let vv = self.emit_expr(vec);
+                    let lv = self.fresh_tmp();
+                    let dp = self.fresh_tmp();
+                    let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 0", lv, vv);
+                    let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 2", dp, vv);
+                    if !self.is_bounds_proved(expr.span) {
+                        let lt0 = self.fresh_tmp();
+                        let ge_len = self.fresh_tmp();
+                        let oob = self.fresh_tmp();
+                        let l_ok = self.fresh_lbl("vidx_ok");
+                        let l_trap = self.fresh_lbl("vidx_oob");
+                        let _ = writeln!(self.body, "  {} = icmp slt i64 {}, 0", lt0, idx_v);
+                        let _ = writeln!(self.body, "  {} = icmp sge i64 {}, {}", ge_len, idx_v, lv);
+                        let _ = writeln!(self.body, "  {} = or i1 {}, {}", oob, lt0, ge_len);
+                        let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}", oob, l_trap, l_ok);
+                        let _ = writeln!(self.body, "{}:", l_trap);
+                        let _ = writeln!(self.body, "  call void @zelo_bounds_trap(i64 {}, i64 {})", idx_v, lv);
+                        let _ = writeln!(self.body, "  unreachable");
+                        let _ = writeln!(self.body, "{}:", l_ok);
+                    }
+                    let ep = self.fresh_tmp();
+                    let res = self.fresh_tmp();
+                    let _ = writeln!(
+                        self.body,
+                        "  {} = getelementptr inbounds {}, ptr {}, i64 {}",
+                        ep,
+                        llvm_ty(&expr.ty),
+                        dp,
+                        idx_v
+                    );
+                    let _ = writeln!(self.body, "  {} = load {}, ptr {}", res, llvm_ty(&expr.ty), ep);
+                    res
                 }
             }
             HirExprKind::TableNew { table_name, capacity, zeroed } => {
@@ -2560,9 +3125,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 "0".to_string()
             }
             HirExprKind::TableColIndex { table, table_name, col_idx, index, .. } => {
-                if self.mctx.uses_gpu && self.pinned_table_cols.is_empty() {
-                    let _ = writeln!(self.body, "  call void @zelo_gpu_sync()");
-                }
+                self.emit_gpu_sync_if_dirty();
                 let idx_v = self.emit_expr(index);
                 if let HirExprKind::Var(n) = &table.kind {
                     let cp = self.load_table_col_ptr(n, table_name, *col_idx);
@@ -2740,6 +3303,71 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let _ = writeln!(self.body, "  {} = call ptr @zelo_str_slice(ptr {}, i64 {}, i64 {})", r, s, lo, hi);
                 r
             }
+            HirExprKind::VecSlice { base, start, end } => {
+                let lo = self.emit_expr(start);
+                let hi = self.emit_expr(end);
+                let elem_ty = match &base.ty {
+                    Ty::Vec(t) | Ty::Slice(t) => (**t).clone(),
+                    _ => Ty::I64,
+                };
+                let (base_len, base_ptr) = if let HirExprKind::Var(n) = &base.kind {
+                    let len_v = if let Some(pl) = self.pinned_vec_lens.get(n) {
+                        pl.clone()
+                    } else {
+                        let slot = self.locals[n].ptr.clone();
+                        let lp = self.fresh_tmp();
+                        let lv = self.fresh_tmp();
+                        let _ = writeln!(self.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 0", lp, slot);
+                        let _ = writeln!(self.body, "  {} = load i64, ptr {}", lv, lp);
+                        lv
+                    };
+                    (len_v, self.load_vec_data_ptr(n))
+                } else {
+                    let bv = self.emit_expr(base);
+                    let lv = self.fresh_tmp();
+                    let dp = self.fresh_tmp();
+                    let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 0", lv, bv);
+                    let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 2", dp, bv);
+                    (lv, dp)
+                };
+                if !self.is_bounds_proved(expr.span) {
+                    let c1 = self.fresh_tmp();
+                    let c2 = self.fresh_tmp();
+                    let c3 = self.fresh_tmp();
+                    let o12 = self.fresh_tmp();
+                    let bad = self.fresh_tmp();
+                    let l_ok = self.fresh_lbl("vslice_ok");
+                    let l_trap = self.fresh_lbl("vslice_oob");
+                    let _ = writeln!(self.body, "  {} = icmp slt i64 {}, 0", c1, lo);
+                    let _ = writeln!(self.body, "  {} = icmp slt i64 {}, {}", c2, hi, lo);
+                    let _ = writeln!(self.body, "  {} = icmp sgt i64 {}, {}", c3, hi, base_len);
+                    let _ = writeln!(self.body, "  {} = or i1 {}, {}", o12, c1, c2);
+                    let _ = writeln!(self.body, "  {} = or i1 {}, {}", bad, o12, c3);
+                    let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}", bad, l_trap, l_ok);
+                    let _ = writeln!(self.body, "{}:", l_trap);
+                    let _ = writeln!(self.body, "  call void @zelo_bounds_trap(i64 {}, i64 {})", hi, base_len);
+                    let _ = writeln!(self.body, "  unreachable");
+                    let _ = writeln!(self.body, "{}:", l_ok);
+                }
+                let slen = self.fresh_tmp();
+                let sptr = self.fresh_tmp();
+                let v0 = self.fresh_tmp();
+                let v1 = self.fresh_tmp();
+                let v2 = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = sub i64 {}, {}", slen, hi, lo);
+                let _ = writeln!(
+                    self.body,
+                    "  {} = getelementptr inbounds {}, ptr {}, i64 {}",
+                    sptr,
+                    llvm_ty(&elem_ty),
+                    base_ptr,
+                    lo
+                );
+                let _ = writeln!(self.body, "  {} = insertvalue %ZeloVec undef, i64 {}, 0", v0, slen);
+                let _ = writeln!(self.body, "  {} = insertvalue %ZeloVec {}, i64 0, 1", v1, v0);
+                let _ = writeln!(self.body, "  {} = insertvalue %ZeloVec {}, ptr {}, 2", v2, v1, sptr);
+                v2
+            }
             HirExprKind::StrInterp { parts } => {
                 let mut acc: Option<String> = None;
                 for part in parts {
@@ -2820,7 +3448,8 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 if let Some(tv) = self.emit_block(then_block) {
                     if !self.terminated {
                         if let Some(ref rs) = res_slot {
-                            let _ = writeln!(self.body, "  store {} {}, ptr {}", llvm_ty(&expr.ty), tv, rs);
+                            let ctv = self.coerce_val(&tv, &then_block.ty, &expr.ty);
+                            let _ = writeln!(self.body, "  store {} {}, ptr {}", llvm_ty(&expr.ty), ctv, rs);
                         }
                     }
                 }
@@ -2834,7 +3463,8 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 if let Some(ev) = self.emit_block(else_block) {
                     if !self.terminated {
                         if let Some(ref rs) = res_slot {
-                            let _ = writeln!(self.body, "  store {} {}, ptr {}", llvm_ty(&expr.ty), ev, rs);
+                            let cev = self.coerce_val(&ev, &else_block.ty, &expr.ty);
+                            let _ = writeln!(self.body, "  store {} {}, ptr {}", llvm_ty(&expr.ty), cev, rs);
                         }
                     }
                 }
@@ -3394,6 +4024,25 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let _ = writeln!(self.body, "  {} = call i64 @zelo_http_respond(i64 {}, i64 {}, ptr {}, ptr {})", r, c, st, ct, bd);
                 return r;
             }
+            "http_sse_begin" => {
+                let c = self.emit_expr(&args[0].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_http_sse_begin(i64 {})", r, c);
+                return r;
+            }
+            "http_sse_send" => {
+                let c = self.emit_expr(&args[0].1);
+                let d = self.emit_expr(&args[1].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_http_sse_send(i64 {}, ptr {})", r, c, d);
+                return r;
+            }
+            "http_sse_end" => {
+                let c = self.emit_expr(&args[0].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_http_sse_end(i64 {})", r, c);
+                return r;
+            }
             "http_close" => {
                 let fd = self.emit_expr(&args[0].1);
                 let r = self.fresh_tmp();
@@ -3416,6 +4065,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
             }
             "gpu_sync" => {
                 let _ = writeln!(self.body, "  call void @zelo_gpu_sync()");
+                self.gpu_dirty = false;
                 return "0".to_string();
             }
             "gpu_matmul_f32" | "gpu_matmul_f16" if args.len() == 6 => {
@@ -3447,6 +4097,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
                     "  call void {}(ptr {}, i64 {}, ptr {}, i64 {}, ptr {}, i64 {}, i64 {}, i64 {}, i64 {})",
                     rt_fn, c_ptr, c_len, a_ptr, a_len, b_ptr, b_len, m, n, k
                 );
+                self.gpu_dirty = true;
                 return "0".to_string();
             }
             "gpu_matmul_f16_off" if args.len() == 9 => {
@@ -3491,9 +4142,10 @@ impl<'a, 'b> FnGen<'a, 'b> {
                     "  call void @zelo_gpu_matmul_f16_off(ptr {}, i64 {}, i64 {}, ptr {}, i64 {}, i64 {}, ptr {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {})",
                     c_ptr, c_len, c_off, a_ptr, a_len, a_off, b_ptr, b_len, b_off, m, n, k
                 );
+                self.gpu_dirty = true;
                 return "0".to_string();
             }
-            "gpu_matmul_q8_off" if args.len() == 11 => {
+            "gpu_matmul_q8_off" | "gpu_matmul_q4_off" if args.len() == 11 => {
                 let extract_vec = |this: &mut Self, e: &HirExpr| -> (String, String) {
                     if let HirExprKind::Var(n) = &e.kind {
                         let slot = this.locals[n].ptr.clone();
@@ -3517,11 +4169,17 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let m = self.emit_expr(&args[8].1);
                 let n = self.emit_expr(&args[9].1);
                 let k = self.emit_expr(&args[10].1);
+                let rt_fn = if callee == "gpu_matmul_q4_off" {
+                    "@zelo_gpu_matmul_q4_off"
+                } else {
+                    "@zelo_gpu_matmul_q8_off"
+                };
                 let _ = writeln!(
                     self.body,
-                    "  call void @zelo_gpu_matmul_q8_off(ptr {}, i64 {}, i64 {}, ptr {}, i64 {}, i64 {}, ptr {}, i64 {}, i64 {}, ptr {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {})",
-                    c_ptr, c_len, c_off, a_ptr, a_len, a_off, q_ptr, q_len, q_off, s_ptr, s_len, s_off, m, n, k
+                    "  call void {}(ptr {}, i64 {}, i64 {}, ptr {}, i64 {}, i64 {}, ptr {}, i64 {}, i64 {}, ptr {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {})",
+                    rt_fn, c_ptr, c_len, c_off, a_ptr, a_len, a_off, q_ptr, q_len, q_off, s_ptr, s_len, s_off, m, n, k
                 );
+                self.gpu_dirty = true;
                 return "0".to_string();
             }
             "sha256_bench" => {
@@ -3550,6 +4208,12 @@ impl<'a, 'b> FnGen<'a, 'b> {
                     arg_strs.push(format!("ptr {}", self.locals[n].ptr));
                     continue;
                 }
+                let v = self.emit_expr(a);
+                let ltty = llvm_ty(&a.ty);
+                let tmp_slot = self.alloca_entry("arg_ref", &a.ty);
+                let _ = writeln!(self.body, "  store {} {}, ptr {}", ltty, v, tmp_slot);
+                arg_strs.push(format!("ptr {}", tmp_slot));
+                continue;
             }
             let v = self.emit_expr(a);
             arg_strs.push(format!("{} {}", llvm_ty(&a.ty), v));
@@ -3567,6 +4231,9 @@ impl<'a, 'b> FnGen<'a, 'b> {
         };
         if *ret_ty == Ty::Void {
             let _ = writeln!(self.body, "  call {}void @{}({})", cc, llvm_callee, arg_strs.join(", "));
+            if self.mctx.uses_gpu {
+                self.gpu_dirty = true;
+            }
             "0".to_string()
         } else {
             let r = self.fresh_tmp();
@@ -3579,6 +4246,9 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 llvm_callee,
                 arg_strs.join(", ")
             );
+            if self.mctx.uses_gpu {
+                self.gpu_dirty = true;
+            }
             r
         }
     }
@@ -3832,6 +4502,159 @@ fn scan_expr_captures(
 fn is_by_ref_param(p: &HirParam) -> bool {
     matches!(p.mode, ParamMode::Mut | ParamMode::Ref)
         || matches!(p.ty, Ty::Table(_) | Ty::Vec(_) | Ty::Slice(_))
+}
+
+fn musttail_compatible(caller: &HirFn, callee: &HirFn) -> bool {
+    if caller.params.len() != callee.params.len() || llvm_ty(&caller.ret_ty) != llvm_ty(&callee.ret_ty) {
+        return false;
+    }
+    for (cp, qp) in caller.params.iter().zip(callee.params.iter()) {
+        let c_ref = is_by_ref_param(cp);
+        let q_ref = is_by_ref_param(qp);
+        if c_ref != q_ref {
+            return false;
+        }
+        if !c_ref && llvm_ty(&cp.ty) != llvm_ty(&qp.ty) {
+            return false;
+        }
+    }
+    true
+}
+
+fn collect_gpu_written_targets(blk: &HirBlock, vecs: &mut HashSet<String>, tcols: &mut HashSet<(String, usize)>) {
+    for stmt in &blk.stmts {
+        match stmt {
+            HirStmt::Assign { target, .. } => match target {
+                HirLValue::VecIndex { base, .. } => {
+                    if let HirLValue::Var { name, .. } = base.as_ref() {
+                        vecs.insert(name.clone());
+                    }
+                }
+                HirLValue::TableColIndex { table_var, col_idx, .. } => {
+                    tcols.insert((table_var.clone(), *col_idx));
+                }
+                _ => {}
+            },
+            HirStmt::If { then_block, else_block, .. } => {
+                collect_gpu_written_targets(then_block, vecs, tcols);
+                if let Some(eb) = else_block {
+                    collect_gpu_written_targets(eb, vecs, tcols);
+                }
+            }
+            HirStmt::While { body, .. } | HirStmt::ForRange { body, .. } => {
+                collect_gpu_written_targets(body, vecs, tcols);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn compute_gpu_write_mask(body: &HirBlock, bindings: &[GpuPtrBinding]) -> u64 {
+    let mut w_vecs = HashSet::new();
+    let mut w_tcols = HashSet::new();
+    collect_gpu_written_targets(body, &mut w_vecs, &mut w_tcols);
+    let mut mask = 0u64;
+    for (idx, pb) in bindings.iter().enumerate() {
+        let is_written = match pb {
+            GpuPtrBinding::VecBuf { vec_var, .. } => w_vecs.contains(vec_var),
+            GpuPtrBinding::TableCol { table_var, col_idx, .. } => {
+                w_tcols.contains(&(table_var.clone(), *col_idx))
+            }
+        };
+        if is_written {
+            if idx < 64 {
+                mask |= 1u64 << idx;
+            } else {
+                return u64::MAX;
+            }
+        }
+    }
+    mask
+}
+
+fn block_touches_containers(blk: &HirBlock) -> bool {
+    for s in &blk.stmts {
+        match s {
+            HirStmt::Let { value, .. } | HirStmt::Expr(value) | HirStmt::Assert { cond: value, .. } => {
+                if expr_touches_containers(value) {
+                    return true;
+                }
+            }
+            HirStmt::Assign { target, value, .. } => {
+                if matches!(target, HirLValue::VecIndex { .. } | HirLValue::TableColIndex { .. })
+                    || expr_touches_containers(value)
+                {
+                    return true;
+                }
+            }
+            HirStmt::If { cond, then_block, else_block, .. } => {
+                if expr_touches_containers(cond)
+                    || block_touches_containers(then_block)
+                    || else_block.as_ref().is_some_and(block_touches_containers)
+                {
+                    return true;
+                }
+            }
+            HirStmt::While { cond, body, .. } => {
+                if expr_touches_containers(cond) || block_touches_containers(body) {
+                    return true;
+                }
+            }
+            HirStmt::ForRange { start, end, body, .. } => {
+                if expr_touches_containers(start)
+                    || expr_touches_containers(end)
+                    || block_touches_containers(body)
+                {
+                    return true;
+                }
+            }
+            HirStmt::Return { value: Some(v), .. } => {
+                if expr_touches_containers(v) {
+                    return true;
+                }
+            }
+            HirStmt::Become { args, .. } => {
+                if args.iter().any(|(_, a)| expr_touches_containers(a)) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    blk.tail_expr.as_deref().is_some_and(expr_touches_containers)
+}
+
+fn expr_touches_containers(e: &HirExpr) -> bool {
+    match &e.kind {
+        HirExprKind::VecIndex { .. } | HirExprKind::TableColIndex { .. } => true,
+        HirExprKind::Binary { lhs, rhs, .. } => {
+            expr_touches_containers(lhs) || expr_touches_containers(rhs)
+        }
+        HirExprKind::Unary { operand, .. }
+        | HirExprKind::Cast { expr: operand, .. }
+        | HirExprKind::Field { base: operand, .. }
+        | HirExprKind::VecLen { vec: operand }
+        | HirExprKind::TableLen { table: operand, .. } => expr_touches_containers(operand),
+        HirExprKind::Call { args, .. } => args.iter().any(|(_, a)| expr_touches_containers(a)),
+        HirExprKind::StructLit { fields, .. } => fields.iter().any(|(_, v)| expr_touches_containers(v)),
+        HirExprKind::EnumLit { payload, .. } => payload.iter().any(expr_touches_containers),
+        HirExprKind::IfExpr { cond, then_block, else_block } => {
+            expr_touches_containers(cond)
+                || block_touches_containers(then_block)
+                || block_touches_containers(else_block)
+        }
+        HirExprKind::Match { scrutinee, arms } => {
+            expr_touches_containers(scrutinee)
+                || arms.iter().any(|a| block_touches_containers(&a.body))
+        }
+        HirExprKind::ParReduce { init, start, end, body, .. } => {
+            expr_touches_containers(init)
+                || expr_touches_containers(start)
+                || expr_touches_containers(end)
+                || block_touches_containers(body)
+        }
+        _ => false,
+    }
 }
 
 fn block_has_become(blk: &HirBlock) -> bool {
@@ -4154,7 +4977,8 @@ fn expr_nested_returns_fresh(
             expr_nested_returns_fresh(table, fresh_vars, non_fresh_vars, known_fresh_fns)
                 && expr_nested_returns_fresh(index, fresh_vars, non_fresh_vars, known_fresh_fns)
         }
-        HirExprKind::StrSlice { base, start, end } => {
+        HirExprKind::StrSlice { base, start, end }
+        | HirExprKind::VecSlice { base, start, end } => {
             expr_nested_returns_fresh(base, fresh_vars, non_fresh_vars, known_fresh_fns)
                 && expr_nested_returns_fresh(start, fresh_vars, non_fresh_vars, known_fresh_fns)
                 && expr_nested_returns_fresh(end, fresh_vars, non_fresh_vars, known_fresh_fns)
@@ -4676,6 +5500,7 @@ fn expr_allocates_strings(expr: &HirExpr) -> bool {
                     | "gpu_matmul_f16"
                     | "gpu_matmul_f16_off"
                     | "gpu_matmul_q8_off"
+                    | "gpu_matmul_q4_off"
                     | "__map_new"
                     | "__map_len"
                     | "__map_insert"

@@ -27,6 +27,7 @@
 
 typedef struct {
     const char *name;
+    const char *msl_ptr;
     uint64_t key_hash;
     BOOL use_metal4;
     id<MTLComputePipelineState> pso;
@@ -316,7 +317,21 @@ static NSString *zelo_pso_cache_path(const char *msl_src, const char *kernel_nam
     return [dirStr stringByAppendingPathComponent:fname];
 }
 
+static const char *ZELO_GEMM_MSL;
+static const char *ZELO_MPP_GEMM_MSL;
+
 static id<MTLComputePipelineState> zelo_get_pipeline_ex(const char *msl_src, const char *kernel_name, BOOL use_metal4) {
+    // O(1) pointer fast path ONLY for internal immutable static MSL tables (never for external caller buffers!)
+    // Always compares kernel_name contents via strcmp to prevent mutable name buffer false hits.
+    if (msl_src == ZELO_GEMM_MSL || msl_src == ZELO_MPP_GEMM_MSL) {
+        for (int i = 0; i < g_num_pipelines; i++) {
+            if (g_pipelines[i].msl_ptr == msl_src &&
+                g_pipelines[i].use_metal4 == use_metal4 &&
+                strcmp(g_pipelines[i].name, kernel_name) == 0) {
+                return g_pipelines[i].pso;
+            }
+        }
+    }
     uint64_t khash = zl_fnv1a(msl_src, kernel_name, use_metal4 ? "m4" : "m3");
     for (int i = 0; i < g_num_pipelines; i++) {
         if (g_pipelines[i].key_hash == khash &&
@@ -408,6 +423,7 @@ static id<MTLComputePipelineState> zelo_get_pipeline_ex(const char *msl_src, con
 
         if (g_num_pipelines < MAX_PIPELINES) {
             g_pipelines[g_num_pipelines].name = strdup(kernel_name);
+            g_pipelines[g_num_pipelines].msl_ptr = (msl_src == ZELO_GEMM_MSL || msl_src == ZELO_MPP_GEMM_MSL) ? msl_src : NULL;
             g_pipelines[g_num_pipelines].key_hash = khash;
             g_pipelines[g_num_pipelines].use_metal4 = use_metal4;
             g_pipelines[g_num_pipelines].pso = pso;
@@ -459,7 +475,7 @@ static void zelo_prepare_batch_locked(void *const *ptrs, const size_t *lens, siz
     }
 }
 
-static id<MTLBuffer> zelo_wrap_buffer_locked(void *ptr, size_t byte_len) {
+static id<MTLBuffer> zelo_wrap_buffer_locked(void *ptr, size_t byte_len, int writable) {
     if (!ptr || byte_len == 0 || byte_len > SIZE_MAX - 16383) {
         zelo_gpu_bounds_trap("gpu_wrap_buffer", (int64_t)byte_len, 0);
     }
@@ -497,7 +513,9 @@ static id<MTLBuffer> zelo_wrap_buffer_locked(void *ptr, size_t byte_len) {
         }
     }
 
-    // Fallback for tiny/unaligned buffers: stage exact `byte_len` into shared MTLBuffer and copy back on gpu_sync()
+    // Fallback for tiny/unaligned/non-malloc buffers (e.g. static const .rodata or mmap):
+    // reuse an already-staged writable buffer if present, and ONLY register write-back on
+    // `zelo_gpu_sync()` when `writable != 0` so read-only/const host memory is NEVER written!
     for (size_t i = 0; i < g_num_staged; i++) {
         if (g_staged_hosts[i].host_ptr == ptr && g_staged_hosts[i].byte_len >= byte_len) {
             id<MTLBuffer> existing = g_staged_bufs[i];
@@ -512,21 +530,23 @@ static id<MTLBuffer> zelo_wrap_buffer_locked(void *ptr, size_t byte_len) {
         fprintf(stderr, "zelo-gpu: failed to stage buffer %p (len %zu)\n", ptr, byte_len);
         abort();
     }
-    if (g_num_staged >= g_cap_staged) {
-        size_t ncap = g_cap_staged == 0 ? 64 : g_cap_staged * 2;
-        if (ncap > SIZE_MAX / sizeof(HostRangeEntry)) abort();
-        HostRangeEntry *np = (HostRangeEntry *)realloc(g_staged_hosts, ncap * sizeof(HostRangeEntry));
-        if (!np) abort();
-        g_staged_hosts = np;
-        g_cap_staged = ncap;
+    if (writable) {
+        if (g_num_staged >= g_cap_staged) {
+            size_t ncap = g_cap_staged == 0 ? 64 : g_cap_staged * 2;
+            if (ncap > SIZE_MAX / sizeof(HostRangeEntry)) abort();
+            HostRangeEntry *np = (HostRangeEntry *)realloc(g_staged_hosts, ncap * sizeof(HostRangeEntry));
+            if (!np) abort();
+            g_staged_hosts = np;
+            g_cap_staged = ncap;
+        }
+        if (!g_staged_bufs) {
+            g_staged_bufs = [[NSMutableArray alloc] init];
+        }
+        g_staged_hosts[g_num_staged].host_ptr = ptr;
+        g_staged_hosts[g_num_staged].byte_len = byte_len;
+        [g_staged_bufs addObject:sbuf];
+        g_num_staged++;
     }
-    if (!g_staged_bufs) {
-        g_staged_bufs = [[NSMutableArray alloc] init];
-    }
-    g_staged_hosts[g_num_staged].host_ptr = ptr;
-    g_staged_hosts[g_num_staged].byte_len = byte_len;
-    [g_staged_bufs addObject:sbuf];
-    g_num_staged++;
     zelo_track_inflight_locked(ptr, byte_len, sbuf);
     return sbuf;
 }
@@ -597,7 +617,8 @@ void zelo_gpu_for(
     int64_t *byte_lens,
     int32_t n_ptrs,
     uint64_t *scalars,
-    int32_t n_scalars
+    int32_t n_scalars,
+    uint64_t write_mask
 ) {
     if (end <= start) return;
     zelo_validate_gpu_loop_args("gpu_for", 1, msl_src, kernel_name, ptrs, byte_lens, n_ptrs, scalars, n_scalars);
@@ -610,20 +631,27 @@ void zelo_gpu_for(
     @autoreleasepool {
         if (n_ptrs > 0) {
             size_t *lens = (size_t *)malloc((size_t)n_ptrs * sizeof(size_t));
-            if (!lens) abort();
-            for (int32_t i = 0; i < n_ptrs; i++) lens[i] = (size_t)byte_lens[i];
+            int *wflags = (int *)malloc((size_t)n_ptrs * sizeof(int));
+            if (!lens || !wflags) abort();
+            for (int32_t i = 0; i < n_ptrs; i++) {
+                lens[i] = (size_t)byte_lens[i];
+                wflags[i] = (i < 64) ? (int)((write_mask >> (uint32_t)i) & 1ULL) : 1;
+            }
             zelo_prepare_batch_locked((void *const *)ptrs, lens, (size_t)n_ptrs);
-            // If the same host ptr appears multiple times in one dispatch, wrap the max length first.
             for (int32_t i = 0; i < n_ptrs; i++) {
                 for (int32_t j = i + 1; j < n_ptrs; j++) {
-                    if (ptrs[j] == ptrs[i] && lens[j] > lens[i]) lens[i] = lens[j];
+                    if (ptrs[j] == ptrs[i]) {
+                        if (lens[j] > lens[i]) lens[i] = lens[j];
+                        if (wflags[j]) wflags[i] = 1;
+                    }
                 }
             }
             NSMutableArray<id<MTLBuffer>> *wrapped = [NSMutableArray arrayWithCapacity:(NSUInteger)n_ptrs];
             for (int32_t i = 0; i < n_ptrs; i++) {
-                [wrapped addObject:zelo_wrap_buffer_locked(ptrs[i], lens[i])];
+                [wrapped addObject:zelo_wrap_buffer_locked(ptrs[i], lens[i], wflags[i])];
             }
             free(lens);
+            free(wflags);
             zelo_ensure_encoder_locked();
             [g_active_enc setComputePipelineState:pso];
             int64_t range[2] = { start, end };
@@ -665,7 +693,8 @@ void zelo_gpu_for_2d(
     int32_t n_ptrs,
     uint64_t *scalars,
     int32_t n_scalars,
-    int32_t use_tg_grid
+    int32_t use_tg_grid,
+    uint64_t write_mask
 ) {
     if (r1 <= r0 || c1 <= c0) return;
     zelo_validate_gpu_loop_args("gpu_for_2d", 1, msl_src, kernel_name, ptrs, byte_lens, n_ptrs, scalars, n_scalars);
@@ -679,19 +708,27 @@ void zelo_gpu_for_2d(
     @autoreleasepool {
         if (n_ptrs > 0) {
             size_t *lens = (size_t *)malloc((size_t)n_ptrs * sizeof(size_t));
-            if (!lens) abort();
-            for (int32_t i = 0; i < n_ptrs; i++) lens[i] = (size_t)byte_lens[i];
+            int *wflags = (int *)malloc((size_t)n_ptrs * sizeof(int));
+            if (!lens || !wflags) abort();
+            for (int32_t i = 0; i < n_ptrs; i++) {
+                lens[i] = (size_t)byte_lens[i];
+                wflags[i] = (i < 64) ? (int)((write_mask >> (uint32_t)i) & 1ULL) : 1;
+            }
             zelo_prepare_batch_locked((void *const *)ptrs, lens, (size_t)n_ptrs);
             for (int32_t i = 0; i < n_ptrs; i++) {
                 for (int32_t j = i + 1; j < n_ptrs; j++) {
-                    if (ptrs[j] == ptrs[i] && lens[j] > lens[i]) lens[i] = lens[j];
+                    if (ptrs[j] == ptrs[i]) {
+                        if (lens[j] > lens[i]) lens[i] = lens[j];
+                        if (wflags[j]) wflags[i] = 1;
+                    }
                 }
             }
             NSMutableArray<id<MTLBuffer>> *wrapped = [NSMutableArray arrayWithCapacity:(NSUInteger)n_ptrs];
             for (int32_t i = 0; i < n_ptrs; i++) {
-                [wrapped addObject:zelo_wrap_buffer_locked(ptrs[i], lens[i])];
+                [wrapped addObject:zelo_wrap_buffer_locked(ptrs[i], lens[i], wflags[i])];
             }
             free(lens);
+            free(wflags);
             zelo_ensure_encoder_locked();
             [g_active_enc setComputePipelineState:pso];
             int64_t bounds[4] = { r0, r1, c0, c1 };
@@ -982,6 +1019,102 @@ static const char *ZELO_GEMM_MSL =
     "        acc = fma(float4(qv), av_s, acc);\n"
     "    }\n"
     "    *(device float4 *)(C + c_off + gid.y * N + col) = acc;\n"
+    "}\n"
+    "\n"
+    "kernel void zl_gemv_q4_vec8(\n"
+    "    device const half *A [[buffer(0)]],\n"
+    "    device const uchar *Q [[buffer(1)]],\n"
+    "    device const half *S [[buffer(2)]],\n"
+    "    device float *C [[buffer(3)]],\n"
+    "    constant uint *d [[buffer(4)]],\n"
+    "    uint2 tgid [[threadgroup_position_in_grid]],\n"
+    "    uint2 tid [[thread_position_in_threadgroup]])\n"
+    "{\n"
+    "    // Split-K=8 x 32-lane coalesced uchar4 Q4_0 (32-elem block scale, 8 cols/thread, 256 cols/TG)\n"
+    "    uint N = d[1], K = d[2], c_off = d[3], a_off = d[4], q_off = d[5], s_off = d[6];\n"
+    "    uint half_N = N >> 1;\n"
+    "    uint blocks_per_row = N >> 5;\n"
+    "    uint col8 = (tgid.x * 32 + tid.x) * 8;\n"
+    "    uint blk = col8 >> 5;\n"
+    "    threadgroup float4 sh0[8][32];\n"
+    "    threadgroup float4 sh1[8][32];\n"
+    "    float4 acc0 = float4(0.0f);\n"
+    "    float4 acc1 = float4(0.0f);\n"
+    "    if (col8 + 7 < N) {\n"
+    "        device const half *a = A + a_off;\n"
+    "        device const uchar *q = Q + q_off + (col8 >> 1);\n"
+    "        device const half *s = S + s_off + blk;\n"
+    "        for (uint k = tid.y; k < K; k += 8) {\n"
+    "            float av_s = (float)a[k] * (float)s[k * blocks_per_row];\n"
+    "            uchar4 qv = *(device const uchar4 *)(q + k * half_N);\n"
+    "            float4 w0 = float4(\n"
+    "                int(qv.x & 0x0Fu) - 8,\n"
+    "                int((qv.x >> 4) & 0x0Fu) - 8,\n"
+    "                int(qv.y & 0x0Fu) - 8,\n"
+    "                int((qv.y >> 4) & 0x0Fu) - 8\n"
+    "            );\n"
+    "            float4 w1 = float4(\n"
+    "                int(qv.z & 0x0Fu) - 8,\n"
+    "                int((qv.z >> 4) & 0x0Fu) - 8,\n"
+    "                int(qv.w & 0x0Fu) - 8,\n"
+    "                int((qv.w >> 4) & 0x0Fu) - 8\n"
+    "            );\n"
+    "            acc0 = fma(w0, av_s, acc0);\n"
+    "            acc1 = fma(w1, av_s, acc1);\n"
+    "        }\n"
+    "    }\n"
+    "    sh0[tid.y][tid.x] = acc0;\n"
+    "    sh1[tid.y][tid.x] = acc1;\n"
+    "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+    "    if (tid.y == 0 && col8 + 7 < N) {\n"
+    "        float4 tot0 = sh0[0][tid.x] + sh0[1][tid.x] + sh0[2][tid.x] + sh0[3][tid.x]\n"
+    "                    + sh0[4][tid.x] + sh0[5][tid.x] + sh0[6][tid.x] + sh0[7][tid.x];\n"
+    "        float4 tot1 = sh1[0][tid.x] + sh1[1][tid.x] + sh1[2][tid.x] + sh1[3][tid.x]\n"
+    "                    + sh1[4][tid.x] + sh1[5][tid.x] + sh1[6][tid.x] + sh1[7][tid.x];\n"
+    "        *(device float4 *)(C + c_off + col8)     = tot0;\n"
+    "        *(device float4 *)(C + c_off + col8 + 4) = tot1;\n"
+    "    }\n"
+    "}\n"
+    "\n"
+    "kernel void zl_gemm_q4_vec8(\n"
+    "    device const half *A [[buffer(0)]],\n"
+    "    device const uchar *Q [[buffer(1)]],\n"
+    "    device const half *S [[buffer(2)]],\n"
+    "    device float *C [[buffer(3)]],\n"
+    "    constant uint *d [[buffer(4)]],\n"
+    "    uint2 gid [[thread_position_in_grid]])\n"
+    "{\n"
+    "    uint M = d[0], N = d[1], K = d[2], c_off = d[3], a_off = d[4], q_off = d[5], s_off = d[6];\n"
+    "    uint col8 = gid.x * 8;\n"
+    "    if (gid.y >= M || col8 + 7 >= N) return;\n"
+    "    uint half_N = N >> 1;\n"
+    "    uint blocks_per_row = N >> 5;\n"
+    "    uint blk = col8 >> 5;\n"
+    "    device const half *a = A + a_off + gid.y * K;\n"
+    "    device const uchar *q = Q + q_off + (col8 >> 1);\n"
+    "    device const half *s = S + s_off + blk;\n"
+    "    float4 acc0 = float4(0.0f);\n"
+    "    float4 acc1 = float4(0.0f);\n"
+    "    for (uint k = 0; k < K; k++) {\n"
+    "        float av_s = (float)a[k] * (float)s[k * blocks_per_row];\n"
+    "        uchar4 qv = *(device const uchar4 *)(q + k * half_N);\n"
+    "        float4 w0 = float4(\n"
+    "            int(qv.x & 0x0Fu) - 8,\n"
+    "            int((qv.x >> 4) & 0x0Fu) - 8,\n"
+    "            int(qv.y & 0x0Fu) - 8,\n"
+    "            int((qv.y >> 4) & 0x0Fu) - 8\n"
+    "        );\n"
+    "        float4 w1 = float4(\n"
+    "            int(qv.z & 0x0Fu) - 8,\n"
+    "            int((qv.z >> 4) & 0x0Fu) - 8,\n"
+    "            int(qv.w & 0x0Fu) - 8,\n"
+    "            int((qv.w >> 4) & 0x0Fu) - 8\n"
+    "        );\n"
+    "        acc0 = fma(w0, av_s, acc0);\n"
+    "        acc1 = fma(w1, av_s, acc1);\n"
+    "    }\n"
+    "    *(device float4 *)(C + c_off + gid.y * N + col8)     = acc0;\n"
+    "    *(device float4 *)(C + c_off + gid.y * N + col8 + 4) = acc1;\n"
     "}\n";
 
 #if defined(__MAC_26_0)
@@ -1060,9 +1193,9 @@ void zelo_gpu_matmul_f32(
         if (M >= 64 && N >= 64 && K >= 32) {
             id<MTLComputePipelineState> pso = zelo_get_pipeline_ex(ZELO_MPP_GEMM_MSL, "zl_mpp_gemm_f32_64", YES);
             @autoreleasepool {
-                id<MTLBuffer> bufA = zelo_wrap_buffer_locked(a_ptr, a_bytes);
-                id<MTLBuffer> bufB = zelo_wrap_buffer_locked(b_ptr, b_bytes);
-                id<MTLBuffer> bufC = zelo_wrap_buffer_locked(c_ptr, c_bytes);
+                id<MTLBuffer> bufA = zelo_wrap_buffer_locked(a_ptr, a_bytes, 0);
+                id<MTLBuffer> bufB = zelo_wrap_buffer_locked(b_ptr, b_bytes, 0);
+                id<MTLBuffer> bufC = zelo_wrap_buffer_locked(c_ptr, c_bytes, 1);
                 zelo_ensure_encoder_locked();
                 [g_active_enc setComputePipelineState:pso];
                 uint32_t dims[4] = { (uint32_t)M, (uint32_t)N, (uint32_t)K, 0 };
@@ -1086,9 +1219,9 @@ void zelo_gpu_matmul_f32(
     id<MTLComputePipelineState> pso = zelo_get_pipeline(ZELO_GEMM_MSL, kname);
 
     @autoreleasepool {
-        id<MTLBuffer> bufA = zelo_wrap_buffer_locked(a_ptr, a_bytes);
-        id<MTLBuffer> bufB = zelo_wrap_buffer_locked(b_ptr, b_bytes);
-        id<MTLBuffer> bufC = zelo_wrap_buffer_locked(c_ptr, c_bytes);
+        id<MTLBuffer> bufA = zelo_wrap_buffer_locked(a_ptr, a_bytes, 0);
+        id<MTLBuffer> bufB = zelo_wrap_buffer_locked(b_ptr, b_bytes, 0);
+        id<MTLBuffer> bufC = zelo_wrap_buffer_locked(c_ptr, c_bytes, 1);
         zelo_ensure_encoder_locked();
         [g_active_enc setComputePipelineState:pso];
         uint32_t dims[4] = { (uint32_t)M, (uint32_t)N, (uint32_t)K, 0 };
@@ -1144,9 +1277,9 @@ void zelo_gpu_matmul_f16_off(
     if (M == 1 && (N & 3) == 0 && ((c_off & 3) == 0) && ((b_off & 3) == 0)) {
         id<MTLComputePipelineState> pso = zelo_get_pipeline(ZELO_GEMM_MSL, "zl_gemv_f16_vec4");
         @autoreleasepool {
-            id<MTLBuffer> bufA = zelo_wrap_buffer_locked(a_f16_ptr, a_bytes);
-            id<MTLBuffer> bufB = zelo_wrap_buffer_locked(b_f16_ptr, b_bytes);
-            id<MTLBuffer> bufC = zelo_wrap_buffer_locked(c_f32_ptr, c_bytes);
+            id<MTLBuffer> bufA = zelo_wrap_buffer_locked(a_f16_ptr, a_bytes, 0);
+            id<MTLBuffer> bufB = zelo_wrap_buffer_locked(b_f16_ptr, b_bytes, 0);
+            id<MTLBuffer> bufC = zelo_wrap_buffer_locked(c_f32_ptr, c_bytes, 1);
             zelo_ensure_encoder_locked();
             [g_active_enc setComputePipelineState:pso];
             [g_active_enc setBuffer:bufA offset:0 atIndex:0];
@@ -1168,9 +1301,9 @@ void zelo_gpu_matmul_f16_off(
             const char *kname = use128 ? "zl_mpp_gemm_f16_128" : "zl_mpp_gemm_f16_64";
             id<MTLComputePipelineState> pso = zelo_get_pipeline_ex(ZELO_MPP_GEMM_MSL, kname, YES);
             @autoreleasepool {
-                id<MTLBuffer> bufA = zelo_wrap_buffer_locked(a_f16_ptr, a_bytes);
-                id<MTLBuffer> bufB = zelo_wrap_buffer_locked(b_f16_ptr, b_bytes);
-                id<MTLBuffer> bufC = zelo_wrap_buffer_locked(c_f32_ptr, c_bytes);
+                id<MTLBuffer> bufA = zelo_wrap_buffer_locked(a_f16_ptr, a_bytes, 0);
+                id<MTLBuffer> bufB = zelo_wrap_buffer_locked(b_f16_ptr, b_bytes, 0);
+                id<MTLBuffer> bufC = zelo_wrap_buffer_locked(c_f32_ptr, c_bytes, 1);
                 zelo_ensure_encoder_locked();
                 [g_active_enc setComputePipelineState:pso];
                 [g_active_enc setBuffer:bufA offset:0 atIndex:0];
@@ -1193,9 +1326,9 @@ void zelo_gpu_matmul_f16_off(
 
     id<MTLComputePipelineState> pso = zelo_get_pipeline(ZELO_GEMM_MSL, "zl_gemm_f16_general");
     @autoreleasepool {
-        id<MTLBuffer> bufA = zelo_wrap_buffer_locked(a_f16_ptr, a_bytes);
-        id<MTLBuffer> bufB = zelo_wrap_buffer_locked(b_f16_ptr, b_bytes);
-        id<MTLBuffer> bufC = zelo_wrap_buffer_locked(c_f32_ptr, c_bytes);
+        id<MTLBuffer> bufA = zelo_wrap_buffer_locked(a_f16_ptr, a_bytes, 0);
+        id<MTLBuffer> bufB = zelo_wrap_buffer_locked(b_f16_ptr, b_bytes, 0);
+        id<MTLBuffer> bufC = zelo_wrap_buffer_locked(c_f32_ptr, c_bytes, 1);
         zelo_ensure_encoder_locked();
         [g_active_enc setComputePipelineState:pso];
         [g_active_enc setBuffer:bufA offset:0 atIndex:0];
@@ -1257,10 +1390,10 @@ void zelo_gpu_matmul_q8_off(
     zelo_prepare_batch_locked(batch_ptrs, batch_lens, 4);
 
     @autoreleasepool {
-        id<MTLBuffer> bufA = zelo_wrap_buffer_locked(a_f16_ptr, a_bytes);
-        id<MTLBuffer> bufQ = zelo_wrap_buffer_locked(q_i8_ptr, q_bytes);
-        id<MTLBuffer> bufS = zelo_wrap_buffer_locked(s_f16_ptr, s_bytes);
-        id<MTLBuffer> bufC = zelo_wrap_buffer_locked(c_f32_ptr, c_bytes);
+        id<MTLBuffer> bufA = zelo_wrap_buffer_locked(a_f16_ptr, a_bytes, 0);
+        id<MTLBuffer> bufQ = zelo_wrap_buffer_locked(q_i8_ptr, q_bytes, 0);
+        id<MTLBuffer> bufS = zelo_wrap_buffer_locked(s_f16_ptr, s_bytes, 0);
+        id<MTLBuffer> bufC = zelo_wrap_buffer_locked(c_f32_ptr, c_bytes, 1);
         zelo_ensure_encoder_locked();
 
         if (M == 1) {
@@ -1286,6 +1419,78 @@ void zelo_gpu_matmul_q8_off(
             NSUInteger tgx = cols4 < 16 ? cols4 : 16;
             NSUInteger tgy = (NSUInteger)M < 16 ? (NSUInteger)M : 16;
             [g_active_enc dispatchThreads:MTLSizeMake(cols4, (NSUInteger)M, 1)
+                    threadsPerThreadgroup:MTLSizeMake(tgx, tgy, 1)];
+        }
+    }
+    pthread_mutex_unlock(&g_metal_mu);
+}
+
+void zelo_gpu_matmul_q4_off(
+    void *c_f32_ptr, int64_t c_len, int64_t c_off,
+    void *a_f16_ptr, int64_t a_len, int64_t a_off,
+    void *q_u8_ptr,  int64_t q_len, int64_t q_off,
+    void *s_f16_ptr, int64_t s_len, int64_t s_off,
+    int64_t M,
+    int64_t N,
+    int64_t K
+) {
+    if (M <= 0 || N <= 0 || K <= 0) return;
+    if ((N & 31) != 0) {
+        zelo_gpu_bounds_trap("gpu_matmul_q4_off.N_align32", N, 32);
+    }
+    if ((q_off & 3) != 0) {
+        zelo_gpu_bounds_trap("gpu_matmul_q4_off.q_off_align4", q_off, 4);
+    }
+    if ((c_off & 3) != 0) {
+        zelo_gpu_bounds_trap("gpu_matmul_q4_off.c_off_align4", c_off, 4);
+    }
+    size_t c_bytes = zelo_check_gpu_slice("gpu_matmul_q4.C", c_f32_ptr, c_len, c_off, M, N, sizeof(float), UINT32_MAX, INT32_MAX);
+    size_t a_bytes = zelo_check_gpu_slice("gpu_matmul_q4.A", a_f16_ptr, a_len, a_off, M, K, 2, UINT32_MAX, INT32_MAX);
+    size_t q_bytes = zelo_check_gpu_slice("gpu_matmul_q4.Q", q_u8_ptr,  q_len, q_off, K, N >> 1, 1, UINT32_MAX, INT32_MAX);
+    size_t s_bytes = zelo_check_gpu_slice("gpu_matmul_q4.S", s_f16_ptr, s_len, s_off, K, N >> 5, 2, UINT32_MAX, INT32_MAX);
+
+    uint32_t dims[8] = {
+        (uint32_t)M, (uint32_t)N, (uint32_t)K,
+        (uint32_t)c_off, (uint32_t)a_off, (uint32_t)q_off, (uint32_t)s_off, 0
+    };
+
+    pthread_mutex_lock(&g_metal_mu);
+    zelo_metal_init_locked();
+    void *batch_ptrs[4] = { a_f16_ptr, q_u8_ptr, s_f16_ptr, c_f32_ptr };
+    size_t batch_lens[4] = { a_bytes, q_bytes, s_bytes, c_bytes };
+    for (int i = 0; i < 4; i++) {
+        for (int j = i + 1; j < 4; j++) {
+            if (batch_ptrs[j] == batch_ptrs[i] && batch_lens[j] > batch_lens[i]) {
+                batch_lens[i] = batch_lens[j];
+            }
+        }
+    }
+    zelo_prepare_batch_locked(batch_ptrs, batch_lens, 4);
+
+    @autoreleasepool {
+        id<MTLBuffer> bufA = zelo_wrap_buffer_locked(batch_ptrs[0], batch_lens[0], 0);
+        id<MTLBuffer> bufQ = zelo_wrap_buffer_locked(batch_ptrs[1], batch_lens[1], 0);
+        id<MTLBuffer> bufS = zelo_wrap_buffer_locked(batch_ptrs[2], batch_lens[2], 0);
+        id<MTLBuffer> bufC = zelo_wrap_buffer_locked(batch_ptrs[3], batch_lens[3], 1);
+        const char *kname = (M == 1) ? "zl_gemv_q4_vec8" : "zl_gemm_q4_vec8";
+        id<MTLComputePipelineState> pso = zelo_get_pipeline(ZELO_GEMM_MSL, kname);
+        zelo_ensure_encoder_locked();
+        [g_active_enc setComputePipelineState:pso];
+        [g_active_enc setBuffer:bufA offset:0 atIndex:0];
+        [g_active_enc setBuffer:bufQ offset:0 atIndex:1];
+        [g_active_enc setBuffer:bufS offset:0 atIndex:2];
+        [g_active_enc setBuffer:bufC offset:0 atIndex:3];
+        [g_active_enc setBytes:dims length:sizeof(dims) atIndex:4];
+
+        if (M == 1) {
+            NSUInteger groups = (NSUInteger)(((uint64_t)N - 1) / 256 + 1);
+            [g_active_enc dispatchThreadgroups:MTLSizeMake(groups, 1, 1)
+                         threadsPerThreadgroup:MTLSizeMake(32, 8, 1)];
+        } else {
+            NSUInteger cols8 = (NSUInteger)(N / 8);
+            NSUInteger tgx = cols8 < 16 ? cols8 : 16;
+            NSUInteger tgy = (NSUInteger)M < 16 ? (NSUInteger)M : 16;
+            [g_active_enc dispatchThreads:MTLSizeMake(cols8, (NSUInteger)M, 1)
                     threadsPerThreadgroup:MTLSizeMake(tgx, tgy, 1)];
         }
     }
@@ -1319,7 +1524,7 @@ static void zelo_gpu_reduce_dispatch_locked(
             }
             NSMutableArray<id<MTLBuffer>> *wrapped = [NSMutableArray arrayWithCapacity:(NSUInteger)n_ptrs];
             for (int32_t i = 0; i < n_ptrs; i++) {
-                [wrapped addObject:zelo_wrap_buffer_locked(ptrs[i], lens[i])];
+                [wrapped addObject:zelo_wrap_buffer_locked(ptrs[i], lens[i], 0)];
             }
             free(lens);
             zelo_ensure_encoder_locked();

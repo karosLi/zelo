@@ -20,3 +20,6 @@ editors/vscode/*.vsix
 /dist
 /tmp_*
 *.out
+
+__pycache__/
+*.pyc

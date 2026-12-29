@@ -327,6 +327,9 @@ fn std_json__escape(s: str) -> str { json_escape(s) }
             ("req_path", "fn(conn_id: i64) -> str with net.Listen"),
             ("req_body", "fn(conn_id: i64) -> str with net.Listen"),
             ("respond", "fn(conn_id: i64, status: i64, content_type: str, body: str) -> i64 with net.Listen"),
+            ("sse_begin", "fn(conn_id: i64) -> i64 with net.Listen"),
+            ("sse_send", "fn(conn_id: i64, data: str) -> i64 with net.Listen"),
+            ("sse_end", "fn(conn_id: i64) -> i64 with net.Listen"),
             ("close", "fn(server_fd: i64) -> i64 with net.Listen"),
             ("post_local", "fn(port: i64, path: str, body: str) -> str with net.Connect"),
         ],
@@ -338,6 +341,9 @@ fn std_http__req_method(conn_id: i64) -> str with net.Listen { http_req_method(c
 fn std_http__req_path(conn_id: i64) -> str with net.Listen { http_req_path(conn_id) }
 fn std_http__req_body(conn_id: i64) -> str with net.Listen { http_req_body(conn_id) }
 fn std_http__respond(conn_id: i64, status: i64, content_type: str, body: str) -> i64 with net.Listen { http_respond(conn_id, status, content_type, body) }
+fn std_http__sse_begin(conn_id: i64) -> i64 with net.Listen { http_sse_begin(conn_id) }
+fn std_http__sse_send(conn_id: i64, data: str) -> i64 with net.Listen { http_sse_send(conn_id, data) }
+fn std_http__sse_end(conn_id: i64) -> i64 with net.Listen { http_sse_end(conn_id) }
 fn std_http__close(server_fd: i64) -> i64 with net.Listen { http_close(server_fd) }
 fn std_http__post_local(port: i64, path: str, body: str) -> str with net.Connect { http_post_local(port, path, body) }
 "#,

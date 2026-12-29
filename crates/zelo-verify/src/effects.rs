@@ -15,7 +15,8 @@ pub fn builtin_effect(name: &str) -> Option<&'static str> {
         | "fs_read_f32_slice" | "fs_read_f16_into" | "fs_read_f32_into" => Some("fs.Read"),
         "fs_write_str" | "fs_write_bytes" | "fs_write_f16_vec" | "fs_write_f32_vec" => Some("fs.Write"),
         "http_listen" | "http_local_port" | "http_accept" | "http_req_method" | "http_req_path"
-        | "http_req_body" | "http_respond" | "http_close" => Some("net.Listen"),
+        | "http_req_body" | "http_respond" | "http_sse_begin" | "http_sse_send"
+        | "http_sse_end" | "http_close" => Some("net.Listen"),
         "http_post_local" => Some("net.Connect"),
         _ => None,
     }
@@ -345,7 +346,8 @@ fn check_expr_effects(
         HirExprKind::StrLen { str_expr } => {
             check_expr_effects(str_expr, fn_name, allowed, fn_effects, errors);
         }
-        HirExprKind::StrSlice { base, start, end } => {
+        HirExprKind::StrSlice { base, start, end }
+        | HirExprKind::VecSlice { base, start, end } => {
             check_expr_effects(base, fn_name, allowed, fn_effects, errors);
             check_expr_effects(start, fn_name, allowed, fn_effects, errors);
             check_expr_effects(end, fn_name, allowed, fn_effects, errors);

@@ -590,6 +590,7 @@ impl<'a> Evaluator<'a> {
                 let sub = if lo <= hi { &s[lo..hi] } else { "" };
                 Ok(Val::Str(sub.to_string()))
             }
+            HirExprKind::VecSlice { .. } => Err("VecSlice not supported in pure evaluator".into()),
             HirExprKind::StrInterp { parts } => {
                 let mut out = String::new();
                 for p in parts {

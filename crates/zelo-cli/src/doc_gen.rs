@@ -207,7 +207,15 @@ fn format_type(t: &TypeExpr) -> String {
         TypeExpr::Void => "void".into(),
         TypeExpr::Vec(inner) => format!("Vec<{}>", format_type(inner)),
         TypeExpr::Map(k, v) => format!("Map<{}, {}>", format_type(k), format_type(v)),
-        TypeExpr::Slice(inner) => format!("[{}]", format_type(inner)),
+        TypeExpr::Slice(inner) => format!("Slice<{}>", format_type(inner)),
+        TypeExpr::Fn { params, ret } => {
+            let ps: Vec<String> = params.iter().map(format_type).collect();
+            if **ret == TypeExpr::Void {
+                format!("fn({})", ps.join(", "))
+            } else {
+                format!("fn({}) -> {}", ps.join(", "), format_type(ret))
+            }
+        }
         TypeExpr::Ref { inner, is_mut } => {
             if *is_mut {
                 format!("ref mut {}", format_type(inner))

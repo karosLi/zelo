@@ -4,6 +4,35 @@ All notable changes to **Zelo** (`kiln-sh/Zelo`) are documented in this file.
 
 ---
 
+## [1.2.0] - 2026-12-29
+
+### Embeddable C ABI, Differential Fuzzing, Serious Industry Baselines, Core Expressiveness & Q4_0 Metal 4
+
+#### Minimal Stable C ABI (`zelo build --lib`) & Zero-Copy C/Rust Host Embedding
+- **Library & Header Emission (`zelo build --lib <file.zl> -o <out.dylib|out.a> [--header <out.h>]`)**: Exports `pub fn` kernels under C calling convention (`zl_<name>`, excluded from internal `fastcc`), auto-registers embedded AOT Metal `.metallib` via `@llvm.global_ctors` + explicit `zelo_lib_init()`, and generates a self-contained C99/C++ `.h` header with exact `ZeloSlice_<T>`, `ZeloTable_<Name>`, and `ZeloStruct_<Name>` ABI layouts.
+- **16 KiB Unified Memory Helpers (`runtime/zelo_rt.c`)**: Added `zelo_alloc_unified(size_t)` (16 KiB Apple Silicon VM-page-aligned & zero-initialized for zero-copy Metal `newBufferWithBytesNoCopy:`), `zelo_free_unified(void*)` (evicts cached Metal buffer wrappers before `free`), and weak-stub `zelo_gpu_sync()` (overridden by `runtime/zelo_metal.m` on GPU builds).
+- **Verified C & Rust Host Examples (`examples/c_abi_embed/`)**: `kernel.zl` + `host.c` (`clang -O3 -Wall -Wextra -Werror`) + `rust_host.rs` (`rustc -O`) run CPU SoA `Particles` + Metal 4 GPU SAXPY + CPU `Slice<f32>` dot product over the exact same host pointers (`zero_copy=1`, `aligned_16k=1`, `0.000000` max error).
+
+#### Differential Fuzzing & Proof-Elision Reference Oracle (`--no-proof-elision`)
+- **`--no-proof-elision` CLI Flag**: Runs static verification normally while disabling Octagon bounds/div0 check elision in codegen so full runtime checks serve as a ground-truth oracle.
+- **Dual-Backend Differential Fuzzer (`crates/zelo-cli/tests/differential_fuzz.rs`)**: Deterministic `SplitMix64` generator executing **76 randomized cases** (66 valid kernels + 10 dynamic-trapping programs, 430 elided bounds + 55 elided div0) across `--dev`, `--release`, and `--release --no-proof-elision`, asserting 100% bit-exact exit code and checksum parity.
+
+#### Core Language Expressiveness (Both Direct ARM64 & LLVM 22)
+- **Traits & Bounded Generics**: `trait Name { ... }` with required & default methods, `Self` substitution in signatures and method bodies, `impl Trait for Type` (structs, primitives like `i64`, `Vec<T>`/`Slice<T>`/`Map<K, V>`, and concrete generic specializations like `impl Score for Box<i64>`), bounded generics `<T: TraitA + TraitB>`, conditional generic impl bounds (`impl<T: Bound> Trait for Wrap<T>`), `Trait::method(x)`, and `T::assoc()` (`E0227`–`E0230`).
+- **Zero-Cost Monomorphized Closures**: `|x| expr`, `|x: T| -> R { ... }`, `|| expr`, `fn(A, B) -> R` parameter rewriting & call-site inference across free functions, `impl` methods, and static calls; immutable-by-value captures (`E0232`), owned-container capture rejection (`E0306`), named function `mut`/`take` rejection (`E0232`), branch/return type checks (`E0205`), and minimal leaf capability inference.
+- **Zero-Copy `Slice<T>` Views**: `v[a..b]` and sub-slicing `s[a..b]` with Octagon DBM bounds proving, `$len(s)` invalidation/propagation on shadowing/reassignment, runtime OOB traps on both backends, `.push()` rejection (`E0210`), escape/active-borrow prevention (`E0305`), origin immutability enforcement (`E0302`), overlapping `par for` alias detection (`E0304`), safe LLVM `par` aliasing & `gpu for` length & `become` lowering, and safe Direct ARM64 scalar fallback on overlapping slices.
+
+#### Metal 4 Q4_0 Quantization, SSE ChatML Streaming & Real Open-Source LLM
+- **Metal 4 Q4_0 (`runtime/zelo_metal.m`)**: Added `gpu_matmul_q4_off` (`zl_gemv_q4_vec8`, `zl_gemm_q4_vec8`, 32-element symmetric 4-bit block quantization, 4-element alignment and checked slice bounds) plus O(1) static internal MSL pipeline fast-path.
+- **HTTP SSE Streaming (`runtime/zelo_rt.c`, `std.http`)**: Added `http.sse_begin` / `http.sse_send` / `http.sse_end` (`with net.Listen`) with `STREAMING` / `STREAM_BUSY` slot state machine, `pthread_cleanup`, and CRLF rejection; upgraded `examples/llm/openai_server.zl` with `/v1/chat/completions`, multi-turn `system`+`user` extraction, RFC 8259 `"stream"` detection, UTF-8 boundary buffering, and prompt length HTTP 400 validation.
+- **Real HuggingFace `SmolLM2-135M-Instruct` & Converters**: Upgraded `examples/llm/convert_hf.py` (multi-shard Safetensors, `--quant q4_0`, HF half-split `rope_neox`, `rms_norm_eps_e6`, ChatML special tokens) and `examples/llm/tokenizer.zl` (4 KiB chunked O(N) `tok_load`, 20× faster 49k-vocab load).
+
+#### Honest Industry Baselines (`benchmarks/serious_baselines.py`) & Clean-Context Audit Hardening
+- Replaced Grace-only comparisons in `README.md` with same-machine **Apple M5 Pro** benchmarks against **Apple Clang 21**, **rustc 1.90**, **Apple `MPSMatrixMultiplication`**, **Apple `Accelerate` AMX BLAS**, and **`llama.cpp` (`llama-bench`)** on real `SmolLM2-135M-Instruct`, plus honest Direct ARM64 fallback rate disclosure (5/14 executable examples = 35.7%).
+- Resolved **31 concrete P0/P1 findings** across three rounds of clean-context compiler, runtime, and C ABI audits (`v12_adversarial_audit_regression_all_p0_p1` & `carbon_c_abi_egraph_and_musttail_regression`), including strict cross-platform C ABI export validation, read-only Metal staging write-back protection (`write_mask`), trap-preserving E-Graph rewrites, cross-arity `become` lowering, and hoisted `@zelo_gpu_sync()` (cutting C/Rust FFI CPU dot latency from `96 µs` to **`1.0 µs`**).
+
+---
+
 ## [1.1.1] - 2026-12-29
 
 ### Deep Audit Security & Soundness Hardening (3-Round Clean-Context Codex Audit — All P0 / P1 / P2 / P3 Resolved)

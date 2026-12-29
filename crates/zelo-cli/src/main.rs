@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 use std::time::Instant;
 
-use zelo_codegen_llvm::{build_release_llvm, emit_llvm_ir};
+use zelo_codegen_llvm::{build_c_library_llvm, build_release_llvm, emit_llvm_ir};
 use zelo_codegen_native::sha256::sha256;
 use zelo_codegen_native::{
     compile_program_arm64_with_proofs, emit_linux_x64_elf_stdout, emit_macos_arm64_macho,
@@ -25,7 +25,7 @@ use zelo_syntax::{
 };
 use zelo_verify::verify_program;
 
-const VERSION: &str = "zelo 1.1.1 (memory-safe-raii-drop-arena, par-race-free, sound-contracts, hardened-http-gpu, supply-chain-sandbox, direct-arm64-neon, arm64-jit, metal4-fp16-q8, llvm-22-inproc, octagon-dbm)";
+const VERSION: &str = "zelo 1.2.0 (traits-closures-slice, c-abi-unified, metal4-fp16-q8-q4, sse-chat, diff-fuzz-oracle, direct-arm64-neon, llvm-22-inproc, octagon-dbm)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BuildMode {
@@ -424,10 +424,13 @@ fn default_host_target() -> TargetKind {
 fn cmd_build(args: &[String]) -> i32 {
     let mut file = None;
     let mut out_path = None;
+    let mut header_path: Option<PathBuf> = None;
     let mut mode = BuildMode::DevDirect;
     let mut target = default_host_target();
     let mut quiet = false;
     let mut no_cache = false;
+    let mut no_proof_elision = false;
+    let mut build_lib = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -438,6 +441,19 @@ fn cmd_build(args: &[String]) -> i32 {
             }
             "--release" | "-O3" => {
                 mode = BuildMode::ReleaseLlvm;
+                i += 1;
+            }
+            "--lib" => {
+                build_lib = true;
+                mode = BuildMode::ReleaseLlvm;
+                i += 1;
+            }
+            "--header" if i + 1 < args.len() => {
+                header_path = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--no-proof-elision" => {
+                no_proof_elision = true;
                 i += 1;
             }
             "--supercompile" => {
@@ -486,9 +502,17 @@ fn cmd_build(args: &[String]) -> i32 {
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("a.out");
-        match target {
-            TargetKind::Wasm32 => PathBuf::from(format!("{}.wasm", stem)),
-            _ => PathBuf::from(stem),
+        if build_lib {
+            if cfg!(target_os = "macos") {
+                PathBuf::from(format!("lib{}.dylib", stem))
+            } else {
+                PathBuf::from(format!("lib{}.so", stem))
+            }
+        } else {
+            match target {
+                TargetKind::Wasm32 => PathBuf::from(format!("{}.wasm", stem)),
+                _ => PathBuf::from(stem),
+            }
         }
     });
 
@@ -503,8 +527,9 @@ fn cmd_build(args: &[String]) -> i32 {
 
     // Persistent content-addressed artifact cache (SHA-256 over transitive sources + mode + target + runtime)
     let rt_path = find_runtime_c();
-    let artifact_cache_path = compute_artifact_cache_path(&loaded_files, mode, target, &rt_path);
-    if !no_cache && artifact_cache_path.exists() {
+    let artifact_cache_path =
+        compute_artifact_cache_path(&loaded_files, mode, target, &rt_path, no_proof_elision);
+    if !build_lib && !no_cache && artifact_cache_path.exists() {
         if let Ok(sz) = restore_cached_artifact(&artifact_cache_path, &out, target != TargetKind::Wasm32) {
             if !quiet {
                 println!(
@@ -524,14 +549,55 @@ fn cmd_build(args: &[String]) -> i32 {
             return 1;
         }
     };
-    let proofs = match verify_program(&hir) {
+    let verified_proofs = match verify_program(&hir) {
         Ok(p) => p,
         Err(d) => {
             print_diagnostics(&d, false);
             return 1;
         }
     };
-    let opt = optimize_program(&mut hir);
+    let proofs = if no_proof_elision {
+        zelo_verify::ProofReport::default()
+    } else {
+        verified_proofs
+    };
+    let opt = if no_proof_elision {
+        zelo_opt::OptStats::default()
+    } else {
+        optimize_program(&mut hir)
+    };
+
+    if build_lib {
+        if target != default_host_target() {
+            eprintln!("zelo build --lib error: C ABI library output currently supports native host target only");
+            return 2;
+        }
+        let hdr = header_path.unwrap_or_else(|| out.with_extension("h"));
+        let rt = find_runtime_c();
+        match build_c_library_llvm(&hir, &proofs, &out, &hdr, &rt, &cache_dir_path(), "default<O3>") {
+            Ok(st) => {
+                if !quiet {
+                    println!(
+                        "built C ABI library {} + header {} ({} LLVM 22 -O3, ir {:.2}ms + llvm {:.2}ms + ld {:.2}ms) in {:.2}ms (elided {} bounds, {} div0)",
+                        out.display(),
+                        hdr.display(),
+                        if st.used_in_process_llvm { "in-process" } else { "clang" },
+                        st.ir_gen_us as f64 / 1000.0,
+                        st.llvm_opt_emit_us as f64 / 1000.0,
+                        st.link_us as f64 / 1000.0,
+                        t0.elapsed().as_micros() as f64 / 1000.0,
+                        proofs.proved_bounds_count(),
+                        proofs.proved_div0_count(),
+                    );
+                }
+                return 0;
+            }
+            Err(e) => {
+                eprintln!("zelo build --lib error: {}", e);
+                return 1;
+            }
+        }
+    }
 
     if target == TargetKind::Wasm32 {
         match emit_wasm32(&hir, &out) {
@@ -701,6 +767,7 @@ fn cmd_run(args: &[String]) -> i32 {
     let mut file = None;
     let mut use_jit = false;
     let mut release = false;
+    let mut no_proof_elision = false;
     let mut prog_args: Vec<String> = Vec::new();
     let mut after_sep = false;
 
@@ -714,6 +781,7 @@ fn cmd_run(args: &[String]) -> i32 {
             "--jit" => use_jit = true,
             "--release" | "-O3" => release = true,
             "--dev" => use_jit = false,
+            "--no-proof-elision" => no_proof_elision = true,
             s if !s.starts_with('-') && file.is_none() => file = Some(s.to_string()),
             other => prog_args.push(other.to_string()),
         }
@@ -737,14 +805,21 @@ fn cmd_run(args: &[String]) -> i32 {
             return 1;
         }
     };
-    let proofs = match verify_program(&hir) {
+    let verified_proofs = match verify_program(&hir) {
         Ok(p) => p,
         Err(d) => {
             print_diagnostics(&d, false);
             return 1;
         }
     };
-    let _ = optimize_program(&mut hir);
+    let proofs = if no_proof_elision {
+        zelo_verify::ProofReport::default()
+    } else {
+        verified_proofs
+    };
+    if !no_proof_elision {
+        let _ = optimize_program(&mut hir);
+    }
 
     // Fast path: in-process Apple Silicon ARM64 `MAP_JIT`!
     if use_jit && !release && prog_args.is_empty() && cfg!(all(target_os = "macos", target_arch = "aarch64")) {
@@ -804,10 +879,13 @@ fn compute_artifact_cache_path(
     mode: BuildMode,
     target: TargetKind,
     rt_path: &Path,
+    no_proof_elision: bool,
 ) -> PathBuf {
     let mut material = Vec::with_capacity(4096);
     material.extend_from_slice(VERSION.as_bytes());
-    material.extend_from_slice(format!("|{:?}|{:?}|", mode, target).as_bytes());
+    material.extend_from_slice(
+        format!("|{:?}|{:?}|{}|", mode, target, no_proof_elision).as_bytes(),
+    );
     let mut sorted: Vec<&PathBuf> = loaded_files.iter().collect();
     sorted.sort();
     for f in sorted {
@@ -818,14 +896,12 @@ fn compute_artifact_cache_path(
         }
         material.push(0xff);
     }
-    if mode != BuildMode::DevDirect {
-        if let Ok(bytes) = fs::read(rt_path) {
-            material.extend_from_slice(&bytes);
-        }
-        let metal_m = rt_path.with_file_name("zelo_metal.m");
-        if let Ok(bytes) = fs::read(&metal_m) {
-            material.extend_from_slice(&bytes);
-        }
+    if let Ok(bytes) = fs::read(rt_path) {
+        material.extend_from_slice(&bytes);
+    }
+    let metal_m = rt_path.with_file_name("zelo_metal.m");
+    if let Ok(bytes) = fs::read(&metal_m) {
+        material.extend_from_slice(&bytes);
     }
     let digest = sha256(&material);
     let mut hex = String::with_capacity(64);

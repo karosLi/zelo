@@ -226,6 +226,23 @@ void zelo_free_aligned(void *ptr) {
     free(ptr);
 }
 
+// Public C ABI helpers for zero-copy Apple Silicon Unified Memory buffers (always 16 KiB VM-page aligned).
+void *zelo_alloc_unified(size_t bytes) {
+    if (bytes == 0) bytes = 16384;
+    size_t page_bytes = zelo_checked_add_size(bytes, 16383) & ~(size_t)16383;
+    void *p = NULL;
+    if (posix_memalign(&p, 16384, page_bytes) != 0 || !p) abort();
+    memset(p, 0, page_bytes);
+    return p;
+}
+
+void zelo_free_unified(void *ptr) {
+    zelo_free_aligned(ptr);
+}
+
+// Weak no-op fallback for CPU-only C ABI libraries; overridden by strong symbol in `runtime/zelo_metal.m` on GPU builds.
+__attribute__((weak)) void zelo_gpu_sync(void) {}
+
 // ---------------------------------------------------------------------------
 // 2b. Thread-Local Scoped String Arena (`zelo_str_mark` / `zelo_str_release`)
 // ---------------------------------------------------------------------------
@@ -1651,7 +1668,9 @@ char *zelo_json_escape(const char *s) {
 enum {
     ZELO_HTTP_SLOT_EMPTY = 0,
     ZELO_HTTP_SLOT_PARSING = 1,
-    ZELO_HTTP_SLOT_READY = 2
+    ZELO_HTTP_SLOT_READY = 2,
+    ZELO_HTTP_SLOT_STREAMING = 3,
+    ZELO_HTTP_SLOT_STREAM_BUSY = 4
 };
 
 typedef struct {
@@ -2197,7 +2216,8 @@ int64_t zelo_http_discard(int64_t cid) {
     uint64_t gen = 0;
     if (!zelo_http_decode_cid(cid, &slot, &gen)) return -1;
     pthread_mutex_lock(&g_http_mu);
-    if (g_http_conns[slot].state != ZELO_HTTP_SLOT_READY ||
+    if ((g_http_conns[slot].state != ZELO_HTTP_SLOT_READY &&
+         g_http_conns[slot].state != ZELO_HTTP_SLOT_STREAMING) ||
         g_http_conns[slot].gen != gen ||
         g_http_conns[slot].fd < 0) {
         pthread_mutex_unlock(&g_http_mu);
@@ -2331,6 +2351,181 @@ int64_t zelo_http_respond(int64_t cid, int64_t status, const char *ctype, const 
             int ok2 = (ok1 == 0 && send_body) ? zelo_send_all(cfd, bd, blen, deadline) : ok1;
             if (ok2 == 0) rc = send_body ? (int64_t)blen : 0;
         }
+    }
+    pthread_cleanup_pop(1);
+    return rc;
+}
+
+typedef struct {
+    int slot;
+    uint64_t gen;
+    int cfd;
+    char *old_m;
+    char *old_p;
+    char *old_b;
+} ZeloSseIoCleanup;
+
+static void zelo_sse_io_cancel_cleanup(void *arg) {
+    ZeloSseIoCleanup *cl = (ZeloSseIoCleanup *)arg;
+    if (!cl) return;
+    free(cl->old_m);
+    free(cl->old_p);
+    free(cl->old_b);
+    if (cl->slot >= 0 && cl->slot < ZELO_MAX_HTTP_CONNS) {
+        pthread_mutex_lock(&g_http_mu);
+        if (g_http_conns[cl->slot].state == ZELO_HTTP_SLOT_STREAM_BUSY &&
+            g_http_conns[cl->slot].gen == cl->gen) {
+            g_http_conns[cl->slot].state = ZELO_HTTP_SLOT_EMPTY;
+            g_http_conns[cl->slot].fd = -1;
+            g_http_conns[cl->slot].gen = 0;
+            g_http_conns[cl->slot].method = NULL;
+            g_http_conns[cl->slot].path = NULL;
+            g_http_conns[cl->slot].body = NULL;
+        }
+        pthread_mutex_unlock(&g_http_mu);
+    }
+    if (cl->cfd >= 0) {
+        close(cl->cfd);
+    }
+}
+
+int64_t zelo_http_sse_begin(int64_t cid) {
+    int slot = 0;
+    uint64_t gen = 0;
+    if (!zelo_http_decode_cid(cid, &slot, &gen)) return -1;
+    pthread_mutex_lock(&g_http_mu);
+    if (g_http_conns[slot].state != ZELO_HTTP_SLOT_READY ||
+        g_http_conns[slot].gen != gen ||
+        g_http_conns[slot].fd < 0) {
+        pthread_mutex_unlock(&g_http_mu);
+        return -1;
+    }
+    int cfd = g_http_conns[slot].fd;
+    char *old_m = g_http_conns[slot].method;
+    char *old_p = g_http_conns[slot].path;
+    char *old_b = g_http_conns[slot].body;
+    g_http_conns[slot].state = ZELO_HTTP_SLOT_STREAM_BUSY;
+    g_http_conns[slot].method = NULL;
+    g_http_conns[slot].path = NULL;
+    g_http_conns[slot].body = NULL;
+    pthread_mutex_unlock(&g_http_mu);
+
+    static const char kSseHdr[] =
+        "HTTP/1.1 200 OK\r\n"
+        "Content-Type: text/event-stream\r\n"
+        "Cache-Control: no-cache\r\n"
+        "Connection: close\r\n"
+        "X-Accel-Buffering: no\r\n"
+        "\r\n";
+
+    ZeloSseIoCleanup cl = { slot, gen, cfd, old_m, old_p, old_b };
+    int ok = -1;
+    pthread_cleanup_push(zelo_sse_io_cancel_cleanup, &cl);
+    int64_t deadline = zelo_clock_ns() + zelo_http_timeout_ns();
+    ok = zelo_send_all(cfd, kSseHdr, sizeof(kSseHdr) - 1, deadline);
+    pthread_cleanup_pop(ok != 0);
+
+    if (ok != 0) return -1;
+
+    free(old_m);
+    free(old_p);
+    free(old_b);
+
+    pthread_mutex_lock(&g_http_mu);
+    if (g_http_conns[slot].state == ZELO_HTTP_SLOT_STREAM_BUSY &&
+        g_http_conns[slot].gen == gen) {
+        g_http_conns[slot].state = ZELO_HTTP_SLOT_STREAMING;
+        pthread_mutex_unlock(&g_http_mu);
+        return 0;
+    }
+    pthread_mutex_unlock(&g_http_mu);
+    close(cfd);
+    return -1;
+}
+
+int64_t zelo_http_sse_send(int64_t cid, const char *data) {
+    if (!data) return -1;
+    size_t len = 0;
+    for (const char *p = data; *p; p++) {
+        if (*p == '\r' || *p == '\n') return -1;
+        len++;
+    }
+
+    int slot = 0;
+    uint64_t gen = 0;
+    if (!zelo_http_decode_cid(cid, &slot, &gen)) return -1;
+
+    pthread_mutex_lock(&g_http_mu);
+    if (g_http_conns[slot].state != ZELO_HTTP_SLOT_STREAMING ||
+        g_http_conns[slot].gen != gen ||
+        g_http_conns[slot].fd < 0) {
+        pthread_mutex_unlock(&g_http_mu);
+        return -1;
+    }
+    int cfd = g_http_conns[slot].fd;
+    g_http_conns[slot].state = ZELO_HTTP_SLOT_STREAM_BUSY;
+    pthread_mutex_unlock(&g_http_mu);
+
+    ZeloSseIoCleanup cl = { slot, gen, cfd, NULL, NULL, NULL };
+    int ok = -1;
+    pthread_cleanup_push(zelo_sse_io_cancel_cleanup, &cl);
+    int64_t deadline = zelo_clock_ns() + zelo_http_timeout_ns();
+    if (len <= 4088) {
+        char frame[4096];
+        memcpy(frame, "data: ", 6);
+        if (len > 0) memcpy(frame + 6, data, len);
+        frame[6 + len] = '\n';
+        frame[7 + len] = '\n';
+        ok = zelo_send_all(cfd, frame, len + 8, deadline);
+    } else {
+        ok = zelo_send_all(cfd, "data: ", 6, deadline);
+        if (ok == 0) ok = zelo_send_all(cfd, data, len, deadline);
+        if (ok == 0) ok = zelo_send_all(cfd, "\n\n", 2, deadline);
+    }
+    pthread_cleanup_pop(ok != 0);
+
+    if (ok != 0) return -1;
+
+    pthread_mutex_lock(&g_http_mu);
+    if (g_http_conns[slot].state == ZELO_HTTP_SLOT_STREAM_BUSY &&
+        g_http_conns[slot].gen == gen) {
+        g_http_conns[slot].state = ZELO_HTTP_SLOT_STREAMING;
+        pthread_mutex_unlock(&g_http_mu);
+        return 0;
+    }
+    pthread_mutex_unlock(&g_http_mu);
+    close(cfd);
+    return -1;
+}
+
+int64_t zelo_http_sse_end(int64_t cid) {
+    int slot = 0;
+    uint64_t gen = 0;
+    if (!zelo_http_decode_cid(cid, &slot, &gen)) return -1;
+
+    pthread_mutex_lock(&g_http_mu);
+    if (g_http_conns[slot].state != ZELO_HTTP_SLOT_STREAMING ||
+        g_http_conns[slot].gen != gen ||
+        g_http_conns[slot].fd < 0) {
+        pthread_mutex_unlock(&g_http_mu);
+        return -1;
+    }
+    int cfd = g_http_conns[slot].fd;
+    g_http_conns[slot].state = ZELO_HTTP_SLOT_EMPTY;
+    g_http_conns[slot].fd = -1;
+    g_http_conns[slot].gen = 0;
+    g_http_conns[slot].method = NULL;
+    g_http_conns[slot].path = NULL;
+    g_http_conns[slot].body = NULL;
+    pthread_mutex_unlock(&g_http_mu);
+
+    static const char kSseDone[] = "data: [DONE]\n\n";
+    int64_t rc = -1;
+    ZeloRespondCleanup rcl = { cfd, NULL, NULL, NULL };
+    pthread_cleanup_push(zelo_respond_cleanup, &rcl);
+    int64_t deadline = zelo_clock_ns() + zelo_http_timeout_ns();
+    if (zelo_send_all(cfd, kSseDone, sizeof(kSseDone) - 1, deadline) == 0) {
+        rc = 0;
     }
     pthread_cleanup_pop(1);
     return rc;

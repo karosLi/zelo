@@ -1596,6 +1596,7 @@ pub fn compile_program_arm64_with_proofs(
             locals: HashMap::new(),
             table_locals: HashMap::new(),
             vec_locals: HashMap::new(),
+            slice_locals: HashSet::new(),
             struct_locals: HashMap::new(),
             next_slot: 0,
             max_slot: 0,
@@ -1646,6 +1647,7 @@ struct FnCodegen<'a> {
     locals: HashMap<String, (u32, Ty)>,
     table_locals: HashMap<String, TableLocalLayout>,
     vec_locals: HashMap<String, VecLocalLayout>,
+    slice_locals: HashSet<String>,
     struct_locals: HashMap<String, StructLocalLayout>,
     next_slot: u32,
     max_slot: u32,
@@ -1718,6 +1720,7 @@ impl<'a> FnCodegen<'a> {
             return Ok(());
         }
         let ret_spill = self.alloc_slots(1);
+        let top = self.next_slot;
         if ret_ty.is_float() {
             self.asm.fmov_x_from_d(9, 0);
             self.asm.str_uoff(9, 31, ret_spill);
@@ -1738,7 +1741,7 @@ impl<'a> FnCodegen<'a> {
         if ret_ty.is_float() {
             self.asm.fmov_d_from_x(0, 0);
         }
-        self.next_slot -= 1;
+        self.release_slots_if_top(top, 1);
         Ok(())
     }
     fn fresh_label(&mut self, prefix: &str) -> String {
@@ -1754,6 +1757,12 @@ impl<'a> FnCodegen<'a> {
             self.max_slot = self.next_slot;
         }
         off
+    }
+
+    fn release_slots_if_top(&mut self, expected_top: u32, count: u32) {
+        if self.next_slot == expected_top {
+            self.next_slot -= count;
+        }
     }
 
     fn alloc_local(&mut self, name: &str, ty: Ty) -> u32 {
@@ -1798,7 +1807,7 @@ impl<'a> FnCodegen<'a> {
                         Ty::Table(tname) => {
                             2 + self.tables.get(tname).map(|c| c.len() as u32).unwrap_or(0)
                         }
-                        Ty::Vec(_) => 3,
+                        Ty::Vec(_) | Ty::Slice(_) => 3,
                         Ty::Struct(sname) => {
                             self.structs.get(sname).map(|f| f.len() as u32).unwrap_or(1).max(1)
                         }
@@ -1866,8 +1875,8 @@ impl<'a> FnCodegen<'a> {
                 self.count_slots_expr(operand)
             }
             HirExprKind::Call { args, .. } => {
-                let max_arg = args.iter().map(|(_, a)| self.count_slots_expr(a)).max().unwrap_or(0);
-                (args.len() as u32) + max_arg + 2
+                let sum_args: u32 = args.iter().map(|(_, a)| self.count_slots_expr(a)).sum();
+                (args.len() as u32) + sum_args + 2
             }
             HirExprKind::Match { scrutinee, arms } => {
                 let mut peak = 2 + self.count_slots_expr(scrutinee);
@@ -1890,11 +1899,27 @@ impl<'a> FnCodegen<'a> {
             }
             HirExprKind::StrInterp { parts } => 4 + (parts.len() as u32) * 2,
             HirExprKind::EnumLit { payload, .. } => 2 + payload.len() as u32,
+            HirExprKind::StructLit { fields, .. } => {
+                let sub: u32 = fields.iter().map(|(_, v)| self.count_slots_expr(v)).sum();
+                (fields.len().max(1) as u32) + sub + 2
+            }
+            HirExprKind::VecSlice { base, start, end } => {
+                5 + self.count_slots_expr(base) + self.count_slots_expr(start) + self.count_slots_expr(end)
+            }
             _ => 0,
         }
     }
 
     fn compile_fn(&mut self, func: &HirFn) -> Result<(), String> {
+        if matches!(
+            func.ret_ty,
+            Ty::Slice(_) | Ty::Struct(_) | Ty::Vec(_) | Ty::Table(_)
+        ) {
+            return Err(format!(
+                "returning `{:?}` by value deferred to LLVM backend",
+                func.ret_ty
+            ));
+        }
         let contract_slots: u32 = func
             .requires
             .iter()
@@ -1929,6 +1954,9 @@ impl<'a> FnCodegen<'a> {
                     let off = self.alloc_slots(1);
                     self.asm.str_uoff(gpr_idx, 31, off);
                     gpr_idx += 1;
+                    if matches!(&p.ty, Ty::Slice(_)) {
+                        self.slice_locals.insert(p.name.clone());
+                    }
                     self.vec_locals.insert(
                         p.name.clone(),
                         VecLocalLayout {
@@ -2103,6 +2131,7 @@ impl<'a> FnCodegen<'a> {
                 self.asm.bl("__zelo_mmap_zero");
                 self.asm.str_uoff(0, 31, base_off + 16); // data_ptr
 
+                self.slice_locals.remove(name);
                 self.vec_locals.insert(
                     name.clone(),
                     VecLocalLayout {
@@ -2112,47 +2141,122 @@ impl<'a> FnCodegen<'a> {
                     },
                 );
             }
+            HirStmt::Let { name, ty: Ty::Slice(elem_ty), value, .. } => {
+                if !arm64_elem_supported(elem_ty) {
+                    return Err(format!("Slice<{:?}> element width deferred to LLVM backend", elem_ty));
+                }
+                self.slice_locals.insert(name.clone());
+                match &value.kind {
+                    HirExprKind::VecSlice { .. } => {
+                        self.compile_expr(value)?; // x0 = ptr to 3-slot slice header
+                        let slot_off = self.alloc_slots(1);
+                        self.asm.str_uoff(0, 31, slot_off);
+                        self.vec_locals.insert(
+                            name.clone(),
+                            VecLocalLayout {
+                                slot_off,
+                                is_ptr: true,
+                                elem_ty: (**elem_ty).clone(),
+                            },
+                        );
+                    }
+                    HirExprKind::Var(src_name) => {
+                        let src = self
+                            .vec_locals
+                            .get(src_name)
+                            .cloned()
+                            .ok_or_else(|| format!("unknown Slice/Vec var `{}`", src_name))?;
+                        self.load_vec_hdr_ptr(11, &src);
+                        let base_off = self.alloc_slots(3);
+                        self.asm.ldr_uoff(9, 11, 0);
+                        self.asm.str_uoff(9, 31, base_off);
+                        self.asm.movz(9, 0, 0);
+                        self.asm.str_uoff(9, 31, base_off + 8);
+                        self.asm.ldr_uoff(9, 11, 16);
+                        self.asm.str_uoff(9, 31, base_off + 16);
+                        self.vec_locals.insert(
+                            name.clone(),
+                            VecLocalLayout {
+                                slot_off: base_off,
+                                is_ptr: false,
+                                elem_ty: (**elem_ty).clone(),
+                            },
+                        );
+                    }
+                    HirExprKind::Field { .. } => {
+                        // Captured `Slice<T>` stored as 8-byte header pointer inside closure struct
+                        self.compile_expr(value)?;
+                        let slot_off = self.alloc_slots(1);
+                        self.asm.str_uoff(0, 31, slot_off);
+                        self.vec_locals.insert(
+                            name.clone(),
+                            VecLocalLayout {
+                                slot_off,
+                                is_ptr: true,
+                                elem_ty: (**elem_ty).clone(),
+                            },
+                        );
+                    }
+                    _ => {
+                        return Err("direct ARM64 supports Slice bindings from slice/var/field expressions".into());
+                    }
+                }
+            }
             HirStmt::Let { name, ty: Ty::Struct(sname), value, .. } => {
                 let fields_decl = self
                     .structs
                     .get(sname)
                     .ok_or_else(|| format!("unknown struct `{}`", sname))?
                     .clone();
-                let base_off = self.alloc_slots(fields_decl.len().max(1) as u32);
-                match &value.kind {
-                    HirExprKind::StructLit { fields, .. } => {
-                        for (idx, (fname, fty)) in fields_decl.iter().enumerate() {
-                            if let Some((_, fexpr)) = fields.iter().find(|(n, _)| n == fname) {
-                                self.compile_expr(fexpr)?;
-                                if fty.is_float() {
-                                    self.asm.fmov_x_from_d(0, 0);
+                if matches!(value.kind, HirExprKind::Field { .. }) {
+                    self.compile_expr(value)?;
+                    let slot_off = self.alloc_slots(1);
+                    self.asm.str_uoff(0, 31, slot_off);
+                    self.struct_locals.insert(
+                        name.clone(),
+                        StructLocalLayout {
+                            slot_off,
+                            is_ptr: true,
+                            fields: fields_decl,
+                        },
+                    );
+                } else {
+                    let base_off = self.alloc_slots(fields_decl.len().max(1) as u32);
+                    match &value.kind {
+                        HirExprKind::StructLit { fields, .. } => {
+                            for (idx, (fname, fty)) in fields_decl.iter().enumerate() {
+                                if let Some((_, fexpr)) = fields.iter().find(|(n, _)| n == fname) {
+                                    self.compile_expr(fexpr)?;
+                                    if fty.is_float() {
+                                        self.asm.fmov_x_from_d(0, 0);
+                                    }
+                                    self.asm.str_uoff(0, 31, base_off + (idx as u32) * 8);
                                 }
-                                self.asm.str_uoff(0, 31, base_off + (idx as u32) * 8);
                             }
                         }
-                    }
-                    HirExprKind::Var(src_name) => {
-                        let src_layout = self
-                            .struct_locals
-                            .get(src_name)
-                            .cloned()
-                            .ok_or_else(|| format!("unknown struct var `{}`", src_name))?;
-                        self.load_struct_base_ptr(11, &src_layout);
-                        for idx in 0..fields_decl.len() {
-                            self.asm.ldr_uoff(9, 11, (idx as u32) * 8);
-                            self.asm.str_uoff(9, 31, base_off + (idx as u32) * 8);
+                        HirExprKind::Var(src_name) => {
+                            let src_layout = self
+                                .struct_locals
+                                .get(src_name)
+                                .cloned()
+                                .ok_or_else(|| format!("unknown struct var `{}`", src_name))?;
+                            self.load_struct_base_ptr(11, &src_layout);
+                            for idx in 0..fields_decl.len() {
+                                self.asm.ldr_uoff(9, 11, (idx as u32) * 8);
+                                self.asm.str_uoff(9, 31, base_off + (idx as u32) * 8);
+                            }
                         }
+                        _ => return Err("direct ARM64 supports struct literal or copy bindings".into()),
                     }
-                    _ => return Err("direct ARM64 supports struct literal or copy bindings".into()),
+                    self.struct_locals.insert(
+                        name.clone(),
+                        StructLocalLayout {
+                            slot_off: base_off,
+                            is_ptr: false,
+                            fields: fields_decl,
+                        },
+                    );
                 }
-                self.struct_locals.insert(
-                    name.clone(),
-                    StructLocalLayout {
-                        slot_off: base_off,
-                        is_ptr: false,
-                        fields: fields_decl,
-                    },
-                );
             }
             HirStmt::Let { name, ty, value, .. } => {
                 self.compile_expr(value)?;
@@ -2259,6 +2363,7 @@ impl<'a> FnCodegen<'a> {
                         .ok_or_else(|| format!("unknown table `{}`", table_var))?;
                     self.compile_expr(value)?;
                     let v_spill = self.alloc_slots(1);
+                    let top = self.next_slot;
                     if elem_ty.is_float() {
                         self.asm.fmov_x_from_d(9, 0);
                         self.asm.str_uoff(9, 31, v_spill);
@@ -2266,7 +2371,7 @@ impl<'a> FnCodegen<'a> {
                         self.asm.str_uoff(0, 31, v_spill);
                     }
                     self.compile_expr(index)?;
-                    self.next_slot -= 1;
+                    self.release_slots_if_top(top, 1);
 
                     self.load_table_hdr_ptr(12, &layout);
                     self.emit_bounds_check(12, 0, *span);
@@ -2284,6 +2389,7 @@ impl<'a> FnCodegen<'a> {
                         .ok_or_else(|| format!("unknown Vec `{}`", name))?;
                     self.compile_expr(value)?;
                     let v_spill = self.alloc_slots(1);
+                    let top = self.next_slot;
                     if elem_ty.is_float() {
                         self.asm.fmov_x_from_d(9, 0);
                         self.asm.str_uoff(9, 31, v_spill);
@@ -2291,7 +2397,7 @@ impl<'a> FnCodegen<'a> {
                         self.asm.str_uoff(0, 31, v_spill);
                     }
                     self.compile_expr(index)?;
-                    self.next_slot -= 1;
+                    self.release_slots_if_top(top, 1);
 
                     self.load_vec_hdr_ptr(12, &layout);
                     self.emit_bounds_check(12, 0, *span);
@@ -2383,6 +2489,7 @@ impl<'a> FnCodegen<'a> {
                 if callee == self.fn_name && self.current_ensures.is_empty() {
                     let base = self.next_slot;
                     let _ = self.alloc_slots(args.len() as u32);
+                    let top = self.next_slot;
                     for (idx, (_, a)) in args.iter().enumerate() {
                         self.compile_expr(a)?;
                         let tmp_off = 16 + (base + idx as u32) * 8;
@@ -2391,7 +2498,7 @@ impl<'a> FnCodegen<'a> {
                         }
                         self.asm.str_uoff(0, 31, tmp_off);
                     }
-                    self.next_slot -= args.len() as u32;
+                    self.release_slots_if_top(top, args.len() as u32);
                     let mut gpr = 0u32;
                     let mut fpr = 0u32;
                     for (idx, (_, a)) in args.iter().enumerate() {
@@ -2517,6 +2624,8 @@ impl<'a> FnCodegen<'a> {
         if body.stmts.is_empty() || body.tail_expr.is_some() {
             return Ok(false);
         }
+        let mut checked_tables: HashSet<String> = HashSet::new();
+        let mut checked_vecs: HashSet<String> = HashSet::new();
         let mut lane_ty: Option<Ty> = None;
         for stmt in &body.stmts {
             let (elem_ty, idx_expr, value) = match stmt {
@@ -2525,7 +2634,10 @@ impl<'a> FnCodegen<'a> {
                     op: AssignOp::Assign,
                     value,
                     ..
-                } if self.table_locals.contains_key(table_var) => (elem_ty, index, value),
+                } if self.table_locals.contains_key(table_var) => {
+                    checked_tables.insert(table_var.clone());
+                    (elem_ty, index, value)
+                }
                 HirStmt::Assign {
                     target: HirLValue::VecIndex { base, elem_ty, index, .. },
                     op: AssignOp::Assign,
@@ -2535,9 +2647,10 @@ impl<'a> FnCodegen<'a> {
                     let HirLValue::Var { name, .. } = base.as_ref() else {
                         return Ok(false);
                     };
-                    if !self.vec_locals.contains_key(name) {
+                    if !self.vec_locals.contains_key(name) || self.slice_locals.contains(name) {
                         return Ok(false);
                     }
+                    checked_vecs.insert(name.clone());
                     (elem_ty, index, value)
                 }
                 _ => return Ok(false),
@@ -2556,6 +2669,12 @@ impl<'a> FnCodegen<'a> {
             if !self.is_neon_vectorizable_expr(value, iv, elem_ty) {
                 return Ok(false);
             }
+            collect_neon_containers(value, &mut checked_tables, &mut checked_vecs);
+        }
+        // Zero-copy `Slice<T>` views can alias each other with loop-carried RAW dependence
+        // (`dst = v[1..9]`, `src = v[0..8]`); bail out to scalar loop for soundness.
+        if checked_vecs.iter().any(|v| self.slice_locals.contains(v)) {
+            return Ok(false);
         }
         let lane_ty = lane_ty.unwrap();
         let stride: u32 = if lane_ty == Ty::F32 { 4 } else { 2 };
@@ -2572,24 +2691,6 @@ impl<'a> FnCodegen<'a> {
 
         // O(1) hoisted loop-entry bounds check for every container touched by this NEON SIMD loop!
         // Preserves 100% SIMD throughput while guaranteeing zero out-of-bounds memory access.
-        let mut checked_tables: HashSet<String> = HashSet::new();
-        let mut checked_vecs: HashSet<String> = HashSet::new();
-        for stmt in &body.stmts {
-            if let HirStmt::Assign { target, value, .. } = stmt {
-                match target {
-                    HirLValue::TableColIndex { table_var, .. } => {
-                        checked_tables.insert(table_var.clone());
-                    }
-                    HirLValue::VecIndex { base, .. } => {
-                        if let HirLValue::Var { name, .. } = base.as_ref() {
-                            checked_vecs.insert(name.clone());
-                        }
-                    }
-                    _ => {}
-                }
-                collect_neon_containers(value, &mut checked_tables, &mut checked_vecs);
-            }
-        }
         let l_neon_empty = self.fresh_label("neon_empty");
         self.asm.ldr_uoff(9, 31, var_off);
         self.asm.ldr_uoff(10, 31, end_off);
@@ -2860,39 +2961,54 @@ impl<'a> FnCodegen<'a> {
                 }
             }
             HirExprKind::VecLen { vec } => {
-                let HirExprKind::Var(vname) = &vec.kind else {
-                    return Err("vec.len() requires local/param Vec var".into());
-                };
-                let layout = self
-                    .vec_locals
-                    .get(vname)
-                    .cloned()
-                    .ok_or_else(|| format!("unknown Vec `{}`", vname))?;
-                self.load_vec_hdr_ptr(11, &layout);
-                self.asm.ldr_uoff(0, 11, 0);
+                if let HirExprKind::Var(vname) = &vec.kind {
+                    let layout = self
+                        .vec_locals
+                        .get(vname)
+                        .cloned()
+                        .ok_or_else(|| format!("unknown Vec `{}`", vname))?;
+                    self.load_vec_hdr_ptr(11, &layout);
+                    self.asm.ldr_uoff(0, 11, 0);
+                } else {
+                    self.compile_expr(vec)?;
+                    self.asm.ldr_uoff(0, 0, 0);
+                }
             }
             HirExprKind::VecIndex { vec, index } => {
-                let HirExprKind::Var(vname) = &vec.kind else {
-                    return Err("vec[i] requires local/param Vec var".into());
+                let elem_ty = match &vec.ty {
+                    Ty::Vec(t) | Ty::Slice(t) => (**t).clone(),
+                    _ => expr.ty.clone(),
                 };
-                let layout = self
-                    .vec_locals
-                    .get(vname)
-                    .cloned()
-                    .ok_or_else(|| format!("unknown Vec `{}`", vname))?;
-                self.compile_expr(index)?; // x0 = idx
-                self.load_vec_hdr_ptr(12, &layout);
+                if let HirExprKind::Var(vname) = &vec.kind {
+                    let layout = self
+                        .vec_locals
+                        .get(vname)
+                        .cloned()
+                        .ok_or_else(|| format!("unknown Vec `{}`", vname))?;
+                    self.compile_expr(index)?; // x0 = idx
+                    self.load_vec_hdr_ptr(12, &layout);
+                } else {
+                    self.compile_expr(vec)?; // x0 = hdr_ptr
+                    let hdr_sp = self.alloc_slots(1);
+                    let after_sp = self.next_slot;
+                    self.asm.str_uoff(0, 31, hdr_sp);
+                    self.compile_expr(index)?; // x0 = idx
+                    self.asm.ldr_uoff(12, 31, hdr_sp);
+                    if self.next_slot == after_sp {
+                        self.next_slot -= 1;
+                    }
+                }
                 self.emit_bounds_check(12, 0, expr.span);
                 self.asm.ldr_uoff(11, 12, 16); // data_ptr
-                if matches!(layout.elem_ty, Ty::U8 | Ty::Bool) {
+                if matches!(elem_ty, Ty::U8 | Ty::Bool) {
                     self.asm.ldrb_indexed(0, 11, 0);
-                } else if layout.elem_ty == Ty::F32 {
+                } else if elem_ty == Ty::F32 {
                     self.asm.add_reg_lsl(11, 11, 0, 2);
                     self.asm.ldr_s_uoff(0, 11, 0);
                     self.asm.fcvt_d_from_s(0, 0);
                 } else {
                     self.asm.ldr_indexed_8(0, 11, 0);
-                    if layout.elem_ty.is_float() {
+                    if elem_ty.is_float() {
                         self.asm.fmov_d_from_x(0, 0);
                     }
                 }
@@ -3062,9 +3178,10 @@ impl<'a> FnCodegen<'a> {
                 if lhs.ty == Ty::Str && rhs.ty == Ty::Str {
                     self.compile_expr(lhs)?;
                     let spill_off = self.alloc_slots(1);
+                    let top = self.next_slot;
                     self.asm.str_uoff(0, 31, spill_off);
                     self.compile_expr(rhs)?;
-                    self.next_slot -= 1;
+                    self.release_slots_if_top(top, 1);
                     self.asm.mov_reg(1, 0);
                     self.asm.ldr_uoff(0, 31, spill_off);
                     match op {
@@ -3082,6 +3199,7 @@ impl<'a> FnCodegen<'a> {
                 let is_fp = lhs.ty.is_float() || rhs.ty.is_float();
                 self.compile_expr(lhs)?;
                 let spill_off = self.alloc_slots(1);
+                let top = self.next_slot;
                 if lhs.ty.is_float() {
                     self.asm.fmov_x_from_d(9, 0);
                     self.asm.str_uoff(9, 31, spill_off);
@@ -3089,7 +3207,7 @@ impl<'a> FnCodegen<'a> {
                     self.asm.str_uoff(0, 31, spill_off);
                 }
                 self.compile_expr(rhs)?;
-                self.next_slot -= 1;
+                self.release_slots_if_top(top, 1);
 
                 if is_fp {
                     self.asm.fmov_x_from_d(10, 0);
@@ -3171,6 +3289,7 @@ impl<'a> FnCodegen<'a> {
                 self.asm.mov_imm64(0, total_bytes);
                 self.asm.bl("__zelo_mmap_zero"); // x0 = ptr
                 let ptr_spill = self.alloc_slots(1);
+                let top = self.next_slot;
                 self.asm.str_uoff(0, 31, ptr_spill);
                 self.asm.mov_imm64(9, *tag as i64);
                 self.asm.str_uoff(9, 0, 0);
@@ -3183,11 +3302,12 @@ impl<'a> FnCodegen<'a> {
                     self.asm.str_uoff(0, 11, 8 + (idx as u32) * 8);
                 }
                 self.asm.ldr_uoff(0, 31, ptr_spill);
-                self.next_slot -= 1;
+                self.release_slots_if_top(top, 1);
             }
             HirExprKind::Match { scrutinee, arms } => {
                 self.compile_expr(scrutinee)?;
                 let scrut_spill = self.alloc_slots(1);
+                let match_top = self.next_slot;
                 self.asm.str_uoff(0, 31, scrut_spill);
                 let l_end = self.fresh_label("match_end");
                 let mut check_lbls = Vec::with_capacity(arms.len() + 1);
@@ -3247,7 +3367,7 @@ impl<'a> FnCodegen<'a> {
                 }
 
                 self.asm.bind_label(&l_end);
-                self.next_slot -= 1;
+                self.release_slots_if_top(match_top, 1);
             }
             HirExprKind::StrLen { str_expr } => {
                 self.compile_expr(str_expr)?;
@@ -3259,16 +3379,84 @@ impl<'a> FnCodegen<'a> {
                 self.asm.str_uoff(0, 31, s_off);
                 self.compile_expr(start)?;
                 let lo_off = self.alloc_slots(1);
+                let top = self.next_slot;
                 self.asm.str_uoff(0, 31, lo_off);
                 self.compile_expr(end)?;
                 self.asm.mov_reg(2, 0);
                 self.asm.ldr_uoff(1, 31, lo_off);
                 self.asm.ldr_uoff(0, 31, s_off);
-                self.next_slot -= 2;
+                self.release_slots_if_top(top, 2);
                 self.asm.bl("__zelo_str_slice");
+            }
+            HirExprKind::VecSlice { base, start, end } => {
+                let elem_ty = match &base.ty {
+                    Ty::Vec(t) | Ty::Slice(t) => (**t).clone(),
+                    _ => Ty::I64,
+                };
+                if !arm64_elem_supported(&elem_ty) {
+                    return Err(format!("Slice<{:?}> element width deferred to LLVM backend", elem_ty));
+                }
+                let esize = elem_ty.byte_size().max(1) as i64;
+                let hdr_off = self.alloc_slots(3); // persistent slice header [len, cap=0, data_ptr]
+                let base_sp = self.alloc_slots(1);
+                let lo_sp = self.alloc_slots(1);
+                let after_sp = self.next_slot;
+                self.compile_expr(base)?; // x0 = base hdr_ptr
+                self.asm.str_uoff(0, 31, base_sp);
+                self.compile_expr(start)?; // x0 = lo
+                self.asm.str_uoff(0, 31, lo_sp);
+                self.compile_expr(end)?; // x0 = hi
+                self.asm.ldr_uoff(9, 31, lo_sp);   // x9 = lo
+                self.asm.ldr_uoff(12, 31, base_sp); // x12 = base hdr_ptr
+                if self.next_slot == after_sp {
+                    self.next_slot -= 2; // release base_sp & lo_sp when no subexpr persisted slots
+                }
+
+                if !self
+                    .proved_bounds
+                    .contains(&(self.fn_name.to_string(), expr.span.start, expr.span.end))
+                {
+                    self.asm.ldr_uoff(10, 12, 0); // x10 = base.len
+                    self.asm.cmp_imm(9, 0);
+                    self.asm.b_cond(COND_LT, "__zelo_trap_bounds");
+                    self.asm.cmp_reg(0, 9);
+                    self.asm.b_cond(COND_LT, "__zelo_trap_bounds");
+                    self.asm.cmp_reg(0, 10);
+                    self.asm.b_cond(COND_GT, "__zelo_trap_bounds");
+                }
+                // slice.len = hi - lo, slice.cap = 0, slice.data_ptr = base.data_ptr + lo * esize
+                self.asm.sub_reg(10, 0, 9);
+                self.asm.str_uoff(10, 31, hdr_off);
+                self.asm.movz(10, 0, 0);
+                self.asm.str_uoff(10, 31, hdr_off + 8);
+                self.asm.ldr_uoff(11, 12, 16);
+                self.asm.mov_imm64(10, esize);
+                self.asm.mul_reg(9, 9, 10);
+                self.asm.add_reg(11, 11, 9);
+                self.asm.str_uoff(11, 31, hdr_off + 16);
+                self.asm.add_imm(0, 31, hdr_off);
+            }
+            HirExprKind::StructLit { name: struct_name, fields } => {
+                let fields_decl = self
+                    .structs
+                    .get(struct_name)
+                    .ok_or_else(|| format!("unknown struct `{}`", struct_name))?
+                    .clone();
+                let base_off = self.alloc_slots(fields_decl.len().max(1) as u32);
+                for (idx, (fname, fty)) in fields_decl.iter().enumerate() {
+                    if let Some((_, fexpr)) = fields.iter().find(|(n, _)| n == fname) {
+                        self.compile_expr(fexpr)?;
+                        if fty.is_float() {
+                            self.asm.fmov_x_from_d(0, 0);
+                        }
+                        self.asm.str_uoff(0, 31, base_off + (idx as u32) * 8);
+                    }
+                }
+                self.asm.add_imm(0, 31, base_off);
             }
             HirExprKind::StrInterp { parts } => {
                 let acc_off = self.alloc_slots(1);
+                let acc_top = self.next_slot;
                 let mut has_acc = false;
                 for part in parts {
                     match part {
@@ -3304,7 +3492,7 @@ impl<'a> FnCodegen<'a> {
                     let ro = self.asm.add_rodata(b"\0");
                     self.asm.adr_rodata(0, ro);
                 }
-                self.next_slot -= 1;
+                self.release_slots_if_top(acc_top, 1);
             }
             HirExprKind::IfExpr { cond, then_block, else_block } => {
                 let l_else = self.fresh_label("ifx_else");
@@ -3324,7 +3512,6 @@ impl<'a> FnCodegen<'a> {
             | HirExprKind::VecNew { .. }
             | HirExprKind::TableNew { .. }
             | HirExprKind::TablePush { .. }
-            | HirExprKind::StructLit { .. }
             | HirExprKind::SharedIndex { .. } => {
                 return Err("parallel/GPU/inline-aggregate expression defers to LLVM 22 + Metal backend".into());
             }
@@ -3362,9 +3549,10 @@ impl<'a> FnCodegen<'a> {
             "str_eq" if args.len() == 2 => {
                 self.compile_expr(&args[0].1)?;
                 let sp = self.alloc_slots(1);
+                let top = self.next_slot;
                 self.asm.str_uoff(0, 31, sp);
                 self.compile_expr(&args[1].1)?;
-                self.next_slot -= 1;
+                self.release_slots_if_top(top, 1);
                 self.asm.mov_reg(1, 0);
                 self.asm.ldr_uoff(0, 31, sp);
                 self.asm.bl("__zelo_streq");
@@ -3373,9 +3561,10 @@ impl<'a> FnCodegen<'a> {
             "str_byte_at" if args.len() == 2 => {
                 self.compile_expr(&args[0].1)?;
                 let sp = self.alloc_slots(1);
+                let top = self.next_slot;
                 self.asm.str_uoff(0, 31, sp);
                 self.compile_expr(&args[1].1)?;
-                self.next_slot -= 1;
+                self.release_slots_if_top(top, 1);
                 self.asm.mov_reg(1, 0);
                 self.asm.ldr_uoff(0, 31, sp);
                 self.asm.bl("__zelo_str_byte_at");
@@ -3398,11 +3587,12 @@ impl<'a> FnCodegen<'a> {
             }
             "str_find" if args.len() == 3 => {
                 let base_off = self.alloc_slots(3);
+                let top = self.next_slot;
                 for (i, (_, a)) in args.iter().enumerate() {
                     self.compile_expr(a)?;
                     self.asm.str_uoff(0, 31, base_off + (i as u32) * 8);
                 }
-                self.next_slot -= 3;
+                self.release_slots_if_top(top, 3);
                 self.asm.ldr_uoff(0, 31, base_off);
                 self.asm.ldr_uoff(1, 31, base_off + 8);
                 self.asm.ldr_uoff(2, 31, base_off + 16);
@@ -3411,10 +3601,11 @@ impl<'a> FnCodegen<'a> {
             }
             "__map_new" if args.len() == 2 => {
                 let sp = self.alloc_slots(1);
+                let top = self.next_slot;
                 self.compile_expr(&args[0].1)?;
                 self.asm.str_uoff(0, 31, sp);
                 self.compile_expr(&args[1].1)?;
-                self.next_slot -= 1;
+                self.release_slots_if_top(top, 1);
                 self.asm.mov_reg(1, 0);
                 self.asm.ldr_uoff(0, 31, sp);
                 self.asm.bl("__zelo_map_new");
@@ -3427,6 +3618,7 @@ impl<'a> FnCodegen<'a> {
             }
             "__map_insert" if args.len() == 4 => {
                 let base_off = self.alloc_slots(4);
+                let top = self.next_slot;
                 for (i, (_, a)) in args.iter().enumerate() {
                     self.compile_expr(a)?;
                     if a.ty.is_float() {
@@ -3434,7 +3626,7 @@ impl<'a> FnCodegen<'a> {
                     }
                     self.asm.str_uoff(0, 31, base_off + (i as u32) * 8);
                 }
-                self.next_slot -= 4;
+                self.release_slots_if_top(top, 4);
                 self.asm.ldr_uoff(0, 31, base_off);
                 self.asm.ldr_uoff(1, 31, base_off + 8);
                 self.asm.ldr_uoff(2, 31, base_off + 16);
@@ -3444,6 +3636,7 @@ impl<'a> FnCodegen<'a> {
             }
             "__map_get_or" if args.len() == 4 => {
                 let base_off = self.alloc_slots(4);
+                let top = self.next_slot;
                 for (i, (_, a)) in args.iter().enumerate() {
                     self.compile_expr(a)?;
                     if a.ty.is_float() {
@@ -3451,7 +3644,7 @@ impl<'a> FnCodegen<'a> {
                     }
                     self.asm.str_uoff(0, 31, base_off + (i as u32) * 8);
                 }
-                self.next_slot -= 4;
+                self.release_slots_if_top(top, 4);
                 self.asm.ldr_uoff(0, 31, base_off);
                 self.asm.ldr_uoff(1, 31, base_off + 8);
                 self.asm.ldr_uoff(2, 31, base_off + 16);
@@ -3464,6 +3657,7 @@ impl<'a> FnCodegen<'a> {
             }
             "__map_contains" | "__map_remove" if args.len() == 3 => {
                 let base_off = self.alloc_slots(3);
+                let top = self.next_slot;
                 for (i, (_, a)) in args.iter().enumerate() {
                     self.compile_expr(a)?;
                     if a.ty.is_float() {
@@ -3471,7 +3665,7 @@ impl<'a> FnCodegen<'a> {
                     }
                     self.asm.str_uoff(0, 31, base_off + (i as u32) * 8);
                 }
-                self.next_slot -= 3;
+                self.release_slots_if_top(top, 3);
                 self.asm.ldr_uoff(0, 31, base_off);
                 self.asm.ldr_uoff(1, 31, base_off + 8);
                 self.asm.ldr_uoff(2, 31, base_off + 16);
@@ -3489,12 +3683,13 @@ impl<'a> FnCodegen<'a> {
             }
             "fma" | "fma_f32" if args.len() == 3 => {
                 let base_off = self.alloc_slots(3);
+                let top = self.next_slot;
                 for (i, (_, a)) in args.iter().enumerate() {
                     self.compile_expr(a)?;
                     self.asm.fmov_x_from_d(9, 0);
                     self.asm.str_uoff(9, 31, base_off + (i as u32) * 8);
                 }
-                self.next_slot -= 3;
+                self.release_slots_if_top(top, 3);
                 self.asm.ldr_uoff(9, 31, base_off);
                 self.asm.fmov_d_from_x(0, 9);
                 self.asm.ldr_uoff(9, 31, base_off + 8);
@@ -3515,8 +3710,10 @@ impl<'a> FnCodegen<'a> {
             | "exp_f32" | "ln_f32" | "json_validate" | "json_count_keys" | "json_get_str"
             | "json_get_i64" | "json_escape" | "http_listen" | "http_local_port" | "http_accept"
             | "http_req_method" | "http_req_path" | "http_req_body" | "http_respond"
+            | "http_sse_begin" | "http_sse_send" | "http_sse_end"
             | "http_close" | "http_post_local" | "gpu_matmul_f32"
-            | "gpu_matmul_f16" | "gpu_matmul_f16_off" | "gpu_matmul_q8_off" | "gpu_sync"
+            | "gpu_matmul_f16" | "gpu_matmul_f16_off" | "gpu_matmul_q8_off" | "gpu_matmul_q4_off"
+            | "gpu_sync"
             | "gpu_barrier" | "fs_exists" | "fs_file_size" | "fs_read_str" | "fs_read_str_range"
             | "fs_read_u64_le" | "fs_read_bytes" | "fs_read_u8_slice" | "fs_read_u8_into"
             | "fs_read_f16_slice" | "fs_read_f32_slice" | "fs_read_f16_into"
@@ -3529,6 +3726,7 @@ impl<'a> FnCodegen<'a> {
 
         let base = self.next_slot;
         let _ = self.alloc_slots(args.len() as u32);
+        let top = self.next_slot;
         for (idx, (_, a)) in args.iter().enumerate() {
             self.compile_expr(a)?;
             let off = 16 + (base + idx as u32) * 8;
@@ -3537,7 +3735,7 @@ impl<'a> FnCodegen<'a> {
             }
             self.asm.str_uoff(0, 31, off);
         }
-        self.next_slot -= args.len() as u32;
+        self.release_slots_if_top(top, args.len() as u32);
 
         let mut gpr = 0u32;
         let mut fpr = 0u32;

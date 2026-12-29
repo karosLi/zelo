@@ -70,6 +70,183 @@ fn parse_prompt_field(body: str) -> Result<str, str> {
     Result<str, str>::Ok(p)
 }
 
+fn json_skip_ws(s: str, start: i64) -> i64 {
+    let n = s.len()
+    var i = start
+    while i < n {
+        let b = str.byte_at(s, i)
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            i += 1
+        } else {
+            break
+        }
+    }
+    i
+}
+
+/// Scans past a JSON string literal starting at `quote_pos` (`"`), returning index after closing `"`.
+fn json_skip_string(s: str, quote_pos: i64) -> i64 {
+    let n = s.len()
+    var i = quote_pos + 1
+    while i < n {
+        let b = str.byte_at(s, i)
+        if b == 92 {
+            i += 2
+        } else if b == 34 {
+            return i + 1
+        } else {
+            i += 1
+        }
+    }
+    n
+}
+
+/// Unescapes a JSON string slice (between quotes) for common escape sequences.
+fn json_unescape_slice(s: str, lo: i64, hi: i64) -> str {
+    var out = ""
+    var i = lo
+    while i < hi {
+        let b = str.byte_at(s, i)
+        if b == 92 && i + 1 < hi {
+            let nb = str.byte_at(s, i + 1)
+            if nb == 110 {
+                out = out + "\n"
+            } else if nb == 114 {
+                out = out + "\r"
+            } else if nb == 116 {
+                out = out + "\t"
+            } else if nb == 34 {
+                out = out + "\""
+            } else if nb == 92 {
+                out = out + "\\"
+            } else {
+                out = out + str.from_byte(nb)
+            }
+            i += 2
+        } else {
+            out = out + str.from_byte(b)
+            i += 1
+        }
+    }
+    out
+}
+
+/// Extracts the LAST `"content"` string (handling multi-turn & `system` + `user` message arrays properly!).
+fn parse_chat_content(body: str) -> Result<str, str> {
+    if !json.validate(body) {
+        return Result<str, str>::Err("invalid JSON request body")
+    }
+    let n = body.len()
+    var i: i64 = 0
+    var last_content = ""
+    while i < n {
+        let b = str.byte_at(body, i)
+        if b == 34 {
+            let end_q = json_skip_string(body, i)
+            let key = body[(i + 1)..(end_q - 1)]
+            let after_ws = json_skip_ws(body, end_q)
+            if after_ws < n && str.byte_at(body, after_ws) == 58 {
+                let val_pos = json_skip_ws(body, after_ws + 1)
+                if key == "content" && val_pos < n && str.byte_at(body, val_pos) == 34 {
+                    let val_end = json_skip_string(body, val_pos)
+                    last_content = json_unescape_slice(body, val_pos + 1, val_end - 1)
+                    i = val_end
+                    continue
+                }
+            }
+            i = end_q
+        } else {
+            i += 1
+        }
+    }
+    if last_content.len() > 0 {
+        return Result<str, str>::Ok(last_content)
+    }
+    let p = json.get_str(body, "prompt")
+    if p.len() > 0 {
+        return Result<str, str>::Ok(p)
+    }
+    Result<str, str>::Err("missing non-empty `messages[].content` or `prompt` field")
+}
+
+/// String- and whitespace-aware RFC 8259 check for top-level `"stream": true`.
+fn wants_sse_stream(body: str) -> bool {
+    let n = body.len()
+    var i: i64 = 0
+    var depth: i64 = 0
+    while i < n {
+        let b = str.byte_at(body, i)
+        if b == 123 || b == 91 {
+            depth += 1
+            i += 1
+        } else if b == 125 || b == 93 {
+            depth -= 1
+            i += 1
+        } else if b == 34 {
+            let end_q = json_skip_string(body, i)
+            if end_q <= i + 1 {
+                break
+            }
+            if depth == 1 {
+                let key = body[(i + 1)..(end_q - 1)]
+                let after_ws = json_skip_ws(body, end_q)
+                if key == "stream" && after_ws < n && str.byte_at(body, after_ws) == 58 {
+                    let vp = json_skip_ws(body, after_ws + 1)
+                    if vp + 4 <= n && body[vp..(vp + 4)] == "true" {
+                        let aft = vp + 4
+                        if aft == n {
+                            return true
+                        }
+                        let nb = str.byte_at(body, aft)
+                        if nb == 44 || nb == 125 || nb == 32 || nb == 9 || nb == 10 || nb == 13 {
+                            return true
+                        }
+                    }
+                    return false
+                }
+            }
+            i = end_q
+        } else {
+            i += 1
+        }
+    }
+    false
+}
+
+/// Returns `true` iff `s` ends on a complete UTF-8 scalar boundary (prevents emitting partial UTF-8 bytes in SSE JSON!).
+fn is_complete_utf8(s: str) -> bool {
+    let n = s.len()
+    if n == 0 {
+        return true
+    }
+    var i: i64 = 0
+    while i < n {
+        let b0 = str.byte_at(s, i)
+        if b0 < 128 {
+            i += 1
+        } else if b0 >= 194 && b0 <= 223 {
+            if i + 2 > n {
+                return false
+            }
+            i += 2
+        } else if b0 >= 224 && b0 <= 239 {
+            if i + 3 > n {
+                return false
+            }
+            i += 3
+        } else if b0 >= 240 && b0 <= 244 {
+            if i + 4 > n {
+                return false
+            }
+            i += 4
+        } else {
+            // Standalone unexpected continuation/invalid byte: flush rather than stalling forever
+            i += 1
+        }
+    }
+    true
+}
+
 fn startup_check(model_path: str, port: i64) -> Result<i64, str> with fs.Read, net.Listen {
     let _hlen = validate_safetensors(model_path)?
     let fd = bind_server(port)?
@@ -110,6 +287,7 @@ fn rms_norm_to_f16(
     src_row_off: i64,
     seq_len: i64,
     d_model: i64,
+    rms_eps: f32,
 ) {
     gpu for row in 0..seq_len {
         let sbase = (src_row_off + row) * d_model
@@ -119,29 +297,39 @@ fn rms_norm_to_f16(
             let v = src[sbase + c]
             sq = sq + v * v
         }
-        let inv_rms = 1.0 / sqrt_f32(sq / (d_model as f32) + 0.00001)
+        let inv_rms = 1.0 / sqrt_f32(sq / (d_model as f32) + rms_eps)
         for c in 0..d_model {
             dst[dbase + c] = (src[sbase + c] * inv_rms * gamma_all[gamma_off + c]) as f16
         }
     }
 }
 
-fn apply_rope(mut buf: Vec<f32>, seq_len: i64, pos_offset: i64, total_dim: i64, head_dim: i64, log_theta: f32) {
+fn apply_rope(mut buf: Vec<f32>, seq_len: i64, pos_offset: i64, total_dim: i64, head_dim: i64, log_theta: f32, rope_neox: i64) {
     let half_d = total_dim / 2
     let half_hd = head_dim / 2
     gpu for (row, pair) in 0..seq_len, 0..half_d {
         let head = pair / half_hd
         let local_p = pair - head * half_hd
-        let base = row * total_dim + head * head_dim + local_p * 2
+        let head_base = row * total_dim + head * head_dim
         let freq = exp_f32(-log_theta * ((local_p * 2) as f32) / (head_dim as f32))
         let pos = pos_offset + row
         let theta = ((pos as f32) * freq) as f64
         let c_val = cos(theta) as f32
         let s_val = sin(theta) as f32
-        let x0 = buf[base]
-        let x1 = buf[base + 1]
-        buf[base] = x0 * c_val - x1 * s_val
-        buf[base + 1] = x0 * s_val + x1 * c_val
+        if rope_neox == 1 {
+            let i0 = head_base + local_p
+            let i1 = i0 + half_hd
+            let x0 = buf[i0]
+            let x1 = buf[i1]
+            buf[i0] = x0 * c_val - x1 * s_val
+            buf[i1] = x0 * s_val + x1 * c_val
+        } else {
+            let base = head_base + local_p * 2
+            let x0 = buf[base]
+            let x1 = buf[base + 1]
+            buf[base] = x0 * c_val - x1 * s_val
+            buf[base + 1] = x0 * s_val + x1 * c_val
+        }
     }
 }
 
@@ -351,9 +539,14 @@ fn main() -> i64 with io, env, clock, fs.Read, net.Listen {
     let rope_theta = st.st_meta_i64(header, "rope_theta")
     let bos_id = st.st_meta_i64(header, "bos_id")
     let eos_id = st.st_meta_i64(header, "eos_id")
-    let quant_q8 = st.st_meta_i64(header, "quant_q8") == 1
+    let quant_q4 = st.st_meta_i64(header, "quant_q4") == 1
+    let quant_q8 = !quant_q4 && st.st_meta_i64(header, "quant_q8") == 1
+    let is_quant = quant_q4 || quant_q8
     let has_qkv_bias = st.st_meta_i64(header, "has_qkv_bias") == 1
     let tie_emb = st.st_meta_i64(header, "tie_word_embeddings") == 1
+    let eps_e6_raw = st.st_meta_i64(header, "rms_norm_eps_e6")
+    let rms_eps: f32 = if eps_e6_raw > 0 { (eps_e6_raw as f32) * 0.000001 } else { 0.00001 }
+    let rope_neox: i64 = if st.st_meta_i64(header, "rope_neox") == 1 { 1 } else { 0 }
     let kv_dim = n_kv_heads * head_dim
     let log_theta = ln_f32(rope_theta as f32)
 
@@ -365,44 +558,49 @@ fn main() -> i64 with io, env, clock, fs.Read, net.Listen {
 
     let embed_f16 = st.st_load_f16(model_path, data_base, header, "model.embed_tokens.weight")
     let final_norm = st.st_load_f32(model_path, data_base, header, "model.norm.weight")
-    var lm_head_f16 = Vec<f16>::zeroed(if !quant_q8 || tie_emb { d_model * vocab_size } else { 1 })
-    var lm_head_q8 = Vec<u8>::zeroed(if quant_q8 && !tie_emb { d_model * vocab_size } else { 1 })
-    var lm_head_sc = Vec<f16>::zeroed(if quant_q8 && !tie_emb { d_model * (vocab_size / 32) } else { 1 })
+    var lm_head_f16 = Vec<f16>::zeroed(if !is_quant || tie_emb { d_model * vocab_size } else { 1 })
+    var lm_head_q = Vec<u8>::zeroed(if quant_q4 && !tie_emb { d_model * (vocab_size / 2) } else if quant_q8 && !tie_emb { d_model * vocab_size } else { 1 })
+    var lm_head_sc = Vec<f16>::zeroed(if is_quant && !tie_emb { d_model * (vocab_size / 32) } else { 1 })
     if tie_emb {
         transpose_f16_2d(mut lm_head_f16, embed_f16, vocab_size, d_model)
+    } else if quant_q4 {
+        st.st_load_u8_into(mut lm_head_q, 0, model_path, data_base, header, "lm_head.weight.q4")
+        st.st_load_f16_into(mut lm_head_sc, 0, model_path, data_base, header, "lm_head.weight.scale")
     } else if quant_q8 {
-        st.st_load_u8_into(mut lm_head_q8, 0, model_path, data_base, header, "lm_head.weight.q8")
+        st.st_load_u8_into(mut lm_head_q, 0, model_path, data_base, header, "lm_head.weight.q8")
         st.st_load_f16_into(mut lm_head_sc, 0, model_path, data_base, header, "lm_head.weight.scale")
     } else {
         st.st_load_f16_into(mut lm_head_f16, 0, model_path, data_base, header, "lm_head.weight")
     }
 
+    let q_div: i64 = if quant_q4 { 2 } else { 1 }
+    let q_ext = if quant_q4 { "q4" } else { "q8" }
     var gamma1_all = Vec<f32>::zeroed(n_layers * d_model)
     var gamma2_all = Vec<f32>::zeroed(n_layers * d_model)
     var bq_all = Vec<f32>::zeroed(if has_qkv_bias { n_layers * d_model } else { 1 })
     var bk_all = Vec<f32>::zeroed(if has_qkv_bias { n_layers * kv_dim } else { 1 })
     var bv_all = Vec<f32>::zeroed(if has_qkv_bias { n_layers * kv_dim } else { 1 })
-    var wq_f16 = Vec<f16>::zeroed(if !quant_q8 { n_layers * d_model * d_model } else { 1 })
-    var wk_f16 = Vec<f16>::zeroed(if !quant_q8 { n_layers * d_model * kv_dim } else { 1 })
-    var wv_f16 = Vec<f16>::zeroed(if !quant_q8 { n_layers * d_model * kv_dim } else { 1 })
-    var wo_f16 = Vec<f16>::zeroed(if !quant_q8 { n_layers * d_model * d_model } else { 1 })
-    var wg_f16 = Vec<f16>::zeroed(if !quant_q8 { n_layers * d_model * d_ff } else { 1 })
-    var wu_f16 = Vec<f16>::zeroed(if !quant_q8 { n_layers * d_model * d_ff } else { 1 })
-    var wd_f16 = Vec<f16>::zeroed(if !quant_q8 { n_layers * d_ff * d_model } else { 1 })
-    var wq_q8 = Vec<u8>::zeroed(if quant_q8 { n_layers * d_model * d_model } else { 1 })
-    var wq_sc = Vec<f16>::zeroed(if quant_q8 { n_layers * d_model * (d_model / 32) } else { 1 })
-    var wk_q8 = Vec<u8>::zeroed(if quant_q8 { n_layers * d_model * kv_dim } else { 1 })
-    var wk_sc = Vec<f16>::zeroed(if quant_q8 { n_layers * d_model * (kv_dim / 32) } else { 1 })
-    var wv_q8 = Vec<u8>::zeroed(if quant_q8 { n_layers * d_model * kv_dim } else { 1 })
-    var wv_sc = Vec<f16>::zeroed(if quant_q8 { n_layers * d_model * (kv_dim / 32) } else { 1 })
-    var wo_q8 = Vec<u8>::zeroed(if quant_q8 { n_layers * d_model * d_model } else { 1 })
-    var wo_sc = Vec<f16>::zeroed(if quant_q8 { n_layers * d_model * (d_model / 32) } else { 1 })
-    var wg_q8 = Vec<u8>::zeroed(if quant_q8 { n_layers * d_model * d_ff } else { 1 })
-    var wg_sc = Vec<f16>::zeroed(if quant_q8 { n_layers * d_model * (d_ff / 32) } else { 1 })
-    var wu_q8 = Vec<u8>::zeroed(if quant_q8 { n_layers * d_model * d_ff } else { 1 })
-    var wu_sc = Vec<f16>::zeroed(if quant_q8 { n_layers * d_model * (d_ff / 32) } else { 1 })
-    var wd_q8 = Vec<u8>::zeroed(if quant_q8 { n_layers * d_ff * d_model } else { 1 })
-    var wd_sc = Vec<f16>::zeroed(if quant_q8 { n_layers * d_ff * (d_model / 32) } else { 1 })
+    var wq_f16 = Vec<f16>::zeroed(if !is_quant { n_layers * d_model * d_model } else { 1 })
+    var wk_f16 = Vec<f16>::zeroed(if !is_quant { n_layers * d_model * kv_dim } else { 1 })
+    var wv_f16 = Vec<f16>::zeroed(if !is_quant { n_layers * d_model * kv_dim } else { 1 })
+    var wo_f16 = Vec<f16>::zeroed(if !is_quant { n_layers * d_model * d_model } else { 1 })
+    var wg_f16 = Vec<f16>::zeroed(if !is_quant { n_layers * d_model * d_ff } else { 1 })
+    var wu_f16 = Vec<f16>::zeroed(if !is_quant { n_layers * d_model * d_ff } else { 1 })
+    var wd_f16 = Vec<f16>::zeroed(if !is_quant { n_layers * d_ff * d_model } else { 1 })
+    var wq_q = Vec<u8>::zeroed(if is_quant { n_layers * d_model * (d_model / q_div) } else { 1 })
+    var wq_sc = Vec<f16>::zeroed(if is_quant { n_layers * d_model * (d_model / 32) } else { 1 })
+    var wk_q = Vec<u8>::zeroed(if is_quant { n_layers * d_model * (kv_dim / q_div) } else { 1 })
+    var wk_sc = Vec<f16>::zeroed(if is_quant { n_layers * d_model * (kv_dim / 32) } else { 1 })
+    var wv_q = Vec<u8>::zeroed(if is_quant { n_layers * d_model * (kv_dim / q_div) } else { 1 })
+    var wv_sc = Vec<f16>::zeroed(if is_quant { n_layers * d_model * (kv_dim / 32) } else { 1 })
+    var wo_q = Vec<u8>::zeroed(if is_quant { n_layers * d_model * (d_model / q_div) } else { 1 })
+    var wo_sc = Vec<f16>::zeroed(if is_quant { n_layers * d_model * (d_model / 32) } else { 1 })
+    var wg_q = Vec<u8>::zeroed(if is_quant { n_layers * d_model * (d_ff / q_div) } else { 1 })
+    var wg_sc = Vec<f16>::zeroed(if is_quant { n_layers * d_model * (d_ff / 32) } else { 1 })
+    var wu_q = Vec<u8>::zeroed(if is_quant { n_layers * d_model * (d_ff / q_div) } else { 1 })
+    var wu_sc = Vec<f16>::zeroed(if is_quant { n_layers * d_model * (d_ff / 32) } else { 1 })
+    var wd_q = Vec<u8>::zeroed(if is_quant { n_layers * d_ff * (d_model / q_div) } else { 1 })
+    var wd_sc = Vec<f16>::zeroed(if is_quant { n_layers * d_ff * (d_model / 32) } else { 1 })
 
     for layer in 0..n_layers {
         st.st_load_f32_into(mut gamma1_all, layer * d_model, model_path, data_base, header, f"model.layers.{layer}.input_layernorm.weight")
@@ -412,20 +610,20 @@ fn main() -> i64 with io, env, clock, fs.Read, net.Listen {
             st.st_load_f32_into(mut bk_all, layer * kv_dim, model_path, data_base, header, f"model.layers.{layer}.self_attn.k_proj.bias")
             st.st_load_f32_into(mut bv_all, layer * kv_dim, model_path, data_base, header, f"model.layers.{layer}.self_attn.v_proj.bias")
         }
-        if quant_q8 {
-            st.st_load_u8_into(mut wq_q8, layer * d_model * d_model, model_path, data_base, header, f"model.layers.{layer}.self_attn.q_proj.weight.q8")
+        if is_quant {
+            st.st_load_u8_into(mut wq_q, layer * d_model * (d_model / q_div), model_path, data_base, header, f"model.layers.{layer}.self_attn.q_proj.weight.{q_ext}")
             st.st_load_f16_into(mut wq_sc, layer * d_model * (d_model / 32), model_path, data_base, header, f"model.layers.{layer}.self_attn.q_proj.weight.scale")
-            st.st_load_u8_into(mut wk_q8, layer * d_model * kv_dim, model_path, data_base, header, f"model.layers.{layer}.self_attn.k_proj.weight.q8")
+            st.st_load_u8_into(mut wk_q, layer * d_model * (kv_dim / q_div), model_path, data_base, header, f"model.layers.{layer}.self_attn.k_proj.weight.{q_ext}")
             st.st_load_f16_into(mut wk_sc, layer * d_model * (kv_dim / 32), model_path, data_base, header, f"model.layers.{layer}.self_attn.k_proj.weight.scale")
-            st.st_load_u8_into(mut wv_q8, layer * d_model * kv_dim, model_path, data_base, header, f"model.layers.{layer}.self_attn.v_proj.weight.q8")
+            st.st_load_u8_into(mut wv_q, layer * d_model * (kv_dim / q_div), model_path, data_base, header, f"model.layers.{layer}.self_attn.v_proj.weight.{q_ext}")
             st.st_load_f16_into(mut wv_sc, layer * d_model * (kv_dim / 32), model_path, data_base, header, f"model.layers.{layer}.self_attn.v_proj.weight.scale")
-            st.st_load_u8_into(mut wo_q8, layer * d_model * d_model, model_path, data_base, header, f"model.layers.{layer}.self_attn.o_proj.weight.q8")
+            st.st_load_u8_into(mut wo_q, layer * d_model * (d_model / q_div), model_path, data_base, header, f"model.layers.{layer}.self_attn.o_proj.weight.{q_ext}")
             st.st_load_f16_into(mut wo_sc, layer * d_model * (d_model / 32), model_path, data_base, header, f"model.layers.{layer}.self_attn.o_proj.weight.scale")
-            st.st_load_u8_into(mut wg_q8, layer * d_model * d_ff, model_path, data_base, header, f"model.layers.{layer}.mlp.gate_proj.weight.q8")
+            st.st_load_u8_into(mut wg_q, layer * d_model * (d_ff / q_div), model_path, data_base, header, f"model.layers.{layer}.mlp.gate_proj.weight.{q_ext}")
             st.st_load_f16_into(mut wg_sc, layer * d_model * (d_ff / 32), model_path, data_base, header, f"model.layers.{layer}.mlp.gate_proj.weight.scale")
-            st.st_load_u8_into(mut wu_q8, layer * d_model * d_ff, model_path, data_base, header, f"model.layers.{layer}.mlp.up_proj.weight.q8")
+            st.st_load_u8_into(mut wu_q, layer * d_model * (d_ff / q_div), model_path, data_base, header, f"model.layers.{layer}.mlp.up_proj.weight.{q_ext}")
             st.st_load_f16_into(mut wu_sc, layer * d_model * (d_ff / 32), model_path, data_base, header, f"model.layers.{layer}.mlp.up_proj.weight.scale")
-            st.st_load_u8_into(mut wd_q8, layer * d_ff * d_model, model_path, data_base, header, f"model.layers.{layer}.mlp.down_proj.weight.q8")
+            st.st_load_u8_into(mut wd_q, layer * d_ff * (d_model / q_div), model_path, data_base, header, f"model.layers.{layer}.mlp.down_proj.weight.{q_ext}")
             st.st_load_f16_into(mut wd_sc, layer * d_ff * (d_model / 32), model_path, data_base, header, f"model.layers.{layer}.mlp.down_proj.weight.scale")
         } else {
             st.st_load_f16_into(mut wq_f16, layer * d_model * d_model, model_path, data_base, header, f"model.layers.{layer}.self_attn.q_proj.weight")
@@ -468,7 +666,7 @@ fn main() -> i64 with io, env, clock, fs.Read, net.Listen {
     var down_dec = Vec<f32>::zeroed(d_model)
     var logits = Vec<f32>::zeroed(vocab_size)
 
-    let qtag = if quant_q8 { "q8_0" } else { "f16" }
+    let qtag = if quant_q4 { "q4_0" } else if quant_q8 { "q8_0" } else { "f16" }
     // Announce bound port immediately (flushed) so clients / test harnesses can connect cleanly!
     print_str(f"READY port={bound_port} quant={qtag} layers={n_layers} d={d_model}\n")
 
@@ -484,35 +682,63 @@ fn main() -> i64 with io, env, clock, fs.Read, net.Listen {
         let body = http.req_body(cid)
 
         if method == "GET" && path == "/health" {
-            let resp = f"{{\"status\":\"ok\",\"engine\":\"zelo-metal4\",\"quant\":\"{qtag}\",\"layers\":{n_layers},\"d_model\":{d_model}}}"
+            let resp = f"{{\"status\":\"ok\",\"engine\":\"zelo-metal4\",\"quant\":\"{qtag}\",\"layers\":{n_layers},\"d_model\":{d_model},\"sse_streaming\":true}}"
             http.respond(cid, 200, "application/json", resp)
-        } else if method == "POST" && path == "/v1/completions" {
-            match parse_prompt_field(body) {
+        } else if method == "POST" && (path == "/v1/completions" || path == "/v1/chat/completions") {
+            let is_chat = path == "/v1/chat/completions"
+            let parsed = if is_chat { parse_chat_content(body) } else { parse_prompt_field(body) }
+            match parsed {
                 Result::Err(err_msg) => {
                     let esc_e = json.escape(err_msg)
-                    http.respond(cid, 400, "application/json", f"{{\"error\":\"{esc_e}\"}}")
+                    let _ = http.respond(cid, 400, "application/json", f"{{\"error\":\"{esc_e}\"}}")
                 }
                 Result::Ok(prompt) => {
-                    var max_tokens = json.get_i64(body, "max_tokens", 8)
+                    let do_stream = wants_sse_stream(body)
+                    var max_tokens = json.get_i64(body, "max_tokens", 16)
                     if max_tokens < 1 {
                         max_tokens = 1
                     }
                     if max_tokens > 128 {
                         max_tokens = 128
                     }
-                    var all_ids = Vec<i64>::with_capacity(256)
-                    let prompt_len = tok.bpe_encode(prompt, tok_to_id, merge_rank, merge_to, bos_id, mut all_ids)
+                    var all_ids = Vec<i64>::with_capacity(512)
+                    let prompt_len = if is_chat {
+                        tok.bpe_encode_chat("You are a helpful, concise AI assistant.", prompt, tok_to_id, merge_rank, merge_to, mut all_ids)
+                    } else {
+                        tok.bpe_encode(prompt, tok_to_id, merge_rank, merge_to, bos_id, mut all_ids)
+                    }
+                    // Enforce GPU scratchpad bounds (`scores_pf` <= 256, KV cache <= max_seq=512) BEFORE GPU dispatch!
+                    if prompt_len <= 0 || prompt_len > 256 || prompt_len + max_tokens > max_seq {
+                        let _ = http.respond(
+                            cid,
+                            400,
+                            "application/json",
+                            "{\"error\":\"prompt_tokens (max 256) or prompt_tokens + max_tokens (max 512) exceeds context window\"}"
+                        )
+                        served += 1
+                        continue
+                    }
                     let sd = prompt_len * d_model
                     let sff = prompt_len * d_ff
+
+                    var sse_ok = true
+                    var pending_utf8 = ""
+                    if do_stream {
+                        sse_ok = http.sse_begin(cid) == 0
+                    }
 
                     embed_lookup(mut x, embed_f16, all_ids, prompt_len, d_model)
                     for layer in 0..n_layers {
                         let l_kv_base = layer * max_seq * kv_dim
-                        rms_norm_to_f16(mut x_norm, x, gamma1_all, layer * d_model, 0, prompt_len, d_model)
-                        if quant_q8 {
-                            gpu_matmul_q8_off(q, 0, x_norm, 0, wq_q8, layer * d_model * d_model, wq_sc, layer * d_model * (d_model / 32), prompt_len, d_model, d_model)
-                            gpu_matmul_q8_off(k, 0, x_norm, 0, wk_q8, layer * d_model * kv_dim, wk_sc, layer * d_model * (kv_dim / 32), prompt_len, kv_dim, d_model)
-                            gpu_matmul_q8_off(v, 0, x_norm, 0, wv_q8, layer * d_model * kv_dim, wv_sc, layer * d_model * (kv_dim / 32), prompt_len, kv_dim, d_model)
+                        rms_norm_to_f16(mut x_norm, x, gamma1_all, layer * d_model, 0, prompt_len, d_model, rms_eps)
+                        if quant_q4 {
+                            gpu_matmul_q4_off(q, 0, x_norm, 0, wq_q, layer * d_model * (d_model / 2), wq_sc, layer * d_model * (d_model / 32), prompt_len, d_model, d_model)
+                            gpu_matmul_q4_off(k, 0, x_norm, 0, wk_q, layer * d_model * (kv_dim / 2), wk_sc, layer * d_model * (kv_dim / 32), prompt_len, kv_dim, d_model)
+                            gpu_matmul_q4_off(v, 0, x_norm, 0, wv_q, layer * d_model * (kv_dim / 2), wv_sc, layer * d_model * (kv_dim / 32), prompt_len, kv_dim, d_model)
+                        } else if quant_q8 {
+                            gpu_matmul_q8_off(q, 0, x_norm, 0, wq_q, layer * d_model * d_model, wq_sc, layer * d_model * (d_model / 32), prompt_len, d_model, d_model)
+                            gpu_matmul_q8_off(k, 0, x_norm, 0, wk_q, layer * d_model * kv_dim, wk_sc, layer * d_model * (kv_dim / 32), prompt_len, kv_dim, d_model)
+                            gpu_matmul_q8_off(v, 0, x_norm, 0, wv_q, layer * d_model * kv_dim, wv_sc, layer * d_model * (kv_dim / 32), prompt_len, kv_dim, d_model)
                         } else {
                             gpu_matmul_f16_off(q, 0, x_norm, 0, wq_f16, layer * d_model * d_model, prompt_len, d_model, d_model)
                             gpu_matmul_f16_off(k, 0, x_norm, 0, wk_f16, layer * d_model * kv_dim, prompt_len, kv_dim, d_model)
@@ -523,35 +749,44 @@ fn main() -> i64 with io, env, clock, fs.Read, net.Listen {
                             add_bias_f32(mut k, bk_all, layer * kv_dim, prompt_len, kv_dim)
                             add_bias_f32(mut v, bv_all, layer * kv_dim, prompt_len, kv_dim)
                         }
-                        apply_rope(mut q, prompt_len, 0, d_model, head_dim, log_theta)
-                        apply_rope(mut k, prompt_len, 0, kv_dim, head_dim, log_theta)
+                        apply_rope(mut q, prompt_len, 0, d_model, head_dim, log_theta, rope_neox)
+                        apply_rope(mut k, prompt_len, 0, kv_dim, head_dim, log_theta, rope_neox)
                         kv_cache_write(mut k_cache, mut v_cache, k, v, l_kv_base, 0, prompt_len, kv_dim)
                         prefill_gqa(mut attn_f16, mut scores_pf, q, k_cache, v_cache, l_kv_base, prompt_len, n_heads, n_kv_heads, head_dim)
-                        if quant_q8 {
-                            gpu_matmul_q8_off(proj, 0, attn_f16, 0, wo_q8, layer * d_model * d_model, wo_sc, layer * d_model * (d_model / 32), prompt_len, d_model, d_model)
+                        if quant_q4 {
+                            gpu_matmul_q4_off(proj, 0, attn_f16, 0, wo_q, layer * d_model * (d_model / 2), wo_sc, layer * d_model * (d_model / 32), prompt_len, d_model, d_model)
+                        } else if quant_q8 {
+                            gpu_matmul_q8_off(proj, 0, attn_f16, 0, wo_q, layer * d_model * d_model, wo_sc, layer * d_model * (d_model / 32), prompt_len, d_model, d_model)
                         } else {
                             gpu_matmul_f16_off(proj, 0, attn_f16, 0, wo_f16, layer * d_model * d_model, prompt_len, d_model, d_model)
                         }
                         residual_add(mut x, proj, sd)
-                        rms_norm_to_f16(mut x_norm, x, gamma2_all, layer * d_model, 0, prompt_len, d_model)
-                        if quant_q8 {
-                            gpu_matmul_q8_off(gate, 0, x_norm, 0, wg_q8, layer * d_model * d_ff, wg_sc, layer * d_model * (d_ff / 32), prompt_len, d_ff, d_model)
-                            gpu_matmul_q8_off(up, 0, x_norm, 0, wu_q8, layer * d_model * d_ff, wu_sc, layer * d_model * (d_ff / 32), prompt_len, d_ff, d_model)
+                        rms_norm_to_f16(mut x_norm, x, gamma2_all, layer * d_model, 0, prompt_len, d_model, rms_eps)
+                        if quant_q4 {
+                            gpu_matmul_q4_off(gate, 0, x_norm, 0, wg_q, layer * d_model * (d_ff / 2), wg_sc, layer * d_model * (d_ff / 32), prompt_len, d_ff, d_model)
+                            gpu_matmul_q4_off(up, 0, x_norm, 0, wu_q, layer * d_model * (d_ff / 2), wu_sc, layer * d_model * (d_ff / 32), prompt_len, d_ff, d_model)
+                        } else if quant_q8 {
+                            gpu_matmul_q8_off(gate, 0, x_norm, 0, wg_q, layer * d_model * d_ff, wg_sc, layer * d_model * (d_ff / 32), prompt_len, d_ff, d_model)
+                            gpu_matmul_q8_off(up, 0, x_norm, 0, wu_q, layer * d_model * d_ff, wu_sc, layer * d_model * (d_ff / 32), prompt_len, d_ff, d_model)
                         } else {
                             gpu_matmul_f16_off(gate, 0, x_norm, 0, wg_f16, layer * d_model * d_ff, prompt_len, d_ff, d_model)
                             gpu_matmul_f16_off(up, 0, x_norm, 0, wu_f16, layer * d_model * d_ff, prompt_len, d_ff, d_model)
                         }
                         swiglu_to_f16(mut ffn_mid, gate, up, sff)
-                        if quant_q8 {
-                            gpu_matmul_q8_off(down, 0, ffn_mid, 0, wd_q8, layer * d_ff * d_model, wd_sc, layer * d_ff * (d_model / 32), prompt_len, d_model, d_ff)
+                        if quant_q4 {
+                            gpu_matmul_q4_off(down, 0, ffn_mid, 0, wd_q, layer * d_ff * (d_model / 2), wd_sc, layer * d_ff * (d_model / 32), prompt_len, d_model, d_ff)
+                        } else if quant_q8 {
+                            gpu_matmul_q8_off(down, 0, ffn_mid, 0, wd_q, layer * d_ff * d_model, wd_sc, layer * d_ff * (d_model / 32), prompt_len, d_model, d_ff)
                         } else {
                             gpu_matmul_f16_off(down, 0, ffn_mid, 0, wd_f16, layer * d_ff * d_model, prompt_len, d_model, d_ff)
                         }
                         residual_add(mut x, down, sd)
                     }
-                    rms_norm_to_f16(mut x_norm_dec, x, final_norm, 0, prompt_len - 1, 1, d_model)
-                    if quant_q8 && !tie_emb {
-                        gpu_matmul_q8_off(logits, 0, x_norm_dec, 0, lm_head_q8, 0, lm_head_sc, 0, 1, vocab_size, d_model)
+                    rms_norm_to_f16(mut x_norm_dec, x, final_norm, 0, prompt_len - 1, 1, d_model, rms_eps)
+                    if quant_q4 && !tie_emb {
+                        gpu_matmul_q4_off(logits, 0, x_norm_dec, 0, lm_head_q, 0, lm_head_sc, 0, 1, vocab_size, d_model)
+                    } else if quant_q8 && !tie_emb {
+                        gpu_matmul_q8_off(logits, 0, x_norm_dec, 0, lm_head_q, 0, lm_head_sc, 0, 1, vocab_size, d_model)
                     } else {
                         gpu_matmul_f16_off(logits, 0, x_norm_dec, 0, lm_head_f16, 0, 1, vocab_size, d_model)
                     }
@@ -559,19 +794,40 @@ fn main() -> i64 with io, env, clock, fs.Read, net.Listen {
 
                     var next_tok = argmax_f32(logits, vocab_size)
                     all_ids.push(next_tok)
+                    var sent_role = false
+                    if do_stream && sse_ok && next_tok >= 0 && next_tok < id_to_tok.len() && next_tok != eos_id {
+                        pending_utf8 = pending_utf8 + id_to_tok[next_tok]
+                        if is_complete_utf8(pending_utf8) {
+                            let esc_tok = json.escape(pending_utf8)
+                            pending_utf8 = ""
+                            sent_role = true
+                            let chunk = if is_chat {
+                                f"{{\"id\":\"chatcmpl-zelo-{stats.requests + 1}\",\"object\":\"chat.completion.chunk\",\"model\":\"zelo-metal4-{qtag}\",\"choices\":[{{\"index\":0,\"delta\":{{\"role\":\"assistant\",\"content\":\"{esc_tok}\"}},\"finish_reason\":null}}]}}"
+                            } else {
+                                f"{{\"id\":\"cmpl-zelo-{stats.requests + 1}\",\"object\":\"text_completion\",\"model\":\"zelo-metal4-{qtag}\",\"choices\":[{{\"index\":0,\"text\":\"{esc_tok}\",\"finish_reason\":null}}]}}"
+                            }
+                            if http.sse_send(cid, chunk) != 0 {
+                                sse_ok = false
+                            }
+                        }
+                    }
                     var generated: i64 = 1
                     var step: i64 = 1
-                    while step < max_tokens && next_tok != eos_id {
+                    while step < max_tokens && next_tok != eos_id && (!do_stream || sse_ok) {
                         let cur_pos = prompt_len + step - 1
                         let cur_len = cur_pos + 1
                         embed_lookup_one(mut x_dec, embed_f16, next_tok, d_model)
                         for layer in 0..n_layers {
                             let l_kv_base = layer * max_seq * kv_dim
-                            rms_norm_to_f16(mut x_norm_dec, x_dec, gamma1_all, layer * d_model, 0, 1, d_model)
-                            if quant_q8 {
-                                gpu_matmul_q8_off(q_dec, 0, x_norm_dec, 0, wq_q8, layer * d_model * d_model, wq_sc, layer * d_model * (d_model / 32), 1, d_model, d_model)
-                                gpu_matmul_q8_off(k_dec, 0, x_norm_dec, 0, wk_q8, layer * d_model * kv_dim, wk_sc, layer * d_model * (kv_dim / 32), 1, kv_dim, d_model)
-                                gpu_matmul_q8_off(v_dec, 0, x_norm_dec, 0, wv_q8, layer * d_model * kv_dim, wv_sc, layer * d_model * (kv_dim / 32), 1, kv_dim, d_model)
+                            rms_norm_to_f16(mut x_norm_dec, x_dec, gamma1_all, layer * d_model, 0, 1, d_model, rms_eps)
+                            if quant_q4 {
+                                gpu_matmul_q4_off(q_dec, 0, x_norm_dec, 0, wq_q, layer * d_model * (d_model / 2), wq_sc, layer * d_model * (d_model / 32), 1, d_model, d_model)
+                                gpu_matmul_q4_off(k_dec, 0, x_norm_dec, 0, wk_q, layer * d_model * (kv_dim / 2), wk_sc, layer * d_model * (kv_dim / 32), 1, kv_dim, d_model)
+                                gpu_matmul_q4_off(v_dec, 0, x_norm_dec, 0, wv_q, layer * d_model * (kv_dim / 2), wv_sc, layer * d_model * (kv_dim / 32), 1, kv_dim, d_model)
+                            } else if quant_q8 {
+                                gpu_matmul_q8_off(q_dec, 0, x_norm_dec, 0, wq_q, layer * d_model * d_model, wq_sc, layer * d_model * (d_model / 32), 1, d_model, d_model)
+                                gpu_matmul_q8_off(k_dec, 0, x_norm_dec, 0, wk_q, layer * d_model * kv_dim, wk_sc, layer * d_model * (kv_dim / 32), 1, kv_dim, d_model)
+                                gpu_matmul_q8_off(v_dec, 0, x_norm_dec, 0, wv_q, layer * d_model * kv_dim, wv_sc, layer * d_model * (kv_dim / 32), 1, kv_dim, d_model)
                             } else {
                                 gpu_matmul_f16_off(q_dec, 0, x_norm_dec, 0, wq_f16, layer * d_model * d_model, 1, d_model, d_model)
                                 gpu_matmul_f16_off(k_dec, 0, x_norm_dec, 0, wk_f16, layer * d_model * kv_dim, 1, kv_dim, d_model)
@@ -582,51 +838,108 @@ fn main() -> i64 with io, env, clock, fs.Read, net.Listen {
                                 add_bias_f32(mut k_dec, bk_all, layer * kv_dim, 1, kv_dim)
                                 add_bias_f32(mut v_dec, bv_all, layer * kv_dim, 1, kv_dim)
                             }
-                            apply_rope(mut q_dec, 1, cur_pos, d_model, head_dim, log_theta)
-                            apply_rope(mut k_dec, 1, cur_pos, kv_dim, head_dim, log_theta)
+                            apply_rope(mut q_dec, 1, cur_pos, d_model, head_dim, log_theta, rope_neox)
+                            apply_rope(mut k_dec, 1, cur_pos, kv_dim, head_dim, log_theta, rope_neox)
                             kv_cache_write(mut k_cache, mut v_cache, k_dec, v_dec, l_kv_base, cur_pos, 1, kv_dim)
                             decode_gqa(mut attn_dec_f16, mut scores_dec, q_dec, k_cache, v_cache, l_kv_base, cur_len, max_seq, n_heads, n_kv_heads, head_dim)
-                            if quant_q8 {
-                                gpu_matmul_q8_off(proj_dec, 0, attn_dec_f16, 0, wo_q8, layer * d_model * d_model, wo_sc, layer * d_model * (d_model / 32), 1, d_model, d_model)
+                            if quant_q4 {
+                                gpu_matmul_q4_off(proj_dec, 0, attn_dec_f16, 0, wo_q, layer * d_model * (d_model / 2), wo_sc, layer * d_model * (d_model / 32), 1, d_model, d_model)
+                            } else if quant_q8 {
+                                gpu_matmul_q8_off(proj_dec, 0, attn_dec_f16, 0, wo_q, layer * d_model * d_model, wo_sc, layer * d_model * (d_model / 32), 1, d_model, d_model)
                             } else {
                                 gpu_matmul_f16_off(proj_dec, 0, attn_dec_f16, 0, wo_f16, layer * d_model * d_model, 1, d_model, d_model)
                             }
                             residual_add(mut x_dec, proj_dec, d_model)
-                            rms_norm_to_f16(mut x_norm_dec, x_dec, gamma2_all, layer * d_model, 0, 1, d_model)
-                            if quant_q8 {
-                                gpu_matmul_q8_off(gate_dec, 0, x_norm_dec, 0, wg_q8, layer * d_model * d_ff, wg_sc, layer * d_model * (d_ff / 32), 1, d_ff, d_model)
-                                gpu_matmul_q8_off(up_dec, 0, x_norm_dec, 0, wu_q8, layer * d_model * d_ff, wu_sc, layer * d_model * (d_ff / 32), 1, d_ff, d_model)
+                            rms_norm_to_f16(mut x_norm_dec, x_dec, gamma2_all, layer * d_model, 0, 1, d_model, rms_eps)
+                            if quant_q4 {
+                                gpu_matmul_q4_off(gate_dec, 0, x_norm_dec, 0, wg_q, layer * d_model * (d_ff / 2), wg_sc, layer * d_model * (d_ff / 32), 1, d_ff, d_model)
+                                gpu_matmul_q4_off(up_dec, 0, x_norm_dec, 0, wu_q, layer * d_model * (d_ff / 2), wu_sc, layer * d_model * (d_ff / 32), 1, d_ff, d_model)
+                            } else if quant_q8 {
+                                gpu_matmul_q8_off(gate_dec, 0, x_norm_dec, 0, wg_q, layer * d_model * d_ff, wg_sc, layer * d_model * (d_ff / 32), 1, d_ff, d_model)
+                                gpu_matmul_q8_off(up_dec, 0, x_norm_dec, 0, wu_q, layer * d_model * d_ff, wu_sc, layer * d_model * (d_ff / 32), 1, d_ff, d_model)
                             } else {
                                 gpu_matmul_f16_off(gate_dec, 0, x_norm_dec, 0, wg_f16, layer * d_model * d_ff, 1, d_ff, d_model)
                                 gpu_matmul_f16_off(up_dec, 0, x_norm_dec, 0, wu_f16, layer * d_model * d_ff, 1, d_ff, d_model)
                             }
                             swiglu_to_f16(mut ffn_dec, gate_dec, up_dec, d_ff)
-                            if quant_q8 {
-                                gpu_matmul_q8_off(down_dec, 0, ffn_dec, 0, wd_q8, layer * d_ff * d_model, wd_sc, layer * d_ff * (d_model / 32), 1, d_model, d_ff)
+                            if quant_q4 {
+                                gpu_matmul_q4_off(down_dec, 0, ffn_dec, 0, wd_q, layer * d_ff * (d_model / 2), wd_sc, layer * d_ff * (d_model / 32), 1, d_model, d_ff)
+                            } else if quant_q8 {
+                                gpu_matmul_q8_off(down_dec, 0, ffn_dec, 0, wd_q, layer * d_ff * d_model, wd_sc, layer * d_ff * (d_model / 32), 1, d_model, d_ff)
                             } else {
                                 gpu_matmul_f16_off(down_dec, 0, ffn_dec, 0, wd_f16, layer * d_ff * d_model, 1, d_model, d_ff)
                             }
                             residual_add(mut x_dec, down_dec, d_model)
                         }
-                        rms_norm_to_f16(mut x_norm_dec, x_dec, final_norm, 0, 0, 1, d_model)
-                        if quant_q8 && !tie_emb {
-                            gpu_matmul_q8_off(logits, 0, x_norm_dec, 0, lm_head_q8, 0, lm_head_sc, 0, 1, vocab_size, d_model)
+                        rms_norm_to_f16(mut x_norm_dec, x_dec, final_norm, 0, 0, 1, d_model, rms_eps)
+                        if quant_q4 && !tie_emb {
+                            gpu_matmul_q4_off(logits, 0, x_norm_dec, 0, lm_head_q, 0, lm_head_sc, 0, 1, vocab_size, d_model)
+                        } else if quant_q8 && !tie_emb {
+                            gpu_matmul_q8_off(logits, 0, x_norm_dec, 0, lm_head_q, 0, lm_head_sc, 0, 1, vocab_size, d_model)
                         } else {
                             gpu_matmul_f16_off(logits, 0, x_norm_dec, 0, lm_head_f16, 0, 1, vocab_size, d_model)
                         }
                         gpu_sync()
                         next_tok = argmax_f32(logits, vocab_size)
                         all_ids.push(next_tok)
+                        if do_stream && sse_ok && next_tok >= 0 && next_tok < id_to_tok.len() && next_tok != eos_id {
+                            pending_utf8 = pending_utf8 + id_to_tok[next_tok]
+                            if is_complete_utf8(pending_utf8) {
+                                let esc_tok = json.escape(pending_utf8)
+                                pending_utf8 = ""
+                                let chunk = if is_chat {
+                                    if !sent_role {
+                                        sent_role = true
+                                        f"{{\"id\":\"chatcmpl-zelo-{stats.requests + 1}\",\"object\":\"chat.completion.chunk\",\"model\":\"zelo-metal4-{qtag}\",\"choices\":[{{\"index\":0,\"delta\":{{\"role\":\"assistant\",\"content\":\"{esc_tok}\"}},\"finish_reason\":null}}]}}"
+                                    } else {
+                                        f"{{\"id\":\"chatcmpl-zelo-{stats.requests + 1}\",\"object\":\"chat.completion.chunk\",\"model\":\"zelo-metal4-{qtag}\",\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"{esc_tok}\"}},\"finish_reason\":null}}]}}"
+                                    }
+                                } else {
+                                    f"{{\"id\":\"cmpl-zelo-{stats.requests + 1}\",\"object\":\"text_completion\",\"model\":\"zelo-metal4-{qtag}\",\"choices\":[{{\"index\":0,\"text\":\"{esc_tok}\",\"finish_reason\":null}}]}}"
+                                }
+                                if http.sse_send(cid, chunk) != 0 {
+                                    sse_ok = false
+                                }
+                            }
+                        }
                         generated += 1
                         step += 1
                     }
 
                     stats.record(prompt_len, generated)
-                    let gen_text = tok.bpe_decode(all_ids, prompt_len, id_to_tok)
-                    let esc_text = json.escape(gen_text)
-                    let tot = prompt_len + generated
-                    let resp = f"{{\"id\":\"cmpl-zelo-{stats.requests}\",\"object\":\"text_completion\",\"model\":\"zelo-metal4-{qtag}\",\"choices\":[{{\"index\":0,\"text\":\"{esc_text}\",\"finish_reason\":\"length\"}}],\"usage\":{{\"prompt_tokens\":{prompt_len},\"completion_tokens\":{generated},\"total_tokens\":{tot}}}}}"
-                    http.respond(cid, 200, "application/json", resp)
+                    if do_stream {
+                        if sse_ok {
+                            let finish_r = if next_tok == eos_id { "stop" } else { "length" }
+                            let fin = if is_chat {
+                                f"{{\"id\":\"chatcmpl-zelo-{stats.requests}\",\"object\":\"chat.completion.chunk\",\"model\":\"zelo-metal4-{qtag}\",\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"{finish_r}\"}}]}}"
+                            } else {
+                                f"{{\"id\":\"cmpl-zelo-{stats.requests}\",\"object\":\"text_completion\",\"model\":\"zelo-metal4-{qtag}\",\"choices\":[{{\"index\":0,\"text\":\"\",\"finish_reason\":\"{finish_r}\"}}]}}"
+                            }
+                            let _ = http.sse_send(cid, fin)
+                            let _ = http.sse_end(cid)
+                        }
+                    } else {
+                        var stop_end = all_ids.len()
+                        if stop_end > prompt_len && all_ids[stop_end - 1] == eos_id {
+                            stop_end -= 1
+                        }
+                        var gen_text = ""
+                        for gi in prompt_len..stop_end {
+                            let tid = all_ids[gi]
+                            if tid >= 0 && tid < id_to_tok.len() {
+                                gen_text = gen_text + id_to_tok[tid]
+                            }
+                        }
+                        let esc_text = json.escape(gen_text)
+                        let tot = prompt_len + generated
+                        let finish_r = if next_tok == eos_id { "stop" } else { "length" }
+                        let resp = if is_chat {
+                            f"{{\"id\":\"chatcmpl-zelo-{stats.requests}\",\"object\":\"chat.completion\",\"model\":\"zelo-metal4-{qtag}\",\"choices\":[{{\"index\":0,\"message\":{{\"role\":\"assistant\",\"content\":\"{esc_text}\"}},\"finish_reason\":\"{finish_r}\"}}],\"usage\":{{\"prompt_tokens\":{prompt_len},\"completion_tokens\":{generated},\"total_tokens\":{tot}}}}}"
+                        } else {
+                            f"{{\"id\":\"cmpl-zelo-{stats.requests}\",\"object\":\"text_completion\",\"model\":\"zelo-metal4-{qtag}\",\"choices\":[{{\"index\":0,\"text\":\"{esc_text}\",\"finish_reason\":\"{finish_r}\"}}],\"usage\":{{\"prompt_tokens\":{prompt_len},\"completion_tokens\":{generated},\"total_tokens\":{tot}}}}}"
+                        }
+                        http.respond(cid, 200, "application/json", resp)
+                    }
                 }
             }
         } else {

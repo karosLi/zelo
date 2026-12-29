@@ -482,6 +482,12 @@ fn tag_program_sandbox(prog: &mut Program, origin: Option<String>, allowed_caps:
             }
         }
     }
+    for tr in &mut prog.traits {
+        if tr.package_origin.is_none() {
+            tr.package_origin = origin.clone();
+            tr.allowed_caps = allowed_caps.clone();
+        }
+    }
 }
 
 /// Loads a `.zl` entry file and also returns the canonical list of all transitively loaded
@@ -720,6 +726,16 @@ fn resolve_local_imports(
                 prog.enums.push(e);
             }
         }
+        for mut tr in sub.traits {
+            for m in &mut tr.methods {
+                if let Some(ref mut body) = m.default_body {
+                    rewrite_block_fn_calls(body, &local_fn_renames);
+                }
+            }
+            if !prog.traits.iter().any(|x| x.name == tr.name) {
+                prog.traits.push(tr);
+            }
+        }
         for t in sub.tables {
             if !prog.tables.iter().any(|x| x.name == t.name) {
                 prog.tables.push(t);
@@ -895,6 +911,9 @@ fn rewrite_expr_fn_calls(expr: &mut Expr, renames: &HashMap<String, String>) {
             rewrite_expr_fn_calls(init, renames);
             rewrite_expr_fn_calls(start, renames);
             rewrite_expr_fn_calls(end, renames);
+            rewrite_block_fn_calls(body, renames);
+        }
+        ExprKind::Closure { body, .. } => {
             rewrite_block_fn_calls(body, renames);
         }
         _ => {}

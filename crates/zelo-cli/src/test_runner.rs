@@ -200,7 +200,9 @@ fn run_single_test(
         prog.functions.retain(|f| f.name != "main");
         prog.functions.push(FnDecl {
             name: "main".to_string(),
+            is_pub: false,
             type_params: Vec::new(),
+            type_param_bounds: Vec::new(),
             params: Vec::new(),
             ret_ty: TypeExpr::I64,
             provenance_of: Vec::new(),

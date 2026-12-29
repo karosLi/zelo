@@ -16,6 +16,7 @@ pub enum TypeExpr {
     Vec(Box<TypeExpr>),
     Map(Box<TypeExpr>, Box<TypeExpr>),
     Slice(Box<TypeExpr>),
+    Fn { params: Vec<TypeExpr>, ret: Box<TypeExpr> },
     Ref { inner: Box<TypeExpr>, is_mut: bool },
     Named { name: String, type_args: Vec<TypeExpr> },
 }
@@ -52,6 +53,10 @@ impl TypeExpr {
             TypeExpr::Vec(inner) => format!("Vec_{}", inner.mangle()),
             TypeExpr::Map(k, v) => format!("Map_{}_{}", k.mangle(), v.mangle()),
             TypeExpr::Slice(inner) => format!("Slice_{}", inner.mangle()),
+            TypeExpr::Fn { params, ret } => {
+                let ps: Vec<String> = params.iter().map(|p| p.mangle()).collect();
+                format!("Fn_{}__{}", ps.join("_"), ret.mangle())
+            }
             TypeExpr::Ref { inner, is_mut } => {
                 if *is_mut {
                     format!("RefMut_{}", inner.mangle())
@@ -136,7 +141,9 @@ pub struct ConstDecl {
 #[derive(Debug, Clone)]
 pub struct FnDecl {
     pub name: String,
+    pub is_pub: bool,
     pub type_params: Vec<String>,
+    pub type_param_bounds: Vec<(String, Vec<String>)>,
     pub params: Vec<Param>,
     pub ret_ty: TypeExpr,
     pub provenance_of: Vec<String>,
@@ -149,6 +156,28 @@ pub struct FnDecl {
     pub package_origin: Option<String>,
     pub allowed_caps: Option<Vec<String>>,
     pub body: Block,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct TraitMethodSig {
+    pub name: String,
+    pub type_params: Vec<String>,
+    pub type_param_bounds: Vec<(String, Vec<String>)>,
+    pub params: Vec<Param>,
+    pub ret_ty: TypeExpr,
+    pub effects: Vec<String>,
+    pub default_body: Option<Block>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct TraitDecl {
+    pub name: String,
+    pub type_params: Vec<String>,
+    pub methods: Vec<TraitMethodSig>,
+    pub package_origin: Option<String>,
+    pub allowed_caps: Option<Vec<String>>,
     pub span: Span,
 }
 
@@ -169,8 +198,11 @@ pub struct ImportDecl {
 
 #[derive(Debug, Clone)]
 pub struct ImplDecl {
+    pub trait_name: Option<String>,
     pub target_name: String,
+    pub target_type_args: Vec<TypeExpr>,
     pub type_params: Vec<String>,
+    pub type_param_bounds: Vec<(String, Vec<String>)>,
     pub methods: Vec<FnDecl>,
     pub span: Span,
 }
@@ -182,6 +214,7 @@ pub struct Program {
     pub consts: Vec<ConstDecl>,
     pub structs: Vec<StructDecl>,
     pub enums: Vec<EnumDecl>,
+    pub traits: Vec<TraitDecl>,
     pub tables: Vec<TableDecl>,
     pub impls: Vec<ImplDecl>,
     pub functions: Vec<FnDecl>,
@@ -360,6 +393,13 @@ pub struct Expr {
 }
 
 #[derive(Debug, Clone)]
+pub struct ClosureParam {
+    pub name: String,
+    pub ty: Option<TypeExpr>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
 pub enum ExprKind {
     IntLit(i64),
     FloatLit(f64),
@@ -438,6 +478,11 @@ pub enum ExprKind {
         start: Box<Expr>,
         end: Box<Expr>,
         exec: ExecSpace,
+        body: Block,
+    },
+    Closure {
+        params: Vec<ClosureParam>,
+        ret_ty: Option<TypeExpr>,
         body: Block,
     },
 }

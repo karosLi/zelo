@@ -770,6 +770,18 @@ impl<'a> FnVerifier<'a> {
                 self.verify_expr(start, oct);
                 self.verify_expr(end, oct);
             }
+            HirExprKind::VecSlice { base, start, end } => {
+                self.verify_expr(base, oct);
+                self.verify_expr(start, oct);
+                self.verify_expr(end, oct);
+                if let HirExprKind::Var(bname) = &base.kind {
+                    self.check_slice_bounds(bname, start, end, expr.span, oct);
+                } else {
+                    self.report.total_bounds_sites += 1;
+                    self.unproved_bounds_spans
+                        .insert((self.fn_name.clone(), expr.span.start, expr.span.end));
+                }
+            }
             HirExprKind::StrInterp { parts } => {
                 for p in parts {
                     if let HirInterpPart::Expr(e) = p {
@@ -833,12 +845,81 @@ impl<'a> FnVerifier<'a> {
                 }
                 return;
             }
+            HirExprKind::VecSlice { base, start, end } => {
+                let lv = len_var(name);
+                let snap = oct.clone();
+                oct.forget(&lv);
+                oct.add_lower(&lv, 0);
+                if let HirExprKind::Var(bname) = &base.kind {
+                    let blv = len_var(bname);
+                    oct.add_diff_le(&lv, &blv, 0); // slice.len <= base.len
+                }
+                if let (Some(sc), Some(ec)) = (
+                    eval_const_i64(start, self.const_vals),
+                    eval_const_i64(end, self.const_vals),
+                ) {
+                    if ec >= sc {
+                        oct.add_eq_const(&lv, ec.saturating_sub(sc));
+                    }
+                } else if let (Some(0), Some((ev, eoff))) = (
+                    eval_const_i64(start, self.const_vals),
+                    as_linear_var_offset(end, self.const_vals),
+                ) {
+                    oct.add_eq_offset(&lv, &ev, eoff);
+                } else if let (Some((sv, soff)), Some((ev, eoff))) = (
+                    as_linear_var_offset(start, self.const_vals),
+                    as_linear_var_offset(end, self.const_vals),
+                ) {
+                    if sv == ev {
+                        let diff = eoff.saturating_sub(soff);
+                        if diff >= 0 {
+                            oct.add_eq_const(&lv, diff);
+                        }
+                    } else if let Some(d_se) = snap.diff_upper(&sv, &ev) {
+                        // sv - ev <= d_se  =>  ev - sv >= -d_se
+                        let min_len = eoff.saturating_sub(soff).saturating_sub(d_se);
+                        if min_len >= 0 {
+                            oct.add_lower(&lv, min_len);
+                        }
+                    }
+                    if let Some(d_es) = snap.diff_upper(&ev, &sv) {
+                        // ev - sv <= d_es  =>  (ev + eoff) - (sv + soff) <= d_es + eoff - soff
+                        let max_len = d_es.saturating_add(eoff.saturating_sub(soff));
+                        if max_len >= 0 {
+                            oct.add_upper(&lv, max_len);
+                        }
+                    }
+                }
+                oct.close();
+                return;
+            }
             _ => {}
         }
 
         // Snapshot pre-assignment facts if rhs mentions `name` (e.g. `lo = lo + 1`)
         let snap = oct.clone();
         oct.forget(name);
+        if !name.starts_with("$len(") {
+            let lv = len_var(name);
+            oct.forget(&lv);
+            if matches!(expr.ty, Ty::Vec(_) | Ty::Slice(_) | Ty::Table(_)) {
+                if let HirExprKind::Var(src_name) = &expr.kind {
+                    let slv = len_var(src_name);
+                    if src_name != name {
+                        oct.add_eq_offset(&lv, &slv, 0);
+                    } else {
+                        if let Some(lo) = snap.lower_bound(&slv) {
+                            oct.add_lower(&lv, lo);
+                        }
+                        if let Some(hi) = snap.upper_bound(&slv) {
+                            oct.add_upper(&lv, hi);
+                        }
+                    }
+                    oct.close();
+                }
+                return;
+            }
+        }
 
         // 1. Constant
         if let Some(c) = eval_const_i64(expr, self.const_vals) {
@@ -1228,6 +1309,121 @@ impl<'a> FnVerifier<'a> {
             }
         }
         // Any unproved occurrence of `(fn_name, span)` revokes elision across unrolled/cloned copies.
+        self.unproved_bounds_spans
+            .insert((self.fn_name.clone(), span.start, span.end));
+    }
+
+    fn check_slice_bounds(
+        &mut self,
+        container: &str,
+        start: &HirExpr,
+        end: &HirExpr,
+        span: Span,
+        oct: &Octagon,
+    ) {
+        self.report.total_bounds_sites += 1;
+        let lv = len_var(container);
+
+        let start_ge_0 = if let Some(sc) = eval_const_i64(start, self.const_vals) {
+            if sc < 0 {
+                self.errors.push(Diagnostic::error(
+                    "E0501",
+                    format!("statically proved negative slice start `{}` on `{}`", sc, container),
+                    span,
+                ));
+                return;
+            }
+            true
+        } else if let Some((sv, soff)) = as_linear_var_offset(start, self.const_vals) {
+            if oct.upper_bound(&sv).is_some_and(|hi| hi.saturating_add(soff) < 0) {
+                self.errors.push(Diagnostic::error(
+                    "E0501",
+                    format!("statically proved negative slice start on `{}`", container),
+                    span,
+                ));
+                return;
+            }
+            oct.lower_bound(&sv).is_some_and(|lo| lo.saturating_add(soff) >= 0)
+        } else {
+            false
+        };
+
+        let start_le_end = match (
+            eval_const_i64(start, self.const_vals),
+            eval_const_i64(end, self.const_vals),
+        ) {
+            (Some(sc), Some(ec)) => {
+                if sc > ec {
+                    self.errors.push(Diagnostic::error(
+                        "E0501",
+                        format!("statically proved inverted slice range `{}..{}` on `{}`", sc, ec, container),
+                        span,
+                    ));
+                    return;
+                }
+                true
+            }
+            (Some(sc), None) => as_linear_var_offset(end, self.const_vals)
+                .is_some_and(|(ev, eoff)| oct.lower_bound(&ev).is_some_and(|lo| lo.saturating_add(eoff) >= sc)),
+            (None, Some(ec)) => as_linear_var_offset(start, self.const_vals)
+                .is_some_and(|(sv, soff)| oct.upper_bound(&sv).is_some_and(|hi| hi.saturating_add(soff) <= ec)),
+            (None, None) => match (
+                as_linear_var_offset(start, self.const_vals),
+                as_linear_var_offset(end, self.const_vals),
+            ) {
+                (Some((sv, soff)), Some((ev, eoff))) => {
+                    if sv == ev {
+                        soff <= eoff
+                    } else {
+                        oct.diff_upper(&sv, &ev)
+                            .is_some_and(|d| d.saturating_add(soff).saturating_sub(eoff) <= 0)
+                    }
+                }
+                _ => false,
+            },
+        };
+
+        let end_le_len = if let Some(ec) = eval_const_i64(end, self.const_vals) {
+            if let Some(len_hi) = oct.upper_bound(&lv) {
+                if ec > len_hi {
+                    self.errors.push(Diagnostic::error(
+                        "E0501",
+                        format!(
+                            "statically proved out-of-bounds slice end `{}` > max len `{}` on `{}`",
+                            ec, len_hi, container
+                        ),
+                        span,
+                    ));
+                    return;
+                }
+            }
+            oct.lower_bound(&lv).is_some_and(|ll| ec <= ll)
+        } else if let Some((ev, eoff)) = as_linear_var_offset(end, self.const_vals) {
+            if oct.diff_upper(&lv, &ev).is_some_and(|d| d < eoff) {
+                self.errors.push(Diagnostic::error(
+                    "E0501",
+                    format!("statically proved out-of-bounds slice end on `{}`", container),
+                    span,
+                ));
+                return;
+            }
+            oct.diff_upper(&ev, &lv).is_some_and(|d| d.saturating_add(eoff) <= 0)
+                || match (oct.upper_bound(&ev), oct.lower_bound(&lv)) {
+                    (Some(hi), Some(ll)) => hi.saturating_add(eoff) <= ll,
+                    _ => false,
+                }
+        } else {
+            false
+        };
+
+        if start_ge_0 && start_le_end && end_le_len {
+            self.record_bounds_proof(
+                span,
+                container,
+                format!("Octagon DBM slice: 0 <= start <= end <= len({})", container),
+            );
+            return;
+        }
         self.unproved_bounds_spans
             .insert((self.fn_name.clone(), span.start, span.end));
     }
@@ -1836,7 +2032,8 @@ fn collect_mutated_vars_expr(
                 collect_mutated_vars_expr(a, fn_param_modes, out);
             }
         }
-        HirExprKind::StrSlice { base, start, end } => {
+        HirExprKind::StrSlice { base, start, end }
+        | HirExprKind::VecSlice { base, start, end } => {
             collect_mutated_vars_expr(base, fn_param_modes, out);
             collect_mutated_vars_expr(start, fn_param_modes, out);
             collect_mutated_vars_expr(end, fn_param_modes, out);

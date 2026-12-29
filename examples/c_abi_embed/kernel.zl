@@ -1,0 +1,44 @@
+// examples/c_abi_embed/kernel.zl
+// Zero-copy C ABI embeddable compute library (`zelo build --lib --release`).
+// Exports `zl_step_particles_cpu`, `zl_saxpy_gpu`, and `zl_dot_slice_cpu` along with
+// a matching C99/C++ header (`ZeloSlice_f32`, `ZeloTable_Particles`, `zelo_alloc_unified`,
+// `zelo_free_unified`, `zelo_gpu_sync`, `zelo_lib_init`).
+
+table Particles {
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+}
+
+pub fn step_particles_cpu(mut p: Particles, dt: f32) -> i64 {
+    let n = p.len()
+    for i in 0..n {
+        p.x[i] += p.vx[i] * dt
+        p.y[i] += p.vy[i] * dt
+    }
+    n
+}
+
+pub fn saxpy_gpu(mut y: Slice<f32>, x: Slice<f32>, alpha: f32, n: i64) -> i64
+    requires n >= 0 && n <= y.len() && n <= x.len()
+{
+    if n > 0 {
+        gpu for i in 0..n {
+            y[i] = alpha * x[i] + y[i]
+        }
+    }
+    gpu_sync()
+    n
+}
+
+pub fn dot_slice_cpu(a: Slice<f32>, b: Slice<f32>) -> f32
+    requires a.len() == b.len()
+{
+    let n = a.len()
+    var acc: f32 = 0.0
+    for i in 0..n {
+        acc += a[i] * b[i]
+    }
+    acc
+}

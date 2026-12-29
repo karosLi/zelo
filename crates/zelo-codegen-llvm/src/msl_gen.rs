@@ -457,7 +457,7 @@ impl MslCtx {
                 let _ = writeln!(out, "{}{} {} {};", pad, lhs, op_s, rhs);
             }
             HirStmt::If { cond, then_block, else_block, .. } => {
-                let _ = writeln!(out, "{}if ({}) {{", pad, self.emit_expr(cond));
+                let _ = writeln!(out, "{}if (bool({})) {{", pad, self.emit_expr(cond));
                 self.emit_block(out, then_block, indent + 2, false);
                 if let Some(eb) = else_block {
                     let _ = writeln!(out, "{}}} else {{", pad);

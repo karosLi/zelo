@@ -123,6 +123,7 @@ pub struct HirParam {
 #[derive(Debug, Clone)]
 pub struct HirFn {
     pub name: String,
+    pub is_pub: bool,
     pub params: Vec<HirParam>,
     pub ret_ty: Ty,
     pub provenance_of: Vec<String>,
@@ -377,6 +378,11 @@ pub enum HirExprKind {
         start: Box<HirExpr>,
         end: Box<HirExpr>,
     },
+    VecSlice {
+        base: Box<HirExpr>,
+        start: Box<HirExpr>,
+        end: Box<HirExpr>,
+    },
     StrInterp {
         parts: Vec<HirInterpPart>,
     },
@@ -471,23 +477,166 @@ pub fn lower_and_monomorphize(prog: &Program) -> Result<HirProgram, Vec<Diagnost
         });
     }
 
-    // Desugar `impl<T> TypeName<T> { fn method(...) }` into mangled functions `TypeName__method`
+    // Validate traits, synthesize default trait methods, record `(trait, target)` impls,
+    // and desugar both inherent `impl Type` and `impl Trait for Type` into `Type__method`.
+    let mut trait_errors: Vec<Diagnostic> = Vec::new();
+    let mut trait_map: HashMap<String, TraitDecl> = HashMap::new();
+    for tr in &merged.traits {
+        trait_map.insert(tr.name.clone(), tr.clone());
+    }
+    let trait_names: HashSet<String> = trait_map.keys().cloned().collect();
+    let mut trait_impls: HashMap<(String, String), Vec<TraitImplEntry>> = HashMap::new();
+
     let impls = std::mem::take(&mut merged.impls);
-    for im in impls {
+    for mut im in impls {
+        let self_ty_expr = impl_self_type_expr(&im.target_name, &im.target_type_args);
+        let impl_prefix = if im.type_params.is_empty() && !im.target_type_args.is_empty() {
+            mangle_type_expr_prefix(&im.target_name, &im.target_type_args)
+        } else {
+            im.target_name.clone()
+        };
+        if let Some(ref tr_name) = im.trait_name {
+            if let Some(tr_decl) = trait_map.get(tr_name) {
+                trait_impls
+                    .entry((tr_name.clone(), im.target_name.clone()))
+                    .or_default()
+                    .push(TraitImplEntry {
+                        type_params: im.type_params.clone(),
+                        type_param_bounds: im.type_param_bounds.clone(),
+                        target_type_args: im.target_type_args.clone(),
+                    });
+                let mut impl_method_map: HashMap<String, &FnDecl> = HashMap::new();
+                for m in &im.methods {
+                    impl_method_map.insert(m.name.clone(), m);
+                }
+                let mut synthesized: Vec<FnDecl> = Vec::new();
+                for tm in &tr_decl.methods {
+                    let expected_params: Vec<Param> = tm
+                        .params
+                        .iter()
+                        .map(|p| {
+                            let mut cp = p.clone();
+                            cp.ty = subst_self_type(&cp.ty, &self_ty_expr);
+                            cp
+                        })
+                        .collect();
+                    let expected_ret = subst_self_type(&tm.ret_ty, &self_ty_expr);
+                    if let Some(provided) = impl_method_map.get(&tm.name) {
+                        let prov_ret = subst_self_type(&provided.ret_ty, &self_ty_expr);
+                        let mut sig_ok = provided.params.len() == expected_params.len()
+                            && prov_ret == expected_ret;
+                        if sig_ok {
+                            for (pp, ep) in provided.params.iter().zip(expected_params.iter()) {
+                                let pty = subst_self_type(&pp.ty, &self_ty_expr);
+                                if pp.mode != ep.mode || pty != ep.ty {
+                                    sig_ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if !sig_ok {
+                            trait_errors.push(Diagnostic::error(
+                                "E0229",
+                                format!(
+                                    "method `{}` in `impl {} for {}` does not match trait signature",
+                                    tm.name, tr_name, im.target_name
+                                ),
+                                provided.span,
+                            ));
+                        }
+                    } else if let Some(ref def_body) = tm.default_body {
+                        synthesized.push(FnDecl {
+                            name: tm.name.clone(),
+                            is_pub: false,
+                            type_params: tm.type_params.clone(),
+                            type_param_bounds: tm.type_param_bounds.clone(),
+                            params: expected_params,
+                            ret_ty: expected_ret,
+                            provenance_of: Vec::new(),
+                            effects: tm.effects.clone(),
+                            requires: Vec::new(),
+                            ensures: Vec::new(),
+                            specialize: false,
+                            is_test: false,
+                            is_bench: false,
+                            package_origin: tr_decl.package_origin.clone(),
+                            allowed_caps: tr_decl.allowed_caps.clone(),
+                            body: def_body.clone(),
+                            span: tm.span,
+                        });
+                    } else {
+                        trait_errors.push(Diagnostic::error(
+                            "E0228",
+                            format!(
+                                "missing required method `{}` in `impl {} for {}`",
+                                tm.name, tr_name, im.target_name
+                            ),
+                            im.span,
+                        ));
+                    }
+                }
+                im.methods.extend(synthesized);
+            } else {
+                trait_errors.push(Diagnostic::error(
+                    "E0227",
+                    format!("unknown trait `{}` in `impl {} for {}`", tr_name, tr_name, im.target_name),
+                    im.span,
+                ));
+            }
+        }
+
         for mut m in im.methods {
+            for p in &mut m.params {
+                p.ty = subst_self_type(&p.ty, &self_ty_expr);
+            }
+            m.ret_ty = subst_self_type(&m.ret_ty, &self_ty_expr);
+            subst_self_block(&mut m.body, &self_ty_expr, &im.target_name, &im.target_type_args);
             let mut combined_tps = im.type_params.clone();
             for tp in &m.type_params {
                 if !combined_tps.contains(tp) {
                     combined_tps.push(tp.clone());
                 }
             }
+            let mut combined_bounds = im.type_param_bounds.clone();
+            for (tp, bs) in &m.type_param_bounds {
+                combined_bounds.push((tp.clone(), bs.clone()));
+            }
             m.type_params = combined_tps;
-            m.name = format!("{}__{}", im.target_name, m.name);
+            m.type_param_bounds = combined_bounds;
+            m.name = format!("{}__{}", impl_prefix, m.name);
             merged.functions.push(m);
         }
     }
+    if !trait_errors.is_empty() {
+        return Err(trait_errors);
+    }
 
-    let mut lowerer = Lowerer::new(&merged, module_aliases);
+    // Rewrite `fn(A, B) -> R` function-typed parameters into zero-cost monomorphized type parameters
+    // while recording signature hints so call-site closures like `apply(10, |x| x + 1)` infer types!
+    let mut fn_param_sig_hints: HashMap<(String, usize), (Vec<TypeExpr>, TypeExpr)> = HashMap::new();
+    for f in &mut merged.functions {
+        for (pidx, p) in f.params.iter_mut().enumerate() {
+            if let TypeExpr::Fn { params, ret } = p.ty.clone() {
+                let synth_tp = format!("__FnP{}", pidx);
+                fn_param_sig_hints.insert((f.name.clone(), pidx), (params, *ret));
+                p.ty = TypeExpr::Named {
+                    name: synth_tp.clone(),
+                    type_args: Vec::new(),
+                };
+                if !f.type_params.contains(&synth_tp) {
+                    f.type_params.push(synth_tp);
+                }
+            }
+        }
+    }
+
+    let mut lowerer = Lowerer::new(
+        &merged,
+        module_aliases,
+        trait_names,
+        trait_impls,
+        fn_param_sig_hints,
+    );
     lowerer.run()?;
     Ok(HirProgram {
         consts: lowerer.hir_consts,
@@ -498,9 +647,20 @@ pub fn lower_and_monomorphize(prog: &Program) -> Result<HirProgram, Vec<Diagnost
     })
 }
 
+#[derive(Debug, Clone)]
+struct TraitImplEntry {
+    type_params: Vec<String>,
+    type_param_bounds: Vec<(String, Vec<String>)>,
+    target_type_args: Vec<TypeExpr>,
+}
+
 struct Lowerer<'a> {
     prog: &'a Program,
     module_aliases: HashMap<String, String>,
+    trait_names: HashSet<String>,
+    trait_impls: HashMap<(String, String), Vec<TraitImplEntry>>,
+    fn_param_sig_hints: HashMap<(String, usize), (Vec<TypeExpr>, TypeExpr)>,
+    mangled_to_template: HashMap<String, String>,
     struct_templates: HashMap<String, &'a StructDecl>,
     enum_templates: HashMap<String, &'a EnumDecl>,
     table_decls: HashMap<String, &'a TableDecl>,
@@ -510,7 +670,12 @@ struct Lowerer<'a> {
     monomorphized_structs: HashMap<String, HirStruct>,
     monomorphized_enums: HashMap<String, HirEnum>,
     type_origins: HashMap<String, (String, Vec<Ty>)>,
+    closure_call_sigs: HashMap<String, (Vec<Ty>, Ty)>,
+    closure_seq: usize,
     current_ret_ty: Ty,
+    current_fn_effects: Vec<String>,
+    current_fn_origin: Option<String>,
+    current_fn_allowed_caps: Option<Vec<String>>,
     hir_structs: Vec<HirStruct>,
     hir_enums: Vec<HirEnum>,
     hir_tables: Vec<HirTable>,
@@ -524,7 +689,13 @@ struct Lowerer<'a> {
 }
 
 impl<'a> Lowerer<'a> {
-    fn new(prog: &'a Program, module_aliases: HashMap<String, String>) -> Self {
+    fn new(
+        prog: &'a Program,
+        module_aliases: HashMap<String, String>,
+        trait_names: HashSet<String>,
+        trait_impls: HashMap<(String, String), Vec<TraitImplEntry>>,
+        fn_param_sig_hints: HashMap<(String, usize), (Vec<TypeExpr>, TypeExpr)>,
+    ) -> Self {
         let mut struct_templates = HashMap::new();
         for s in &prog.structs {
             struct_templates.insert(s.name.clone(), s);
@@ -544,6 +715,10 @@ impl<'a> Lowerer<'a> {
         Self {
             prog,
             module_aliases,
+            trait_names,
+            trait_impls,
+            fn_param_sig_hints,
+            mangled_to_template: HashMap::new(),
             struct_templates,
             enum_templates,
             table_decls,
@@ -552,7 +727,12 @@ impl<'a> Lowerer<'a> {
             monomorphized_structs: HashMap::new(),
             monomorphized_enums: HashMap::new(),
             type_origins: HashMap::new(),
+            closure_call_sigs: HashMap::new(),
+            closure_seq: 0,
             current_ret_ty: Ty::Void,
+            current_fn_effects: Vec::new(),
+            current_fn_origin: None,
+            current_fn_allowed_caps: None,
             hir_structs: Vec::new(),
             hir_enums: Vec::new(),
             hir_tables: Vec::new(),
@@ -653,6 +833,30 @@ impl<'a> Lowerer<'a> {
             for (tp, concrete) in decl.type_params.iter().zip(type_args.iter()) {
                 subst.insert(tp.clone(), concrete.clone());
             }
+            // Enforce trait bounds on generic type parameters (`<T: TraitA + TraitB>`),
+            // recursively checking conditional generic impl bounds (`impl<T: Bound> Trait for Wrap<T>`)!
+            for (tp, req_traits) in &decl.type_param_bounds {
+                if let Some(concrete) = subst.get(tp) {
+                    for req_tr in req_traits {
+                        if !self.trait_names.contains(req_tr) {
+                            self.errors.push(Diagnostic::error(
+                                "E0227",
+                                format!("unknown trait `{}` in bound on type parameter `{}` of `{}`", req_tr, tp, name),
+                                call_span,
+                            ));
+                        } else if !self.type_implements_trait(concrete, req_tr, 0) {
+                            self.errors.push(Diagnostic::error(
+                                "E0230",
+                                format!(
+                                    "type `{}` does not implement trait `{}` required by `{}`",
+                                    concrete.mangle(), req_tr, name
+                                ),
+                                call_span,
+                            ));
+                        }
+                    }
+                }
+            }
 
             let mut params = Vec::new();
             let mut param_tys = Vec::new();
@@ -672,6 +876,9 @@ impl<'a> Lowerer<'a> {
             let ret_ty = self.resolve_type(&decl.ret_ty, &subst, decl.span);
             self.fn_sigs.insert(mangled.clone(), (param_tys, ret_ty.clone()));
             let prev_ret_ty = std::mem::replace(&mut self.current_ret_ty, ret_ty.clone());
+            let prev_effects = std::mem::replace(&mut self.current_fn_effects, decl.effects.clone());
+            let prev_origin = std::mem::replace(&mut self.current_fn_origin, decl.package_origin.clone());
+            let prev_caps = std::mem::replace(&mut self.current_fn_allowed_caps, decl.allowed_caps.clone());
 
             let requires: Vec<HirExpr> = decl
                 .requires
@@ -688,9 +895,13 @@ impl<'a> Lowerer<'a> {
             env.pop_scope();
             let body = self.lower_block(&decl.body, &mut env, &subst);
             self.current_ret_ty = prev_ret_ty;
+            self.current_fn_effects = prev_effects;
+            self.current_fn_origin = prev_origin;
+            self.current_fn_allowed_caps = prev_caps;
 
             self.hir_fns.push(HirFn {
                 name: mangled,
+                is_pub: decl.is_pub,
                 params,
                 ret_ty,
                 provenance_of: decl.provenance_of.clone(),
@@ -733,6 +944,14 @@ impl<'a> Lowerer<'a> {
                 Box::new(self.resolve_type(v, subst, span)),
             ),
             TypeExpr::Slice(inner) => Ty::Slice(Box::new(self.resolve_type(inner, subst, span))),
+            TypeExpr::Fn { .. } => {
+                self.errors.push(Diagnostic::error(
+                    "E0231",
+                    "`fn(...) -> ...` function types are only supported as function parameters",
+                    span,
+                ));
+                Ty::I64
+            }
             TypeExpr::Ref { inner, is_mut } => Ty::Ref {
                 inner: Box::new(self.resolve_type(inner, subst, span)),
                 is_mut: *is_mut,
@@ -1132,17 +1351,27 @@ impl<'a> Lowerer<'a> {
                 span,
             },
             ExprKind::Var(name) => {
-                let ty = env.lookup(name).unwrap_or_else(|| {
-                    self.errors.push(Diagnostic::error(
-                        "E0205",
-                        format!("undefined variable `{}`", name),
+                if let Some(ty) = env.lookup(name) {
+                    return HirExpr {
+                        kind: HirExprKind::Var(name.clone()),
+                        ty,
                         span,
-                    ));
-                    Ty::I64
-                });
+                    };
+                }
+                // First-class named function reference (e.g. `apply(10, double)`)
+                if let Some(&fdecl) = self.fn_templates.get(name) {
+                    if fdecl.type_params.is_empty() {
+                        return self.lower_named_fn_ref(name, fdecl, span);
+                    }
+                }
+                self.errors.push(Diagnostic::error(
+                    "E0205",
+                    format!("undefined variable `{}`", name),
+                    span,
+                ));
                 HirExpr {
                     kind: HirExprKind::Var(name.clone()),
-                    ty,
+                    ty: Ty::I64,
                     span,
                 }
             }
@@ -1209,10 +1438,93 @@ impl<'a> Lowerer<'a> {
                 }
             }
             ExprKind::Call { callee, type_args, args } => {
-                let hargs: Vec<(ParamMode, HirExpr)> = args
-                    .iter()
-                    .map(|a| (a.mode, self.lower_expr(&a.expr, env, subst)))
-                    .collect();
+                // Check if `callee` is a local closure / function value variable (`f(x, y)`)
+                if type_args.is_empty() {
+                    if let Some(Ty::Struct(sname)) = env.lookup(callee) {
+                        if let Some((exp_ptys, ret_ty)) = self.closure_call_sigs.get(&sname).cloned() {
+                            let hargs: Vec<(ParamMode, HirExpr)> = args
+                                .iter()
+                                .map(|a| (a.mode, self.lower_expr(&a.expr, env, subst)))
+                                .collect();
+                            if hargs.len() != exp_ptys.len() {
+                                self.errors.push(Diagnostic::error(
+                                    "E0204",
+                                    format!(
+                                        "closure `{}` expects {} argument(s), got {}",
+                                        callee,
+                                        exp_ptys.len(),
+                                        hargs.len()
+                                    ),
+                                    span,
+                                ));
+                            } else {
+                                for ((_, ha), exp_t) in hargs.iter().zip(exp_ptys.iter()) {
+                                    if &ha.ty != exp_t {
+                                        self.errors.push(Diagnostic::error(
+                                            "E0205",
+                                            format!(
+                                                "closure `{}` argument type mismatch: expected `{:?}`, got `{:?}`",
+                                                callee, exp_t, ha.ty
+                                            ),
+                                            ha.span,
+                                        ));
+                                    }
+                                }
+                            }
+                            let mut call_args = Vec::with_capacity(hargs.len() + 1);
+                            call_args.push((
+                                ParamMode::Read,
+                                HirExpr {
+                                    kind: HirExprKind::Var(callee.clone()),
+                                    ty: Ty::Struct(sname.clone()),
+                                    span,
+                                },
+                            ));
+                            call_args.extend(hargs);
+                            return HirExpr {
+                                kind: HirExprKind::Call {
+                                    callee: format!("{}__call", sname),
+                                    args: call_args,
+                                },
+                                ty: ret_ty,
+                                span,
+                            };
+                        }
+                    }
+                }
+                // Lower arguments, passing expected `fn(...) -> ...` parameter signature hints to inline closures!
+                let mut hargs: Vec<(ParamMode, HirExpr)> = Vec::with_capacity(args.len());
+                let mut prelim_subst: HashMap<String, Ty> = HashMap::new();
+                if let Some(&decl) = self.fn_templates.get(callee) {
+                    for (tp, ta) in decl.type_params.iter().zip(type_args.iter()) {
+                        prelim_subst.insert(tp.clone(), self.resolve_type(ta, subst, span));
+                    }
+                }
+                for (aidx, a) in args.iter().enumerate() {
+                    let hint = if matches!(a.expr.kind, ExprKind::Closure { .. }) {
+                        self.fn_param_sig_hints.get(&(callee.clone(), aidx)).cloned().map(|(pts, rt)| {
+                            let mut csub = subst.clone();
+                            csub.extend(prelim_subst.clone());
+                            let rpts: Vec<Ty> = pts.iter().map(|t| self.resolve_type(t, &csub, a.span)).collect();
+                            let rrt = self.resolve_type(&rt, &csub, a.span);
+                            (rpts, Some(rrt))
+                        })
+                    } else {
+                        None
+                    };
+                    let he = if let (ExprKind::Closure { params, ret_ty, body }, Some(sig_hint)) = (&a.expr.kind, hint) {
+                        self.lower_closure(params, ret_ty, body, Some(sig_hint), env, subst, a.expr.span)
+                    } else {
+                        self.lower_expr(&a.expr, env, subst)
+                    };
+                    // Feed already-lowered non-closure args into `prelim_subst` so later closure args can infer generic types!
+                    if let Some(&decl) = self.fn_templates.get(callee) {
+                        if let Some(p) = decl.params.get(aidx) {
+                            infer_type_param_bindings(&p.ty, &he.ty, &decl.type_params, &mut prelim_subst);
+                        }
+                    }
+                    hargs.push((a.mode, he));
+                }
                 if let Some(ret_ty) = builtin_return_type(callee, &hargs) {
                     return HirExpr {
                         kind: HirExprKind::Call {
@@ -1227,22 +1539,54 @@ impl<'a> Lowerer<'a> {
                     .iter()
                     .map(|t| self.resolve_type(t, subst, span))
                     .collect();
-                // Simple type-argument inference when omitted on generic functions
-                if concrete_targs.is_empty() {
-                    if let Some(&decl) = self.fn_templates.get(callee) {
-                        if !decl.type_params.is_empty() {
-                            let mut inferred: HashMap<String, Ty> = HashMap::new();
-                            for (p, (_, arg_expr)) in decl.params.iter().zip(hargs.iter()) {
-                                if let TypeExpr::Named { name: ptn, type_args: pta } = &p.ty {
-                                    if pta.is_empty() && decl.type_params.contains(ptn) {
-                                        inferred.entry(ptn.clone()).or_insert_with(|| arg_expr.ty.clone());
-                                    }
-                                }
+                // Type-argument inference (direct `T`, `Vec<T>`, `Slice<T>`, and implicit `__FnP` params)
+                if let Some(&decl) = self.fn_templates.get(callee) {
+                    if concrete_targs.len() < decl.type_params.len() {
+                        let mut inferred: HashMap<String, Ty> = HashMap::new();
+                        for (tp, ct) in decl.type_params.iter().zip(concrete_targs.iter()) {
+                            inferred.insert(tp.clone(), ct.clone());
+                        }
+                        for (p, (_, arg_expr)) in decl.params.iter().zip(hargs.iter()) {
+                            infer_type_param_bindings(&p.ty, &arg_expr.ty, &decl.type_params, &mut inferred);
+                        }
+                        let mut full = Vec::new();
+                        for tp in &decl.type_params {
+                            if let Some(t) = inferred.get(tp) {
+                                full.push(t.clone());
                             }
-                            for tp in &decl.type_params {
-                                if let Some(t) = inferred.get(tp) {
-                                    concrete_targs.push(t.clone());
-                                }
+                        }
+                        if full.len() == decl.type_params.len() {
+                            concrete_targs = full;
+                        }
+                    }
+                    // Validate closure arguments against `fn(...) -> ...` parameter signature hints
+                    let mut fsubst = HashMap::new();
+                    for (tp, ct) in decl.type_params.iter().zip(concrete_targs.iter()) {
+                        fsubst.insert(tp.clone(), ct.clone());
+                    }
+                    for (aidx, (_, ha)) in hargs.iter().enumerate() {
+                        if let Some((exp_pts, exp_rt)) = self.fn_param_sig_hints.get(&(callee.clone(), aidx)).cloned() {
+                            let rpts: Vec<Ty> = exp_pts.iter().map(|t| self.resolve_type(t, &fsubst, ha.span)).collect();
+                            let rrt = self.resolve_type(&exp_rt, &fsubst, ha.span);
+                            let sig_ok = match &ha.ty {
+                                Ty::Struct(sname) => self
+                                    .closure_call_sigs
+                                    .get(sname)
+                                    .is_some_and(|(ap, ar)| ap == &rpts && ar == &rrt),
+                                _ => false,
+                            };
+                            if !sig_ok {
+                                self.errors.push(Diagnostic::error(
+                                    "E0205",
+                                    format!(
+                                        "argument {} to `{}` must match `fn({:?}) -> {:?}`",
+                                        aidx + 1,
+                                        callee,
+                                        rpts,
+                                        rrt
+                                    ),
+                                    ha.span,
+                                ));
                             }
                         }
                     }
@@ -1256,6 +1600,7 @@ impl<'a> Lowerer<'a> {
                         fsubst.insert(tp.clone(), ct.clone());
                     }
                     let r = self.resolve_type(&decl.ret_ty, &fsubst, span);
+                    self.mangled_to_template.insert(mangled.clone(), callee.clone());
                     self.pending_fn_insts.push((callee.clone(), concrete_targs, span));
                     r
                 } else {
@@ -1276,11 +1621,35 @@ impl<'a> Lowerer<'a> {
                 }
             }
             ExprKind::StaticCall { type_name, type_args, method, args } => {
-                let hargs: Vec<HirExpr> = args
-                    .iter()
-                    .map(|a| self.lower_expr(&a.expr, env, subst))
-                    .collect();
+                // 1. Generic type parameter static call `T::assoc(...)` inside `<T: Trait>`
+                if let Some(sub_ty) = subst.get(type_name).cloned() {
+                    let (resolved_base, resolved_args) = self.ty_origin_and_args(&sub_ty);
+                    if let Some((tpl, init_targs)) =
+                        self.resolve_impl_template(&resolved_base, &resolved_args, method)
+                    {
+                        return self.lower_template_call(&tpl, init_targs, None, args, env, subst, span);
+                    }
+                    self.errors.push(Diagnostic::error(
+                        "E0209",
+                        format!(
+                            "unknown static call `{}::{}` (for substituted type `{}`)",
+                            type_name,
+                            method,
+                            sub_ty.mangle()
+                        ),
+                        span,
+                    ));
+                    return HirExpr {
+                        kind: HirExprKind::IntLit(0),
+                        ty: Ty::I64,
+                        span,
+                    };
+                }
                 if type_name == "Vec" {
+                    let hargs: Vec<HirExpr> = args
+                        .iter()
+                        .map(|a| self.lower_expr(&a.expr, env, subst))
+                        .collect();
                     let elem_ty = if let Some(ta) = type_args.first() {
                         self.resolve_type(ta, subst, span)
                     } else {
@@ -1310,6 +1679,10 @@ impl<'a> Lowerer<'a> {
                     };
                 }
                 if type_name == "Map" {
+                    let hargs: Vec<HirExpr> = args
+                        .iter()
+                        .map(|a| self.lower_expr(&a.expr, env, subst))
+                        .collect();
                     let key_ty = type_args
                         .first()
                         .map(|t| self.resolve_type(t, subst, span))
@@ -1363,6 +1736,10 @@ impl<'a> Lowerer<'a> {
                     };
                 }
                 if self.table_decls.contains_key(type_name) {
+                    let hargs: Vec<HirExpr> = args
+                        .iter()
+                        .map(|a| self.lower_expr(&a.expr, env, subst))
+                        .collect();
                     let (cap, zeroed) = match method.as_str() {
                         "with_capacity" => (
                             hargs.into_iter().next().unwrap_or(HirExpr {
@@ -1407,6 +1784,10 @@ impl<'a> Lowerer<'a> {
                     };
                 }
                 if self.enum_templates.contains_key(type_name) {
+                    let hargs: Vec<HirExpr> = args
+                        .iter()
+                        .map(|a| self.lower_expr(&a.expr, env, subst))
+                        .collect();
                     let concrete_args: Vec<Ty> = type_args
                         .iter()
                         .map(|t| self.resolve_type(t, subst, span))
@@ -1433,35 +1814,51 @@ impl<'a> Lowerer<'a> {
                         };
                     }
                 }
+                // Check trait static call `TraitName::method(receiver, ...)`
+                if self.trait_names.contains(type_name) {
+                    if let Some(first_ast) = args.first() {
+                        let first = self.lower_expr(&first_ast.expr, env, subst);
+                        if !self.type_implements_trait(&first.ty, type_name, 0) {
+                            self.errors.push(Diagnostic::error(
+                                "E0230",
+                                format!(
+                                    "type `{}` does not implement trait `{}`",
+                                    first.ty.mangle(),
+                                    type_name
+                                ),
+                                span,
+                            ));
+                            return HirExpr {
+                                kind: HirExprKind::IntLit(0),
+                                ty: Ty::I64,
+                                span,
+                            };
+                        }
+                        let (base_name, concrete_args) = self.ty_origin_and_args(&first.ty);
+                        if let Some((tpl, init_targs)) =
+                            self.resolve_impl_template(&base_name, &concrete_args, method)
+                        {
+                            return self.lower_template_call(
+                                &tpl,
+                                init_targs,
+                                Some(first),
+                                &args[1..],
+                                env,
+                                subst,
+                                span,
+                            );
+                        }
+                    }
+                }
                 // Check `impl TypeName { fn associated_method(...) }`
-                let assoc_template = format!("{}__{}", type_name, method);
-                if let Some(&decl) = self.fn_templates.get(&assoc_template) {
-                    let concrete_args: Vec<Ty> = type_args
-                        .iter()
-                        .map(|t| self.resolve_type(t, subst, span))
-                        .collect();
-                    let mangled = mangle_fn_name(&assoc_template, &concrete_args);
-                    let mut fn_subst = HashMap::new();
-                    for (tp, concrete) in decl.type_params.iter().zip(concrete_args.iter()) {
-                        fn_subst.insert(tp.clone(), concrete.clone());
-                    }
-                    let ret_ty = self.resolve_type(&decl.ret_ty, &fn_subst, span);
-                    let call_args: Vec<(ParamMode, HirExpr)> = args
-                        .iter()
-                        .zip(hargs.into_iter())
-                        .map(|(a, ha)| (a.mode, ha))
-                        .collect();
-                    if !self.instantiated_fns.contains(&mangled) {
-                        self.pending_fn_insts.push((assoc_template, concrete_args, span));
-                    }
-                    return HirExpr {
-                        kind: HirExprKind::Call {
-                            callee: mangled,
-                            args: call_args,
-                        },
-                        ty: ret_ty,
-                        span,
-                    };
+                let concrete_args: Vec<Ty> = type_args
+                    .iter()
+                    .map(|t| self.resolve_type(t, subst, span))
+                    .collect();
+                if let Some((tpl, init_targs)) =
+                    self.resolve_impl_template(type_name, &concrete_args, method)
+                {
+                    return self.lower_template_call(&tpl, init_targs, None, args, env, subst, span);
                 }
                 self.errors.push(Diagnostic::error(
                     "E0209",
@@ -1504,6 +1901,39 @@ impl<'a> Lowerer<'a> {
                     }
                 }
                 let hrec = self.lower_expr(receiver, env, subst);
+                let is_builtin_method = matches!(
+                    (&hrec.ty, method.as_str()),
+                    (Ty::Str, "len")
+                        | (Ty::Vec(_) | Ty::Slice(_), "len" | "push")
+                        | (Ty::Table(_), "len" | "push")
+                        | (Ty::Map(_, _), "len" | "insert" | "set" | "get_or" | "contains" | "remove")
+                );
+                if !is_builtin_method {
+                    let (base_name, concrete_args) = self.ty_origin_and_args(&hrec.ty);
+                    if let Some((tpl, init_targs)) =
+                        self.resolve_impl_template(&base_name, &concrete_args, method)
+                    {
+                        return self.lower_template_call(
+                            &tpl,
+                            init_targs,
+                            Some(hrec),
+                            args,
+                            env,
+                            subst,
+                            span,
+                        );
+                    }
+                    self.errors.push(Diagnostic::error(
+                        "E0210",
+                        format!("type `{}` has no method `{}`", hrec.ty.mangle(), method),
+                        span,
+                    ));
+                    return HirExpr {
+                        kind: HirExprKind::IntLit(0),
+                        ty: Ty::I64,
+                        span,
+                    };
+                }
                 let hargs: Vec<HirExpr> = args
                     .iter()
                     .map(|a| self.lower_expr(&a.expr, env, subst))
@@ -1530,6 +1960,18 @@ impl<'a> Lowerer<'a> {
                                 vec: Box::new(hrec),
                                 value: Box::new(val),
                             },
+                            ty: Ty::Void,
+                            span,
+                        }
+                    }
+                    (Ty::Slice(_), "push") => {
+                        self.errors.push(Diagnostic::error(
+                            "E0210",
+                            "cannot call `.push()` on a fixed-length zero-copy `Slice<T>` view",
+                            span,
+                        ));
+                        HirExpr {
+                            kind: HirExprKind::IntLit(0),
                             ty: Ty::Void,
                             span,
                         }
@@ -1738,67 +2180,7 @@ impl<'a> Lowerer<'a> {
                             span,
                         }
                     }
-                    (Ty::Struct(tname) | Ty::Enum(tname) | Ty::Table(tname), _) => {
-                        let (base_name, concrete_args) = self
-                            .type_origins
-                            .get(tname)
-                            .cloned()
-                            .unwrap_or_else(|| (tname.clone(), Vec::new()));
-                        let impl_template = format!("{}__{}", base_name, method);
-                        if let Some(&decl) = self.fn_templates.get(&impl_template) {
-                            let mangled = mangle_fn_name(&impl_template, &concrete_args);
-                            let mut fn_subst = HashMap::new();
-                            for (tp, concrete) in decl.type_params.iter().zip(concrete_args.iter()) {
-                                fn_subst.insert(tp.clone(), concrete.clone());
-                            }
-                            let ret_ty = self.resolve_type(&decl.ret_ty, &fn_subst, span);
-                            let self_mode = decl.params.first().map(|p| p.mode).unwrap_or(ParamMode::Read);
-                            let mut all_args = Vec::with_capacity(hargs.len() + 1);
-                            all_args.push((self_mode, hrec));
-                            for (idx, ha) in hargs.into_iter().enumerate() {
-                                let pmode = decl
-                                    .params
-                                    .get(idx + 1)
-                                    .map(|p| p.mode)
-                                    .unwrap_or(ParamMode::Read);
-                                all_args.push((pmode, ha));
-                            }
-                            if !self.instantiated_fns.contains(&mangled) {
-                                self.pending_fn_insts.push((impl_template, concrete_args, span));
-                            }
-                            HirExpr {
-                                kind: HirExprKind::Call {
-                                    callee: mangled,
-                                    args: all_args,
-                                },
-                                ty: ret_ty,
-                                span,
-                            }
-                        } else {
-                            self.errors.push(Diagnostic::error(
-                                "E0210",
-                                format!("type `{}` has no method `{}`", base_name, method),
-                                span,
-                            ));
-                            HirExpr {
-                                kind: HirExprKind::IntLit(0),
-                                ty: Ty::I64,
-                                span,
-                            }
-                        }
-                    }
-                    _ => {
-                        self.errors.push(Diagnostic::error(
-                            "E0210",
-                            format!("unsupported method `{}` on type `{:?}`", method, hrec.ty),
-                            span,
-                        ));
-                        HirExpr {
-                            kind: HirExprKind::IntLit(0),
-                            ty: Ty::I64,
-                            span,
-                        }
-                    }
+                    (Ty::Struct(_) | Ty::Enum(_) | Ty::Table(_), _) | _ => unreachable!(),
                 }
             }
             ExprKind::Field { base, field } => {
@@ -1890,15 +2272,44 @@ impl<'a> Lowerer<'a> {
                 let hbase = self.lower_expr(base, env, subst);
                 let hstart = self.lower_expr(start, env, subst);
                 let hend = self.lower_expr(end, env, subst);
-                HirExpr {
-                    kind: HirExprKind::StrSlice {
-                        base: Box::new(hbase),
-                        start: Box::new(hstart),
-                        end: Box::new(hend),
+                match &hbase.ty {
+                    Ty::Str => HirExpr {
+                        kind: HirExprKind::StrSlice {
+                            base: Box::new(hbase),
+                            start: Box::new(hstart),
+                            end: Box::new(hend),
+                        },
+                        ty: Ty::Str,
+                        span,
                     },
-                    ty: Ty::Str,
-                    span,
+                    Ty::Vec(elem) | Ty::Slice(elem) => {
+                        let slice_ty = Ty::Slice(elem.clone());
+                        HirExpr {
+                            kind: HirExprKind::VecSlice {
+                                base: Box::new(hbase),
+                                start: Box::new(hstart),
+                                end: Box::new(hend),
+                            },
+                            ty: slice_ty,
+                            span,
+                        }
+                    }
+                    other => {
+                        self.errors.push(Diagnostic::error(
+                            "E0205",
+                            format!("slicing `[a..b]` requires `str`, `Vec<T>`, or `Slice<T>`, got `{:?}`", other),
+                            span,
+                        ));
+                        HirExpr {
+                            kind: HirExprKind::IntLit(0),
+                            ty: Ty::I64,
+                            span,
+                        }
+                    }
                 }
+            }
+            ExprKind::Closure { params, ret_ty, body } => {
+                self.lower_closure(params, ret_ty, body, None, env, subst, span)
             }
             ExprKind::Try(inner) => {
                 let he = self.lower_expr(inner, env, subst);
@@ -2089,6 +2500,19 @@ impl<'a> Lowerer<'a> {
                     env.pop_scope();
                     if result_ty == Ty::Void && hbody.ty != Ty::Void {
                         result_ty = hbody.ty.clone();
+                    } else if result_ty != Ty::Void && hbody.ty != Ty::Void {
+                        if let (Ty::Struct(a), Ty::Struct(b)) = (&result_ty, &hbody.ty) {
+                            if a != b {
+                                self.errors.push(Diagnostic::error(
+                                    "E0205",
+                                    format!(
+                                        "match arms have incompatible types `{}` and `{}` (distinct closures cannot share a branch type)",
+                                        a, b
+                                    ),
+                                    arm.span,
+                                ));
+                            }
+                        }
                     }
                     harms.push(HirMatchArm {
                         pattern: hpat,
@@ -2208,6 +2632,18 @@ impl<'a> Lowerer<'a> {
                     }
                     hthen.ty.clone()
                 } else {
+                    if let (Ty::Struct(a), Ty::Struct(b)) = (&hthen.ty, &helse.ty) {
+                        if a != b {
+                            self.errors.push(Diagnostic::error(
+                                "E0205",
+                                format!(
+                                    "`if` branches have incompatible types `{}` and `{}` (distinct closures cannot share a branch type)",
+                                    a, b
+                                ),
+                                span,
+                            ));
+                        }
+                    }
                     hthen.ty.clone()
                 };
                 HirExpr {
@@ -2294,6 +2730,1434 @@ impl<'a> Lowerer<'a> {
         ));
         (0, Ty::I64)
     }
+
+    fn ty_origin_and_args(&self, ty: &Ty) -> (String, Vec<Ty>) {
+        match ty {
+            Ty::Struct(n) | Ty::Enum(n) => self
+                .type_origins
+                .get(n)
+                .cloned()
+                .unwrap_or_else(|| (n.clone(), Vec::new())),
+            Ty::Table(n) => (n.clone(), Vec::new()),
+            Ty::I64 => ("i64".into(), Vec::new()),
+            Ty::I32 => ("i32".into(), Vec::new()),
+            Ty::U64 => ("u64".into(), Vec::new()),
+            Ty::U32 => ("u32".into(), Vec::new()),
+            Ty::U8 => ("u8".into(), Vec::new()),
+            Ty::F64 => ("f64".into(), Vec::new()),
+            Ty::F32 => ("f32".into(), Vec::new()),
+            Ty::F16 => ("f16".into(), Vec::new()),
+            Ty::Bool => ("bool".into(), Vec::new()),
+            Ty::Str => ("str".into(), Vec::new()),
+            Ty::Void => ("void".into(), Vec::new()),
+            Ty::Vec(t) => ("Vec".into(), vec![(**t).clone()]),
+            Ty::Slice(t) => ("Slice".into(), vec![(**t).clone()]),
+            Ty::Map(k, v) => ("Map".into(), vec![(**k).clone(), (**v).clone()]),
+            Ty::Ref { inner, .. } => self.ty_origin_and_args(inner),
+            Ty::SharedTile { .. } => ("shared".into(), Vec::new()),
+        }
+    }
+
+    fn resolve_impl_template(
+        &self,
+        base_name: &str,
+        concrete_args: &[Ty],
+        method: &str,
+    ) -> Option<(String, Vec<Ty>)> {
+        if !concrete_args.is_empty() {
+            let concrete_tpl = format!("{}__{}", mangle_type_name(base_name, concrete_args), method);
+            if self.fn_templates.contains_key(&concrete_tpl) {
+                return Some((concrete_tpl, Vec::new()));
+            }
+        }
+        let generic_tpl = format!("{}__{}", base_name, method);
+        if self.fn_templates.contains_key(&generic_tpl) {
+            return Some((generic_tpl, concrete_args.to_vec()));
+        }
+        None
+    }
+
+    fn match_type_expr_against_ty(
+        &self,
+        pat: &TypeExpr,
+        concrete: &Ty,
+        type_params: &[String],
+        bindings: &mut HashMap<String, Ty>,
+    ) -> bool {
+        match (pat, concrete) {
+            (TypeExpr::Named { name, type_args }, c)
+                if type_args.is_empty() && type_params.contains(name) =>
+            {
+                if let Some(prev) = bindings.get(name) {
+                    prev == c
+                } else {
+                    bindings.insert(name.clone(), c.clone());
+                    true
+                }
+            }
+            (TypeExpr::I64, Ty::I64)
+            | (TypeExpr::I32, Ty::I32)
+            | (TypeExpr::U64, Ty::U64)
+            | (TypeExpr::U32, Ty::U32)
+            | (TypeExpr::U8, Ty::U8)
+            | (TypeExpr::F64, Ty::F64)
+            | (TypeExpr::F32, Ty::F32)
+            | (TypeExpr::F16, Ty::F16)
+            | (TypeExpr::Bool, Ty::Bool)
+            | (TypeExpr::Str, Ty::Str)
+            | (TypeExpr::Void, Ty::Void) => true,
+            (TypeExpr::Vec(pi), Ty::Vec(ci)) | (TypeExpr::Slice(pi), Ty::Slice(ci)) => {
+                self.match_type_expr_against_ty(pi, ci, type_params, bindings)
+            }
+            (TypeExpr::Map(pk, pv), Ty::Map(ck, cv)) => {
+                self.match_type_expr_against_ty(pk, ck, type_params, bindings)
+                    && self.match_type_expr_against_ty(pv, cv, type_params, bindings)
+            }
+            (TypeExpr::Named { name, type_args }, c) => {
+                let (cbase, cargs) = self.ty_origin_and_args(c);
+                if &cbase != name || type_args.len() != cargs.len() {
+                    return false;
+                }
+                for (pa, ca) in type_args.iter().zip(cargs.iter()) {
+                    if !self.match_type_expr_against_ty(pa, ca, type_params, bindings) {
+                        return false;
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn type_implements_trait(&self, ty: &Ty, trait_name: &str, depth: usize) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        let (base_name, concrete_args) = self.ty_origin_and_args(ty);
+        let Some(entries) = self.trait_impls.get(&(trait_name.to_string(), base_name)) else {
+            return false;
+        };
+        for entry in entries {
+            if entry.target_type_args.len() != concrete_args.len() {
+                continue;
+            }
+            let mut bindings = HashMap::new();
+            let mut matched = true;
+            for (pat, cty) in entry.target_type_args.iter().zip(concrete_args.iter()) {
+                if !self.match_type_expr_against_ty(pat, cty, &entry.type_params, &mut bindings) {
+                    matched = false;
+                    break;
+                }
+            }
+            if !matched {
+                continue;
+            }
+            let mut bounds_ok = true;
+            for (tp, req_traits) in &entry.type_param_bounds {
+                let Some(bound_ty) = bindings.get(tp) else {
+                    bounds_ok = false;
+                    break;
+                };
+                for req_tr in req_traits {
+                    if !self.type_implements_trait(bound_ty, req_tr, depth + 1) {
+                        bounds_ok = false;
+                        break;
+                    }
+                }
+                if !bounds_ok {
+                    break;
+                }
+            }
+            if bounds_ok {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn lower_template_call(
+        &mut self,
+        template_name: &str,
+        init_targs: Vec<Ty>,
+        receiver: Option<HirExpr>,
+        ast_args: &[CallArg],
+        env: &mut TypeEnv,
+        subst: &HashMap<String, Ty>,
+        span: Span,
+    ) -> HirExpr {
+        let Some(&decl) = self.fn_templates.get(template_name) else {
+            self.errors.push(Diagnostic::error(
+                "E0206",
+                format!("unknown function `{}`", template_name),
+                span,
+            ));
+            return HirExpr {
+                kind: HirExprKind::IntLit(0),
+                ty: Ty::I64,
+                span,
+            };
+        };
+        let mut prelim_subst: HashMap<String, Ty> = HashMap::new();
+        for (tp, ct) in decl.type_params.iter().zip(init_targs.iter()) {
+            prelim_subst.insert(tp.clone(), ct.clone());
+        }
+        let mut all_args: Vec<(ParamMode, HirExpr)> = Vec::with_capacity(ast_args.len() + usize::from(receiver.is_some()));
+        let arg_offset = if let Some(rec) = receiver {
+            if let Some(p0) = decl.params.first() {
+                infer_type_param_bindings(&p0.ty, &rec.ty, &decl.type_params, &mut prelim_subst);
+            }
+            let self_mode = decl.params.first().map(|p| p.mode).unwrap_or(ParamMode::Read);
+            all_args.push((self_mode, rec));
+            1usize
+        } else {
+            0usize
+        };
+        for (aidx, a) in ast_args.iter().enumerate() {
+            let pidx = aidx + arg_offset;
+            let hint = if matches!(a.expr.kind, ExprKind::Closure { .. }) {
+                self.fn_param_sig_hints
+                    .get(&(template_name.to_string(), pidx))
+                    .cloned()
+                    .map(|(pts, rt)| {
+                        let mut csub = subst.clone();
+                        csub.extend(prelim_subst.clone());
+                        let rpts: Vec<Ty> = pts.iter().map(|t| self.resolve_type(t, &csub, a.span)).collect();
+                        let rrt = self.resolve_type(&rt, &csub, a.span);
+                        (rpts, Some(rrt))
+                    })
+            } else {
+                None
+            };
+            let he = if let (ExprKind::Closure { params, ret_ty, body }, Some(sig_hint)) = (&a.expr.kind, hint) {
+                self.lower_closure(params, ret_ty, body, Some(sig_hint), env, subst, a.expr.span)
+            } else {
+                self.lower_expr(&a.expr, env, subst)
+            };
+            if let Some(p) = decl.params.get(pidx) {
+                infer_type_param_bindings(&p.ty, &he.ty, &decl.type_params, &mut prelim_subst);
+            }
+            let pmode = decl.params.get(pidx).map(|p| p.mode).unwrap_or(a.mode);
+            all_args.push((pmode, he));
+        }
+
+        let mut concrete_targs = init_targs;
+        if concrete_targs.len() < decl.type_params.len() {
+            let mut inferred = prelim_subst.clone();
+            for (p, (_, arg_expr)) in decl.params.iter().zip(all_args.iter()) {
+                infer_type_param_bindings(&p.ty, &arg_expr.ty, &decl.type_params, &mut inferred);
+            }
+            let mut full = Vec::new();
+            for tp in &decl.type_params {
+                if let Some(t) = inferred.get(tp) {
+                    full.push(t.clone());
+                }
+            }
+            if full.len() == decl.type_params.len() {
+                concrete_targs = full;
+            }
+        }
+        let mut fsubst = HashMap::new();
+        for (tp, ct) in decl.type_params.iter().zip(concrete_targs.iter()) {
+            fsubst.insert(tp.clone(), ct.clone());
+        }
+        for (pidx, (_, ha)) in all_args.iter().enumerate() {
+            if let Some((exp_pts, exp_rt)) = self
+                .fn_param_sig_hints
+                .get(&(template_name.to_string(), pidx))
+                .cloned()
+            {
+                let rpts: Vec<Ty> = exp_pts.iter().map(|t| self.resolve_type(t, &fsubst, ha.span)).collect();
+                let rrt = self.resolve_type(&exp_rt, &fsubst, ha.span);
+                let sig_ok = match &ha.ty {
+                    Ty::Struct(sname) => self
+                        .closure_call_sigs
+                        .get(sname)
+                        .is_some_and(|(ap, ar)| ap == &rpts && ar == &rrt),
+                    _ => false,
+                };
+                if !sig_ok {
+                    self.errors.push(Diagnostic::error(
+                        "E0205",
+                        format!(
+                            "argument {} to `{}` must match `fn({:?}) -> {:?}`",
+                            pidx + 1,
+                            template_name,
+                            rpts,
+                            rrt
+                        ),
+                        ha.span,
+                    ));
+                }
+            }
+        }
+        let mangled = mangle_fn_name(template_name, &concrete_targs);
+        let ret_ty = self.resolve_type(&decl.ret_ty, &fsubst, span);
+        self.mangled_to_template
+            .insert(mangled.clone(), template_name.to_string());
+        if !self.instantiated_fns.contains(&mangled) {
+            self.pending_fn_insts
+                .push((template_name.to_string(), concrete_targs, span));
+        }
+        HirExpr {
+            kind: HirExprKind::Call {
+                callee: mangled,
+                args: all_args,
+            },
+            ty: ret_ty,
+            span,
+        }
+    }
+
+    fn lower_named_fn_ref(&mut self, name: &str, fdecl: &'a FnDecl, span: Span) -> HirExpr {
+        if fdecl.params.iter().any(|p| !matches!(p.mode, ParamMode::Read)) {
+            self.errors.push(Diagnostic::error(
+                "E0232",
+                format!(
+                    "cannot use function `{}` with `mut`/`take`/`ref` parameters as a read-only `fn(...)` value",
+                    name
+                ),
+                span,
+            ));
+            return HirExpr {
+                kind: HirExprKind::IntLit(0),
+                ty: Ty::I64,
+                span,
+            };
+        }
+        let struct_name = format!("__FnRef_{}", name);
+        let call_name = format!("{}__call", struct_name);
+        if !self.monomorphized_structs.contains_key(&struct_name) {
+            let empty_subst = HashMap::new();
+            let param_tys: Vec<Ty> = fdecl
+                .params
+                .iter()
+                .map(|p| self.resolve_type(&p.ty, &empty_subst, p.span))
+                .collect();
+            let ret_ty = self.resolve_type(&fdecl.ret_ty, &empty_subst, fdecl.span);
+            let hs = HirStruct {
+                name: struct_name.clone(),
+                fields: vec![("__dummy".to_string(), Ty::I64)],
+            };
+            self.monomorphized_structs.insert(struct_name.clone(), hs.clone());
+            self.hir_structs.push(hs);
+            self.closure_call_sigs
+                .insert(struct_name.clone(), (param_tys.clone(), ret_ty.clone()));
+
+            let mut hir_params = Vec::with_capacity(param_tys.len() + 1);
+            hir_params.push(HirParam {
+                name: "__env".to_string(),
+                mode: ParamMode::Read,
+                ty: Ty::Struct(struct_name.clone()),
+                split_fields: Vec::new(),
+                span,
+            });
+            let mut fwd_args = Vec::with_capacity(param_tys.len());
+            for (idx, (p, pty)) in fdecl.params.iter().zip(param_tys.iter()).enumerate() {
+                let pname = format!("__a{}", idx);
+                hir_params.push(HirParam {
+                    name: pname.clone(),
+                    mode: p.mode,
+                    ty: pty.clone(),
+                    split_fields: Vec::new(),
+                    span: p.span,
+                });
+                fwd_args.push((
+                    p.mode,
+                    HirExpr {
+                        kind: HirExprKind::Var(pname),
+                        ty: pty.clone(),
+                        span,
+                    },
+                ));
+            }
+            let call_expr = HirExpr {
+                kind: HirExprKind::Call {
+                    callee: name.to_string(),
+                    args: fwd_args,
+                },
+                ty: ret_ty.clone(),
+                span,
+            };
+            let body = if ret_ty == Ty::Void {
+                HirBlock {
+                    stmts: vec![HirStmt::Expr(call_expr)],
+                    tail_expr: None,
+                    ty: Ty::Void,
+                    span,
+                }
+            } else {
+                HirBlock {
+                    stmts: Vec::new(),
+                    tail_expr: Some(Box::new(call_expr)),
+                    ty: ret_ty.clone(),
+                    span,
+                }
+            };
+            let mut full_ptys = vec![Ty::Struct(struct_name.clone())];
+            full_ptys.extend(param_tys);
+            self.fn_sigs.insert(call_name.clone(), (full_ptys, ret_ty.clone()));
+            self.hir_fns.push(HirFn {
+                name: call_name,
+                is_pub: false,
+                params: hir_params,
+                ret_ty,
+                provenance_of: Vec::new(),
+                effects: fdecl.effects.clone(),
+                requires: Vec::new(),
+                ensures: Vec::new(),
+                specialize: false,
+                is_test: false,
+                is_bench: false,
+                package_origin: fdecl.package_origin.clone(),
+                allowed_caps: fdecl.allowed_caps.clone(),
+                body,
+                span,
+            });
+        }
+        HirExpr {
+            kind: HirExprKind::StructLit {
+                name: struct_name.clone(),
+                fields: vec![(
+                    "__dummy".to_string(),
+                    HirExpr {
+                        kind: HirExprKind::IntLit(0),
+                        ty: Ty::I64,
+                        span,
+                    },
+                )],
+            },
+            ty: Ty::Struct(struct_name),
+            span,
+        }
+    }
+
+    fn lower_closure(
+        &mut self,
+        params: &[ClosureParam],
+        ret_ty_opt: &Option<TypeExpr>,
+        body: &Block,
+        sig_hint: Option<(Vec<Ty>, Option<Ty>)>,
+        env: &mut TypeEnv,
+        subst: &HashMap<String, Ty>,
+        span: Span,
+    ) -> HirExpr {
+        let mut param_tys: Vec<Ty> = Vec::with_capacity(params.len());
+        for (idx, p) in params.iter().enumerate() {
+            let ty = if let Some(ref te) = p.ty {
+                self.resolve_type(te, subst, p.span)
+            } else if let Some((ref hpts, _)) = sig_hint {
+                if let Some(ht) = hpts.get(idx) {
+                    ht.clone()
+                } else {
+                    self.errors.push(Diagnostic::error(
+                        "E0231",
+                        format!("cannot infer type for closure parameter `{}`", p.name),
+                        p.span,
+                    ));
+                    Ty::I64
+                }
+            } else {
+                self.errors.push(Diagnostic::error(
+                    "E0231",
+                    format!(
+                        "cannot infer type for closure parameter `{}`; add an annotation like `|{}: i64| ...`",
+                        p.name, p.name
+                    ),
+                    p.span,
+                ));
+                Ty::I64
+            };
+            param_tys.push(ty);
+        }
+
+        // Discover free variables referenced inside closure body (excluding params, locals, consts, fns)
+        let mut bound_names: HashSet<String> = params.iter().map(|p| p.name.clone()).collect();
+        let mut free_order: Vec<String> = Vec::new();
+        let mut free_seen: HashSet<String> = HashSet::new();
+        let mut mutated_free: HashSet<String> = HashSet::new();
+        collect_free_vars_block(
+            body,
+            &mut bound_names,
+            &mut free_order,
+            &mut free_seen,
+            &mut mutated_free,
+        );
+
+        let mut captures: Vec<(String, Ty)> = Vec::new();
+        for name in free_order {
+            if self.const_types.contains_key(&name) || self.module_aliases.contains_key(&name) {
+                continue;
+            }
+            if let Some(cty) = env.lookup(&name) {
+                if mutated_free.contains(&name) {
+                    self.errors.push(Diagnostic::error(
+                        "E0232",
+                        format!("closure cannot mutate captured variable `{}` (closures capture by immutable value)", name),
+                        span,
+                    ));
+                }
+                if matches!(cty, Ty::Vec(_) | Ty::Table(_) | Ty::Map(_, _)) {
+                    self.errors.push(Diagnostic::error(
+                        "E0306",
+                        format!(
+                            "closure cannot capture owned `{:?}` `{}` by value; take a zero-copy slice `{}[0..{}.len()]` instead",
+                            cty, name, name, name
+                        ),
+                        span,
+                    ));
+                }
+                captures.push((name, cty));
+            }
+        }
+
+        let cid = self.closure_seq;
+        self.closure_seq += 1;
+        let struct_name = format!("__Closure_{}", cid);
+        let call_name = format!("{}__call", struct_name);
+
+        let struct_fields: Vec<(String, Ty)> = if captures.is_empty() {
+            vec![("__dummy".to_string(), Ty::I64)]
+        } else {
+            captures.clone()
+        };
+        let hs = HirStruct {
+            name: struct_name.clone(),
+            fields: struct_fields.clone(),
+        };
+        self.monomorphized_structs.insert(struct_name.clone(), hs.clone());
+        self.hir_structs.push(hs);
+
+        let mut cenv = TypeEnv::new(&self.const_types);
+        for (cname, cty) in &captures {
+            cenv.define(cname.clone(), cty.clone());
+        }
+        for (p, pty) in params.iter().zip(param_tys.iter()) {
+            cenv.define(p.name.clone(), pty.clone());
+        }
+
+        let expected_ret = ret_ty_opt
+            .as_ref()
+            .map(|t| self.resolve_type(t, subst, span))
+            .or_else(|| sig_hint.and_then(|(_, r)| r));
+        let prev_ret_ty = std::mem::replace(
+            &mut self.current_ret_ty,
+            expected_ret.clone().unwrap_or(Ty::Void),
+        );
+        let mut hbody = self.lower_block(body, &mut cenv, subst);
+        self.current_ret_ty = prev_ret_ty;
+
+        let actual_ret = if let Some(ref t) = hbody.tail_expr {
+            t.ty.clone()
+        } else {
+            find_return_ty_in_block(&hbody).unwrap_or(Ty::Void)
+        };
+        let inferred_ret = if let Some(exp) = expected_ret {
+            if actual_ret != exp && !hir_block_diverges(&hbody) {
+                let float_lit_coerce = exp == Ty::F32
+                    && hbody
+                        .tail_expr
+                        .as_ref()
+                        .is_some_and(|t| matches!(t.kind, HirExprKind::FloatLit(_)));
+                let int_lit_coerce = exp.is_int()
+                    && hbody
+                        .tail_expr
+                        .as_ref()
+                        .is_some_and(|t| matches!(t.kind, HirExprKind::IntLit(_)));
+                if float_lit_coerce || int_lit_coerce {
+                    if let Some(ref mut t) = hbody.tail_expr {
+                        t.ty = exp.clone();
+                    }
+                    hbody.ty = exp.clone();
+                } else {
+                    self.errors.push(Diagnostic::error(
+                        "E0205",
+                        format!("closure body returns `{:?}`, expected `{:?}`", actual_ret, exp),
+                        span,
+                    ));
+                }
+            }
+            exp
+        } else {
+            actual_ret
+        };
+
+        // Unpack captured environment fields into immutable locals at top of `__Closure_N__call`
+        // so indexing captured `Slice<T>`, Octagon DBM proofs, Direct ARM64, and LLVM 22 work seamlessly!
+        if !captures.is_empty() {
+            let mut prefix_stmts = Vec::with_capacity(captures.len() + hbody.stmts.len());
+            for (fidx, (cname, cty)) in captures.iter().enumerate() {
+                prefix_stmts.push(HirStmt::Let {
+                    name: cname.clone(),
+                    mutable: false,
+                    ty: cty.clone(),
+                    value: HirExpr {
+                        kind: HirExprKind::Field {
+                            base: Box::new(HirExpr {
+                                kind: HirExprKind::Var("__env".to_string()),
+                                ty: Ty::Struct(struct_name.clone()),
+                                span,
+                            }),
+                            field: cname.clone(),
+                            field_idx: fidx,
+                        },
+                        ty: cty.clone(),
+                        span,
+                    },
+                    span,
+                });
+            }
+            prefix_stmts.extend(hbody.stmts);
+            hbody.stmts = prefix_stmts;
+        }
+
+        let mut hir_params = Vec::with_capacity(params.len() + 1);
+        hir_params.push(HirParam {
+            name: "__env".to_string(),
+            mode: ParamMode::Read,
+            ty: Ty::Struct(struct_name.clone()),
+            split_fields: Vec::new(),
+            span,
+        });
+        for (p, pty) in params.iter().zip(param_tys.iter()) {
+            hir_params.push(HirParam {
+                name: p.name.clone(),
+                mode: ParamMode::Read,
+                ty: pty.clone(),
+                split_fields: Vec::new(),
+                span: p.span,
+            });
+        }
+
+        self.closure_call_sigs
+            .insert(struct_name.clone(), (param_tys.clone(), inferred_ret.clone()));
+        let mut full_ptys = vec![Ty::Struct(struct_name.clone())];
+        full_ptys.extend(param_tys);
+        self.fn_sigs.insert(call_name.clone(), (full_ptys, inferred_ret.clone()));
+        // Infer minimal leaf capabilities actually used by the closure body (intersected with expanded enclosing effects):
+        // - Pure closures inside `with io` functions stay pure (`effects = []`) so pure HOFs accept them!
+        // - Effectful closures inside unprivileged functions keep `effects = []` so `check_effects` reports `E0401`!
+        // - Handles mangled generic/HOF callees (`mangled_to_template`), effect aliases (`io.Stdout`, `time.Clock`),
+        //   and coarse parent capabilities (`with fs` -> minimal `fs.Read`).
+        let mut closure_effects: Vec<String> = Vec::new();
+        if !self.current_fn_effects.is_empty() {
+            let mut allowed_leaves: HashSet<String> = HashSet::new();
+            for eff in &self.current_fn_effects {
+                expand_effect_names(eff, &mut allowed_leaves);
+            }
+            let mut called_fns: HashSet<String> = HashSet::new();
+            collect_hir_callees_block(&hbody, &mut called_fns);
+            let mut needed_leaves: HashSet<String> = HashSet::new();
+            for cname in &called_fns {
+                if let Some(beff) = hir_builtin_effect(cname) {
+                    expand_effect_names(beff, &mut needed_leaves);
+                } else if let Some(fdecl) = self.fn_templates.get(cname) {
+                    for e in &fdecl.effects {
+                        expand_effect_names(e, &mut needed_leaves);
+                    }
+                } else if let Some(tpl) = self.mangled_to_template.get(cname) {
+                    if let Some(fdecl) = self.fn_templates.get(tpl) {
+                        for e in &fdecl.effects {
+                            expand_effect_names(e, &mut needed_leaves);
+                        }
+                    }
+                } else if let Some(hfn) = self.hir_fns.iter().find(|f| &f.name == cname) {
+                    for e in &hfn.effects {
+                        expand_effect_names(e, &mut needed_leaves);
+                    }
+                }
+            }
+            let mut granted: Vec<String> = needed_leaves
+                .into_iter()
+                .filter(|leaf| allowed_leaves.contains(leaf))
+                .collect();
+            granted.sort();
+            closure_effects = granted;
+        }
+
+        self.hir_fns.push(HirFn {
+            name: call_name,
+            is_pub: false,
+            params: hir_params,
+            ret_ty: inferred_ret,
+            provenance_of: Vec::new(),
+            effects: closure_effects,
+            requires: Vec::new(),
+            ensures: Vec::new(),
+            specialize: false,
+            is_test: false,
+            is_bench: false,
+            package_origin: self.current_fn_origin.clone(),
+            allowed_caps: self.current_fn_allowed_caps.clone(),
+            body: hbody,
+            span,
+        });
+
+        let lit_fields: Vec<(String, HirExpr)> = if captures.is_empty() {
+            vec![(
+                "__dummy".to_string(),
+                HirExpr {
+                    kind: HirExprKind::IntLit(0),
+                    ty: Ty::I64,
+                    span,
+                },
+            )]
+        } else {
+            captures
+                .into_iter()
+                .map(|(cname, cty)| {
+                    (
+                        cname.clone(),
+                        HirExpr {
+                            kind: HirExprKind::Var(cname),
+                            ty: cty,
+                            span,
+                        },
+                    )
+                })
+                .collect()
+        };
+
+        HirExpr {
+            kind: HirExprKind::StructLit {
+                name: struct_name.clone(),
+                fields: lit_fields,
+            },
+            ty: Ty::Struct(struct_name),
+            span,
+        }
+    }
+}
+
+fn impl_self_type_expr(target_name: &str, target_type_args: &[TypeExpr]) -> TypeExpr {
+    match (target_name, target_type_args) {
+        ("Vec", [inner]) => TypeExpr::Vec(Box::new(inner.clone())),
+        ("Slice", [inner]) => TypeExpr::Slice(Box::new(inner.clone())),
+        ("Map", [k, v]) => TypeExpr::Map(Box::new(k.clone()), Box::new(v.clone())),
+        ("i64", []) => TypeExpr::I64,
+        ("i32", []) => TypeExpr::I32,
+        ("u64", []) => TypeExpr::U64,
+        ("u32", []) => TypeExpr::U32,
+        ("u8", []) => TypeExpr::U8,
+        ("f64", []) => TypeExpr::F64,
+        ("f32", []) => TypeExpr::F32,
+        ("f16", []) => TypeExpr::F16,
+        ("bool", []) => TypeExpr::Bool,
+        ("str", []) => TypeExpr::Str,
+        ("void", []) => TypeExpr::Void,
+        _ => TypeExpr::Named {
+            name: target_name.to_string(),
+            type_args: target_type_args.to_vec(),
+        },
+    }
+}
+
+fn mangle_type_expr(te: &TypeExpr) -> String {
+    match te {
+        TypeExpr::I64 => "i64".into(),
+        TypeExpr::I32 => "i32".into(),
+        TypeExpr::U64 => "u64".into(),
+        TypeExpr::U32 => "u32".into(),
+        TypeExpr::U8 => "u8".into(),
+        TypeExpr::F64 => "f64".into(),
+        TypeExpr::F32 => "f32".into(),
+        TypeExpr::F16 => "f16".into(),
+        TypeExpr::Bool => "bool".into(),
+        TypeExpr::Str => "str".into(),
+        TypeExpr::Void => "void".into(),
+        TypeExpr::Vec(inner) => format!("Vec_{}", mangle_type_expr(inner)),
+        TypeExpr::Slice(inner) => format!("Slice_{}", mangle_type_expr(inner)),
+        TypeExpr::Map(k, v) => format!("Map_{}_{}", mangle_type_expr(k), mangle_type_expr(v)),
+        TypeExpr::Ref { inner, is_mut } => {
+            if *is_mut {
+                format!("RefMut_{}", mangle_type_expr(inner))
+            } else {
+                format!("Ref_{}", mangle_type_expr(inner))
+            }
+        }
+        TypeExpr::Named { name, type_args } => {
+            if type_args.is_empty() {
+                name.clone()
+            } else {
+                let s: Vec<String> = type_args.iter().map(mangle_type_expr).collect();
+                format!("{}__{}", name, s.join("_"))
+            }
+        }
+        TypeExpr::Fn { .. } => "Fn".into(),
+    }
+}
+
+fn mangle_type_expr_prefix(target_name: &str, target_type_args: &[TypeExpr]) -> String {
+    if target_type_args.is_empty() {
+        target_name.to_string()
+    } else {
+        let s: Vec<String> = target_type_args.iter().map(mangle_type_expr).collect();
+        format!("{}__{}", target_name, s.join("_"))
+    }
+}
+
+fn subst_self_block(
+    blk: &mut Block,
+    self_ty: &TypeExpr,
+    target_name: &str,
+    target_type_args: &[TypeExpr],
+) {
+    for stmt in &mut blk.stmts {
+        subst_self_stmt(stmt, self_ty, target_name, target_type_args);
+    }
+    if let Some(ref mut t) = blk.tail_expr {
+        subst_self_expr(t, self_ty, target_name, target_type_args);
+    }
+}
+
+fn subst_self_stmt(
+    stmt: &mut Stmt,
+    self_ty: &TypeExpr,
+    target_name: &str,
+    target_type_args: &[TypeExpr],
+) {
+    match stmt {
+        Stmt::Let { ty, value, .. } => {
+            if let Some(t) = ty {
+                *t = subst_self_type(t, self_ty);
+            }
+            subst_self_expr(value, self_ty, target_name, target_type_args);
+        }
+        Stmt::Assign { target, value, .. } => {
+            subst_self_lvalue(target, self_ty, target_name, target_type_args);
+            subst_self_expr(value, self_ty, target_name, target_type_args);
+        }
+        Stmt::If { cond, then_block, else_block, .. } => {
+            subst_self_expr(cond, self_ty, target_name, target_type_args);
+            subst_self_block(then_block, self_ty, target_name, target_type_args);
+            if let Some(eb) = else_block {
+                subst_self_block(eb, self_ty, target_name, target_type_args);
+            }
+        }
+        Stmt::While { cond, body, .. } => {
+            subst_self_expr(cond, self_ty, target_name, target_type_args);
+            subst_self_block(body, self_ty, target_name, target_type_args);
+        }
+        Stmt::ForRange { start, end, body, .. } => {
+            subst_self_expr(start, self_ty, target_name, target_type_args);
+            subst_self_expr(end, self_ty, target_name, target_type_args);
+            subst_self_block(body, self_ty, target_name, target_type_args);
+        }
+        Stmt::GpuFor2D { r_start, r_end, c_start, c_end, body, .. } => {
+            subst_self_expr(r_start, self_ty, target_name, target_type_args);
+            subst_self_expr(r_end, self_ty, target_name, target_type_args);
+            subst_self_expr(c_start, self_ty, target_name, target_type_args);
+            subst_self_expr(c_end, self_ty, target_name, target_type_args);
+            subst_self_block(body, self_ty, target_name, target_type_args);
+        }
+        Stmt::SharedTile { elem_ty, .. } => {
+            *elem_ty = subst_self_type(elem_ty, self_ty);
+        }
+        Stmt::Return { value: Some(v), .. } | Stmt::Assert { cond: v, .. } | Stmt::Expr(v) => {
+            subst_self_expr(v, self_ty, target_name, target_type_args);
+        }
+        Stmt::Become { type_args, args, .. } => {
+            for ta in type_args {
+                *ta = subst_self_type(ta, self_ty);
+            }
+            for a in args {
+                subst_self_expr(&mut a.expr, self_ty, target_name, target_type_args);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn subst_self_lvalue(
+    lv: &mut LValue,
+    self_ty: &TypeExpr,
+    target_name: &str,
+    target_type_args: &[TypeExpr],
+) {
+    match lv {
+        LValue::Field { base, .. } => subst_self_lvalue(base, self_ty, target_name, target_type_args),
+        LValue::Index { base, index, .. } => {
+            subst_self_lvalue(base, self_ty, target_name, target_type_args);
+            subst_self_expr(index, self_ty, target_name, target_type_args);
+        }
+        LValue::Index2D { base, row, col, .. } => {
+            subst_self_lvalue(base, self_ty, target_name, target_type_args);
+            subst_self_expr(row, self_ty, target_name, target_type_args);
+            subst_self_expr(col, self_ty, target_name, target_type_args);
+        }
+        LValue::Var(_, _) => {}
+    }
+}
+
+fn subst_self_expr(
+    expr: &mut Expr,
+    self_ty: &TypeExpr,
+    target_name: &str,
+    target_type_args: &[TypeExpr],
+) {
+    match &mut expr.kind {
+        ExprKind::Binary { lhs, rhs, .. } => {
+            subst_self_expr(lhs, self_ty, target_name, target_type_args);
+            subst_self_expr(rhs, self_ty, target_name, target_type_args);
+        }
+        ExprKind::Unary { operand, .. } | ExprKind::Try(operand) | ExprKind::Field { base: operand, .. } => {
+            subst_self_expr(operand, self_ty, target_name, target_type_args);
+        }
+        ExprKind::Cast { expr: inner, ty } => {
+            subst_self_expr(inner, self_ty, target_name, target_type_args);
+            *ty = subst_self_type(ty, self_ty);
+        }
+        ExprKind::Call { type_args, args, .. } => {
+            for ta in type_args {
+                *ta = subst_self_type(ta, self_ty);
+            }
+            for a in args {
+                subst_self_expr(&mut a.expr, self_ty, target_name, target_type_args);
+            }
+        }
+        ExprKind::StaticCall { type_name, type_args, args, .. } => {
+            if type_name == "Self" {
+                *type_name = target_name.to_string();
+                *type_args = target_type_args.to_vec();
+            } else {
+                for ta in type_args {
+                    *ta = subst_self_type(ta, self_ty);
+                }
+            }
+            for a in args {
+                subst_self_expr(&mut a.expr, self_ty, target_name, target_type_args);
+            }
+        }
+        ExprKind::MethodCall { receiver, args, .. } => {
+            subst_self_expr(receiver, self_ty, target_name, target_type_args);
+            for a in args {
+                subst_self_expr(&mut a.expr, self_ty, target_name, target_type_args);
+            }
+        }
+        ExprKind::Index { base, index } => {
+            subst_self_expr(base, self_ty, target_name, target_type_args);
+            subst_self_expr(index, self_ty, target_name, target_type_args);
+        }
+        ExprKind::Index2D { base, row, col } => {
+            subst_self_expr(base, self_ty, target_name, target_type_args);
+            subst_self_expr(row, self_ty, target_name, target_type_args);
+            subst_self_expr(col, self_ty, target_name, target_type_args);
+        }
+        ExprKind::Slice { base, start, end } => {
+            subst_self_expr(base, self_ty, target_name, target_type_args);
+            subst_self_expr(start, self_ty, target_name, target_type_args);
+            subst_self_expr(end, self_ty, target_name, target_type_args);
+        }
+        ExprKind::StrInterp { parts } => {
+            for p in parts {
+                if let InterpPart::Expr(e) = p {
+                    subst_self_expr(e, self_ty, target_name, target_type_args);
+                }
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            subst_self_expr(scrutinee, self_ty, target_name, target_type_args);
+            for a in arms {
+                subst_self_block(&mut a.body, self_ty, target_name, target_type_args);
+            }
+        }
+        ExprKind::StructLit { name, type_args, fields } => {
+            if name == "Self" {
+                *name = target_name.to_string();
+                *type_args = target_type_args.to_vec();
+            } else {
+                for ta in type_args {
+                    *ta = subst_self_type(ta, self_ty);
+                }
+            }
+            for (_, fe) in fields {
+                subst_self_expr(fe, self_ty, target_name, target_type_args);
+            }
+        }
+        ExprKind::IfExpr { cond, then_block, else_block } => {
+            subst_self_expr(cond, self_ty, target_name, target_type_args);
+            subst_self_block(then_block, self_ty, target_name, target_type_args);
+            subst_self_block(else_block, self_ty, target_name, target_type_args);
+        }
+        ExprKind::ParReduce { init, start, end, body, .. } => {
+            subst_self_expr(init, self_ty, target_name, target_type_args);
+            subst_self_expr(start, self_ty, target_name, target_type_args);
+            subst_self_expr(end, self_ty, target_name, target_type_args);
+            subst_self_block(body, self_ty, target_name, target_type_args);
+        }
+        ExprKind::Closure { params, ret_ty, body } => {
+            for p in params {
+                if let Some(ref mut t) = p.ty {
+                    *t = subst_self_type(t, self_ty);
+                }
+            }
+            if let Some(rt) = ret_ty {
+                *rt = subst_self_type(rt, self_ty);
+            }
+            subst_self_block(body, self_ty, target_name, target_type_args);
+        }
+        _ => {}
+    }
+}
+
+fn expand_effect_names(e: &str, out: &mut HashSet<String>) {
+    match e {
+        "io.Stdout" | "io.Write" | "io" => {
+            out.insert("io".to_string());
+        }
+        "time.Clock" | "clock" => {
+            out.insert("clock".to_string());
+        }
+        "sys.Env" | "sys.Args" | "env" => {
+            out.insert("env".to_string());
+        }
+        "fs" => {
+            out.insert("fs.Read".to_string());
+            out.insert("fs.Write".to_string());
+        }
+        "fs.Read" => {
+            out.insert("fs.Read".to_string());
+        }
+        "fs.Write" => {
+            out.insert("fs.Write".to_string());
+        }
+        "net" => {
+            out.insert("net.Listen".to_string());
+            out.insert("net.Connect".to_string());
+        }
+        "net.Listen" => {
+            out.insert("net.Listen".to_string());
+        }
+        "net.Connect" => {
+            out.insert("net.Connect".to_string());
+        }
+        other => {
+            out.insert(other.to_string());
+        }
+    }
+}
+
+fn subst_self_type(te: &TypeExpr, self_ty: &TypeExpr) -> TypeExpr {
+    match te {
+        TypeExpr::Named { name, type_args } if name == "Self" && type_args.is_empty() => {
+            self_ty.clone()
+        }
+        TypeExpr::Vec(inner) => TypeExpr::Vec(Box::new(subst_self_type(inner, self_ty))),
+        TypeExpr::Slice(inner) => TypeExpr::Slice(Box::new(subst_self_type(inner, self_ty))),
+        TypeExpr::Map(k, v) => TypeExpr::Map(
+            Box::new(subst_self_type(k, self_ty)),
+            Box::new(subst_self_type(v, self_ty)),
+        ),
+        TypeExpr::Ref { inner, is_mut } => TypeExpr::Ref {
+            inner: Box::new(subst_self_type(inner, self_ty)),
+            is_mut: *is_mut,
+        },
+        TypeExpr::Fn { params, ret } => TypeExpr::Fn {
+            params: params.iter().map(|p| subst_self_type(p, self_ty)).collect(),
+            ret: Box::new(subst_self_type(ret, self_ty)),
+        },
+        TypeExpr::Named { name, type_args } => TypeExpr::Named {
+            name: name.clone(),
+            type_args: type_args.iter().map(|a| subst_self_type(a, self_ty)).collect(),
+        },
+        other => other.clone(),
+    }
+}
+
+fn infer_type_param_bindings(
+    param_ty: &TypeExpr,
+    arg_ty: &Ty,
+    type_params: &[String],
+    out: &mut HashMap<String, Ty>,
+) {
+    match (param_ty, arg_ty) {
+        (TypeExpr::Named { name, type_args }, concrete)
+            if type_args.is_empty() && type_params.contains(name) =>
+        {
+            out.entry(name.clone()).or_insert_with(|| concrete.clone());
+        }
+        (TypeExpr::Vec(pi), Ty::Vec(ai)) | (TypeExpr::Slice(pi), Ty::Slice(ai)) => {
+            infer_type_param_bindings(pi, ai, type_params, out);
+        }
+        (TypeExpr::Map(pk, pv), Ty::Map(ak, av)) => {
+            infer_type_param_bindings(pk, ak, type_params, out);
+            infer_type_param_bindings(pv, av, type_params, out);
+        }
+        _ => {}
+    }
+}
+
+fn hir_builtin_effect(name: &str) -> Option<&'static str> {
+    match name {
+        "print" | "println" | "print_i64" | "println_i64" | "print_f64" | "println_f64"
+        | "print_str" | "println_str" => Some("io"),
+        "clock_ns" => Some("clock"),
+        "arg_count" | "arg_i64" | "arg_str" => Some("env"),
+        "fs_exists" | "fs_file_size" | "fs_read_str" | "fs_read_str_range" | "fs_read_u64_le"
+        | "fs_read_bytes" | "fs_read_u8_slice" | "fs_read_u8_into" | "fs_read_f16_slice"
+        | "fs_read_f32_slice" | "fs_read_f16_into" | "fs_read_f32_into" => Some("fs.Read"),
+        "fs_write_str" | "fs_write_bytes" | "fs_write_f16_vec" | "fs_write_f32_vec" => Some("fs.Write"),
+        "http_listen" | "http_local_port" | "http_accept" | "http_req_method" | "http_req_path"
+        | "http_req_body" | "http_respond" | "http_sse_begin" | "http_sse_send"
+        | "http_sse_end" | "http_close" => Some("net.Listen"),
+        "http_post_local" => Some("net.Connect"),
+        _ => None,
+    }
+}
+
+fn collect_hir_callees_block(blk: &HirBlock, out: &mut HashSet<String>) {
+    for stmt in &blk.stmts {
+        match stmt {
+            HirStmt::Let { value, .. }
+            | HirStmt::Assign { value, .. }
+            | HirStmt::Assert { cond: value, .. }
+            | HirStmt::Expr(value) => collect_hir_callees_expr(value, out),
+            HirStmt::If { cond, then_block, else_block, .. } => {
+                collect_hir_callees_expr(cond, out);
+                collect_hir_callees_block(then_block, out);
+                if let Some(eb) = else_block {
+                    collect_hir_callees_block(eb, out);
+                }
+            }
+            HirStmt::While { cond, body, .. } => {
+                collect_hir_callees_expr(cond, out);
+                collect_hir_callees_block(body, out);
+            }
+            HirStmt::ForRange { start, end, body, .. } => {
+                collect_hir_callees_expr(start, out);
+                collect_hir_callees_expr(end, out);
+                collect_hir_callees_block(body, out);
+            }
+            HirStmt::GpuFor2D { r_start, r_end, c_start, c_end, body, .. } => {
+                collect_hir_callees_expr(r_start, out);
+                collect_hir_callees_expr(r_end, out);
+                collect_hir_callees_expr(c_start, out);
+                collect_hir_callees_expr(c_end, out);
+                collect_hir_callees_block(body, out);
+            }
+            HirStmt::Return { value: Some(v), .. } => collect_hir_callees_expr(v, out),
+            HirStmt::Become { callee, args, .. } => {
+                out.insert(callee.clone());
+                for (_, a) in args {
+                    collect_hir_callees_expr(a, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(t) = &blk.tail_expr {
+        collect_hir_callees_expr(t, out);
+    }
+}
+
+fn collect_hir_callees_expr(expr: &HirExpr, out: &mut HashSet<String>) {
+    match &expr.kind {
+        HirExprKind::Call { callee, args } => {
+            out.insert(callee.clone());
+            for (_, a) in args {
+                collect_hir_callees_expr(a, out);
+            }
+        }
+        HirExprKind::Binary { lhs, rhs, .. } => {
+            collect_hir_callees_expr(lhs, out);
+            collect_hir_callees_expr(rhs, out);
+        }
+        HirExprKind::Unary { operand, .. }
+        | HirExprKind::Cast { expr: operand, .. }
+        | HirExprKind::Field { base: operand, .. }
+        | HirExprKind::VecLen { vec: operand }
+        | HirExprKind::TableLen { table: operand, .. }
+        | HirExprKind::StrLen { str_expr: operand } => collect_hir_callees_expr(operand, out),
+        HirExprKind::StructLit { fields, .. } => {
+            for (_, v) in fields {
+                collect_hir_callees_expr(v, out);
+            }
+        }
+        HirExprKind::EnumLit { payload, .. } => {
+            for p in payload {
+                collect_hir_callees_expr(p, out);
+            }
+        }
+        HirExprKind::VecNew { capacity: Some(c), .. } => collect_hir_callees_expr(c, out),
+        HirExprKind::TableNew { capacity, .. } => collect_hir_callees_expr(capacity, out),
+        HirExprKind::VecPush { vec, value } | HirExprKind::VecIndex { vec, index: value } => {
+            collect_hir_callees_expr(vec, out);
+            collect_hir_callees_expr(value, out);
+        }
+        HirExprKind::TablePush { table, values, .. } => {
+            collect_hir_callees_expr(table, out);
+            for v in values {
+                collect_hir_callees_expr(v, out);
+            }
+        }
+        HirExprKind::TableColIndex { table, index, .. } => {
+            collect_hir_callees_expr(table, out);
+            collect_hir_callees_expr(index, out);
+        }
+        HirExprKind::StrSlice { base, start, end } | HirExprKind::VecSlice { base, start, end } => {
+            collect_hir_callees_expr(base, out);
+            collect_hir_callees_expr(start, out);
+            collect_hir_callees_expr(end, out);
+        }
+        HirExprKind::StrInterp { parts } => {
+            for p in parts {
+                if let HirInterpPart::Expr(e) = p {
+                    collect_hir_callees_expr(e, out);
+                }
+            }
+        }
+        HirExprKind::IfExpr { cond, then_block, else_block } => {
+            collect_hir_callees_expr(cond, out);
+            collect_hir_callees_block(then_block, out);
+            collect_hir_callees_block(else_block, out);
+        }
+        HirExprKind::Match { scrutinee, arms } => {
+            collect_hir_callees_expr(scrutinee, out);
+            for a in arms {
+                collect_hir_callees_block(&a.body, out);
+            }
+        }
+        HirExprKind::ParReduce { init, start, end, body, .. } => {
+            collect_hir_callees_expr(init, out);
+            collect_hir_callees_expr(start, out);
+            collect_hir_callees_expr(end, out);
+            collect_hir_callees_block(body, out);
+        }
+        _ => {}
+    }
+}
+
+fn find_return_ty_in_block(blk: &HirBlock) -> Option<Ty> {
+    for stmt in &blk.stmts {
+        match stmt {
+            HirStmt::Return { value: Some(v), .. } => return Some(v.ty.clone()),
+            HirStmt::If { then_block, else_block, .. } => {
+                if let Some(t) = find_return_ty_in_block(then_block) {
+                    return Some(t);
+                }
+                if let Some(eb) = else_block {
+                    if let Some(t) = find_return_ty_in_block(eb) {
+                        return Some(t);
+                    }
+                }
+            }
+            HirStmt::While { body, .. } | HirStmt::ForRange { body, .. } => {
+                if let Some(t) = find_return_ty_in_block(body) {
+                    return Some(t);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn collect_free_vars_block(
+    blk: &Block,
+    bound: &mut HashSet<String>,
+    free_order: &mut Vec<String>,
+    free_seen: &mut HashSet<String>,
+    mutated_free: &mut HashSet<String>,
+) {
+    let mut local_added: Vec<String> = Vec::new();
+    for stmt in &blk.stmts {
+        match stmt {
+            Stmt::Let { name, value, .. } => {
+                collect_free_vars_expr(value, bound, free_order, free_seen, mutated_free);
+                if bound.insert(name.clone()) {
+                    local_added.push(name.clone());
+                }
+            }
+            Stmt::Assign { target, value, .. } => {
+                collect_free_vars_lvalue(target, bound, free_order, free_seen, mutated_free, true);
+                collect_free_vars_expr(value, bound, free_order, free_seen, mutated_free);
+            }
+            Stmt::If { cond, then_block, else_block, .. } => {
+                collect_free_vars_expr(cond, bound, free_order, free_seen, mutated_free);
+                collect_free_vars_block(then_block, bound, free_order, free_seen, mutated_free);
+                if let Some(eb) = else_block {
+                    collect_free_vars_block(eb, bound, free_order, free_seen, mutated_free);
+                }
+            }
+            Stmt::While { cond, body, .. } => {
+                collect_free_vars_expr(cond, bound, free_order, free_seen, mutated_free);
+                collect_free_vars_block(body, bound, free_order, free_seen, mutated_free);
+            }
+            Stmt::ForRange { var, start, end, body, .. } => {
+                collect_free_vars_expr(start, bound, free_order, free_seen, mutated_free);
+                collect_free_vars_expr(end, bound, free_order, free_seen, mutated_free);
+                let inserted = bound.insert(var.clone());
+                collect_free_vars_block(body, bound, free_order, free_seen, mutated_free);
+                if inserted {
+                    bound.remove(var);
+                }
+            }
+            Stmt::Return { value: Some(v), .. } | Stmt::Assert { cond: v, .. } | Stmt::Expr(v) => {
+                collect_free_vars_expr(v, bound, free_order, free_seen, mutated_free);
+            }
+            Stmt::Become { args, .. } => {
+                for a in args {
+                    collect_free_vars_expr(&a.expr, bound, free_order, free_seen, mutated_free);
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(t) = &blk.tail_expr {
+        collect_free_vars_expr(t, bound, free_order, free_seen, mutated_free);
+    }
+    for n in local_added {
+        bound.remove(&n);
+    }
+}
+
+fn collect_free_vars_lvalue(
+    lv: &LValue,
+    bound: &mut HashSet<String>,
+    free_order: &mut Vec<String>,
+    free_seen: &mut HashSet<String>,
+    mutated_free: &mut HashSet<String>,
+    is_root_write: bool,
+) {
+    match lv {
+        LValue::Var(n, _) => {
+            if !bound.contains(n) {
+                if free_seen.insert(n.clone()) {
+                    free_order.push(n.clone());
+                }
+                if is_root_write {
+                    mutated_free.insert(n.clone());
+                }
+            }
+        }
+        LValue::Field { base, .. } => {
+            collect_free_vars_lvalue(base, bound, free_order, free_seen, mutated_free, is_root_write);
+        }
+        LValue::Index { base, index, .. } => {
+            collect_free_vars_lvalue(base, bound, free_order, free_seen, mutated_free, false);
+            collect_free_vars_expr(index, bound, free_order, free_seen, mutated_free);
+        }
+        LValue::Index2D { base, row, col, .. } => {
+            collect_free_vars_lvalue(base, bound, free_order, free_seen, mutated_free, false);
+            collect_free_vars_expr(row, bound, free_order, free_seen, mutated_free);
+            collect_free_vars_expr(col, bound, free_order, free_seen, mutated_free);
+        }
+    }
+}
+
+fn collect_free_vars_expr(
+    expr: &Expr,
+    bound: &mut HashSet<String>,
+    free_order: &mut Vec<String>,
+    free_seen: &mut HashSet<String>,
+    mutated_free: &mut HashSet<String>,
+) {
+    match &expr.kind {
+        ExprKind::Var(n) => {
+            if !bound.contains(n) && free_seen.insert(n.clone()) {
+                free_order.push(n.clone());
+            }
+        }
+        ExprKind::Binary { lhs, rhs, .. } => {
+            collect_free_vars_expr(lhs, bound, free_order, free_seen, mutated_free);
+            collect_free_vars_expr(rhs, bound, free_order, free_seen, mutated_free);
+        }
+        ExprKind::Unary { operand, .. } | ExprKind::Cast { expr: operand, .. } | ExprKind::Try(operand) => {
+            collect_free_vars_expr(operand, bound, free_order, free_seen, mutated_free);
+        }
+        ExprKind::Call { callee, args, .. } => {
+            if !bound.contains(callee) && free_seen.insert(callee.clone()) {
+                free_order.push(callee.clone());
+            }
+            for a in args {
+                collect_free_vars_expr(&a.expr, bound, free_order, free_seen, mutated_free);
+            }
+        }
+        ExprKind::StaticCall { args, .. } => {
+            for a in args {
+                collect_free_vars_expr(&a.expr, bound, free_order, free_seen, mutated_free);
+            }
+        }
+        ExprKind::MethodCall { receiver, args, .. } => {
+            collect_free_vars_expr(receiver, bound, free_order, free_seen, mutated_free);
+            for a in args {
+                collect_free_vars_expr(&a.expr, bound, free_order, free_seen, mutated_free);
+            }
+        }
+        ExprKind::Field { base, .. } => {
+            collect_free_vars_expr(base, bound, free_order, free_seen, mutated_free);
+        }
+        ExprKind::Index { base, index } => {
+            collect_free_vars_expr(base, bound, free_order, free_seen, mutated_free);
+            collect_free_vars_expr(index, bound, free_order, free_seen, mutated_free);
+        }
+        ExprKind::Index2D { base, row, col } => {
+            collect_free_vars_expr(base, bound, free_order, free_seen, mutated_free);
+            collect_free_vars_expr(row, bound, free_order, free_seen, mutated_free);
+            collect_free_vars_expr(col, bound, free_order, free_seen, mutated_free);
+        }
+        ExprKind::Slice { base, start, end } => {
+            collect_free_vars_expr(base, bound, free_order, free_seen, mutated_free);
+            collect_free_vars_expr(start, bound, free_order, free_seen, mutated_free);
+            collect_free_vars_expr(end, bound, free_order, free_seen, mutated_free);
+        }
+        ExprKind::StrInterp { parts } => {
+            for p in parts {
+                if let InterpPart::Expr(e) = p {
+                    collect_free_vars_expr(e, bound, free_order, free_seen, mutated_free);
+                }
+            }
+        }
+        ExprKind::StructLit { fields, .. } => {
+            for (_, e) in fields {
+                collect_free_vars_expr(e, bound, free_order, free_seen, mutated_free);
+            }
+        }
+        ExprKind::IfExpr { cond, then_block, else_block } => {
+            collect_free_vars_expr(cond, bound, free_order, free_seen, mutated_free);
+            collect_free_vars_block(then_block, bound, free_order, free_seen, mutated_free);
+            collect_free_vars_block(else_block, bound, free_order, free_seen, mutated_free);
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            collect_free_vars_expr(scrutinee, bound, free_order, free_seen, mutated_free);
+            for arm in arms {
+                let mut added = Vec::new();
+                if let Pattern::Variant { bindings, .. } = &arm.pattern {
+                    for b in bindings {
+                        if bound.insert(b.clone()) {
+                            added.push(b.clone());
+                        }
+                    }
+                }
+                collect_free_vars_block(&arm.body, bound, free_order, free_seen, mutated_free);
+                for b in added {
+                    bound.remove(&b);
+                }
+            }
+        }
+        ExprKind::ParReduce { init, var, start, end, body, .. } => {
+            collect_free_vars_expr(init, bound, free_order, free_seen, mutated_free);
+            collect_free_vars_expr(start, bound, free_order, free_seen, mutated_free);
+            collect_free_vars_expr(end, bound, free_order, free_seen, mutated_free);
+            let inserted = bound.insert(var.clone());
+            collect_free_vars_block(body, bound, free_order, free_seen, mutated_free);
+            if inserted {
+                bound.remove(var);
+            }
+        }
+        ExprKind::Closure { params, body, .. } => {
+            let mut added = Vec::new();
+            for p in params {
+                if bound.insert(p.name.clone()) {
+                    added.push(p.name.clone());
+                }
+            }
+            collect_free_vars_block(body, bound, free_order, free_seen, mutated_free);
+            for p in added {
+                bound.remove(&p);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn lvalue_ty(lv: &HirLValue) -> Ty {
@@ -2327,14 +4191,16 @@ fn builtin_return_type(name: &str, _args: &[(ParamMode, HirExpr)]) -> Option<Ty>
     Some(match name {
         "print" | "println" | "print_i64" | "println_i64" | "print_f64" | "println_f64"
         | "print_str" | "println_str" | "gpu_matmul_f32" | "gpu_matmul_f16"
-        | "gpu_matmul_f16_off" | "gpu_matmul_q8_off" | "gpu_sync" | "gpu_barrier" => Ty::Void,
+        | "gpu_matmul_f16_off" | "gpu_matmul_q8_off" | "gpu_matmul_q4_off" | "gpu_sync"
+        | "gpu_barrier" => Ty::Void,
         "clock_ns" | "arg_count" | "arg_i64" | "abs_i64" | "min_i64" | "max_i64" | "splitmix64"
         | "crc32c_bench" | "sha256_bench" | "base64_bench" | "sort_bench" | "map_bench" | "heap_bench"
         | "json_bench" | "churn_bench" | "str_len" | "str_byte_at" | "str_find" | "str_to_i64"
         | "str_hash" | "json_count_keys" | "json_get_i64" | "fs_file_size" | "fs_write_str"
         | "fs_write_bytes" | "fs_read_u64_le" | "fs_read_u8_into" | "fs_read_f16_into"
         | "fs_read_f32_into" | "fs_write_f16_vec" | "fs_write_f32_vec"
-        | "http_listen" | "http_local_port" | "http_accept" | "http_respond" | "http_close"
+        | "http_listen" | "http_local_port" | "http_accept" | "http_respond"
+        | "http_sse_begin" | "http_sse_send" | "http_sse_end" | "http_close"
         | "gpu_local_r" | "gpu_local_c" | "gpu_group_r" | "gpu_group_c" => Ty::I64,
         "arg_str" | "str_from_byte" | "fs_read_str" | "fs_read_str_range"
         | "json_get_str" | "json_escape" | "http_req_method" | "http_req_path"

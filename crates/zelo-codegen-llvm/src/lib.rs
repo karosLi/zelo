@@ -10,13 +10,13 @@ use zelo_syntax::ast::ExecSpace;
 use zelo_syntax::hir::*;
 use zelo_verify::ProofReport;
 
-pub use ir_gen::emit_llvm_ir;
+pub use ir_gen::{emit_c_header, emit_llvm_ir, exported_library_fns};
 
 pub fn program_uses_gpu(prog: &HirProgram) -> bool {
     prog.functions.iter().any(|f| block_uses_gpu(&f.body))
 }
 
-fn block_uses_gpu(blk: &HirBlock) -> bool {
+pub(crate) fn block_uses_gpu(blk: &HirBlock) -> bool {
     for s in &blk.stmts {
         match s {
             HirStmt::ForRange { exec: ExecSpace::Gpu, .. } | HirStmt::GpuFor2D { .. } => return true,
@@ -52,6 +52,9 @@ fn expr_uses_gpu(e: &HirExpr) -> bool {
         HirExprKind::Call { callee, args } => {
             callee == "gpu_matmul_f32"
                 || callee == "gpu_matmul_f16"
+                || callee == "gpu_matmul_f16_off"
+                || callee == "gpu_matmul_q8_off"
+                || callee == "gpu_matmul_q4_off"
                 || callee == "gpu_sync"
                 || args.iter().any(|(_, a)| expr_uses_gpu(a))
         }
@@ -149,6 +152,195 @@ pub fn build_release_llvm(
     })
 }
 
+/// Compiles a Zelo `HirProgram` into an embeddable C ABI library (`.dylib` / `.so` or `.a`)
+/// plus a matching C99/C++ `.h` header for zero-copy C/Rust host integration.
+pub fn build_c_library_llvm(
+    prog: &HirProgram,
+    proofs: &ProofReport,
+    out_path: &Path,
+    header_path: &Path,
+    runtime_c_path: &Path,
+    cache_dir: &Path,
+    opt_level: &str,
+) -> Result<LlvmBuildStats, String> {
+    ir_gen::validate_c_abi_exports(prog)?;
+    let uses_gpu = program_uses_gpu(prog);
+    fs::create_dir_all(cache_dir).map_err(|e| e.to_string())?;
+    let t0 = std::time::Instant::now();
+    let initial = ir_gen::emit_llvm_ir_for_library(prog, proofs, None);
+    let ir_text = if uses_gpu && !initial.combined_msl.is_empty() {
+        if let Ok(metallib_bytes) = compile_aot_metallib(&initial.combined_msl, cache_dir) {
+            ir_gen::emit_llvm_ir_for_library(prog, proofs, Some(&metallib_bytes)).ir
+        } else {
+            initial.ir
+        }
+    } else {
+        initial.ir
+    };
+    let ir_gen_us = t0.elapsed().as_micros() as u64;
+
+    // Emit matching C99/C11 header
+    if let Some(parent) = header_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = fs::create_dir_all(parent);
+        }
+    }
+    let raw_guard: String = header_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("ZELO_LIB_H")
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' })
+        .collect();
+    let guard = format!("ZELO_HDR_{}", raw_guard);
+    let header_src = ir_gen::emit_c_header(prog, &guard, uses_gpu);
+    fs::write(header_path, header_src).map_err(|e| format!("failed to write header `{}`: {}", header_path.display(), e))?;
+
+    let rt_obj = ensure_runtime_obj(runtime_c_path, cache_dir)?;
+    let metal_obj = if uses_gpu {
+        let metal_m = runtime_c_path
+            .parent()
+            .unwrap_or_else(|| Path::new("runtime"))
+            .join("zelo_metal.m");
+        Some(ensure_metal_obj(&metal_m, cache_dir)?)
+    } else {
+        None
+    };
+
+    let obj_path = cache_dir.join(format!("zelo_lib_{}.o", std::process::id()));
+    let t1 = std::time::Instant::now();
+    let used_in_process = match llvm_api::compile_ir_in_process(&ir_text, &obj_path, opt_level) {
+        Ok(()) => true,
+        Err(_e) => {
+            let ll_path = cache_dir.join(format!("zelo_lib_{}.ll", std::process::id()));
+            fs::write(&ll_path, &ir_text).map_err(|e| e.to_string())?;
+            let status = Command::new("clang")
+                .args(["-c", "-O3", "-fPIC", "-mcpu=native", "-Wno-override-module"])
+                .arg(&ll_path)
+                .arg("-o")
+                .arg(&obj_path)
+                .status()
+                .map_err(|e| format!("failed to invoke clang fallback: {}", e))?;
+            let _ = fs::remove_file(&ll_path);
+            if !status.success() {
+                return Err("clang LLVM IR compilation failed".into());
+            }
+            false
+        }
+    };
+    let llvm_opt_emit_us = t1.elapsed().as_micros() as u64;
+
+    let t2 = std::time::Instant::now();
+    let is_static = out_path.extension().and_then(|s| s.to_str()) == Some("a");
+    if is_static {
+        link_static_archive(&obj_path, &rt_obj, metal_obj.as_deref(), out_path)?;
+    } else {
+        link_shared_library(&obj_path, &rt_obj, metal_obj.as_deref(), out_path)?;
+    }
+    let _ = fs::remove_file(&obj_path);
+    let link_us = t2.elapsed().as_micros() as u64;
+
+    Ok(LlvmBuildStats {
+        ir_gen_us,
+        llvm_opt_emit_us,
+        link_us,
+        used_in_process_llvm: used_in_process,
+    })
+}
+
+fn link_static_archive(
+    obj_path: &Path,
+    rt_obj: &Path,
+    metal_obj: Option<&Path>,
+    out_path: &Path,
+) -> Result<(), String> {
+    if let Some(parent) = out_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = fs::create_dir_all(parent);
+        }
+    }
+    let _ = fs::remove_file(out_path);
+    let mut cmd = Command::new("ar");
+    cmd.arg("rcs").arg(out_path).arg(obj_path).arg(rt_obj);
+    if let Some(mobj) = metal_obj {
+        cmd.arg(mobj);
+    }
+    let status = cmd.status().map_err(|e| format!("failed to invoke ar: {}", e))?;
+    if !status.success() {
+        return Err("ar static archive creation failed".into());
+    }
+    Ok(())
+}
+
+fn link_shared_library(
+    obj_path: &Path,
+    rt_obj: &Path,
+    metal_obj: Option<&Path>,
+    out_path: &Path,
+) -> Result<(), String> {
+    if let Some(parent) = out_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = fs::create_dir_all(parent);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let sdk = get_macos_sdk_path()?;
+        let os_ver = get_macos_major_version();
+        let base_name = out_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("libzelo.dylib");
+        let install_name = format!("@rpath/{}", base_name);
+        let mut cmd = Command::new("/usr/bin/ld");
+        cmd.args([
+            "-dylib",
+            "-arch",
+            "arm64",
+            "-platform_version",
+            "macos",
+            &os_ver,
+            &os_ver,
+            "-install_name",
+            &install_name,
+        ])
+        .arg("-syslibroot")
+        .arg(&sdk)
+        .arg("-o")
+        .arg(out_path)
+        .arg(obj_path)
+        .arg(rt_obj);
+        if let Some(mobj) = metal_obj {
+            cmd.arg(mobj)
+                .args(["-framework", "Metal", "-framework", "Foundation", "-lobjc"]);
+        }
+        let status = cmd
+            .args(["-lSystem", "-lm"])
+            .status()
+            .map_err(|e| format!("failed to invoke /usr/bin/ld -dylib: {}", e))?;
+        if !status.success() {
+            return Err("/usr/bin/ld -dylib link failed".into());
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = metal_obj;
+        let status = Command::new("cc")
+            .arg("-shared")
+            .arg(obj_path)
+            .arg(rt_obj)
+            .args(["-O3", "-lpthread", "-lm", "-o"])
+            .arg(out_path)
+            .status()
+            .map_err(|e| e.to_string())?;
+        if !status.success() {
+            return Err("shared library link failed".into());
+        }
+        Ok(())
+    }
+}
+
 fn ensure_runtime_obj(runtime_c_path: &Path, cache_dir: &Path) -> Result<PathBuf, String> {
     let rt_src = fs::read(runtime_c_path)
         .map_err(|e| format!("failed to read runtime `{}`: {}", runtime_c_path.display(), e))?;
@@ -164,7 +356,7 @@ fn ensure_runtime_obj(runtime_c_path: &Path, cache_dir: &Path) -> Result<PathBuf
         "clang"
     };
     let mut cmd = Command::new(cc);
-    cmd.args(["-c", "-O3", "-fno-math-errno"]);
+    cmd.args(["-c", "-O3", "-fPIC", "-fno-math-errno"]);
     #[cfg(target_arch = "aarch64")]
     {
         cmd.arg("-mcpu=native");

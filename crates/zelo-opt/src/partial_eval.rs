@@ -205,7 +205,8 @@ fn rewrite_expr_calls(
         HirExprKind::StrLen { str_expr } => {
             rewrite_expr_calls(str_expr, consts, templates, spec_map, stats);
         }
-        HirExprKind::StrSlice { base, start, end } => {
+        HirExprKind::StrSlice { base, start, end }
+        | HirExprKind::VecSlice { base, start, end } => {
             rewrite_expr_calls(base, consts, templates, spec_map, stats);
             rewrite_expr_calls(start, consts, templates, spec_map, stats);
             rewrite_expr_calls(end, consts, templates, spec_map, stats);
@@ -311,6 +312,7 @@ fn specialize_fn(
     let body = pe_block(&template.body, &mut env, stats);
     HirFn {
         name: new_name.to_string(),
+        is_pub: false,
         params: dyn_params,
         ret_ty: template.ret_ty.clone(),
         provenance_of: template.provenance_of.clone(),

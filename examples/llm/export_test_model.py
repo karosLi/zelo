@@ -175,6 +175,41 @@ def quantize_q8_0(vals: List[float], K: int, N: int) -> Tuple[bytes, bytes]:
     return bytes(qbytes), struct.pack(f"<{len(scales)}e", *scales)
 
 
+def quantize_q4_0(vals: List[float], K: int, N: int) -> Tuple[bytes, bytes]:
+    """Row-major `[K, N]` -> `(q4_bytes: [K, N/2] u8, scale_bytes: [K, N/32] f16)`."""
+    assert N % 32 == 0
+    blocks = N // 32
+    packed_cols = N // 2
+    qbytes = bytearray(K * packed_cols)
+    scales: List[float] = []
+    for r in range(K):
+        rb = r * N
+        pb = r * packed_cols
+        for b in range(blocks):
+            off = rb + b * 32
+            blk = vals[off : off + 32]
+            amax = max(abs(x) for x in blk)
+            sc = to_f16(amax / 7.0) if amax > 0.0 else 0.0
+            scales.append(sc)
+            inv = (1.0 / sc) if sc > 0.0 else 0.0
+            poff = pb + b * 16
+            for p in range(16):
+                q0 = int(round(blk[2 * p] * inv))
+                if q0 > 7:
+                    q0 = 7
+                elif q0 < -8:
+                    q0 = -8
+                q1 = int(round(blk[2 * p + 1] * inv))
+                if q1 > 7:
+                    q1 = 7
+                elif q1 < -8:
+                    q1 = -8
+                u0 = (q0 + 8) & 0xF
+                u1 = (q1 + 8) & 0xF
+                qbytes[poff + p] = u0 | (u1 << 4)
+    return bytes(qbytes), struct.pack(f"<{len(scales)}e", *scales)
+
+
 def gen_lm_head_vals(d_model: int, vocab_size: int, seed: int) -> List[float]:
     """Full-rank LM head with slight positive preference for readable BPE tokens."""
     scale = 0.00025
@@ -202,6 +237,7 @@ def export_safetensors(out_dir: str, cfg: Dict[str, int]) -> Tuple[str, str, Lis
     d_ff = cfg["d_ff"]
     vocab_size = cfg["vocab_size"]
     quant_q8 = cfg.get("quant_q8", 0) == 1
+    quant_q4 = cfg.get("quant_q4", 0) == 1
     has_qkv_bias = cfg.get("has_qkv_bias", 0) == 1
     tie_emb = cfg.get("tie_word_embeddings", 0) == 1
 
@@ -214,7 +250,11 @@ def export_safetensors(out_dir: str, cfg: Dict[str, int]) -> Tuple[str, str, Lis
     tensors.append(("model.embed_tokens.weight", "F16", [vocab_size, d_model], struct.pack(f"<{len(emb_vals)}e", *emb_vals)))
 
     def append_linear(name: str, K: int, N: int, vals: List[float]):
-        if quant_q8:
+        if quant_q4:
+            qb, sb = quantize_q4_0(vals, K, N)
+            tensors.append((f"{name}.q4", "U8", [K, N // 2], qb))
+            tensors.append((f"{name}.scale", "F16", [K, N // 32], sb))
+        elif quant_q8:
             qb, sb = quantize_q8_0(vals, K, N)
             tensors.append((f"{name}.q8", "U8", [K, N], qb))
             tensors.append((f"{name}.scale", "F16", [K, N // 32], sb))
@@ -288,7 +328,10 @@ def load_safetensors_py(path: str):
             cnt = len(raw) // 2
             weights[name] = list(struct.unpack(f"<{cnt}e", raw))
         elif info["dtype"] == "U8":
-            weights[name] = list(struct.unpack(f"<{len(raw)}b", raw))
+            if name.endswith(".q4"):
+                weights[name] = list(raw)
+            else:
+                weights[name] = list(struct.unpack(f"<{len(raw)}b", raw))
         else:
             cnt = len(raw) // 4
             weights[name] = list(struct.unpack(f"<{cnt}f", raw))
@@ -307,9 +350,11 @@ def run_python_reference(model_path: str, vocab: List[bytes], merges, prompt: st
     dff = meta["d_ff"]
     V = meta["vocab_size"]
     log_theta = math.log(float(meta["rope_theta"]))
+    rms_eps = meta.get("rms_norm_eps_e6", 10) * 1e-6
     bos = meta["bos_id"]
     eos = meta["eos_id"]
     quant_q8 = meta.get("quant_q8", 0) == 1
+    quant_q4 = meta.get("quant_q4", 0) == 1
     has_qkv_bias = meta.get("has_qkv_bias", 0) == 1
     tie_emb = meta.get("tie_word_embeddings", 0) == 1
 
@@ -324,7 +369,7 @@ def run_python_reference(model_path: str, vocab: List[bytes], merges, prompt: st
 
     def rms_norm(row: List[float], gamma: List[float]) -> List[float]:
         sq = sum(v * v for v in row)
-        inv = 1.0 / math.sqrt(sq / d + 1e-5)
+        inv = 1.0 / math.sqrt(sq / d + rms_eps)
         return [to_f16(v * inv * g) for v, g in zip(row, gamma)]
 
     def matvec_f16(a: List[float], mat: List[float], K: int, N: int) -> List[float]:
@@ -350,7 +395,29 @@ def run_python_reference(model_path: str, vocab: List[bytes], merges, prompt: st
                     out[off + j] += float(q[qbase + off + j]) * av_s
         return out
 
+    def matvec_q4(a: List[float], q: List[int], sc: List[float], K: int, N: int) -> List[float]:
+        out = [0.0] * N
+        blocks = N // 32
+        packed_cols = N // 2
+        for k in range(K):
+            av = a[k]
+            qbase = k * packed_cols
+            sbase = k * blocks
+            for b in range(blocks):
+                av_s = av * sc[sbase + b]
+                poff = qbase + b * 16
+                off = b * 32
+                for p in range(16):
+                    byte = q[poff + p]
+                    q0 = (byte & 0xF) - 8
+                    q1 = ((byte >> 4) & 0xF) - 8
+                    out[off + 2 * p] += float(q0) * av_s
+                    out[off + 2 * p + 1] += float(q1) * av_s
+        return out
+
     def linear(a: List[float], name: str, K: int, N: int) -> List[float]:
+        if quant_q4:
+            return matvec_q4(a, w[f"{name}.q4"], w[f"{name}.scale"], K, N)
         if quant_q8:
             return matvec_q8(a, w[f"{name}.q8"], w[f"{name}.scale"], K, N)
         return matvec_f16(a, w[name], K, N)
@@ -442,7 +509,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
     ap.add_argument("--preset", choices=["tiny", "medium"], default="tiny")
-    ap.add_argument("--quant", choices=["f16", "q8_0"], default="f16")
+    ap.add_argument("--quant", choices=["f16", "q8_0", "q4_0"], default="f16")
     ap.add_argument("--qkv-bias", action="store_true")
     ap.add_argument("--tie-embeddings", action="store_true")
     ap.add_argument("--verify", action="store_true")
@@ -460,9 +527,11 @@ def main():
             "d_ff": 256,
             "vocab_size": 320,
             "rope_theta": 10000,
+            "rms_norm_eps_e6": 10,
             "bos_id": 256,
             "eos_id": 257,
             "quant_q8": 1 if args.quant == "q8_0" else 0,
+            "quant_q4": 1 if args.quant == "q4_0" else 0,
             "has_qkv_bias": 1 if args.qkv_bias else 0,
             "tie_word_embeddings": 1 if args.tie_embeddings else 0,
         }
@@ -476,9 +545,11 @@ def main():
             "d_ff": 1536,
             "vocab_size": 1024,
             "rope_theta": 1000000,
+            "rms_norm_eps_e6": 10,
             "bos_id": 256,
             "eos_id": 257,
             "quant_q8": 1 if args.quant == "q8_0" else 0,
+            "quant_q4": 1 if args.quant == "q4_0" else 0,
             "has_qkv_bias": 1 if args.qkv_bias else 0,
             "tie_word_embeddings": 1 if args.tie_embeddings else 0,
         }

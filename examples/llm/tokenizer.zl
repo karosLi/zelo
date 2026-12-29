@@ -51,47 +51,65 @@ fn tok_load(
     var max_id: i64 = -1
 
     while pos < total {
-        var nl = str.find(content, "\n", pos)
-        if nl < 0 {
-            nl = total
-        }
-        if nl > pos {
-            let line = content[pos..nl]
-            let tag = str.byte_at(line, 0)
-            if tag == 86 {
-                // 'V' <id> <hex>
-                let sp1 = str.find(line, " ", 0)
-                let sp2 = str.find(line, " ", sp1 + 1)
-                if sp1 >= 0 && sp2 > sp1 {
-                    let id = str.to_i64(line[(sp1 + 1)..sp2])
-                    let piece = hex_decode(line[(sp2 + 1)..line.len()])
-                    while id_to_tok.len() <= id {
-                        id_to_tok.push("")
-                    }
-                    id_to_tok[id] = piece
-                    tok_to_id.insert(piece, id)
-                    if id > max_id {
-                        max_id = id
-                    }
-                }
-            } else if tag == 77 {
-                // 'M' <rank> <left_id> <right_id> <merged_id>
-                let sp1 = str.find(line, " ", 0)
-                let sp2 = str.find(line, " ", sp1 + 1)
-                let sp3 = str.find(line, " ", sp2 + 1)
-                let sp4 = str.find(line, " ", sp3 + 1)
-                if sp1 >= 0 && sp2 > sp1 && sp3 > sp2 && sp4 > sp3 {
-                    let rank = str.to_i64(line[(sp1 + 1)..sp2])
-                    let left_id = str.to_i64(line[(sp2 + 1)..sp3])
-                    let right_id = str.to_i64(line[(sp3 + 1)..sp4])
-                    let merged_id = str.to_i64(line[(sp4 + 1)..line.len()])
-                    let key = (left_id << 32) | right_id
-                    merge_rank.insert(key, rank)
-                    merge_to.insert(key, merged_id)
-                }
+        var chunk_end = pos + 4096
+        if chunk_end > total {
+            chunk_end = total
+        } else {
+            // Advance chunk_end to next newline so every line in `chunk` is complete
+            while chunk_end < total && str.byte_at(content, chunk_end) != 10 {
+                chunk_end += 1
+            }
+            if chunk_end < total {
+                chunk_end += 1
             }
         }
-        pos = nl + 1
+        let chunk = content[pos..chunk_end]
+        let clen = chunk.len()
+        var cpos: i64 = 0
+        while cpos < clen {
+            var nl = str.find(chunk, "\n", cpos)
+            if nl < 0 {
+                nl = clen
+            }
+            if nl > cpos {
+                let line = chunk[cpos..nl]
+                let tag = str.byte_at(line, 0)
+                if tag == 86 {
+                    // 'V' <id> <hex>
+                    let sp1 = str.find(line, " ", 0)
+                    let sp2 = str.find(line, " ", sp1 + 1)
+                    if sp1 >= 0 && sp2 > sp1 {
+                        let id = str.to_i64(line[(sp1 + 1)..sp2])
+                        let piece = hex_decode(line[(sp2 + 1)..line.len()])
+                        while id_to_tok.len() <= id {
+                            id_to_tok.push("")
+                        }
+                        id_to_tok[id] = piece
+                        tok_to_id.insert(piece, id)
+                        if id > max_id {
+                            max_id = id
+                        }
+                    }
+                } else if tag == 77 {
+                    // 'M' <rank> <left_id> <right_id> <merged_id>
+                    let sp1 = str.find(line, " ", 0)
+                    let sp2 = str.find(line, " ", sp1 + 1)
+                    let sp3 = str.find(line, " ", sp2 + 1)
+                    let sp4 = str.find(line, " ", sp3 + 1)
+                    if sp1 >= 0 && sp2 > sp1 && sp3 > sp2 && sp4 > sp3 {
+                        let rank = str.to_i64(line[(sp1 + 1)..sp2])
+                        let left_id = str.to_i64(line[(sp2 + 1)..sp3])
+                        let right_id = str.to_i64(line[(sp3 + 1)..sp4])
+                        let merged_id = str.to_i64(line[(sp4 + 1)..line.len()])
+                        let key = (left_id << 32) | right_id
+                        merge_rank.insert(key, rank)
+                        merge_to.insert(key, merged_id)
+                    }
+                }
+            }
+            cpos = nl + 1
+        }
+        pos = chunk_end
     }
     max_id + 1
 }
@@ -162,6 +180,69 @@ fn bpe_encode(
         out_ids.push(cur[i])
     }
     out_ids.len()
+}
+
+/// Encodes UTF-8 text with GPT-2 / SmolLM2 / Qwen2.5 space-leading word pre-splitting
+/// so BPE merges never accidentally cross word/newline boundaries on real HuggingFace models.
+fn bpe_encode_gpt2(
+    text: str,
+    tok_to_id: Map<str, i64>,
+    merge_rank: Map<i64, i64>,
+    merge_to: Map<i64, i64>,
+    mut out_ids: Vec<i64>,
+) -> i64 {
+    let n = text.len()
+    var i: i64 = 0
+    while i < n {
+        let b0 = str.byte_at(text, i)
+        if b0 == 10 {
+            // Standalone newline token
+            let _ = bpe_encode(text[i..(i + 1)], tok_to_id, merge_rank, merge_to, -1, mut out_ids)
+            i += 1
+        } else {
+            var j = i + 1
+            // Allow leading space to attach to the following word (`" world"` -> `Ġworld`)
+            while j < n {
+                let bj = str.byte_at(text, j)
+                if bj == 32 || bj == 10 {
+                    break
+                }
+                j += 1
+            }
+            let _ = bpe_encode(text[i..j], tok_to_id, merge_rank, merge_to, -1, mut out_ids)
+            i = j
+        }
+    }
+    out_ids.len()
+}
+
+/// Encodes a ChatML conversation turn with exact `<|im_start|>` / `<|im_end|>` special token IDs.
+fn bpe_encode_chat(
+    sys_prompt: str,
+    user_prompt: str,
+    tok_to_id: Map<str, i64>,
+    merge_rank: Map<i64, i64>,
+    merge_to: Map<i64, i64>,
+    mut out_ids: Vec<i64>,
+) -> i64 {
+    let im_start = tok_to_id.get_or("<|im_start|>", -1)
+    let im_end = tok_to_id.get_or("<|im_end|>", -1)
+    if im_start >= 0 && im_end >= 0 {
+        if sys_prompt.len() > 0 {
+            out_ids.push(im_start)
+            let _ = bpe_encode_gpt2(f"system\n{sys_prompt}", tok_to_id, merge_rank, merge_to, mut out_ids)
+            out_ids.push(im_end)
+            let _ = bpe_encode_gpt2("\n", tok_to_id, merge_rank, merge_to, mut out_ids)
+        }
+        out_ids.push(im_start)
+        let _ = bpe_encode_gpt2(f"user\n{user_prompt}", tok_to_id, merge_rank, merge_to, mut out_ids)
+        out_ids.push(im_end)
+        let _ = bpe_encode_gpt2("\n", tok_to_id, merge_rank, merge_to, mut out_ids)
+        out_ids.push(im_start)
+        let _ = bpe_encode_gpt2("assistant\n", tok_to_id, merge_rank, merge_to, mut out_ids)
+        return out_ids.len()
+    }
+    bpe_encode_gpt2(user_prompt, tok_to_id, merge_rank, merge_to, mut out_ids)
 }
 
 /// Decodes a sequence of token IDs back into UTF-8 text.

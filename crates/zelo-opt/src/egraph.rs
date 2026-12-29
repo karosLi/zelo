@@ -314,9 +314,7 @@ impl EGraph {
                                         if self.float_const(ra) == Some(1.0) {
                                             actions.push((cid, ENode::Opaque(usize::MAX - rb)));
                                         }
-                                        if self.float_const(rb) == Some(0.0) || self.float_const(ra) == Some(0.0) {
-                                            actions.push((cid, ENode::Float(0.0_f64.to_bits())));
-                                        }
+                                        // Note: do NOT fold `x * 0.0 -> 0.0` (unsound for NaN / Inf / -0.0 under IEEE-754).
                                     }
                                     _ => {}
                                 }
@@ -645,7 +643,8 @@ fn opt_expr(expr: &mut HirExpr, stats: &mut OptStats) {
             }
         }
         HirExprKind::StrLen { str_expr } => opt_expr(str_expr, stats),
-        HirExprKind::StrSlice { base, start, end } => {
+        HirExprKind::StrSlice { base, start, end }
+        | HirExprKind::VecSlice { base, start, end } => {
             opt_expr(base, stats);
             opt_expr(start, stats);
             opt_expr(end, stats);
@@ -675,9 +674,12 @@ fn opt_expr(expr: &mut HirExpr, stats: &mut OptStats) {
         | HirExprKind::Var(_) => return,
     }
 
-    // Apply E-Graph equality saturation to arithmetic expressions!
+    // Apply E-Graph equality saturation ONLY to pure, trap-free arithmetic expressions so
+    // annihilating identities (`x * 0 -> 0`, `x & 0 -> 0`, `x - x -> 0`, `x ^ x -> 0`) can never
+    // silently discard a runtime bounds trap, div0 trap, or side-effecting call!
     if matches!(expr.kind, HirExprKind::Binary { .. } | HirExprKind::Unary { op: UnaryOp::Neg, .. })
         && (expr.ty.is_int() || expr.ty.is_float())
+        && expr_is_pure_and_total(expr)
     {
         let is_float = expr.ty.is_float();
         let mut eg = EGraph::new();
@@ -688,6 +690,28 @@ fn opt_expr(expr: &mut HirExpr, stats: &mut OptStats) {
             stats.egraph_rewrites += merges;
             *expr = eg.materialize(root, &expr.ty, expr.span, &opaques, 0);
         }
+    }
+}
+
+fn expr_is_pure_and_total(expr: &HirExpr) -> bool {
+    match &expr.kind {
+        HirExprKind::IntLit(_)
+        | HirExprKind::FloatLit(_)
+        | HirExprKind::BoolLit(_)
+        | HirExprKind::StrLit(_)
+        | HirExprKind::Var(_) => true,
+        HirExprKind::Unary { operand, .. }
+        | HirExprKind::Cast { expr: operand, .. }
+        | HirExprKind::Field { base: operand, .. }
+        | HirExprKind::VecLen { vec: operand }
+        | HirExprKind::TableLen { table: operand, .. }
+        | HirExprKind::StrLen { str_expr: operand } => expr_is_pure_and_total(operand),
+        HirExprKind::Binary { op, lhs, rhs } => {
+            !matches!(op, BinOp::Div | BinOp::Rem)
+                && expr_is_pure_and_total(lhs)
+                && expr_is_pure_and_total(rhs)
+        }
+        _ => false,
     }
 }
 
