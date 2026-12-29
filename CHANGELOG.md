@@ -4,6 +4,31 @@ All notable changes to **Zelo** (`kiln-sh/Zelo`) are documented in this file.
 
 ---
 
+## [1.3.0] - 2026-12-29
+
+### Metal 4 Simdgroup Row-Parallel Lowering (4.4×–5.3× LLM Speedup), Capability-Gated Outbound C FFI, Recursive RAII Drop & DWARF v4, Zero-Copy Python/Swift Bindings & Multi-File LSP
+
+#### Metal 4 Simdgroup Row-Parallel Lowering, O(1) PSO Cache & 4.4×–5.3× `SmolLM2-135M` Speedup
+- **Automatic 256-Thread (8-Simdgroup) Row-Parallel `gpu for` (`crates/zelo-codegen-llvm/src/msl_gen.rs`)**: Automatically lowers 1D `gpu for` bodies with inner `Sum` (including E-graph `fma`/`fma_f32` and `-=`), `Max`, and `Min` reductions plus unit-stride injective writes into 256-thread `zl_gpu_rowpar_<id>` kernels (`simd_sum`/`simd_max`/`simd_min` + 64-bit `zl_simd_*_i64` shuffles + `zl_red_sh[8]` + cross-simdgroup WAR `mem_device | mem_threadgroup` barrier fencing), soundly rejecting RAW/WAR loop-carried recurrences, prefix sums, non-associative folds, and coupled argmax back to sequential `zl_gpu_for_<id>`.
+- **Metal 4 Runtime & Quantized Simdgroup GEMM/GEMV (`runtime/zelo_metal.m`)**: Bounds-checked Mach-O `__TEXT` read-only segment verification (`zelo_is_ro_image_ptr`) for O(1) MRU + `(name_ptr, msl_ptr)` PSO lookup, stack-allocated buffer binding arrays + encoder state caching, high-occupancy `Split-K=32` (`N <= 4096`) and barrier-free `simd_shuffle_down` (`N > 4096`) `M == 1` GEMV, and cooperative on-chip SRAM dequantized `simdgroup_float8x8` Q8_0/Q4_0 Prefill GEMM (`zl_simdgroup_gemm_q8_32` / `zl_simdgroup_gemm_q4_32`).
+- **End-to-End `SmolLM2-135M-Instruct` Speedup (`examples/llm/{qwen_metal4,openai_server}.zl`)**: Pure-Zelo fused single-dispatch `decode_gqa_to_f16` & `residual_rms_norm_to_f16`, fused `qkv_rope_cache_write`, horizontally packed QKV & Gate+Up projections (`542 -> 272` dispatches/token), and pre-prefill PSO warmup lift M5 Pro `SmolLM2-135M-Instruct` (`pp=64, tg=64`) to **8,141.5 / 8,189.4 / 7,747.2 tok/s** prefill and **316.3 / 356.6 / 381.0 tok/s** decode across F16 / Q8_0 / Q4_0 (`1.2×–1.6×` behind `llama.cpp`, down from `4.2×–11.1×` in v1.2.0) with 100% bit-identical greedy token IDs.
+
+#### Capability-Gated Outbound `extern "C"` FFI, Production `std.*` & 64-Bit Stride Proofs
+- **Outbound `extern "C" fn` (`with ffi`) (`crates/zelo-syntax`, `crates/zelo-verify`, `crates/zelo-codegen-llvm/src/ffi_gen.rs`)**: Added `extern "C" fn`, `@link("...")`, `@link_framework("...")`, `@link_name("...")`, `Ptr<T>` / `MutPtr<T>` (`.as_ptr()`, `.as_mut_ptr()`, `.is_null()`, `.addr()`, `.as_const()`, `Ptr<T>::null()`), Apple Silicon AArch64 HFA (`[N x float]` / `[N x double]`) / register / `sret` struct ABI, place-expression `mut` out-pointers, and automatic `--dev` -> LLVM 22 `-O1` routing. Enforces `with ffi` (`E0401`, including `const` initializers), root & dependency `zelo.toml` `capabilities` allowlists (`E0402`), linker flag sanitization (`E0403`), and C symbol signature consistency (`E0233`).
+- **12 Production `std.*` Modules (`crates/zelo-syntax/src/stdlib.rs`)**: Replaced toy benchmark stubs with pure-Zelo NIST-verified `std.crypto` (`sha256_into`, `sha256_hex`), byte-slice `std.hash` (`fnv1a_bytes`, `crc32c_bytes`), generic `std.sort.sort_slice<T: Ord>` / `binary_search_slice` / `is_sorted_slice`, and new 2D/3D `std.tensor` (`View2D<T>`, `View3D<T>`).
+- **Octagon 64-Bit Stride Overflow & Sub-Path Hardening (`crates/zelo-verify`)**: Added exact 64-bit signed non-overflow guards (`guard_requires_mul_overflow` across variables and struct field chains), `i128` product upper-bound gating, recursive `Octagon::forget` sub-path invalidation (`v.*`, `$len(v.*)`), and field-receiver `VecPush`/`TablePush` lower-bound guards.
+
+#### Recursive RAII Drop, Inline `Vec::push` (`-O3` Parity), DWARF v4 & Recoverable `--lib` Traps
+- **Recursive RAII Drop & Move/Clone Soundness (`crates/zelo-codegen-llvm/src/{drop_gen,ir_gen}.rs`)**: Synthesizes `@__zelo_drop_<ty>`, `@__zelo_clone_<ty>`, and `@__zelo_disarm_<ty>` across `Struct`, `Enum`/`Option`/`Result`, `Vec<Vec<T>>`, `Table`, and refcounted `Map`, combining `compute_dead_move_spans` O(1) dead-local moves with deep-clones on live bindings (`zelo_live_alloc_count() == 0`) and transitive `Slice<str>`/`Map`/`Ptr<u8>` string-arena escape fixpoint (`zelo_str_release_keep`, `zelo_str_arena_depth() == 0`).
+- **Inline LLVM `Vec::push` Fast Path (Full C/Rust `-O3` Parity)**: Inline capacity branch (`!prof` 2000:1) + cold growth helper cuts M5 Pro `vec_struct_hash` (2M `Vec::push` + struct) from `17.54 ms` to **`7.48 ms`**, matching `rustc -O3` (`7.54 ms`) and `clang -O3` (`8.22 ms`) while preserving 16 KiB Metal 4 Unified Memory alignment on GPU scalar vectors.
+- **DWARF v4 Debug Info & `zelo_try_call` (`crates/zelo-codegen-llvm/src/dwarf_gen.rs`, `runtime/zelo_rt.c`)**: Emits `!DICompileUnit`, `!DISubprogram` (resolving multi-file `mod_<stem>_<4hex>` modules), and per-instruction `!DILocation` metadata (`ZELO_DSYM=1` runs `dsymutil`), `<file>:<line>:<col>` + stack backtrace diagnostics on runtime traps, and thread-local `sigsetjmp`/`siglongjmp` `zelo_try_call` recovery for `--lib` hosts.
+
+#### Multi-File Workspace LSP & Zero-Copy Python / Swift Host Bindings
+- **Multi-File `zelo lsp` (`crates/zelo-cli/src/lsp.rs`)**: Resolves `use ./mod`, `zelo.toml` capability sandboxes (including `extern "C"` `with ffi` `E0402`), unsaved buffer overlays, cross-file `textDocument/definition`, hover, and cursor-aware `.` / `::` completion across modules, `std.*` (`View2D<T>`/`View3D<T>`), `table`, `struct`, `Vec`, `Slice`, `Map`, and `Ptr<T>`/`MutPtr<T>`, with panic-free RFC 8259 UTF-8/UTF-16 JSON parsing.
+- **Zero-Copy Python & Swift Bindings (`zelo build --lib --bindings-py <out.py> --bindings-swift <dir>`)**: Generates self-contained Python `ctypes` (`UnifiedArray` with `memoryview`, `weakref.finalize`, context manager, post-free UAF guard) and Swift (`ZeloUnifiedBuffer<T>` with ARC `deinit`, `withExtendedLifetime` overloads, `ZeloStruct_*`/`ZeloTable_*`) bindings, verified live on Metal 4 (`examples/c_abi_embed/host.{py,swift}`).
+
+---
+
 ## [1.2.0] - 2026-12-29
 
 ### Embeddable C ABI, Differential Fuzzing, Serious Industry Baselines, Core Expressiveness & Q4_0 Metal 4

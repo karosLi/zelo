@@ -26,8 +26,10 @@ pub struct Octagon {
     pub bottom: bool,
     /// Explicit disequality facts `v != 0` (non-convex, tracked alongside DBM).
     pub nonzero_vars: HashSet<String>,
-    /// Symbolic product equalities `len_var >= a * b` (for 2D stride verification).
-    pub product_bounds: HashMap<String, (String, String)>,
+    /// Symbolic product equalities `len_var >= a * b` `(a, b, checked_overflow)` (for 2D stride verification).
+    pub product_bounds: HashMap<String, (String, String, bool)>,
+    /// Symbolic 3D product inequalities `len_var >= a * b * c` `(a, b, c, checked_overflow)` (for 3D tensor stride verification).
+    pub product3_bounds: HashMap<String, (String, String, String, bool)>,
 }
 
 impl Default for Octagon {
@@ -46,6 +48,7 @@ impl Octagon {
             bottom: false,
             nonzero_vars: HashSet::new(),
             product_bounds: HashMap::new(),
+            product3_bounds: HashMap::new(),
         }
     }
 
@@ -160,26 +163,40 @@ impl Octagon {
         self.set_min(2 * iy, 2 * ix + 1, c.saturating_neg().clamp(-INF, INF));
     }
 
-    /// Forget all constraints mentioning variable `name` (before destructive assignment).
+    /// Forget all constraints mentioning variable `name` or any struct field / `$len(...)` sub-path of `name`.
     pub fn forget(&mut self, name: &str) {
-        self.nonzero_vars.remove(name);
-        let Some(&id) = self.var_to_id.get(name) else {
-            return;
-        };
-        let p = 2 * id;
-        let n = 2 * id + 1;
-        for k in 0..self.dim {
-            if k != p {
-                self.mat[p * self.dim + k] = INF;
-                self.mat[k * self.dim + p] = INF;
+        self.nonzero_vars
+            .retain(|v| !matches_var_or_subpath(v, name));
+        self.product_bounds.retain(|k, (a, b, _)| {
+            !matches_var_or_subpath(k, name)
+                && !matches_var_or_subpath(a, name)
+                && !matches_var_or_subpath(b, name)
+        });
+        self.product3_bounds.retain(|k, (a, b, c, _)| {
+            !matches_var_or_subpath(k, name)
+                && !matches_var_or_subpath(a, name)
+                && !matches_var_or_subpath(b, name)
+                && !matches_var_or_subpath(c, name)
+        });
+        for (id, vname) in self.id_to_var.iter().enumerate() {
+            if !matches_var_or_subpath(vname, name) {
+                continue;
             }
-            if k != n {
-                self.mat[n * self.dim + k] = INF;
-                self.mat[k * self.dim + n] = INF;
+            let p = 2 * id;
+            let n = 2 * id + 1;
+            for k in 0..self.dim {
+                if k != p {
+                    self.mat[p * self.dim + k] = INF;
+                    self.mat[k * self.dim + p] = INF;
+                }
+                if k != n {
+                    self.mat[n * self.dim + k] = INF;
+                    self.mat[k * self.dim + n] = INF;
+                }
             }
+            self.mat[p * self.dim + p] = 0;
+            self.mat[n * self.dim + n] = 0;
         }
-        self.mat[p * self.dim + p] = 0;
-        self.mat[n * self.dim + n] = 0;
     }
 
     /// Strong closure: Floyd-Warshall + Miné octagonal strengthening.
@@ -304,9 +321,20 @@ impl Octagon {
                 res.nonzero_vars.insert(v.clone());
             }
         }
-        for (k, val) in &self.product_bounds {
-            if other.product_bounds.get(k) == Some(val) {
-                res.product_bounds.insert(k.clone(), val.clone());
+        for (k, (a1, b1, c1)) in &self.product_bounds {
+            if let Some((a2, b2, c2)) = other.product_bounds.get(k) {
+                if a1 == a2 && b1 == b2 {
+                    res.product_bounds
+                        .insert(k.clone(), (a1.clone(), b1.clone(), *c1 && *c2));
+                }
+            }
+        }
+        for (k, (a1, b1, d1, c1)) in &self.product3_bounds {
+            if let Some((a2, b2, d2, c2)) = other.product3_bounds.get(k) {
+                if a1 == a2 && b1 == b2 && d1 == d2 {
+                    res.product3_bounds
+                        .insert(k.clone(), (a1.clone(), b1.clone(), d1.clone(), *c1 && *c2));
+                }
             }
         }
         res.close();
@@ -350,8 +378,24 @@ impl Octagon {
             }
         }
         res.nonzero_vars.retain(|v| next.nonzero_vars.contains(v));
-        res.product_bounds
-            .retain(|k, val| next.product_bounds.get(k) == Some(val));
+        res.product_bounds.retain(|k, (a1, b1, c1)| {
+            if let Some((a2, b2, c2)) = next.product_bounds.get(k) {
+                if a1 == a2 && b1 == b2 {
+                    *c1 = *c1 && *c2;
+                    return true;
+                }
+            }
+            false
+        });
+        res.product3_bounds.retain(|k, (a1, b1, d1, c1)| {
+            if let Some((a2, b2, d2, c2)) = next.product3_bounds.get(k) {
+                if a1 == a2 && b1 == b2 && d1 == d2 {
+                    *c1 = *c1 && *c2;
+                    return true;
+                }
+            }
+            false
+        });
         res.close();
         res
     }
@@ -439,6 +483,25 @@ impl Octagon {
 }
 
 #[inline]
+fn matches_path_prefix(path: &str, target: &str) -> bool {
+    path == target
+        || path
+            .strip_prefix(target)
+            .is_some_and(|rest| rest.starts_with('.'))
+}
+
+#[inline]
+fn matches_var_or_subpath(var: &str, target: &str) -> bool {
+    if matches_path_prefix(var, target) {
+        return true;
+    }
+    if let Some(inner) = var.strip_prefix("$len(").and_then(|s| s.strip_suffix(')')) {
+        return matches_path_prefix(inner, target);
+    }
+    false
+}
+
+#[inline]
 fn floor_div2(v: i64) -> i64 {
     if v >= 0 {
         v / 2
@@ -489,5 +552,30 @@ mod tests {
 
         assert_eq!(oct.diff_upper("i", "n"), Some(-2));
         assert!(oct.lower_bound("j").unwrap() >= 1);
+    }
+
+    #[test]
+    fn forget_clears_struct_subpaths_and_len_while_preserving_sibling_vars() {
+        let mut oct = Octagon::new();
+        oct.add_eq_const("v.rows", 4);
+        oct.add_eq_const("v.cols", 4);
+        oct.add_lower("$len(v.data)", 16);
+        oct.add_eq_const("v2.rows", 8);
+        oct.add_lower("$len(v2)", 64);
+        oct.product_bounds.insert(
+            "$len(v.data)".into(),
+            ("v.rows".into(), "v.cols".into(), true),
+        );
+        oct.close();
+
+        oct.forget("v");
+        oct.close();
+
+        assert_eq!(oct.lower_bound("v.rows"), None);
+        assert_eq!(oct.upper_bound("v.cols"), None);
+        assert_eq!(oct.lower_bound("$len(v.data)"), None);
+        assert!(oct.product_bounds.is_empty());
+        assert_eq!(oct.lower_bound("v2.rows"), Some(8));
+        assert_eq!(oct.lower_bound("$len(v2)"), Some(64));
     }
 }

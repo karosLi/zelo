@@ -1213,30 +1213,19 @@ def bench_llm_smollm2(work_dir: Path) -> Dict[str, Any]:
         quants_out[quant] = q_entry
 
     diagnostic = [
-        "1. Unfused micro-kernel dispatch explosion (~540 Metal dispatches/token): "
-        "Each of SmolLM2's 30 layers dispatches ~18 separate kernels in `qwen_metal4.zl` "
-        "(RMSNorm, separate Q/K/V GEMVs, separate Q & K RoPE with f64 sin/cos, KV cache write, "
-        "3-pass unfused GQA attention, O-proj, residual add, RMSNorm, separate Gate/Up GEMVs, "
-        "SwiGLU, Down-proj, residual add). At 135M parameter scale on M5 Pro, decode is heavily "
-        "kernel-launch & inter-dispatch barrier bound rather than pure DRAM bandwidth bound.",
-        "2. Single-thread GPU RMSNorm during decode: `rms_norm_layer_to_f16` launches "
-        "`gpu for row in 0..1` (1 thread total!) running two serial 576-element loops, 61 times "
-        "per decode token, versus llama.cpp's simdgroup-parallel RMSNorm.",
-        "3. Per-dispatch CPU runtime overhead in `runtime/zelo_metal.m`: For every user `gpu for` "
-        "dispatch (~330/token), `zelo_get_pipeline_ex` recomputes FNV-1a over the entire MSL "
-        "source string (`zl_fnv1a`), takes a mutex, allocates Objective-C `NSMutableArray`, and "
-        "linearly scans buffer/in-flight caches.",
-        "4. Unfused 3-pass GQA & FP32 KV-cache vs llama.cpp FlashAttention & FP16 KV-cache: "
-        "`decode_gqa_to_f16` runs 3 separate kernels (Q*K dots, 1-thread-per-head serial softmax, "
-        "score*V matvec) over an FP32 KV cache instead of fused FlashDecoding over FP16 KV.",
-        "5. Tied FP16 LM head + un-interleaved Q4/Q8 GEMV: Because SmolLM2 sets "
-        "`tie_word_embeddings=true`, `qwen_metal4.zl` keeps the 576x49,152 LM head (~54 MiB, "
-        "nearly half of the 111 MiB Q4 file) in FP16, while `zl_gemv_q4_vec8`/`zl_gemv_q8_vec4` "
-        "use Split-K=8 with `threadgroup_barrier` reduction rather than llama.cpp's K-contiguous "
-        "quantized blocks with barrier-free `simd_sum` matvec kernels.",
-        "6. Prefill includes lazy PSO loading: `qwen_metal4.zl` starts `t_pf0` before the first "
-        "kernel dispatch, so its single-shot prefill timer includes in-process Metal PSO/archive "
-        "loading (~15-35 ms), whereas `llama-bench` pre-warms all pipelines before timing `pp64`.",
+        "1. Remaining dispatch count (~272 Metal dispatches/token, down from ~542 in v1.2.0): "
+        "Even after packing QKV and Gate+Up projections and fusing `residual_rms_norm_to_f16`, "
+        "`qkv_rope_cache_write`, and single-dispatch `decode_gqa_to_f16`, each of SmolLM2's 30 "
+        "layers still issues ~9 discrete Metal dispatches versus llama.cpp's hand-fused C++/MSL "
+        "compute graph.",
+        "2. Unquantized tied FP16 LM head (~54 MiB): Because SmolLM2 sets `tie_word_embeddings=true`, "
+        "`qwen_metal4.zl` keeps the 576x49,152 tied token/output table in FP16 across Q8_0 (161.76 vs "
+        "138.10 MiB GGUF) and Q4_0 (111.14 vs 87.64 MiB GGUF), so the final 49,152-row vocabulary "
+        "GEMV reads ~54 MiB of FP16 weights per token rather than 4-bit/8-bit quantized blocks.",
+        "3. FP32 KV-cache & compiler-lowered GQA vs hand-written Metal FlashDecoding: "
+        "`decode_gqa_to_f16` compiles pure Zelo `gpu for` source into a 256-thread row-parallel "
+        "simdgroup kernel over an FP32 KV-cache rather than llama.cpp's specialized Metal "
+        "FlashDecoding kernel over an FP16 KV-cache.",
     ]
 
     print("\n  Diagnostic — Why Zelo's SmolLM2-135M tok/s trails llama.cpp:")

@@ -215,6 +215,7 @@ Side effects are explicitly tracked in function signatures via `with ...`:
 - `clock` / `time.Clock` — monotonic nanosecond clock (`clock_ns`)
 - `fs.Read` / `fs.Write` / `fs` — filesystem access (`use std.fs as fs`)
 - `net.Listen` / `net.Connect` / `net` — TCP/HTTP sockets (`use std.http as http`)
+- `ffi` — outbound `extern "C" fn` calls and raw pointer extraction (`.as_ptr()`, `.as_mut_ptr()`, `Ptr<T>::null()`)
 
 Pure functions (no `with` clause) cannot perform I/O, mutate disk, open sockets, or call effectful functions. `gpu for` bodies are strictly enforced as pure — side-effecting calls inside GPU kernels are rejected at compile time.
 
@@ -242,27 +243,42 @@ gpu for (r, c) in 1..(n - 1), 1..(n - 1) {
 }
 ```
 
-### Metal 4 Neural Accelerator FP16 & Q8_0 Matrix Multiply
-Zelo exposes hardware-accelerated Apple Silicon Metal 4 matrix ops directly on zero-copy Unified Memory `Vec<f16>` / `Vec<f32>` / `Vec<u8>` buffers:
-- `gpu_matmul_f16(c, a, b, m, n, k)` / `gpu_matmul_f16_off(...)` — 128×128 8-simdgroup `mpp::tensor_ops::matmul2d` Prefill + Split-K=8 coalesced `half4` Decode GEMV (`M == 1`).
-- `gpu_matmul_q8_off(c, c_off, a, a_off, w_q8, w_q8_off, w_scales, w_s_off, m, n, k)` — 32-element Q8_0 block-quantized GEMM/GEMV (~1.85× smaller weights, faster decode bandwidth).
+### Metal 4 Simdgroup Row-Parallel `gpu for` & FP16 / Q8_0 / Q4_0 Matrix Multiply
+1D `gpu for` loops with inner `Sum`, `Max`, or `Min` reductions automatically lower to 256-thread (8-simdgroup) hardware-shuffled `zl_gpu_rowpar_*` kernels, while matrix intrinsics operate directly on zero-copy 16 KiB-aligned Unified Memory `Vec<f16>` / `Vec<f32>` / `Vec<u8>` buffers:
+- `gpu_matmul_f16(c, a, b, m, n, k)` / `gpu_matmul_f16_off(...)` — 128×128 8-simdgroup `mpp::tensor_ops::matmul2d` Prefill + high-occupancy Split-K=32 / `simd_shuffle_down` Decode GEMV (`M == 1`).
+- `gpu_matmul_q8_off(...)` & `gpu_matmul_q4_off(...)` — 32-element Q8_0 (8-bit) and Q4_0 (4-bit) block-quantized cooperative `simdgroup_float8x8` Prefill GEMM + Decode GEMV.
 
 See [`examples/transformer_metal4.zl`](../examples/transformer_metal4.zl) and [`examples/llm/openai_server.zl`](../examples/llm/openai_server.zl) for full end-to-end pure-Zelo Transformer and OpenAI-compatible HTTP LLM server implementations.
 
 ---
 
-## 9. Multi-File Modules & 11 Embedded Standard Library Modules
+## 9. Multi-File Modules, Outbound `extern "C"` FFI, Host Bindings & 12 `std.*` Modules
 
-Import local files or embedded `std.*` modules cleanly:
+Import local files or any of the **12 embedded `std.*` modules** (`math`, `bits`, `hash`, `crypto`, `sort`, `tensor`, `collections`, `str`, `fs`, `json`, `http`, `io`):
 
 ```zelo
 use ./math_helpers as mh
-use std.fs as fs
-use std.http as http
-use std.json as json
+use std.tensor as tensor
+use std.crypto as crypto
+use std.sort as sort
 ```
 
-List all 11 built-in standard library modules:
+Call C libraries or Apple frameworks under the explicit `with ffi` capability firewall:
+
+```zelo
+@link("z")
+@link_name("compress")
+extern "C" fn z_compress(dest: MutPtr<u8>, mut dest_len: u64, src: Ptr<u8>, src_len: u64) -> i32 with ffi
+```
+
+Or export Zelo CPU/GPU kernels to C, Rust, Python (`UnifiedArray`), and Swift (`ZeloUnifiedBuffer<T>`) with zero-copy 16 KiB Unified Memory bindings and DWARF v4 `.dSYM` debug symbols:
+
+```sh
+ZELO_DSYM=1 zelo build --lib --release examples/c_abi_embed/kernel.zl \
+  -o /tmp/libzelo_embed.dylib --bindings-py /tmp/zelo_embed.py --bindings-swift /tmp/zelo_swift
+```
+
+List all 12 built-in standard library modules:
 
 ```sh
 zelo pkg std

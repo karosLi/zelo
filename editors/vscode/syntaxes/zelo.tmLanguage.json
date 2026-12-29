@@ -32,7 +32,7 @@
       "patterns": [
         {
           "name": "entity.other.attribute-name.zelo",
-          "match": "@(?:specialize|test|bench|link_framework|link)\\b"
+          "match": "@(?:specialize|test|bench|link_framework|link_name|link)\\b"
         }
       ]
     },

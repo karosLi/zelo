@@ -20,6 +20,7 @@ pub enum Ty {
     Vec(Box<Ty>),
     Map(Box<Ty>, Box<Ty>),
     Slice(Box<Ty>),
+    Ptr { inner: Box<Ty>, is_mut: bool },
     Ref { inner: Box<Ty>, is_mut: bool },
     Struct(String),
     Enum(String),
@@ -56,6 +57,13 @@ impl Ty {
             Ty::Vec(t) => format!("Vec_{}", t.mangle()),
             Ty::Map(k, v) => format!("Map_{}_{}", k.mangle(), v.mangle()),
             Ty::Slice(t) => format!("Slice_{}", t.mangle()),
+            Ty::Ptr { inner, is_mut } => {
+                if *is_mut {
+                    format!("MutPtr_{}", inner.mangle())
+                } else {
+                    format!("Ptr_{}", inner.mangle())
+                }
+            }
             Ty::Ref { inner, is_mut } => {
                 if *is_mut {
                     format!("RefMut_{}", inner.mangle())
@@ -77,7 +85,13 @@ impl Ty {
             Ty::Bool | Ty::U8 => 1,
             Ty::F16 => 2,
             Ty::I32 | Ty::U32 | Ty::F32 => 4,
-            Ty::I64 | Ty::U64 | Ty::F64 | Ty::Str | Ty::Ref { .. } | Ty::Map(_, _) => 8,
+            Ty::I64
+            | Ty::U64
+            | Ty::F64
+            | Ty::Str
+            | Ty::Ptr { .. }
+            | Ty::Ref { .. }
+            | Ty::Map(_, _) => 8,
             Ty::Slice(_) => 16,
             Ty::Vec(_) => 24,
             Ty::Struct(_) | Ty::Enum(_) | Ty::Table(_) | Ty::SharedTile { .. } => 8,
@@ -140,11 +154,26 @@ pub struct HirFn {
 }
 
 #[derive(Debug, Clone)]
+pub struct HirExternFn {
+    pub name: String,
+    pub c_symbol: String,
+    pub is_pub: bool,
+    pub link_libs: Vec<String>,
+    pub link_frameworks: Vec<String>,
+    pub params: Vec<HirParam>,
+    pub ret_ty: Ty,
+    pub package_origin: Option<String>,
+    pub allowed_caps: Option<Vec<String>>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
 pub struct HirProgram {
     pub consts: Vec<HirConst>,
     pub structs: Vec<HirStruct>,
     pub enums: Vec<HirEnum>,
     pub tables: Vec<HirTable>,
+    pub extern_fns: Vec<HirExternFn>,
     pub functions: Vec<HirFn>,
 }
 
@@ -421,6 +450,27 @@ pub fn lower_and_monomorphize(prog: &Program) -> Result<HirProgram, Vec<Diagnost
                 module_aliases.insert(alias, prefix);
                 if loaded_std.insert(mod_name.clone()) {
                     if let Ok(std_prog) = crate::parser::parse_program(spec.source) {
+                        for c in std_prog.consts {
+                            if !merged.consts.iter().any(|x| x.name == c.name) {
+                                merged.consts.push(c);
+                            }
+                        }
+                        for s in std_prog.structs {
+                            if !merged.structs.iter().any(|x| x.name == s.name) {
+                                merged.structs.push(s);
+                            }
+                        }
+                        for e in std_prog.enums {
+                            if !merged.enums.iter().any(|x| x.name == e.name) {
+                                merged.enums.push(e);
+                            }
+                        }
+                        for tr in std_prog.traits {
+                            if !merged.traits.iter().any(|x| x.name == tr.name) {
+                                merged.traits.push(tr);
+                            }
+                        }
+                        merged.impls.extend(std_prog.impls);
                         merged.functions.extend(std_prog.functions);
                     }
                 }
@@ -475,6 +525,21 @@ pub fn lower_and_monomorphize(prog: &Program) -> Result<HirProgram, Vec<Diagnost
             ],
             span: Span::default(),
         });
+    }
+    // Auto-provide built-in `Ord` trait and primitive implementations (`i64`, `i32`, `u64`, `u32`, `u8`, `f64`, `f32`, `str`)
+    if !merged.traits.iter().any(|t| t.name == "Ord") {
+        if let Ok(mut ord_prog) = crate::parser::parse_program(crate::stdlib::BUILTIN_ORD_PRELUDE) {
+            for tr in &mut ord_prog.traits {
+                tr.package_origin = Some("__builtin_ord".to_string());
+            }
+            for im in &mut ord_prog.impls {
+                for m in &mut im.methods {
+                    m.package_origin = Some("__builtin_ord".to_string());
+                }
+            }
+            merged.traits.extend(ord_prog.traits);
+            merged.impls.extend(ord_prog.impls);
+        }
     }
 
     // Validate traits, synthesize default trait methods, record `(trait, target)` impls,
@@ -643,6 +708,7 @@ pub fn lower_and_monomorphize(prog: &Program) -> Result<HirProgram, Vec<Diagnost
         structs: lowerer.hir_structs,
         enums: lowerer.hir_enums,
         tables: lowerer.hir_tables,
+        extern_fns: lowerer.hir_extern_fns,
         functions: lowerer.hir_fns,
     })
 }
@@ -664,6 +730,7 @@ struct Lowerer<'a> {
     struct_templates: HashMap<String, &'a StructDecl>,
     enum_templates: HashMap<String, &'a EnumDecl>,
     table_decls: HashMap<String, &'a TableDecl>,
+    extern_decls: HashMap<String, &'a ExternFnDecl>,
     fn_templates: HashMap<String, &'a FnDecl>,
     const_types: HashMap<String, Ty>,
 
@@ -680,6 +747,7 @@ struct Lowerer<'a> {
     hir_enums: Vec<HirEnum>,
     hir_tables: Vec<HirTable>,
     hir_consts: Vec<HirConst>,
+    hir_extern_fns: Vec<HirExternFn>,
     hir_fns: Vec<HirFn>,
 
     instantiated_fns: HashSet<String>,
@@ -708,6 +776,10 @@ impl<'a> Lowerer<'a> {
         for t in &prog.tables {
             table_decls.insert(t.name.clone(), t);
         }
+        let mut extern_decls = HashMap::new();
+        for ef in &prog.extern_fns {
+            extern_decls.insert(ef.name.clone(), ef);
+        }
         let mut fn_templates = HashMap::new();
         for f in &prog.functions {
             fn_templates.insert(f.name.clone(), f);
@@ -722,6 +794,7 @@ impl<'a> Lowerer<'a> {
             struct_templates,
             enum_templates,
             table_decls,
+            extern_decls,
             fn_templates,
             const_types: HashMap::new(),
             monomorphized_structs: HashMap::new(),
@@ -737,6 +810,7 @@ impl<'a> Lowerer<'a> {
             hir_enums: Vec::new(),
             hir_tables: Vec::new(),
             hir_consts: Vec::new(),
+            hir_extern_fns: Vec::new(),
             hir_fns: Vec::new(),
             instantiated_fns: HashSet::new(),
             pending_fn_insts: Vec::new(),
@@ -787,9 +861,87 @@ impl<'a> Lowerer<'a> {
             });
         }
 
-        // 4. Pre-register non-generic function signatures
+        // 3b. Lower & validate `extern "C" fn` declarations (including C-ABI symbol consistency)
+        let mut seen_extern_names: HashSet<String> = HashSet::new();
+        let mut seen_c_symbols: HashMap<String, (Vec<String>, String, String)> = HashMap::new();
+        for ef in &self.prog.extern_fns {
+            if !seen_extern_names.insert(ef.name.clone()) || self.fn_templates.contains_key(&ef.name) {
+                self.errors.push(Diagnostic::error(
+                    "E0233",
+                    format!(
+                        "duplicate or conflicting function name `{}` in `extern \"C\"` declaration",
+                        ef.name
+                    ),
+                    ef.span,
+                ));
+            }
+            let mut params = Vec::with_capacity(ef.params.len());
+            let mut param_tys = Vec::with_capacity(ef.params.len());
+            let mut param_abi_keys = Vec::with_capacity(ef.params.len());
+            for p in &ef.params {
+                let ty = self.resolve_type(&p.ty, &empty_subst, p.span);
+                self.validate_extern_c_ty(&ty, false, p.mode, p.span);
+                param_abi_keys.push(extern_c_param_abi_key(p.mode, &ty));
+                param_tys.push(ty.clone());
+                params.push(HirParam {
+                    name: p.name.clone(),
+                    mode: p.mode,
+                    ty,
+                    split_fields: Vec::new(),
+                    span: p.span,
+                });
+            }
+            let ret_ty = self.resolve_type(&ef.ret_ty, &empty_subst, ef.span);
+            self.validate_extern_c_ty(&ret_ty, true, ParamMode::Read, ef.span);
+            let ret_abi_key = extern_c_ret_abi_key(&ret_ty);
+            self.fn_sigs.insert(ef.name.clone(), (param_tys, ret_ty.clone()));
+            let c_symbol = ef.link_name.clone().unwrap_or_else(|| ef.name.clone());
+            if let Some((prev_params, prev_ret, prev_decl)) = seen_c_symbols.get(&c_symbol) {
+                if *prev_params != param_abi_keys || *prev_ret != ret_abi_key {
+                    self.errors.push(
+                        Diagnostic::error(
+                            "E0233",
+                            format!(
+                                "conflicting `extern \"C\"` ABI signature for C symbol `{}`: `{}` lowers to `({}) -> {}`, but earlier `{}` lowered to `({}) -> {}`",
+                                c_symbol,
+                                ef.name,
+                                param_abi_keys.join(", "),
+                                ret_abi_key,
+                                prev_decl,
+                                prev_params.join(", "),
+                                prev_ret
+                            ),
+                            ef.span,
+                        )
+                        .with_hint(format!(
+                            "ensure all `extern \"C\"` declarations targeting `{}` share compatible C-ABI parameter and return shapes",
+                            c_symbol
+                        )),
+                    );
+                }
+            } else {
+                seen_c_symbols.insert(
+                    c_symbol.clone(),
+                    (param_abi_keys, ret_abi_key, ef.name.clone()),
+                );
+            }
+            self.hir_extern_fns.push(HirExternFn {
+                name: ef.name.clone(),
+                c_symbol,
+                is_pub: ef.is_pub,
+                link_libs: ef.link_libs.clone(),
+                link_frameworks: ef.link_frameworks.clone(),
+                params,
+                ret_ty,
+                package_origin: ef.package_origin.clone(),
+                allowed_caps: ef.allowed_caps.clone(),
+                span: ef.span,
+            });
+        }
+
+        // 4. Pre-register non-generic function signatures (lazy-skipping unused built-in prelude impls)
         for f in &self.prog.functions {
-            if f.type_params.is_empty() {
+            if f.type_params.is_empty() && f.package_origin.as_deref() != Some("__builtin_ord") {
                 let param_tys: Vec<Ty> = f
                     .params
                     .iter()
@@ -883,7 +1035,7 @@ impl<'a> Lowerer<'a> {
             let requires: Vec<HirExpr> = decl
                 .requires
                 .iter()
-                .map(|r| self.lower_expr(r, &mut env, &subst))
+                .map(|r| guard_requires_mul_overflow(self.lower_expr(r, &mut env, &subst)))
                 .collect();
             env.push_scope();
             env.define("result".to_string(), ret_ty.clone());
@@ -893,12 +1045,21 @@ impl<'a> Lowerer<'a> {
                 .map(|e| self.lower_expr(e, &mut env, &subst))
                 .collect();
             env.pop_scope();
-            let body = self.lower_block(&decl.body, &mut env, &subst);
+            let mut body = self.lower_block(&decl.body, &mut env, &subst);
+            if let Some(ref mut t) = body.tail_expr {
+                coerce_expr_to_expected(t, &ret_ty);
+                body.ty = t.ty.clone();
+            }
             self.current_ret_ty = prev_ret_ty;
             self.current_fn_effects = prev_effects;
             self.current_fn_origin = prev_origin;
             self.current_fn_allowed_caps = prev_caps;
 
+            let clean_origin = if decl.package_origin.as_deref() == Some("__builtin_ord") {
+                None
+            } else {
+                decl.package_origin.clone()
+            };
             self.hir_fns.push(HirFn {
                 name: mangled,
                 is_pub: decl.is_pub,
@@ -911,7 +1072,7 @@ impl<'a> Lowerer<'a> {
                 specialize: decl.specialize,
                 is_test: decl.is_test,
                 is_bench: decl.is_bench,
-                package_origin: decl.package_origin.clone(),
+                package_origin: clean_origin,
                 allowed_caps: decl.allowed_caps.clone(),
                 body,
                 span: decl.span,
@@ -957,6 +1118,25 @@ impl<'a> Lowerer<'a> {
                 is_mut: *is_mut,
             },
             TypeExpr::Named { name, type_args } => {
+                if name == "Ptr" || name == "MutPtr" {
+                    let is_mut = name == "MutPtr";
+                    if type_args.len() != 1 {
+                        self.errors.push(Diagnostic::error(
+                            "E0204",
+                            format!("`{}<T>` expects 1 type argument, got {}", name, type_args.len()),
+                            span,
+                        ));
+                        return Ty::Ptr {
+                            inner: Box::new(Ty::U8),
+                            is_mut,
+                        };
+                    }
+                    let inner = self.resolve_type(&type_args[0], subst, span);
+                    return Ty::Ptr {
+                        inner: Box::new(inner),
+                        is_mut,
+                    };
+                }
                 if type_args.is_empty() {
                     if let Some(bound) = subst.get(name) {
                         return bound.clone();
@@ -1104,9 +1284,7 @@ impl<'a> Lowerer<'a> {
                     Some(te) => self.resolve_type(te, subst, *span),
                     None => hval.ty.clone(),
                 };
-                if resolved_ty == Ty::F32 && matches!(hval.kind, HirExprKind::FloatLit(_)) {
-                    hval.ty = Ty::F32;
-                }
+                coerce_expr_to_expected(&mut hval, &resolved_ty);
                 env.define(name.clone(), resolved_ty.clone());
                 HirStmt::Let {
                     name: name.clone(),
@@ -1119,9 +1297,8 @@ impl<'a> Lowerer<'a> {
             Stmt::Assign { target, op, value, span } => {
                 let htarget = self.lower_lvalue(target, env, subst);
                 let mut hval = self.lower_expr(value, env, subst);
-                if lvalue_ty(&htarget) == Ty::F32 && matches!(hval.kind, HirExprKind::FloatLit(_)) {
-                    hval.ty = Ty::F32;
-                }
+                let target_ty = lvalue_ty(&htarget);
+                coerce_expr_to_expected(&mut hval, &target_ty);
                 HirStmt::Assign {
                     target: htarget,
                     op: *op,
@@ -1206,7 +1383,12 @@ impl<'a> Lowerer<'a> {
                 }
             }
             Stmt::Return { value, span } => {
-                let hval = value.as_ref().map(|e| self.lower_expr(e, env, subst));
+                let hval = value.as_ref().map(|e| {
+                    let mut hv = self.lower_expr(e, env, subst);
+                    let exp = self.current_ret_ty.clone();
+                    coerce_expr_to_expected(&mut hv, &exp);
+                    hv
+                });
                 HirStmt::Return { value: hval, span: *span }
             }
             Stmt::Become { callee, type_args, args, span } => {
@@ -1215,6 +1397,25 @@ impl<'a> Lowerer<'a> {
                     .map(|t| self.resolve_type(t, subst, *span))
                     .collect();
                 let mangled = mangle_fn_name(callee, &concrete_targs);
+                if self.extern_decls.contains_key(&mangled) {
+                    let mut hargs: Vec<(ParamMode, HirExpr)> = args
+                        .iter()
+                        .map(|a| (a.mode, self.lower_expr(&a.expr, env, subst)))
+                        .collect();
+                    let ret_ty = self.validate_and_coerce_extern_call_args(&mangled, &mut hargs, *span);
+                    let call_expr = HirExpr {
+                        kind: HirExprKind::Call {
+                            callee: mangled,
+                            args: hargs,
+                        },
+                        ty: ret_ty.clone(),
+                        span: *span,
+                    };
+                    return HirStmt::Return {
+                        value: if ret_ty == Ty::Void { None } else { Some(call_expr) },
+                        span: *span,
+                    };
+                }
                 if self.fn_templates.contains_key(callee) && !self.instantiated_fns.contains(&mangled) {
                     self.pending_fn_insts.push((callee.clone(), concrete_targs, *span));
                 }
@@ -1363,6 +1564,9 @@ impl<'a> Lowerer<'a> {
                     if fdecl.type_params.is_empty() {
                         return self.lower_named_fn_ref(name, fdecl, span);
                     }
+                }
+                if let Some(&efdecl) = self.extern_decls.get(name) {
+                    return self.lower_named_extern_fn_ref(name, efdecl, span);
                 }
                 self.errors.push(Diagnostic::error(
                     "E0205",
@@ -1592,12 +1796,21 @@ impl<'a> Lowerer<'a> {
                     }
                 }
                 let mangled = mangle_fn_name(callee, &concrete_targs);
-                let ret_ty = if let Some((_, r)) = self.fn_sigs.get(&mangled) {
-                    r.clone()
+                let ret_ty = if self.extern_decls.contains_key(&mangled) {
+                    self.validate_and_coerce_extern_call_args(&mangled, &mut hargs, span)
+                } else if let Some((ptys, r)) = self.fn_sigs.get(&mangled).cloned() {
+                    for ((_, ha), exp_t) in hargs.iter_mut().zip(ptys.iter()) {
+                        coerce_expr_to_expected(ha, exp_t);
+                    }
+                    r
                 } else if let Some(&decl) = self.fn_templates.get(callee) {
                     let mut fsubst = HashMap::new();
                     for (tp, ct) in decl.type_params.iter().zip(concrete_targs.iter()) {
                         fsubst.insert(tp.clone(), ct.clone());
+                    }
+                    for (p, (_, ha)) in decl.params.iter().zip(hargs.iter_mut()) {
+                        let exp_t = self.resolve_type(&p.ty, &fsubst, ha.span);
+                        coerce_expr_to_expected(ha, &exp_t);
                     }
                     let r = self.resolve_type(&decl.ret_ty, &fsubst, span);
                     self.mangled_to_template.insert(mangled.clone(), callee.clone());
@@ -1621,6 +1834,58 @@ impl<'a> Lowerer<'a> {
                 }
             }
             ExprKind::StaticCall { type_name, type_args, method, args } => {
+                // 0. Imported module call with explicit type args: `sort.sort_slice<i64>(mut s)`
+                if let Some(prefix) = self.module_aliases.get(type_name).cloned() {
+                    let mangled = format!("{}__{}", prefix, method);
+                    let explicit_targs: Vec<Ty> = type_args
+                        .iter()
+                        .map(|t| self.resolve_type(t, subst, span))
+                        .collect();
+                    if self.fn_templates.contains_key(&mangled) {
+                        return self.lower_template_call(&mangled, explicit_targs, None, args, env, subst, span);
+                    }
+                    if self.extern_decls.contains_key(&mangled) {
+                        let mut hargs: Vec<(ParamMode, HirExpr)> = args
+                            .iter()
+                            .map(|a| (a.mode, self.lower_expr(&a.expr, env, subst)))
+                            .collect();
+                        let ret_ty = self.validate_and_coerce_extern_call_args(&mangled, &mut hargs, span);
+                        return HirExpr {
+                            kind: HirExprKind::Call {
+                                callee: mangled,
+                                args: hargs,
+                            },
+                            ty: ret_ty,
+                            span,
+                        };
+                    }
+                }
+                // 0b. `Ptr<T>::null()` / `MutPtr<T>::null()`
+                if (type_name == "Ptr" || type_name == "MutPtr") && method == "null" {
+                    let is_mut = type_name == "MutPtr";
+                    if !args.is_empty() {
+                        self.errors.push(Diagnostic::error(
+                            "E0204",
+                            format!("`{}::null()` expects 0 arguments, got {}", type_name, args.len()),
+                            span,
+                        ));
+                    }
+                    let inner = type_args
+                        .first()
+                        .map(|t| self.resolve_type(t, subst, span))
+                        .unwrap_or(Ty::U8);
+                    return HirExpr {
+                        kind: HirExprKind::Call {
+                            callee: "__ptr_null".to_string(),
+                            args: Vec::new(),
+                        },
+                        ty: Ty::Ptr {
+                            inner: Box::new(inner),
+                            is_mut,
+                        },
+                        span,
+                    };
+                }
                 // 1. Generic type parameter static call `T::assoc(...)` inside `<T: Trait>`
                 if let Some(sub_ty) = subst.get(type_name).cloned() {
                     let (resolved_base, resolved_args) = self.ty_origin_and_args(&sub_ty);
@@ -1872,16 +2137,24 @@ impl<'a> Lowerer<'a> {
                 }
             }
             ExprKind::MethodCall { receiver, method, args } => {
-                // Check for imported module namespace call: `math.gcd(a, b)`, `bits.popcnt(x)`, `sort.binary_search(v, t)`
+                // Check for imported module namespace call: `math.gcd(a, b)`, `sort.sort_slice(mut s)`, `blas.cblas_sdot(...)`
                 if let ExprKind::Var(mod_alias) = &receiver.kind {
                     if let Some(prefix) = self.module_aliases.get(mod_alias).cloned() {
                         let mangled = format!("{}__{}", prefix, method);
-                        let hargs: Vec<(ParamMode, HirExpr)> = args
+                        if self.fn_templates.contains_key(&mangled) {
+                            return self.lower_template_call(&mangled, Vec::new(), None, args, env, subst, span);
+                        }
+                        let mut hargs: Vec<(ParamMode, HirExpr)> = args
                             .iter()
                             .map(|a| (a.mode, self.lower_expr(&a.expr, env, subst)))
                             .collect();
-                        let ret_ty = if let Some((_, r)) = self.fn_sigs.get(&mangled) {
-                            r.clone()
+                        let ret_ty = if self.extern_decls.contains_key(&mangled) {
+                            self.validate_and_coerce_extern_call_args(&mangled, &mut hargs, span)
+                        } else if let Some((ptys, r)) = self.fn_sigs.get(&mangled).cloned() {
+                            for ((_, ha), exp_t) in hargs.iter_mut().zip(ptys.iter()) {
+                                coerce_expr_to_expected(ha, exp_t);
+                            }
+                            r
                         } else {
                             self.errors.push(Diagnostic::error(
                                 "E0215",
@@ -1901,6 +2174,80 @@ impl<'a> Lowerer<'a> {
                     }
                 }
                 let hrec = self.lower_expr(receiver, env, subst);
+                if matches!(
+                    (&hrec.ty, method.as_str()),
+                    (Ty::Vec(_) | Ty::Slice(_), "as_ptr" | "as_mut_ptr")
+                        | (Ty::Str, "as_ptr")
+                        | (Ty::Ptr { .. }, "is_null" | "addr" | "as_const")
+                ) {
+                    if !args.is_empty() {
+                        self.errors.push(Diagnostic::error(
+                            "E0204",
+                            format!("`.{}()` takes 0 arguments, got {}", method, args.len()),
+                            span,
+                        ));
+                    }
+                    return match (&hrec.ty.clone(), method.as_str()) {
+                        (Ty::Vec(inner) | Ty::Slice(inner), "as_ptr") => HirExpr {
+                            kind: HirExprKind::Call {
+                                callee: "__as_ptr".to_string(),
+                                args: vec![(ParamMode::Read, hrec)],
+                            },
+                            ty: Ty::Ptr {
+                                inner: inner.clone(),
+                                is_mut: false,
+                            },
+                            span,
+                        },
+                        (Ty::Vec(inner) | Ty::Slice(inner), "as_mut_ptr") => HirExpr {
+                            kind: HirExprKind::Call {
+                                callee: "__as_mut_ptr".to_string(),
+                                args: vec![(ParamMode::Mut, hrec)],
+                            },
+                            ty: Ty::Ptr {
+                                inner: inner.clone(),
+                                is_mut: true,
+                            },
+                            span,
+                        },
+                        (Ty::Str, "as_ptr") => HirExpr {
+                            kind: HirExprKind::Call {
+                                callee: "__str_as_ptr".to_string(),
+                                args: vec![(ParamMode::Read, hrec)],
+                            },
+                            ty: Ty::Ptr {
+                                inner: Box::new(Ty::U8),
+                                is_mut: false,
+                            },
+                            span,
+                        },
+                        (Ty::Ptr { .. }, "is_null") => HirExpr {
+                            kind: HirExprKind::Call {
+                                callee: "__ptr_is_null".to_string(),
+                                args: vec![(ParamMode::Read, hrec)],
+                            },
+                            ty: Ty::Bool,
+                            span,
+                        },
+                        (Ty::Ptr { .. }, "addr") => HirExpr {
+                            kind: HirExprKind::Call {
+                                callee: "__ptr_addr".to_string(),
+                                args: vec![(ParamMode::Read, hrec)],
+                            },
+                            ty: Ty::I64,
+                            span,
+                        },
+                        (Ty::Ptr { inner, .. }, "as_const") => HirExpr {
+                            kind: hrec.kind,
+                            ty: Ty::Ptr {
+                                inner: inner.clone(),
+                                is_mut: false,
+                            },
+                            span,
+                        },
+                        _ => unreachable!(),
+                    };
+                }
                 let is_builtin_method = matches!(
                     (&hrec.ty, method.as_str()),
                     (Ty::Str, "len")
@@ -2596,9 +2943,18 @@ impl<'a> Lowerer<'a> {
                     .map(|t| self.resolve_type(t, subst, span))
                     .collect();
                 let mangled = self.instantiate_struct(name, &concrete_args, span);
+                let field_ty_map: HashMap<String, Ty> = self
+                    .monomorphized_structs
+                    .get(&mangled)
+                    .map(|hs| hs.fields.iter().cloned().collect())
+                    .unwrap_or_default();
                 let mut hfields = Vec::new();
                 for (fname, fexpr) in fields {
-                    hfields.push((fname.clone(), self.lower_expr(fexpr, env, subst)));
+                    let mut hf = self.lower_expr(fexpr, env, subst);
+                    if let Some(exp_ty) = field_ty_map.get(fname) {
+                        coerce_expr_to_expected(&mut hf, exp_ty);
+                    }
+                    hfields.push((fname.clone(), hf));
                 }
                 HirExpr {
                     kind: HirExprKind::StructLit {
@@ -2752,6 +3108,10 @@ impl<'a> Lowerer<'a> {
             Ty::Void => ("void".into(), Vec::new()),
             Ty::Vec(t) => ("Vec".into(), vec![(**t).clone()]),
             Ty::Slice(t) => ("Slice".into(), vec![(**t).clone()]),
+            Ty::Ptr { inner, is_mut } => (
+                if *is_mut { "MutPtr".into() } else { "Ptr".into() },
+                vec![(**inner).clone()],
+            ),
             Ty::Map(k, v) => ("Map".into(), vec![(**k).clone(), (**v).clone()]),
             Ty::Ref { inner, .. } => self.ty_origin_and_args(inner),
             Ty::SharedTile { .. } => ("shared".into(), Vec::new()),
@@ -2960,7 +3320,11 @@ impl<'a> Lowerer<'a> {
         for (tp, ct) in decl.type_params.iter().zip(concrete_targs.iter()) {
             fsubst.insert(tp.clone(), ct.clone());
         }
-        for (pidx, (_, ha)) in all_args.iter().enumerate() {
+        for (pidx, (_, ha)) in all_args.iter_mut().enumerate() {
+            if let Some(p) = decl.params.get(pidx) {
+                let exp_t = self.resolve_type(&p.ty, &fsubst, ha.span);
+                coerce_expr_to_expected(ha, &exp_t);
+            }
             if let Some((exp_pts, exp_rt)) = self
                 .fn_param_sig_hints
                 .get(&(template_name.to_string(), pidx))
@@ -3364,6 +3728,8 @@ impl<'a> Lowerer<'a> {
                     for e in &hfn.effects {
                         expand_effect_names(e, &mut needed_leaves);
                     }
+                } else if self.extern_decls.contains_key(cname) {
+                    needed_leaves.insert("ffi".to_string());
                 }
             }
             let mut granted: Vec<String> = needed_leaves
@@ -3777,6 +4143,17 @@ fn infer_type_param_bindings(
         }
         (TypeExpr::Vec(pi), Ty::Vec(ai)) | (TypeExpr::Slice(pi), Ty::Slice(ai)) => {
             infer_type_param_bindings(pi, ai, type_params, out);
+        }
+        (TypeExpr::Named { name, type_args }, Ty::Ptr { inner: ai, is_mut })
+            if type_args.len() == 1
+                && ((name == "Ptr" && !*is_mut) || (name == "MutPtr" && *is_mut) || name == "Ptr") =>
+        {
+            infer_type_param_bindings(&type_args[0], ai, type_params, out);
+        }
+        (TypeExpr::Named { name, type_args }, Ty::Struct(sname) | Ty::Enum(sname))
+            if !type_args.is_empty() && sname.starts_with(&format!("{}__", name)) =>
+        {
+            // Handled via explicit or non-nested struct inference
         }
         (TypeExpr::Map(pk, pv), Ty::Map(ak, av)) => {
             infer_type_param_bindings(pk, ak, type_params, out);
@@ -4253,6 +4630,309 @@ impl TypeEnv {
     }
 }
 
+impl<'a> Lowerer<'a> {
+    fn validate_extern_c_ty(&mut self, ty: &Ty, is_ret: bool, mode: ParamMode, span: Span) {
+        if matches!(mode, ParamMode::Take) {
+            self.errors.push(Diagnostic::error(
+                "E0233",
+                "`extern \"C\"` parameters cannot use `take` ownership mode; pass `Ptr<T>`, `MutPtr<T>`, `ref`, or `mut`",
+                span,
+            ));
+            return;
+        }
+        if matches!(mode, ParamMode::Mut | ParamMode::Ref) {
+            // Passed as raw C pointer (`ptr`) to caller's slot; check pointee is C-layout-safe
+            if !self.is_c_compatible_value_ty(ty, &mut HashSet::new()) {
+                self.errors.push(Diagnostic::error(
+                    "E0233",
+                    format!(
+                        "`extern \"C\"` `ref`/`mut` parameter type `{}` is not C-ABI-compatible (use `.as_ptr()` / `.as_mut_ptr()` for containers)",
+                        ty.mangle()
+                    ),
+                    span,
+                ));
+            }
+            return;
+        }
+        if is_ret && *ty == Ty::Void {
+            return;
+        }
+        if *ty == Ty::Void || *ty == Ty::F16 || !self.is_c_compatible_value_ty(ty, &mut HashSet::new()) {
+            self.errors.push(Diagnostic::error(
+                "E0233",
+                format!(
+                    "type `{}` cannot cross `extern \"C\"` FFI by value; use `Ptr<T>` / `MutPtr<T>` (via `.as_ptr()` / `.as_mut_ptr()`), `str`, C scalars, or a C-compatible `struct`",
+                    ty.mangle()
+                ),
+                span,
+            ));
+        }
+    }
+
+    fn is_c_compatible_value_ty(&self, ty: &Ty, visiting: &mut HashSet<String>) -> bool {
+        match ty {
+            Ty::I64
+            | Ty::I32
+            | Ty::U64
+            | Ty::U32
+            | Ty::U8
+            | Ty::F64
+            | Ty::F32
+            | Ty::Bool
+            | Ty::Str
+            | Ty::Ptr { .. } => true,
+            Ty::Struct(sname) if !sname.starts_with("__") => {
+                if !visiting.insert(sname.clone()) {
+                    return false;
+                }
+                let ok = if let Some(hs) = self.monomorphized_structs.get(sname) {
+                    !hs.fields.is_empty()
+                        && hs
+                            .fields
+                            .iter()
+                            .all(|(_, fty)| *fty != Ty::F16 && self.is_c_compatible_value_ty(fty, visiting))
+                } else {
+                    false
+                };
+                visiting.remove(sname);
+                ok
+            }
+            _ => false,
+        }
+    }
+
+    fn validate_and_coerce_extern_call_args(
+        &mut self,
+        extern_name: &str,
+        hargs: &mut [(ParamMode, HirExpr)],
+        call_span: Span,
+    ) -> Ty {
+        let Some((exp_params, ret_ty)) = self
+            .hir_extern_fns
+            .iter()
+            .find(|ef| ef.name == extern_name)
+            .map(|ef| (ef.params.clone(), ef.ret_ty.clone()))
+        else {
+            return Ty::I64;
+        };
+        if hargs.len() != exp_params.len() {
+            self.errors.push(Diagnostic::error(
+                "E0204",
+                format!(
+                    "`extern \"C\" fn {}` expects {} argument(s), got {}",
+                    extern_name,
+                    exp_params.len(),
+                    hargs.len()
+                ),
+                call_span,
+            ));
+            return ret_ty;
+        }
+        for ((arg_mode, arg_expr), exp_p) in hargs.iter_mut().zip(exp_params.iter()) {
+            if matches!(exp_p.mode, ParamMode::Mut) {
+                *arg_mode = ParamMode::Mut;
+            } else if matches!(exp_p.mode, ParamMode::Ref) && *arg_mode == ParamMode::Read {
+                *arg_mode = ParamMode::Ref;
+            }
+            coerce_expr_to_expected(arg_expr, &exp_p.ty);
+            let compatible = if arg_expr.ty == exp_p.ty {
+                true
+            } else {
+                match (&arg_expr.ty, &exp_p.ty) {
+                    // Allow passing `str` (`const char*`) to `Ptr<u8>`
+                    (Ty::Str, Ty::Ptr { inner, is_mut: false }) if **inner == Ty::U8 => true,
+                    // Allow passing any `Ptr<T>` / `MutPtr<T>` to `Ptr<void>` (`const void*`) or `MutPtr<T>` to `MutPtr<void>` (`void*`)
+                    (Ty::Ptr { .. }, Ty::Ptr { inner, is_mut: false }) if **inner == Ty::Void => true,
+                    (Ty::Ptr { is_mut: true, .. }, Ty::Ptr { inner, is_mut: true }) if **inner == Ty::Void => true,
+                    _ => false,
+                }
+            };
+            if !compatible {
+                self.errors.push(Diagnostic::error(
+                    "E0205",
+                    format!(
+                        "`extern \"C\" fn {}` parameter `{}` expects `{}`, got `{}`",
+                        extern_name,
+                        exp_p.name,
+                        exp_p.ty.mangle(),
+                        arg_expr.ty.mangle()
+                    ),
+                    arg_expr.span,
+                ));
+            }
+        }
+        ret_ty
+    }
+
+    fn lower_named_extern_fn_ref(&mut self, name: &str, efdecl: &'a ExternFnDecl, span: Span) -> HirExpr {
+        if efdecl.params.iter().any(|p| !matches!(p.mode, ParamMode::Read)) {
+            self.errors.push(Diagnostic::error(
+                "E0232",
+                format!(
+                    "cannot use `extern \"C\"` function `{}` with `mut`/`take`/`ref` parameters as a read-only `fn(...)` value",
+                    name
+                ),
+                span,
+            ));
+            return HirExpr {
+                kind: HirExprKind::IntLit(0),
+                ty: Ty::I64,
+                span,
+            };
+        }
+        let struct_name = format!("__FnRef_{}", name);
+        let call_name = format!("{}__call", struct_name);
+        if !self.monomorphized_structs.contains_key(&struct_name) {
+            let empty_subst = HashMap::new();
+            let param_tys: Vec<Ty> = efdecl
+                .params
+                .iter()
+                .map(|p| self.resolve_type(&p.ty, &empty_subst, p.span))
+                .collect();
+            let ret_ty = self.resolve_type(&efdecl.ret_ty, &empty_subst, efdecl.span);
+            let hs = HirStruct {
+                name: struct_name.clone(),
+                fields: vec![("__dummy".to_string(), Ty::I64)],
+            };
+            self.monomorphized_structs.insert(struct_name.clone(), hs.clone());
+            self.hir_structs.push(hs);
+            self.closure_call_sigs
+                .insert(struct_name.clone(), (param_tys.clone(), ret_ty.clone()));
+
+            let mut hir_params = Vec::with_capacity(param_tys.len() + 1);
+            hir_params.push(HirParam {
+                name: "__env".to_string(),
+                mode: ParamMode::Read,
+                ty: Ty::Struct(struct_name.clone()),
+                split_fields: Vec::new(),
+                span,
+            });
+            let mut fwd_args = Vec::with_capacity(param_tys.len());
+            for (idx, (p, pty)) in efdecl.params.iter().zip(param_tys.iter()).enumerate() {
+                let pname = format!("__a{}", idx);
+                hir_params.push(HirParam {
+                    name: pname.clone(),
+                    mode: p.mode,
+                    ty: pty.clone(),
+                    split_fields: Vec::new(),
+                    span: p.span,
+                });
+                fwd_args.push((
+                    p.mode,
+                    HirExpr {
+                        kind: HirExprKind::Var(pname),
+                        ty: pty.clone(),
+                        span,
+                    },
+                ));
+            }
+            let call_expr = HirExpr {
+                kind: HirExprKind::Call {
+                    callee: name.to_string(),
+                    args: fwd_args,
+                },
+                ty: ret_ty.clone(),
+                span,
+            };
+            let body = if ret_ty == Ty::Void {
+                HirBlock {
+                    stmts: vec![HirStmt::Expr(call_expr)],
+                    tail_expr: None,
+                    ty: Ty::Void,
+                    span,
+                }
+            } else {
+                HirBlock {
+                    stmts: Vec::new(),
+                    tail_expr: Some(Box::new(call_expr)),
+                    ty: ret_ty.clone(),
+                    span,
+                }
+            };
+            let mut full_ptys = vec![Ty::Struct(struct_name.clone())];
+            full_ptys.extend(param_tys);
+            self.fn_sigs.insert(call_name.clone(), (full_ptys, ret_ty.clone()));
+            self.hir_fns.push(HirFn {
+                name: call_name,
+                is_pub: false,
+                params: hir_params,
+                ret_ty,
+                provenance_of: Vec::new(),
+                effects: vec!["ffi".to_string()],
+                requires: Vec::new(),
+                ensures: Vec::new(),
+                specialize: false,
+                is_test: false,
+                is_bench: false,
+                package_origin: efdecl.package_origin.clone(),
+                allowed_caps: efdecl.allowed_caps.clone(),
+                body,
+                span,
+            });
+        }
+        HirExpr {
+            kind: HirExprKind::StructLit {
+                name: struct_name.clone(),
+                fields: vec![(
+                    "__dummy".to_string(),
+                    HirExpr {
+                        kind: HirExprKind::IntLit(0),
+                        ty: Ty::I64,
+                        span,
+                    },
+                )],
+            },
+            ty: Ty::Struct(struct_name),
+            span,
+        }
+    }
+}
+
+fn coerce_expr_to_expected(expr: &mut HirExpr, expected: &Ty) {
+    if &expr.ty == expected {
+        return;
+    }
+    match expected {
+        Ty::F32 => match &mut expr.kind {
+            HirExprKind::FloatLit(_) => expr.ty = Ty::F32,
+            HirExprKind::Unary {
+                op: UnaryOp::Neg,
+                operand,
+            } if matches!(operand.kind, HirExprKind::FloatLit(_)) => {
+                operand.ty = Ty::F32;
+                expr.ty = Ty::F32;
+            }
+            _ => {}
+        },
+        Ty::I32 | Ty::U32 | Ty::U64 | Ty::U8 => match &mut expr.kind {
+            HirExprKind::IntLit(_) => expr.ty = expected.clone(),
+            HirExprKind::Unary {
+                op: UnaryOp::Neg,
+                operand,
+            } if matches!(operand.kind, HirExprKind::IntLit(_)) => {
+                operand.ty = expected.clone();
+                expr.ty = expected.clone();
+            }
+            _ => {}
+        },
+        Ty::Ptr {
+            inner: exp_in,
+            is_mut: false,
+        } => {
+            if let Ty::Ptr {
+                inner: act_in,
+                is_mut: true,
+            } = &expr.ty
+            {
+                if act_in == exp_in || **exp_in == Ty::Void {
+                    expr.ty = expected.clone();
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn hir_block_diverges(blk: &HirBlock) -> bool {
     for stmt in &blk.stmts {
         match stmt {
@@ -4281,5 +4961,173 @@ fn hir_expr_diverges(expr: &HirExpr) -> bool {
             !arms.is_empty() && arms.iter().all(|a| hir_block_diverges(&a.body))
         }
         _ => false,
+    }
+}
+
+fn extern_c_param_abi_key(mode: ParamMode, ty: &Ty) -> String {
+    if matches!(mode, ParamMode::Mut | ParamMode::Ref) {
+        return "ptr".to_string();
+    }
+    extern_c_ret_abi_key(ty)
+}
+
+fn extern_c_ret_abi_key(ty: &Ty) -> String {
+    match ty {
+        Ty::Void => "void".to_string(),
+        Ty::Bool => "i1".to_string(),
+        Ty::U8 => "i8".to_string(),
+        Ty::I32 | Ty::U32 => "i32".to_string(),
+        Ty::I64 | Ty::U64 => "i64".to_string(),
+        Ty::F32 => "float".to_string(),
+        Ty::F64 => "double".to_string(),
+        Ty::Str | Ty::Ptr { .. } | Ty::Ref { .. } => "ptr".to_string(),
+        Ty::Struct(sname) => format!("struct:{}", sname),
+        other => format!("other:{}", other.mangle()),
+    }
+}
+
+fn is_var_or_field_base(e: &HirExpr) -> bool {
+    match &e.kind {
+        HirExprKind::Var(_) => true,
+        HirExprKind::Field { base, .. } => is_var_or_field_base(base),
+        _ => false,
+    }
+}
+
+fn is_requires_mul_term(e: &HirExpr) -> bool {
+    if e.ty != Ty::I64 {
+        return false;
+    }
+    match &e.kind {
+        HirExprKind::IntLit(_) | HirExprKind::Var(_) => true,
+        HirExprKind::Field { base, .. } => is_var_or_field_base(base),
+        HirExprKind::Binary {
+            op: BinOp::Mul,
+            lhs,
+            rhs,
+        } => is_requires_mul_term(lhs) && is_requires_mul_term(rhs),
+        _ => false,
+    }
+}
+
+fn hir_int_lit(v: i64, span: Span) -> HirExpr {
+    HirExpr {
+        kind: HirExprKind::IntLit(v),
+        ty: Ty::I64,
+        span,
+    }
+}
+
+fn hir_bin(op: BinOp, lhs: HirExpr, rhs: HirExpr, ty: Ty, span: Span) -> HirExpr {
+    HirExpr {
+        kind: HirExprKind::Binary {
+            op,
+            lhs: Box::new(lhs),
+            rhs: Box::new(rhs),
+        },
+        ty,
+        span,
+    }
+}
+
+/// Builds an exact 64-bit two's-complement signed-multiplication non-overflow guard:
+/// `a == 0 || ((a != -1 || b != i64::MIN) && ((a * b) / a) == b)`.
+fn build_no_i64_mul_overflow_guard(a: &HirExpr, b: &HirExpr, span: Span) -> Option<HirExpr> {
+    if let (HirExprKind::IntLit(va), HirExprKind::IntLit(vb)) = (&a.kind, &b.kind) {
+        if va.checked_mul(*vb).is_some() {
+            return None;
+        }
+        return Some(HirExpr {
+            kind: HirExprKind::BoolLit(false),
+            ty: Ty::Bool,
+            span,
+        });
+    }
+    let a_eq_0 = hir_bin(BinOp::Eq, a.clone(), hir_int_lit(0, span), Ty::Bool, span);
+    let not_min_div = hir_bin(
+        BinOp::Or,
+        hir_bin(BinOp::Ne, a.clone(), hir_int_lit(-1, span), Ty::Bool, span),
+        hir_bin(
+            BinOp::Ne,
+            b.clone(),
+            hir_int_lit(i64::MIN, span),
+            Ty::Bool,
+            span,
+        ),
+        Ty::Bool,
+        span,
+    );
+    let prod = hir_bin(BinOp::Mul, a.clone(), b.clone(), Ty::I64, span);
+    let quot = hir_bin(BinOp::Div, prod, a.clone(), Ty::I64, span);
+    let roundtrip_ok = hir_bin(BinOp::Eq, quot, b.clone(), Ty::Bool, span);
+    Some(hir_bin(
+        BinOp::Or,
+        a_eq_0,
+        hir_bin(BinOp::And, not_min_div, roundtrip_ok, Ty::Bool, span),
+        Ty::Bool,
+        span,
+    ))
+}
+
+fn collect_i64_mul_guards(expr: &HirExpr, out: &mut Vec<HirExpr>) {
+    match &expr.kind {
+        HirExprKind::Binary { op, lhs, rhs } => {
+            collect_i64_mul_guards(lhs, out);
+            collect_i64_mul_guards(rhs, out);
+            if *op == BinOp::Mul && is_requires_mul_term(lhs) && is_requires_mul_term(rhs) {
+                if let Some(g) = build_no_i64_mul_overflow_guard(lhs, rhs, expr.span) {
+                    out.push(g);
+                }
+            }
+        }
+        HirExprKind::Unary { operand, .. } | HirExprKind::Cast { expr: operand, .. } => {
+            collect_i64_mul_guards(operand, out);
+        }
+        HirExprKind::Field { base, .. } | HirExprKind::VecLen { vec: base } => {
+            collect_i64_mul_guards(base, out);
+        }
+        _ => {}
+    }
+}
+
+/// Ensures `requires` preconditions containing `i64` multiplications (such as `data.len() >= rows * cols`
+/// or `data.len() >= d0 * d1 * d2`) trap cleanly via `zelo_contract_trap` on 64-bit signed overflow
+/// instead of silently wrapping modulo `2^64`.
+fn guard_requires_mul_overflow(req: HirExpr) -> HirExpr {
+    let span = req.span;
+    match req.kind {
+        HirExprKind::Binary {
+            op: op @ (BinOp::And | BinOp::Or),
+            lhs,
+            rhs,
+        } => HirExpr {
+            kind: HirExprKind::Binary {
+                op,
+                lhs: Box::new(guard_requires_mul_overflow(*lhs)),
+                rhs: Box::new(guard_requires_mul_overflow(*rhs)),
+            },
+            ty: req.ty,
+            span,
+        },
+        HirExprKind::Binary {
+            op: BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne,
+            ..
+        }
+        | HirExprKind::Unary {
+            op: UnaryOp::Not, ..
+        } => {
+            let mut guards = Vec::new();
+            collect_i64_mul_guards(&req, &mut guards);
+            if guards.is_empty() {
+                return req;
+            }
+            let mut iter = guards.into_iter();
+            let mut combined = iter.next().unwrap();
+            for g in iter {
+                combined = hir_bin(BinOp::And, combined, g, Ty::Bool, span);
+            }
+            hir_bin(BinOp::And, combined, req, Ty::Bool, span)
+        }
+        _ => req,
     }
 }

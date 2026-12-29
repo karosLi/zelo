@@ -95,8 +95,9 @@ pub fn verify_program(prog: &HirProgram) -> Result<ProofReport, Vec<Diagnostic>>
         }
     }
 
-    // Collect `requires` contracts AND declared parameter modes for caller-side checking & mut invalidation
+    // Collect `requires` contracts, pure struct-constructor return summaries, AND declared parameter modes
     let mut fn_requires: HashMap<String, (Vec<HirParam>, Vec<HirExpr>)> = HashMap::new();
+    let mut fn_struct_ctors: HashMap<String, (Vec<HirParam>, Vec<(String, HirExpr)>)> = HashMap::new();
     let mut fn_param_modes: HashMap<String, Vec<ParamMode>> = HashMap::new();
     for func in &prog.functions {
         fn_param_modes.insert(
@@ -106,6 +107,19 @@ pub fn verify_program(prog: &HirProgram) -> Result<ProofReport, Vec<Diagnostic>>
         if !func.requires.is_empty() {
             fn_requires.insert(func.name.clone(), (func.params.clone(), func.requires.clone()));
         }
+        if func.effects.is_empty() && func.body.stmts.is_empty() {
+            if let Some(tail) = &func.body.tail_expr {
+                if let HirExprKind::StructLit { fields, .. } = &tail.kind {
+                    fn_struct_ctors.insert(func.name.clone(), (func.params.clone(), fields.clone()));
+                }
+            }
+        }
+    }
+    for ef in &prog.extern_fns {
+        fn_param_modes.insert(
+            ef.name.clone(),
+            ef.params.iter().map(|p| p.mode).collect(),
+        );
     }
 
     for func in &prog.functions {
@@ -113,11 +127,13 @@ pub fn verify_program(prog: &HirProgram) -> Result<ProofReport, Vec<Diagnostic>>
             fn_name: func.name.clone(),
             const_vals: &const_vals,
             fn_requires: &fn_requires,
+            fn_struct_ctors: &fn_struct_ctors,
             fn_param_modes: &fn_param_modes,
             current_ensures: &func.ensures,
             unproved_ensures_spans: HashSet::new(),
             unproved_bounds_spans: HashSet::new(),
             unproved_div0_spans: HashSet::new(),
+            in_requires_assumption: false,
             loop_break_stack: Vec::new(),
             report: &mut report,
             errors: &mut errors,
@@ -147,11 +163,13 @@ struct FnVerifier<'a> {
     fn_name: String,
     const_vals: &'a HashMap<String, i64>,
     fn_requires: &'a HashMap<String, (Vec<HirParam>, Vec<HirExpr>)>,
+    fn_struct_ctors: &'a HashMap<String, (Vec<HirParam>, Vec<(String, HirExpr)>)>,
     fn_param_modes: &'a HashMap<String, Vec<ParamMode>>,
     current_ensures: &'a [HirExpr],
     unproved_ensures_spans: HashSet<ProofKey>,
     unproved_bounds_spans: HashSet<ProofKey>,
     unproved_div0_spans: HashSet<ProofKey>,
+    in_requires_assumption: bool,
     loop_break_stack: Vec<Vec<Octagon>>,
     report: &'a mut ProofReport,
     errors: &'a mut Vec<Diagnostic>,
@@ -176,6 +194,7 @@ impl<'a> FnVerifier<'a> {
             }
         }
         // Apply `requires` contracts to entry Octagon (enforced by O(1) runtime entry check + caller static check!)
+        self.in_requires_assumption = true;
         for req in &func.requires {
             self.assume_cond(req, true, &mut oct);
             self.report.certificates.push(ProofCertificate {
@@ -186,6 +205,7 @@ impl<'a> FnVerifier<'a> {
                 witness: "enforced at entry & assumed into Octagon domain".into(),
             });
         }
+        self.in_requires_assumption = false;
         oct.close();
         self.verify_block(&func.body, &mut oct);
         if !oct.bottom {
@@ -262,8 +282,8 @@ impl<'a> FnVerifier<'a> {
                     }
                     HirLValue::VecIndex { base, index, span, .. } => {
                         self.verify_expr(index, oct);
-                        if let HirLValue::Var { name, .. } = base.as_ref() {
-                            self.check_index_bounds(name, index, *span, oct);
+                        if let Some(bpath) = lvalue_var_path(base) {
+                            self.check_index_bounds(&bpath, index, *span, oct);
                         }
                     }
                     HirLValue::SharedIndex { row, col, .. } => {
@@ -272,7 +292,15 @@ impl<'a> FnVerifier<'a> {
                             self.verify_expr(c, oct);
                         }
                     }
-                    HirLValue::Field { .. } => {}
+                    HirLValue::Field { .. } => {
+                        if let Some(fpath) = lvalue_var_path(target) {
+                            oct.forget(&fpath);
+                            oct.close();
+                        } else if let Some(root) = lvalue_root_var_name(target) {
+                            oct.forget(root);
+                            oct.close();
+                        }
+                    }
                 }
             }
             HirStmt::If { cond, then_block, else_block, .. } => {
@@ -386,7 +414,12 @@ impl<'a> FnVerifier<'a> {
                 self.verify_expr(r_end, oct);
                 self.verify_expr(c_start, oct);
                 self.verify_expr(c_end, oct);
+                let mut mutated = HashSet::new();
+                collect_mutated_vars(body, self.fn_param_modes, &mut mutated);
                 let mut loop_oct = oct.clone();
+                for m in &mutated {
+                    loop_oct.forget(m);
+                }
                 self.constrain_var_ge_expr(row_var, r_start, &mut loop_oct);
                 self.constrain_var_le_expr(row_var, r_end, -1, &mut loop_oct);
                 self.constrain_var_ge_expr(col_var, c_start, &mut loop_oct);
@@ -395,6 +428,12 @@ impl<'a> FnVerifier<'a> {
                 self.loop_break_stack.push(Vec::new());
                 self.verify_block(body, &mut loop_oct);
                 let _ = self.loop_break_stack.pop();
+                for m in &mutated {
+                    oct.forget(m);
+                }
+                oct.forget(row_var);
+                oct.forget(col_var);
+                oct.close();
             }
             HirStmt::Return { value, span } => {
                 if let Some(v) = value {
@@ -422,28 +461,6 @@ impl<'a> FnVerifier<'a> {
             }
             HirStmt::Expr(e) => {
                 self.verify_expr(e, oct);
-                // If `.push(...)` is called on Vec/Table, its length increases by 1!
-                match &e.kind {
-                    HirExprKind::VecPush { vec, .. } => {
-                        if let HirExprKind::Var(vname) = &vec.kind {
-                            let lv = len_var(vname);
-                            let prev_lo = oct.lower_bound(&lv).unwrap_or(0);
-                            oct.forget(&lv);
-                            oct.add_lower(&lv, prev_lo.saturating_add(1));
-                            oct.close();
-                        }
-                    }
-                    HirExprKind::TablePush { table, .. } => {
-                        if let HirExprKind::Var(tname) = &table.kind {
-                            let lv = len_var(tname);
-                            let prev_lo = oct.lower_bound(&lv).unwrap_or(0);
-                            oct.forget(&lv);
-                            oct.add_lower(&lv, prev_lo.saturating_add(1));
-                            oct.close();
-                        }
-                    }
-                    _ => {}
-                }
             }
             HirStmt::Break(_) => {
                 if let Some(top) = self.loop_break_stack.last_mut() {
@@ -704,18 +721,42 @@ impl<'a> FnVerifier<'a> {
             HirExprKind::VecPush { vec, value } => {
                 self.verify_expr(vec, oct);
                 self.verify_expr(value, oct);
+                if let Some(vpath) = expr_var_path(vec) {
+                    let lv = len_var(&vpath);
+                    let prev_lo = oct.lower_bound(&lv).unwrap_or(0);
+                    oct.forget(&lv);
+                    let next_lo = if matches!(vec.kind, HirExprKind::Var(_)) {
+                        prev_lo.saturating_add(1)
+                    } else {
+                        prev_lo
+                    };
+                    oct.add_lower(&lv, next_lo);
+                    oct.close();
+                }
             }
             HirExprKind::VecIndex { vec, index } => {
                 self.verify_expr(vec, oct);
                 self.verify_expr(index, oct);
-                if let HirExprKind::Var(vname) = &vec.kind {
-                    self.check_index_bounds(vname, index, expr.span, oct);
+                if let Some(vname) = expr_var_path(vec) {
+                    self.check_index_bounds(&vname, index, expr.span, oct);
                 }
             }
             HirExprKind::TablePush { table, values, .. } => {
                 self.verify_expr(table, oct);
                 for v in values {
                     self.verify_expr(v, oct);
+                }
+                if let Some(tpath) = expr_var_path(table) {
+                    let lv = len_var(&tpath);
+                    let prev_lo = oct.lower_bound(&lv).unwrap_or(0);
+                    oct.forget(&lv);
+                    let next_lo = if matches!(table.kind, HirExprKind::Var(_)) {
+                        prev_lo.saturating_add(1)
+                    } else {
+                        prev_lo
+                    };
+                    oct.add_lower(&lv, next_lo);
+                    oct.close();
                 }
             }
             HirExprKind::TableColIndex { table, index, .. } => {
@@ -774,8 +815,8 @@ impl<'a> FnVerifier<'a> {
                 self.verify_expr(base, oct);
                 self.verify_expr(start, oct);
                 self.verify_expr(end, oct);
-                if let HirExprKind::Var(bname) = &base.kind {
-                    self.check_slice_bounds(bname, start, end, expr.span, oct);
+                if let Some(bname) = expr_var_path(base) {
+                    self.check_slice_bounds(&bname, start, end, expr.span, oct);
                 } else {
                     self.report.total_bounds_sites += 1;
                     self.unproved_bounds_spans
@@ -809,7 +850,12 @@ impl<'a> FnVerifier<'a> {
                 self.verify_expr(init, oct);
                 self.verify_expr(start, oct);
                 self.verify_expr(end, oct);
+                let mut mutated = HashSet::new();
+                collect_mutated_vars(body, self.fn_param_modes, &mut mutated);
                 let mut loop_oct = oct.clone();
+                for m in &mutated {
+                    loop_oct.forget(m);
+                }
                 self.constrain_var_ge_expr(var, start, &mut loop_oct);
                 self.constrain_var_le_expr(var, end, -1, &mut loop_oct);
                 loop_oct.close();
@@ -850,8 +896,8 @@ impl<'a> FnVerifier<'a> {
                 let snap = oct.clone();
                 oct.forget(&lv);
                 oct.add_lower(&lv, 0);
-                if let HirExprKind::Var(bname) = &base.kind {
-                    let blv = len_var(bname);
+                if let Some(bpath) = expr_var_path(base) {
+                    let blv = len_var(&bpath);
                     oct.add_diff_le(&lv, &blv, 0); // slice.len <= base.len
                 }
                 if let (Some(sc), Some(ec)) = (
@@ -893,6 +939,31 @@ impl<'a> FnVerifier<'a> {
                 oct.close();
                 return;
             }
+            HirExprKind::StructLit { fields, .. } => {
+                oct.forget(name);
+                for (fname, fexpr) in fields {
+                    let fpath = format!("{}.{}", name, fname);
+                    self.assign_var_from_expr(&fpath, fexpr, oct);
+                }
+                return;
+            }
+            HirExprKind::Call { callee, args } => {
+                if let Some((params, fields)) = self.fn_struct_ctors.get(callee) {
+                    if params.len() == args.len() {
+                        let mut arg_map: HashMap<String, HirExpr> = HashMap::new();
+                        for (p, (_, a)) in params.iter().zip(args.iter()) {
+                            arg_map.insert(p.name.clone(), a.clone());
+                        }
+                        oct.forget(name);
+                        for (fname, fexpr) in fields {
+                            let subst_f = subst_hir_expr(fexpr, &arg_map);
+                            let fpath = format!("{}.{}", name, fname);
+                            self.assign_var_from_expr(&fpath, &subst_f, oct);
+                        }
+                        return;
+                    }
+                }
+            }
             _ => {}
         }
 
@@ -903,8 +974,8 @@ impl<'a> FnVerifier<'a> {
             let lv = len_var(name);
             oct.forget(&lv);
             if matches!(expr.ty, Ty::Vec(_) | Ty::Slice(_) | Ty::Table(_)) {
-                if let HirExprKind::Var(src_name) = &expr.kind {
-                    let slv = len_var(src_name);
+                if let Some(src_name) = expr_var_path(expr) {
+                    let slv = len_var(&src_name);
                     if src_name != name {
                         oct.add_eq_offset(&lv, &slv, 0);
                     } else {
@@ -972,19 +1043,50 @@ impl<'a> FnVerifier<'a> {
             return;
         }
 
-        // 4. Symbolic product `a * b` (records `name == a * b` for 2D stride verification!)
-        if let HirExprKind::Binary { op: BinOp::Mul, lhs, rhs } = &expr.kind {
-            if let (HirExprKind::Var(va), HirExprKind::Var(vb)) = (&lhs.kind, &rhs.kind) {
-                oct.product_bounds
-                    .insert(name.to_string(), (va.clone(), vb.clone()));
-                if snap.lower_bound(va).is_some_and(|l| l >= 0)
-                    && snap.lower_bound(vb).is_some_and(|l| l >= 0)
-                {
-                    oct.add_lower(name, 0);
+        // 4. Symbolic product `a * b` or `a * b * c` (for 2D & 3D stride verification!)
+        // Only assert `name >= 0` when `i128` upper bounds prove `i64` multiplication cannot wrap negative!
+        if let Some((va, vb, vc)) = detect_3d_product(expr) {
+            oct.product3_bounds
+                .insert(name.to_string(), (va.clone(), vb.clone(), vc.clone(), false));
+            if snap.lower_bound(&va).is_some_and(|l| l >= 0)
+                && snap.lower_bound(&vb).is_some_and(|l| l >= 0)
+                && snap.lower_bound(&vc).is_some_and(|l| l >= 0)
+            {
+                if let (Some(ha), Some(hb), Some(hc)) = (
+                    snap.upper_bound(&va),
+                    snap.upper_bound(&vb),
+                    snap.upper_bound(&vc),
+                ) {
+                    if ha >= 0 && hb >= 0 && hc >= 0 {
+                        let prod_hi = (ha as i128) * (hb as i128) * (hc as i128);
+                        if prod_hi <= (i64::MAX as i128) {
+                            oct.add_lower(name, 0);
+                            oct.add_upper(name, prod_hi as i64);
+                        }
+                    }
                 }
-                oct.close();
-                return;
             }
+            oct.close();
+            return;
+        }
+        if let Some((va, vb)) = detect_2d_product(expr) {
+            oct.product_bounds
+                .insert(name.to_string(), (va.clone(), vb.clone(), false));
+            if snap.lower_bound(&va).is_some_and(|l| l >= 0)
+                && snap.lower_bound(&vb).is_some_and(|l| l >= 0)
+            {
+                if let (Some(ha), Some(hb)) = (snap.upper_bound(&va), snap.upper_bound(&vb)) {
+                    if ha >= 0 && hb >= 0 {
+                        let prod_hi = (ha as i128) * (hb as i128);
+                        if prod_hi <= (i64::MAX as i128) {
+                            oct.add_lower(name, 0);
+                            oct.add_upper(name, prod_hi as i64);
+                        }
+                    }
+                }
+            }
+            oct.close();
+            return;
         }
 
         // 5. Sum/diff of two variables `a + b` or `a - b`
@@ -1134,13 +1236,21 @@ impl<'a> FnVerifier<'a> {
                 }
             }
         }
-        // Case E: `arr.len() == rows * cols` or `arr.len() >= rows * cols`
+        // Case E: `arr.len() >= rows * cols` or `arr.len() >= d0 * d1 * d2`
         if matches!(op, BinOp::Eq | BinOp::Ge) {
             if let Some((lv, 0)) = as_linear_var_offset(lhs, self.const_vals) {
-                if let HirExprKind::Binary { op: BinOp::Mul, lhs: a, rhs: b } = &rhs.kind {
-                    if let (HirExprKind::Var(va), HirExprKind::Var(vb)) = (&a.kind, &b.kind) {
-                        oct.product_bounds.insert(lv, (va.clone(), vb.clone()));
+                if let Some((d0, d1, d2)) = detect_3d_product(rhs) {
+                    if self.in_requires_assumption {
+                        oct.add_lower(&lv, 0);
                     }
+                    oct.product3_bounds
+                        .insert(lv, (d0, d1, d2, self.in_requires_assumption));
+                } else if let Some((va, vb)) = detect_2d_product(rhs) {
+                    if self.in_requires_assumption {
+                        oct.add_lower(&lv, 0);
+                    }
+                    oct.product_bounds
+                        .insert(lv, (va, vb, self.in_requires_assumption));
                 }
             }
         }
@@ -1281,7 +1391,7 @@ impl<'a> FnVerifier<'a> {
                     .find(|(k, _)| oct.diff_upper(k, &lv).is_some_and(|d| d <= 0))
                     .map(|(_, pair)| pair.clone())
             });
-            if let Some((rows_v, cols_v)) = prod {
+            if let Some((rows_v, cols_v, checked_overflow)) = prod {
                 let (rows_match, cols_match) = if cols_v == cols {
                     (rows_v, cols_v)
                 } else if rows_v == cols {
@@ -1294,13 +1404,61 @@ impl<'a> FnVerifier<'a> {
                         && oct.diff_upper(&r, &rows_match).is_some_and(|d| d <= -1);
                     let c_ok = oct.lower_bound(&c).is_some_and(|l| l >= 0)
                         && oct.diff_upper(&c, &cols_match).is_some_and(|d| d <= -1);
-                    if r_ok && c_ok {
+                    let no_i64_overflow = checked_overflow
+                        || match (oct.upper_bound(&rows_match), oct.upper_bound(&cols_match)) {
+                            (Some(rh), Some(ch)) if rh >= 0 && ch >= 0 => {
+                                (rh as i128) * (ch as i128) <= (i64::MAX as i128)
+                            }
+                            _ => false,
+                        };
+                    if r_ok && c_ok && no_i64_overflow {
                         self.record_bounds_proof(
                             span,
                             container,
                             format!(
                                 "Octagon 2D stride: 0 <= {} < {} && 0 <= {} < {} => {}*{} + {} < {}*{} <= {}",
                                 r, rows_match, c, cols_match, r, cols_match, c, rows_match, cols_match, lv
+                            ),
+                        );
+                        return;
+                    }
+                }
+            }
+        }
+        // 4b. 3D linearized index `(i * d1 + j) * d2 + k` with product bound `len(container) >= d0 * d1 * d2`!
+        if let Some((iv, d1_idx, jv, d2_idx, kv)) = detect_3d_index(index) {
+            let prod3 = oct.product3_bounds.get(&lv).cloned().or_else(|| {
+                oct.product3_bounds
+                    .iter()
+                    .find(|(k, _)| oct.diff_upper(k, &lv).is_some_and(|d| d <= 0))
+                    .map(|(_, triple)| triple.clone())
+            });
+            if let Some((d0_v, d1_v, d2_v, checked_overflow)) = prod3 {
+                if d1_idx == d1_v && d2_idx == d2_v {
+                    let i_ok = oct.lower_bound(&iv).is_some_and(|l| l >= 0)
+                        && oct.diff_upper(&iv, &d0_v).is_some_and(|d| d <= -1);
+                    let j_ok = oct.lower_bound(&jv).is_some_and(|l| l >= 0)
+                        && oct.diff_upper(&jv, &d1_v).is_some_and(|d| d <= -1);
+                    let k_ok = oct.lower_bound(&kv).is_some_and(|l| l >= 0)
+                        && oct.diff_upper(&kv, &d2_v).is_some_and(|d| d <= -1);
+                    let no_i64_overflow = checked_overflow
+                        || match (
+                            oct.upper_bound(&d0_v),
+                            oct.upper_bound(&d1_v),
+                            oct.upper_bound(&d2_v),
+                        ) {
+                            (Some(h0), Some(h1), Some(h2)) if h0 >= 0 && h1 >= 0 && h2 >= 0 => {
+                                (h0 as i128) * (h1 as i128) * (h2 as i128) <= (i64::MAX as i128)
+                            }
+                            _ => false,
+                        };
+                    if i_ok && j_ok && k_ok && no_i64_overflow {
+                        self.record_bounds_proof(
+                            span,
+                            container,
+                            format!(
+                                "Octagon 3D stride: 0 <= {} < {} && 0 <= {} < {} && 0 <= {} < {} => ({}*{} + {})*{} + {} < {}*{}*{} <= {}",
+                                iv, d0_v, jv, d1_v, kv, d2_v, iv, d1_v, jv, d2_v, kv, d0_v, d1_v, d2_v, lv
                             ),
                         );
                         return;
@@ -1669,6 +1827,11 @@ fn subst_hir_expr(expr: &HirExpr, map: &HashMap<String, HirExpr>) -> HirExpr {
             expr: Box::new(subst_hir_expr(inner, map)),
             to: to.clone(),
         },
+        HirExprKind::Field { base, field, field_idx } => HirExprKind::Field {
+            base: Box::new(subst_hir_expr(base, map)),
+            field: field.clone(),
+            field_idx: *field_idx,
+        },
         HirExprKind::VecLen { vec } => HirExprKind::VecLen {
             vec: Box::new(subst_hir_expr(vec, map)),
         },
@@ -1701,6 +1864,16 @@ fn eval_const_i64(expr: &HirExpr, consts: &HashMap<String, i64>) -> Option<i64> 
     match &expr.kind {
         HirExprKind::IntLit(v) => Some(*v),
         HirExprKind::Var(n) => consts.get(n).copied(),
+        HirExprKind::VecLen { vec } => {
+            if let HirExprKind::VecSlice { start, end, .. } = &vec.kind {
+                let sc = eval_const_i64(start, consts)?;
+                let ec = eval_const_i64(end, consts)?;
+                if ec >= sc {
+                    return Some(ec.saturating_sub(sc));
+                }
+            }
+            None
+        }
         HirExprKind::Unary { op: UnaryOp::Neg, operand } => eval_const_i64(operand, consts).map(|v| v.wrapping_neg()),
         HirExprKind::Binary { op, lhs, rhs } => {
             let l = eval_const_i64(lhs, consts)?;
@@ -1718,24 +1891,56 @@ fn eval_const_i64(expr: &HirExpr, consts: &HashMap<String, i64>) -> Option<i64> 
     }
 }
 
-/// Extracts linear form `var + offset` where `var` can be a variable or `container.len()`.
+fn expr_var_path(expr: &HirExpr) -> Option<String> {
+    match &expr.kind {
+        HirExprKind::Var(n) => Some(n.clone()),
+        HirExprKind::Field { base, field, .. } => {
+            expr_var_path(base).map(|b| format!("{}.{}", b, field))
+        }
+        _ => None,
+    }
+}
+
+fn lvalue_var_path(lv: &HirLValue) -> Option<String> {
+    match lv {
+        HirLValue::Var { name, .. } => Some(name.clone()),
+        HirLValue::Field { base, field, .. } => {
+            lvalue_var_path(base).map(|b| format!("{}.{}", b, field))
+        }
+        _ => None,
+    }
+}
+
+fn lvalue_root_var_name(lv: &HirLValue) -> Option<&str> {
+    match lv {
+        HirLValue::Var { name, .. } => Some(name.as_str()),
+        HirLValue::Field { base, .. } | HirLValue::VecIndex { base, .. } => {
+            lvalue_root_var_name(base)
+        }
+        HirLValue::TableColIndex { table_var, .. } => Some(table_var.as_str()),
+        HirLValue::SharedIndex { .. } => None,
+    }
+}
+
+/// Extracts linear form `var + offset` where `var` can be a variable, struct field path, or `container.len()`.
 fn as_linear_var_offset(expr: &HirExpr, consts: &HashMap<String, i64>) -> Option<(String, i64)> {
     match &expr.kind {
         HirExprKind::Var(n) if !consts.contains_key(n) => Some((n.clone(), 0)),
+        HirExprKind::Field { .. } => expr_var_path(expr).map(|p| (p, 0)),
         HirExprKind::VecLen { vec } => {
-            if let HirExprKind::Var(n) = &vec.kind {
-                Some((len_var(n), 0))
+            if let Some(p) = expr_var_path(vec) {
+                Some((len_var(&p), 0))
+            } else if let HirExprKind::VecSlice { start, end, .. } = &vec.kind {
+                if eval_const_i64(start, consts) == Some(0) {
+                    as_linear_var_offset(end, consts)
+                } else {
+                    None
+                }
             } else {
                 None
             }
         }
-        HirExprKind::TableLen { table, .. } => {
-            if let HirExprKind::Var(n) = &table.kind {
-                Some((len_var(n), 0))
-            } else {
-                None
-            }
-        }
+        HirExprKind::TableLen { table, .. } => expr_var_path(table).map(|p| (len_var(&p), 0)),
         HirExprKind::Binary { op: BinOp::Add, lhs, rhs } => {
             if let (Some((v, c1)), Some(c2)) = (as_linear_var_offset(lhs, consts), eval_const_i64(rhs, consts)) {
                 Some((v, c1.saturating_add(c2)))
@@ -1795,25 +2000,65 @@ fn detect_midpoint(expr: &HirExpr) -> Option<(String, String)> {
     None
 }
 
-/// Detects `r * cols + c` or `c + r * cols`.
+/// Detects `rows * cols` where operands may be variables or struct field paths.
+fn detect_2d_product(expr: &HirExpr) -> Option<(String, String)> {
+    if let HirExprKind::Binary { op: BinOp::Mul, lhs, rhs } = &expr.kind {
+        if let (Some(a), Some(b)) = (expr_var_path(lhs), expr_var_path(rhs)) {
+            return Some((a, b));
+        }
+    }
+    None
+}
+
+/// Detects `(d0 * d1) * d2` or `d0 * (d1 * d2)`.
+fn detect_3d_product(expr: &HirExpr) -> Option<(String, String, String)> {
+    if let HirExprKind::Binary { op: BinOp::Mul, lhs, rhs } = &expr.kind {
+        if let (Some((d0, d1)), Some(d2)) = (detect_2d_product(lhs), expr_var_path(rhs)) {
+            return Some((d0, d1, d2));
+        }
+        if let (Some(d0), Some((d1, d2))) = (expr_var_path(lhs), detect_2d_product(rhs)) {
+            return Some((d0, d1, d2));
+        }
+    }
+    None
+}
+
+/// Detects `r * cols + c` or `c + r * cols` (supporting variables and struct field paths like `self.cols`).
 fn detect_2d_index(expr: &HirExpr) -> Option<(String, String, String)> {
     if let HirExprKind::Binary { op: BinOp::Add, lhs, rhs } = &expr.kind {
+        if let (Some((r, cols)), Some(c)) = (detect_2d_product(lhs), expr_var_path(rhs)) {
+            return Some((r, cols, c));
+        }
+        if let (Some(c), Some((r, cols))) = (expr_var_path(lhs), detect_2d_product(rhs)) {
+            return Some((r, cols, c));
+        }
+    }
+    None
+}
+
+/// Detects 3D row-major index `(i * d1 + j) * d2 + k` or `i * d1 * d2 + j * d2 + k`.
+fn detect_3d_index(expr: &HirExpr) -> Option<(String, String, String, String, String)> {
+    if let HirExprKind::Binary { op: BinOp::Add, lhs, rhs } = &expr.kind {
+        // Form 1: `((i * d1 + j) * d2) + k`
         if let (
-            HirExprKind::Binary { op: BinOp::Mul, lhs: a, rhs: b },
-            HirExprKind::Var(c),
-        ) = (&lhs.kind, &rhs.kind)
+            HirExprKind::Binary { op: BinOp::Mul, lhs: inner_2d, rhs: d2_e },
+            Some(k),
+        ) = (&lhs.kind, expr_var_path(rhs))
         {
-            if let (HirExprKind::Var(r), HirExprKind::Var(cols)) = (&a.kind, &b.kind) {
-                return Some((r.clone(), cols.clone(), c.clone()));
+            if let (Some((i, d1, j)), Some(d2)) = (detect_2d_index(inner_2d), expr_var_path(d2_e)) {
+                return Some((i, d1, j, d2, k));
             }
         }
+        // Form 2: `(i * d1 * d2 + j * d2) + k`
         if let (
-            HirExprKind::Var(c),
-            HirExprKind::Binary { op: BinOp::Mul, lhs: a, rhs: b },
-        ) = (&lhs.kind, &rhs.kind)
+            HirExprKind::Binary { op: BinOp::Add, lhs: term0, rhs: term1 },
+            Some(k),
+        ) = (&lhs.kind, expr_var_path(rhs))
         {
-            if let (HirExprKind::Var(r), HirExprKind::Var(cols)) = (&a.kind, &b.kind) {
-                return Some((r.clone(), cols.clone(), c.clone()));
+            if let (Some((i, d1, d2)), Some((j, d2_b))) = (detect_3d_product(term0), detect_2d_product(term1)) {
+                if d2 == d2_b {
+                    return Some((i, d1, j, d2, k));
+                }
             }
         }
     }
@@ -1982,15 +2227,15 @@ fn collect_mutated_vars_expr(
             }
         }
         HirExprKind::VecPush { vec, value } => {
-            if let HirExprKind::Var(vname) = &vec.kind {
-                out.insert(len_var(vname));
+            if let Some(vpath) = expr_var_path(vec) {
+                out.insert(len_var(&vpath));
             }
             collect_mutated_vars_expr(vec, fn_param_modes, out);
             collect_mutated_vars_expr(value, fn_param_modes, out);
         }
         HirExprKind::TablePush { table, values, .. } => {
-            if let HirExprKind::Var(tname) = &table.kind {
-                out.insert(len_var(tname));
+            if let Some(tpath) = expr_var_path(table) {
+                out.insert(len_var(&tpath));
             }
             collect_mutated_vars_expr(table, fn_param_modes, out);
             for v in values {

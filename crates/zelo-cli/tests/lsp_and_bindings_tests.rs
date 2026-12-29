@@ -924,3 +924,264 @@ enum StructHost {
     let _ = fs::remove_dir_all(&tmp);
 }
 
+#[test]
+fn cross_feature_synergy_lsp_ffi_tensor_gpu_rowpar_raii_and_dwarf() {
+    let zelo = env!("CARGO_BIN_EXE_zelo");
+    let tmp = std::env::temp_dir().join(format!("zelo_v13_synergy_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // 1. Multi-file workspace combining `extern "C" fn` (`with ffi`), `Ptr<u8>`, `std.tensor` (`View2D`),
+    //    Metal 4 256-thread `zl_gpu_rowpar_*` reduction, and nested RAII `struct` + `Result` drops.
+    let c_ext_path = tmp.join("c_ext.zl");
+    let c_ext_src = r#"@link_name("strlen")
+extern "C" fn c_strlen(s: Ptr<u8>) -> i64 with ffi
+
+@link("z")
+@link_name("compress")
+extern "C" fn z_compress(dest: MutPtr<u8>, mut dest_len: u64, src: Ptr<u8>, src_len: u64) -> i32 with ffi
+"#;
+    fs::write(&c_ext_path, c_ext_src).unwrap();
+
+    let app_path = tmp.join("synergy_app.zl");
+    let app_src = r#"use ./c_ext as cx
+use std.tensor as tensor
+
+struct CompressBox {
+    buf: Vec<u8>,
+    dest_len: u64,
+}
+
+struct GpuWorkspace {
+    mat: Vec<f32>,
+    row_sums: Vec<f32>,
+}
+
+fn escaped_str_ptr(tag: i64) -> Ptr<u8> with ffi {
+    let s = f"zelo_v13_tag_{tag}"
+    s.as_ptr()
+}
+
+fn run_synergy() -> Result<i64, str> with ffi {
+    let p0 = escaped_str_ptr(42)
+    let len0 = cx.c_strlen(p0)
+    if p0.is_null() || len0 != 15 {
+        return Result<i64, str>::Err("escaped_str_ptr failed")
+    }
+
+    var loop_ptr = Ptr<u8>::null()
+    for it in 0..8 {
+        let msg = f"iter_payload_{it}"
+        loop_ptr = msg.as_ptr()
+    }
+    let loop_len = cx.c_strlen(loop_ptr)
+    if loop_len != 14 {
+        return Result<i64, str>::Err("loop_ptr arena escape failed")
+    }
+
+    var src = Vec<u8>::zeroed(64)
+    for i in 0..64 {
+        src[i] = ((i & 7) + 65) as u8
+    }
+    var cbox = CompressBox {
+        buf: Vec<u8>::zeroed(128),
+        dest_len: 128 as u64,
+    }
+    let zrc = cx.z_compress(cbox.buf.as_mut_ptr(), mut cbox.dest_len, src.as_ptr(), 64 as u64)
+    if zrc != 0 || cbox.dest_len == (0 as u64) || cbox.dest_len >= (64 as u64) {
+        return Result<i64, str>::Err("zlib field mut out-ptr failed")
+    }
+
+    var gw = GpuWorkspace {
+        mat: Vec<f32>::zeroed(4 * 300),
+        row_sums: Vec<f32>::zeroed(4),
+    }
+    var view = tensor.view2d(mut gw.mat[0..1200], 4, 300)
+    for r in 0..4 {
+        for c in 0..300 {
+            view.set(r, c, ((r + 1) as f32) * 0.5)
+        }
+    }
+    let mref = gw.mat
+    var out = gw.row_sums
+    gpu for row in 0..4 {
+        var acc: f32 = 0.0
+        for c in 0..300 {
+            acc += mref[row * 300 + c]
+        }
+        out[row] = acc
+    }
+    let total = (out[0] + out[1] + out[2] + out[3]) as i64
+    Result<i64, str>::Ok(total + len0 + loop_len)
+}
+
+fn main() -> i64 with io, ffi {
+    match run_synergy() {
+        Result::Ok(v) => {
+            println_i64(v)
+            0
+        },
+        Result::Err(e) => {
+            println_str(e)
+            1
+        },
+    }
+}
+"#;
+    fs::write(&app_path, app_src).unwrap();
+
+    // 2. Verify `zelo lsp` multi-file `extern "C"` capability firewall (`E0402`), zero false diagnostics
+    //    when allowed, cross-file `definition`/`hover` on `cx.c_strlen`, and dot-completion on `View2D` & `Ptr<u8>`!
+    let toml_path = tmp.join("zelo.toml");
+    fs::write(
+        &toml_path,
+        "[package]\nname = \"synergy\"\nversion = \"0.1.0\"\n\n[capabilities]\nallow = [\"io\"]\n",
+    )
+    .unwrap();
+
+    let app_uri = path_to_file_uri(&app_path);
+    let c_ext_uri = path_to_file_uri(&c_ext_path);
+    let mut lsp = LspSession::spawn(zelo);
+    lsp.send(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#);
+    let init_resp = lsp.recv();
+    assert!(init_resp.contains("\"version\":\"1.3.0\""), "init: {}", init_resp);
+
+    lsp.send(&format!(
+        "{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{}\",\"languageId\":\"zelo\",\"version\":1,\"text\":\"{}\"}}}}}}",
+        escape_json(&app_uri),
+        escape_json(app_src)
+    ));
+    let diag_denied = lsp.recv();
+    assert!(
+        diag_denied.contains("E0402"),
+        "expected E0402 when zelo.toml omits `ffi`, got: {}",
+        diag_denied
+    );
+
+    // Grant `ffi` in `zelo.toml` and trigger `didChange`: diagnostics must clear to `[]`!
+    fs::write(
+        &toml_path,
+        "[package]\nname = \"synergy\"\nversion = \"0.1.0\"\n\n[capabilities]\nallow = [\"io\", \"ffi\"]\n",
+    )
+    .unwrap();
+    lsp.send(&format!(
+        "{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{{\"textDocument\":{{\"uri\":\"{}\",\"version\":2}},\"contentChanges\":[{{\"text\":\"{}\"}}]}}}}",
+        escape_json(&app_uri),
+        escape_json(app_src)
+    ));
+    let diag_ok = lsp.recv();
+    assert!(
+        diag_ok.contains("\"diagnostics\":[]"),
+        "expected clean LSP diagnostics once `ffi` is allowed, got: {}",
+        diag_ok
+    );
+
+    // Cross-file `textDocument/definition` & `textDocument/hover` on `cx.c_strlen`
+    let (def_line, def_col) = find_needle_lsp_pos(app_src, "c_strlen(p0)");
+    lsp.send(&format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/definition\",\"params\":{{\"textDocument\":{{\"uri\":\"{}\"}},\"position\":{{\"line\":{},\"character\":{}}}}}}}",
+        escape_json(&app_uri),
+        def_line,
+        def_col + 2
+    ));
+    let def_resp = lsp.recv();
+    assert!(
+        def_resp.contains(&c_ext_uri),
+        "expected cross-file jump to c_ext.zl extern fn, got: {}",
+        def_resp
+    );
+
+    lsp.send(&format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/hover\",\"params\":{{\"textDocument\":{{\"uri\":\"{}\"}},\"position\":{{\"line\":{},\"character\":{}}}}}}}",
+        escape_json(&app_uri),
+        def_line,
+        def_col + 2
+    ));
+    let hover_resp = lsp.recv();
+    assert!(
+        hover_resp.contains("extern") && hover_resp.contains("c_strlen"),
+        "expected extern fn hover signature, got: {}",
+        hover_resp
+    );
+
+    // Dot-completion on `view.` (`View2D<f32>`) and `p0.` (`Ptr<u8>`)
+    let (vline, vcol) = find_needle_lsp_pos(app_src, "view.set(");
+    lsp.send(&format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"textDocument/completion\",\"params\":{{\"textDocument\":{{\"uri\":\"{}\"}},\"position\":{{\"line\":{},\"character\":{}}}}}}}",
+        escape_json(&app_uri),
+        vline,
+        vcol + 5
+    ));
+    let vcomp = lsp.recv();
+    for m in ["\"label\":\"get\"", "\"label\":\"set\"", "\"label\":\"row\"", "\"label\":\"rows\""] {
+        assert!(vcomp.contains(m), "View2D dot-completion missing {}: {}", m, vcomp);
+    }
+
+    let (pline, pcol) = find_needle_lsp_pos(app_src, "p0.is_null()");
+    lsp.send(&format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/completion\",\"params\":{{\"textDocument\":{{\"uri\":\"{}\"}},\"position\":{{\"line\":{},\"character\":{}}}}}}}",
+        escape_json(&app_uri),
+        pline,
+        pcol + 3
+    ));
+    let pcomp = lsp.recv();
+    assert!(
+        pcomp.contains("\"label\":\"is_null\"") && pcomp.contains("\"label\":\"addr\""),
+        "Ptr<u8> dot-completion missing methods: {}",
+        pcomp
+    );
+    lsp.shutdown();
+
+    // 3. Compile & execute with `--release` + `ZELO_DSYM=1` and verify:
+    //    - `zl_gpu_rowpar_` 256-thread Metal 4 kernel lowering
+    //    - Exact FFI + zlib + View2D + GPU sum (`(150 + 300 + 450 + 600) + 15 + 14 = 1529`)
+    //    - DWARF `.dSYM` resolves `synergy_app.zl` source lines!
+    let bin_path = tmp.join("synergy_bin");
+    let build = Command::new(zelo)
+        .env("ZELO_DSYM", "1")
+        .args([
+            "build",
+            "--release",
+            "--no-cache",
+            app_path.to_str().unwrap(),
+            "-o",
+            bin_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build synergy_app");
+    assert!(
+        build.status.success(),
+        "build synergy_app failed:\n{}\n{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let bin_bytes = fs::read(&bin_path).expect("read synergy_bin");
+    assert!(
+        bin_bytes.windows(b"zl_gpu_rowpar_".len()).any(|w| w == b"zl_gpu_rowpar_"),
+        "expected Metal 4 row-parallel `zl_gpu_rowpar_` kernel in unified binary"
+    );
+
+    let run = Command::new(&bin_path).output().expect("run synergy_bin");
+    assert!(
+        run.status.success() && String::from_utf8_lossy(&run.stdout).trim() == "1529",
+        "expected 1529 from unified FFI+Tensor+Metal4+RAII binary, got:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    let dsym_path = tmp.join("synergy_bin.dSYM");
+    let dd = Command::new("/usr/bin/dwarfdump")
+        .args(["--debug-info", "--debug-line", dsym_path.to_str().unwrap()])
+        .output()
+        .expect("dwarfdump synergy_bin.dSYM");
+    let dd_out = String::from_utf8_lossy(&dd.stdout);
+    assert!(
+        dd.status.success() && dd_out.contains("synergy_app.zl") && dd_out.contains("zelo 1.3.0"),
+        "dwarfdump missing synergy_app.zl or zelo 1.3.0:\n{}",
+        dd_out
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+

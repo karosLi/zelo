@@ -776,4 +776,30 @@ mod tests {
         run_egraph_pass(&mut hir, &mut stats);
         assert!(stats.egraph_rewrites > 0);
     }
+
+    #[test]
+    fn egraph_and_partial_eval_preserve_extern_c_call_side_effects() {
+        let src = r#"
+            extern "C" fn c_side_effect(x: i32) -> i64
+            @specialize
+            fn compute(scale: i64, v: i32) -> i64 with ffi {
+                (c_side_effect(v) * scale) + (c_side_effect(v) - c_side_effect(v))
+            }
+            fn main() -> i64 with ffi {
+                compute(0, 7)
+            }
+        "#;
+        let ast = parse_program(src).unwrap();
+        let mut hir = lower_and_monomorphize(&ast).unwrap();
+        assert!(crate::pure_eval::is_program_pure_closed(&hir).is_err());
+        let _ = crate::optimize_program(&mut hir);
+        // Verify `c_side_effect` calls inside specialized `compute` were NOT annihilated by `0 * call` or `call - call`!
+        let spec_fn = hir
+            .functions
+            .iter()
+            .find(|f| f.name.starts_with("compute__spec_"))
+            .expect("expected specialized compute");
+        let ir_dbg = format!("{:?}", spec_fn.body);
+        assert_eq!(ir_dbg.matches("c_side_effect").count(), 3);
+    }
 }

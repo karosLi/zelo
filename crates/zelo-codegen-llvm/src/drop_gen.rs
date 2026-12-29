@@ -23,7 +23,7 @@ pub fn llvm_ty_str(ty: &Ty) -> String {
         Ty::F32 => "float".into(),
         Ty::F16 => "half".into(),
         Ty::Bool => "i1".into(),
-        Ty::Str | Ty::Ref { .. } | Ty::Map(_, _) => "ptr".into(),
+        Ty::Str | Ty::Ptr { .. } | Ty::Ref { .. } | Ty::Map(_, _) => "ptr".into(),
         Ty::Void => "void".into(),
         Ty::Vec(_) | Ty::Slice(_) => "%ZeloVec".into(),
         Ty::Struct(s) => format!("%struct.{}", s),
@@ -76,9 +76,14 @@ fn llvm_abi_size_align_inner(
         Ty::Bool | Ty::U8 => (1, 1),
         Ty::F16 => (2, 2),
         Ty::I32 | Ty::U32 | Ty::F32 => (4, 4),
-        Ty::I64 | Ty::U64 | Ty::F64 | Ty::Str | Ty::Ref { .. } | Ty::Map(_, _) | Ty::SharedTile { .. } => {
-            (8, 8)
-        }
+        Ty::I64
+        | Ty::U64
+        | Ty::F64
+        | Ty::Str
+        | Ty::Ptr { .. }
+        | Ty::Ref { .. }
+        | Ty::Map(_, _)
+        | Ty::SharedTile { .. } => (8, 8),
         Ty::Vec(_) | Ty::Slice(_) => (24, 8), // `%ZeloVec = type { i64, i64, ptr }`
         Ty::Table(tname) => {
             let ncols = tables.get(tname).map(|t| t.columns.len()).unwrap_or(0);

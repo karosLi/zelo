@@ -60,6 +60,9 @@ enum Flow {
 /// Checks whether the program is effect-verified pure & closed (zero external inputs:
 /// no `clock`, `env`, `fs`, `net`, `rand` effects — pure computation + optional `io` stdout only).
 pub fn is_program_pure_closed(prog: &HirProgram) -> Result<(), String> {
+    if !prog.extern_fns.is_empty() {
+        return Err("program declares impure `extern \"C\"` FFI functions".into());
+    }
     for f in &prog.functions {
         for eff in &f.effects {
             match eff.as_str() {

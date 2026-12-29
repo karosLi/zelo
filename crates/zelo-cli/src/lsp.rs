@@ -117,7 +117,7 @@ impl LspServer {
             "initialize" => {
                 let id_str = id.unwrap_or_else(|| "null".to_string());
                 vec![format!(
-                    "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"capabilities\":{{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"documentSymbolProvider\":true,\"inlayHintProvider\":true,\"completionProvider\":{{\"triggerCharacters\":[\".\",\":\"]}}}},\"serverInfo\":{{\"name\":\"zelo-lsp\",\"version\":\"1.2.0\"}}}}}}",
+                    "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"capabilities\":{{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"documentSymbolProvider\":true,\"inlayHintProvider\":true,\"completionProvider\":{{\"triggerCharacters\":[\".\",\":\"]}}}},\"serverInfo\":{{\"name\":\"zelo-lsp\",\"version\":\"1.3.0\"}}}}}}",
                     id_str
                 )]
             }
@@ -332,6 +332,14 @@ impl LspServer {
                             format_fn_sig(f)
                         ));
                     }
+                    if let Some(ef) = m.ast.extern_fns.iter().find(|ef| ef.name == sym.ident) {
+                        return Some(format!(
+                            "**extern \"C\" fn `{}.{}`** `{}`",
+                            qual,
+                            ef.name,
+                            format_extern_fn_sig(ef)
+                        ));
+                    }
                 }
                 if let Some(spec) = resolve_std_alias(&ws.root_ast, qual) {
                     if let Some((_, sig)) = spec.exports.iter().find(|(n, _)| *n == sym.ident) {
@@ -352,6 +360,16 @@ impl LspServer {
                     "**table `{}`** (16 KiB-aligned SoA, zero-copy Metal GPU & NEON ready)\n\nColumns: `{}`",
                     t.name,
                     cols.join(", ")
+                ));
+            }
+        }
+        for ef in &ws.root_ast.extern_fns {
+            if ef.span.line == line_1 {
+                return Some(format!(
+                    "**extern \"{}\" fn `{}`** `{}`",
+                    ef.abi,
+                    ef.name,
+                    format_extern_fn_sig(ef)
                 ));
             }
         }
@@ -537,6 +555,16 @@ impl LspServer {
                                             ));
                                         }
                                     }
+                                    for ef in &mod_info.ast.extern_fns {
+                                        if !ef.name.starts_with("__") && ef.name.starts_with(&partial)
+                                        {
+                                            items.push(format_completion_item(
+                                                &ef.name,
+                                                3,
+                                                &format_extern_fn_sig(ef),
+                                            ));
+                                        }
+                                    }
                                     for c in &mod_info.ast.consts {
                                         if c.name.starts_with(&partial) {
                                             items.push(format_completion_item(
@@ -611,6 +639,11 @@ impl LspServer {
                     }
                     CompletionTrigger::DoubleColon { type_name, partial } => {
                         let mut items = Vec::new();
+                        if matches!(type_name.as_str(), "Ptr" | "MutPtr") {
+                            if "null".starts_with(&partial) {
+                                items.push(format_completion_item("null", 3, "fn() -> Self"));
+                            }
+                        }
                         if matches!(type_name.as_str(), "Vec" | "Map") {
                             for (m, sig) in [
                                 ("new", "fn() -> Self"),
@@ -696,7 +729,8 @@ impl LspServer {
             ),
             ("become", "Guaranteed O(1)-stack tail call (musttail)"),
             ("requires", "Octagon/DBM verified precondition contract"),
-            ("with", "Algebraic capability row (io, env, clock, fs)"),
+            ("extern \"C\" fn", "Capability-gated outbound C ABI declaration (`with ffi`)"),
+            ("with", "Algebraic capability row (io, env, clock, fs, net, ffi)"),
             ("use std.", "Import embedded Zelo standard library module"),
         ];
         for (kw, detail) in kws {
@@ -723,6 +757,13 @@ impl LspServer {
             }
             for f in &ws.root_ast.functions {
                 items.push(format_completion_item(&f.name, 3, &format_fn_sig(f)));
+            }
+            for ef in &ws.root_ast.extern_fns {
+                items.push(format_completion_item(
+                    &ef.name,
+                    3,
+                    &format_extern_fn_sig(ef),
+                ));
             }
             for t in &ws.merged_ast.tables {
                 items.push(format_completion_item(&t.name, 22, "table (SoA)"));
@@ -815,6 +856,8 @@ impl LspServer {
                 ));
             }
             return LoadedWorkspace {
+                std_structs: collect_imported_std_structs(&merged_ast).0,
+                std_impls: collect_imported_std_structs(&merged_ast).1,
                 root_ast,
                 merged_ast,
                 direct_modules,
@@ -858,9 +901,13 @@ impl LspServer {
             &mut load_diags,
         );
 
+        let (std_structs, std_impls) = collect_imported_std_structs(&merged_ast);
+
         LoadedWorkspace {
             root_ast,
             merged_ast,
+            std_structs,
+            std_impls,
             direct_modules,
             import_targets,
             all_modules,
@@ -1066,6 +1113,20 @@ impl LspServer {
                     local_fn_renames.insert(f.name.clone(), format!("{}__{}", prefix, f.name));
                 }
             }
+            for ef in &sub.extern_fns {
+                if !ef.name.starts_with("mod_") {
+                    local_fn_renames.insert(ef.name.clone(), format!("{}__{}", prefix, ef.name));
+                }
+            }
+            for mut ef in sub.extern_fns {
+                if let Some(new_name) = local_fn_renames.get(&ef.name).cloned() {
+                    if ef.link_name.is_none() {
+                        ef.link_name = Some(ef.name.clone());
+                    }
+                    ef.name = new_name;
+                }
+                prog.extern_fns.push(ef);
+            }
             for mut f in sub.functions {
                 if let Some(new_name) = local_fn_renames.get(&f.name).cloned() {
                     f.name = new_name;
@@ -1129,6 +1190,8 @@ struct LoadedModule {
 struct LoadedWorkspace {
     root_ast: Program,
     merged_ast: Program,
+    std_structs: Vec<StructDecl>,
+    std_impls: Vec<ImplDecl>,
     direct_modules: HashMap<String, LoadedModule>,
     import_targets: Vec<(Span, String)>,
     all_modules: Vec<LoadedModule>,
@@ -1643,6 +1706,13 @@ fn infer_expr_type(
             method,
             ..
         } => {
+            if matches!(type_name.as_str(), "Ptr" | "MutPtr") && method == "null" {
+                let elem = type_args.first().cloned().unwrap_or(TypeExpr::U8);
+                return Some(TypeExpr::Named {
+                    name: type_name.clone(),
+                    type_args: vec![elem],
+                });
+            }
             if type_name == "Vec" {
                 let elem = type_args.first().cloned().unwrap_or(TypeExpr::I64);
                 return Some(TypeExpr::Vec(Box::new(elem)));
@@ -1701,15 +1771,23 @@ fn infer_expr_type(
                     type_args,
                 ));
             }
+            if let Some(ef) = ws.merged_ast.extern_fns.iter().find(|ef| ef.name == *callee) {
+                return Some(ef.ret_ty.clone());
+            }
             None
         }
         ExprKind::MethodCall {
-            receiver, method, ..
+            receiver,
+            method,
+            args,
         } => {
             if let ExprKind::Var(alias) = &receiver.kind {
                 if let Some(m) = ws.direct_modules.get(alias) {
                     if let Some(f) = m.ast.functions.iter().find(|f| f.name == *method) {
                         return Some(f.ret_ty.clone());
+                    }
+                    if let Some(ef) = m.ast.extern_fns.iter().find(|ef| ef.name == *method) {
+                        return Some(ef.ret_ty.clone());
                     }
                 }
                 if let Some(spec) =
@@ -1718,7 +1796,24 @@ fn infer_expr_type(
                     let full_name = format!("std_{}__{}", spec.name, method);
                     if let Ok(std_ast) = parse_program(spec.source) {
                         if let Some(f) = std_ast.functions.iter().find(|f| f.name == full_name) {
-                            return Some(f.ret_ty.clone());
+                            let mut inferred_targs = Vec::new();
+                            if !f.type_params.is_empty() {
+                                if let Some(first_arg) = args.first() {
+                                    if let Some(aty) = infer_expr_type(&first_arg.expr, ws, env) {
+                                        match unwrap_ref_type(&aty) {
+                                            TypeExpr::Vec(e) | TypeExpr::Slice(e) => {
+                                                inferred_targs.push(*e);
+                                            }
+                                            other => inferred_targs.push(other),
+                                        }
+                                    }
+                                }
+                            }
+                            return Some(substitute_type_params(
+                                &f.ret_ty,
+                                &f.type_params,
+                                &inferred_targs,
+                            ));
                         }
                     }
                 }
@@ -1726,11 +1821,41 @@ fn infer_expr_type(
             let rty = unwrap_ref_type(&infer_expr_type(receiver, ws, env)?);
             match (&rty, method.as_str()) {
                 (_, "len") => Some(TypeExpr::I64),
+                (TypeExpr::Vec(elem) | TypeExpr::Slice(elem), "as_ptr") => Some(TypeExpr::Named {
+                    name: "Ptr".into(),
+                    type_args: vec![(**elem).clone()],
+                }),
+                (TypeExpr::Vec(elem) | TypeExpr::Slice(elem), "as_mut_ptr") => {
+                    Some(TypeExpr::Named {
+                        name: "MutPtr".into(),
+                        type_args: vec![(**elem).clone()],
+                    })
+                }
+                (TypeExpr::Str, "as_ptr") => Some(TypeExpr::Named {
+                    name: "Ptr".into(),
+                    type_args: vec![TypeExpr::U8],
+                }),
+                (TypeExpr::Named { name, .. }, "is_null")
+                    if matches!(name.as_str(), "Ptr" | "MutPtr") =>
+                {
+                    Some(TypeExpr::Bool)
+                }
+                (TypeExpr::Named { name, .. }, "addr")
+                    if matches!(name.as_str(), "Ptr" | "MutPtr") =>
+                {
+                    Some(TypeExpr::I64)
+                }
+                (TypeExpr::Named { name, type_args }, "as_const") if name == "MutPtr" => {
+                    Some(TypeExpr::Named {
+                        name: "Ptr".into(),
+                        type_args: type_args.clone(),
+                    })
+                }
                 (TypeExpr::Map(_, v), "get_or") => Some((**v).clone()),
                 (TypeExpr::Map(_, _), "contains" | "remove") => Some(TypeExpr::Bool),
                 _ => {
                     let (tname, targs) = type_name_and_args(&rty);
-                    for im in &ws.merged_ast.impls {
+                    for im in ws.merged_ast.impls.iter().chain(ws.std_impls.iter()) {
                         if im.target_name == tname {
                             if let Some(m) = im.methods.iter().find(|m| m.name == *method) {
                                 let mut r =
@@ -1825,8 +1950,16 @@ fn simple_infer_standalone(expr: &Expr, env: &LocalTypeEnv) -> Option<TypeExpr> 
         ExprKind::StaticCall {
             type_name,
             type_args,
+            method,
             ..
         } => {
+            if matches!(type_name.as_str(), "Ptr" | "MutPtr") && method == "null" {
+                let elem = type_args.first().cloned().unwrap_or(TypeExpr::U8);
+                return Some(TypeExpr::Named {
+                    name: type_name.clone(),
+                    type_args: vec![elem],
+                });
+            }
             if type_name == "Vec" {
                 Some(TypeExpr::Vec(Box::new(
                     type_args.first().cloned().unwrap_or(TypeExpr::I64),
@@ -1876,7 +2009,13 @@ fn resolve_field_type(base_ty: &TypeExpr, field: &str, ws: &LoadedWorkspace) -> 
                     return Some(TypeExpr::Slice(Box::new(col.ty.clone())));
                 }
             }
-            if let Some(st) = ws.merged_ast.structs.iter().find(|s| s.name == name) {
+            if let Some(st) = ws
+                .merged_ast
+                .structs
+                .iter()
+                .chain(ws.std_structs.iter())
+                .find(|s| s.name == name)
+            {
                 if let Some(fld) = st.fields.iter().find(|f| f.name == field) {
                     return Some(substitute_type_params(&fld.ty, &st.type_params, &type_args));
                 }
@@ -1906,9 +2045,22 @@ fn build_type_dot_completions(
             let et = format_type(elem);
             push_unique("len", 2, "fn(self) -> i64");
             push_unique("push", 2, &format!("fn(mut self, value: {}) -> void", et));
+            push_unique("as_ptr", 2, &format!("fn(self) -> Ptr<{}> with ffi", et));
+            push_unique(
+                "as_mut_ptr",
+                2,
+                &format!("fn(mut self) -> MutPtr<{}> with ffi", et),
+            );
         }
-        TypeExpr::Slice(_) => {
+        TypeExpr::Slice(elem) => {
+            let et = format_type(elem);
             push_unique("len", 2, "fn(self) -> i64");
+            push_unique("as_ptr", 2, &format!("fn(self) -> Ptr<{}> with ffi", et));
+            push_unique(
+                "as_mut_ptr",
+                2,
+                &format!("fn(mut self) -> MutPtr<{}> with ffi", et),
+            );
         }
         TypeExpr::Map(k, v) => {
             let kt = format_type(k);
@@ -1934,8 +2086,20 @@ fn build_type_dot_completions(
         }
         TypeExpr::Str => {
             push_unique("len", 2, "fn(self) -> i64");
+            push_unique("as_ptr", 2, "fn(self) -> Ptr<u8> with ffi");
         }
         TypeExpr::Named { name, type_args } => {
+            if matches!(name.as_str(), "Ptr" | "MutPtr") {
+                push_unique("is_null", 2, "fn(self) -> bool");
+                push_unique("addr", 2, "fn(self) -> i64");
+                if name == "MutPtr" {
+                    let et = type_args
+                        .first()
+                        .map(format_type)
+                        .unwrap_or_else(|| "u8".into());
+                    push_unique("as_const", 2, &format!("fn(self) -> Ptr<{}>", et));
+                }
+            }
             if let Some(tbl) = ws.merged_ast.tables.iter().find(|t| t.name == *name) {
                 for col in &tbl.columns {
                     push_unique(
@@ -1955,7 +2119,13 @@ fn build_type_dot_completions(
                     2,
                     &format!("fn(mut self, {}) -> void", push_cols.join(", ")),
                 );
-            } else if let Some(st) = ws.merged_ast.structs.iter().find(|s| s.name == *name) {
+            } else if let Some(st) = ws
+                .merged_ast
+                .structs
+                .iter()
+                .chain(ws.std_structs.iter())
+                .find(|s| s.name == *name)
+            {
                 for fld in &st.fields {
                     let fty = substitute_type_params(&fld.ty, &st.type_params, type_args);
                     push_unique(&fld.name, 5, &format!("field: {}", format_type(&fty)));
@@ -1967,7 +2137,7 @@ fn build_type_dot_completions(
 
     // Attach all matching `impl` instance methods for `clean_ty` (works on structs, Vec, Slice, Map, primitives, enums)
     let (target_name, target_args) = type_name_and_args(&clean_ty);
-    for im in &ws.merged_ast.impls {
+    for im in ws.merged_ast.impls.iter().chain(ws.std_impls.iter()) {
         if im.target_name == target_name && impl_matches_type_args(im, &target_args) {
             for m in &im.methods {
                 if m.params.first().is_some_and(|p| p.name == "self") {
@@ -2112,6 +2282,11 @@ fn find_decl_in_program(prog: &Program, name: &str) -> Option<(Span, &'static st
     for f in &prog.functions {
         if f.name == name {
             return Some((f.span, "fn"));
+        }
+    }
+    for ef in &prog.extern_fns {
+        if ef.name == name {
+            return Some((ef.span, "extern fn"));
         }
     }
     for t in &prog.tables {
@@ -2437,6 +2612,58 @@ fn format_fn_sig(f: &FnDecl) -> String {
     format!("fn({}) -> {}{}", params.join(", "), format_type(&f.ret_ty), eff)
 }
 
+fn format_extern_fn_sig(ef: &ExternFnDecl) -> String {
+    let params: Vec<String> = ef
+        .params
+        .iter()
+        .map(|p| {
+            let prefix = match p.mode {
+                ParamMode::Mut => "mut ",
+                ParamMode::Ref => "ref ",
+                ParamMode::Take => "take ",
+                ParamMode::Read => "",
+            };
+            format!("{}{}: {}", prefix, p.name, format_type(&p.ty))
+        })
+        .collect();
+    let eff = if ef.effects.is_empty() {
+        String::new()
+    } else {
+        format!(" with {}", ef.effects.join(", "))
+    };
+    format!(
+        "extern \"{}\" fn({}) -> {}{}",
+        ef.abi,
+        params.join(", "),
+        format_type(&ef.ret_ty),
+        eff
+    )
+}
+
+fn collect_imported_std_structs(prog: &Program) -> (Vec<StructDecl>, Vec<ImplDecl>) {
+    let mut structs = Vec::new();
+    let mut impls = Vec::new();
+    let mut seen = HashSet::new();
+    for imp in &prog.imports {
+        if imp.local_path.is_none() && imp.path.len() >= 2 && imp.path[0] == "std" {
+            let mod_name = &imp.path[1];
+            if seen.insert(mod_name.clone()) {
+                if let Some(spec) = find_std_module(mod_name) {
+                    if let Ok(std_ast) = parse_program(spec.source) {
+                        for st in std_ast.structs {
+                            if !structs.iter().any(|x: &StructDecl| x.name == st.name) {
+                                structs.push(st);
+                            }
+                        }
+                        impls.extend(std_ast.impls);
+                    }
+                }
+            }
+        }
+    }
+    (structs, impls)
+}
+
 fn build_document_symbols(src: &str) -> Vec<String> {
     let Some((_, ast)) = parse_with_recovery(src, None) else {
         return Vec::new();
@@ -2479,6 +2706,15 @@ fn build_document_symbols(src: &str) -> Vec<String> {
             14,
             &format!("const {}", format_type(&c.ty)),
             c.span,
+        );
+    }
+    for ef in &ast.extern_fns {
+        push_sym(
+            &mut syms,
+            &ef.name,
+            12,
+            &format!("extern \"{}\" fn -> {}", ef.abi, format_type(&ef.ret_ty)),
+            ef.span,
         );
     }
     for f in &ast.functions {
@@ -2624,6 +2860,12 @@ fn tag_program_sandbox(
         if tr.package_origin.is_none() {
             tr.package_origin = origin.clone();
             tr.allowed_caps = allowed_caps.clone();
+        }
+    }
+    for ef in &mut prog.extern_fns {
+        if ef.package_origin.is_none() {
+            ef.package_origin = origin.clone();
+            ef.allowed_caps = allowed_caps.clone();
         }
     }
 }
