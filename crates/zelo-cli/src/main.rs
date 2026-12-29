@@ -1,4 +1,5 @@
 mod bench_runner;
+mod bindings_gen;
 mod doc_gen;
 mod fmt;
 mod lsp;
@@ -84,7 +85,7 @@ fn print_usage() {
 Usage:\n  \
   zelo check <file.zl> [--diag-format json] [--incremental]\n  \
   zelo proofs <file.zl> [--json]\n  \
-  zelo build <file.zl> [--dev | --release | --supercompile] [--no-cache] [--target macos-arm64|linux-x64|wasm32] [-o <out>]\n  \
+  zelo build <file.zl> [--dev | --release | --supercompile | --lib] [--header <out.h>] [--emit-python <out.py>] [--emit-swift <dir|out.swift>] [--no-cache] [--target macos-arm64|linux-x64|wasm32] [-o <out>]\n  \
   zelo run <file.zl> [--jit | --dev | --release] [-- <args...>]\n  \
   zelo test [path] [--filter <substr>] [--release] [--json]\n  \
   zelo bench [path...] [--filter <substr>] [--iters N] [--samples S] [--dev] [--json]\n  \
@@ -425,6 +426,8 @@ fn cmd_build(args: &[String]) -> i32 {
     let mut file = None;
     let mut out_path = None;
     let mut header_path: Option<PathBuf> = None;
+    let mut emit_python_path: Option<PathBuf> = None;
+    let mut emit_swift_path: Option<PathBuf> = None;
     let mut mode = BuildMode::DevDirect;
     let mut target = default_host_target();
     let mut quiet = false;
@@ -450,6 +453,14 @@ fn cmd_build(args: &[String]) -> i32 {
             }
             "--header" if i + 1 < args.len() => {
                 header_path = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--emit-python" if i + 1 < args.len() => {
+                emit_python_path = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--emit-swift" if i + 1 < args.len() => {
+                emit_swift_path = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
             "--no-proof-elision" => {
@@ -497,6 +508,10 @@ fn cmd_build(args: &[String]) -> i32 {
         eprintln!("zelo build: missing input file");
         return 2;
     };
+    if !build_lib && (emit_python_path.is_some() || emit_swift_path.is_some()) {
+        eprintln!("zelo build error: `--emit-python` and `--emit-swift` require `--lib`");
+        return 2;
+    }
     let out = out_path.unwrap_or_else(|| {
         let stem = Path::new(&path)
             .file_stem()
@@ -576,6 +591,18 @@ fn cmd_build(args: &[String]) -> i32 {
         let rt = find_runtime_c();
         match build_c_library_llvm(&hir, &proofs, &out, &hdr, &rt, &cache_dir_path(), "default<O3>") {
             Ok(st) => {
+                if let Some(ref py_out) = emit_python_path {
+                    if let Err(e) = bindings_gen::emit_python_bindings(&hir, &out, py_out) {
+                        eprintln!("zelo build --lib --emit-python error: {}", e);
+                        return 1;
+                    }
+                }
+                if let Some(ref swift_out) = emit_swift_path {
+                    if let Err(e) = bindings_gen::emit_swift_bindings(&hir, &out, &hdr, swift_out) {
+                        eprintln!("zelo build --lib --emit-swift error: {}", e);
+                        return 1;
+                    }
+                }
                 if !quiet {
                     println!(
                         "built C ABI library {} + header {} ({} LLVM 22 -O3, ir {:.2}ms + llvm {:.2}ms + ld {:.2}ms) in {:.2}ms (elided {} bounds, {} div0)",
