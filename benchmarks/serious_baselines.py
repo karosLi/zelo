@@ -1213,17 +1213,18 @@ def bench_llm_smollm2(work_dir: Path) -> Dict[str, Any]:
         quants_out[quant] = q_entry
 
     diagnostic = [
-        "1. v1.6.0 upgrades applied: FP16 KV-cache (`kv_f16=1`), on-load GPU Q8_0/Q4_0 quantization "
-        "of tied `lm_head` (`quant_tied_lm_head=1`), 256-thread SRAM-cached wide GEMV (`a_sh[2048]`), "
-        "precomputed GPU RoPE tables, branchless `head_dim==64` GQA FlashAttention, and GPU block-256 "
-        "greedy argmax.",
+        "1. v1.7.0 upgrades applied: GPU-private FP16 dequant scratchpad + coalesced `zl_dequant_q{8,4}_to_f16` "
+        "+ Metal 4 Neural Accelerator `mpp::tensor_ops::matmul2d` prefill dispatch (`M>=16`) and full-layer "
+        "pre-warm before `t_pf0`, on top of v1.6.0's FP16 KV-cache, on-load GPU Q8_0/Q4_0 tied `lm_head`, "
+        "256-thread SRAM-cached wide GEMV (`a_sh[2048]`), precomputed GPU RoPE tables, branchless `head_dim==64` "
+        "GQA FlashAttention, and GPU block-256 greedy argmax.",
         "2. Remaining dispatch count (~273 Metal dispatches/token across 30 layers) versus "
         "llama.cpp's hand-fused C++/MSL graph.",
         "3. On-disk model size still includes the FP16 tied embedding table (`model.embed_tokens.weight`) "
         "for exact lookup and on-load GPU quantization into Q8_0/Q4_0 `lm_head`.",
     ]
 
-    print("\n  Diagnostic — v1.6.0 SmolLM2-135M Metal 4 notes vs llama.cpp:")
+    print("\n  Diagnostic — v1.7.0 SmolLM2-135M Metal 4 notes vs llama.cpp:")
     for line in diagnostic:
         print(f"    - {line}")
 

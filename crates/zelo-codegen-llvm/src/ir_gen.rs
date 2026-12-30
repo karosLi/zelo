@@ -844,6 +844,22 @@ declare void @zelo_json_parse_tape(ptr, ptr, i64)
 declare void @zelo_str_to_u8_vec(ptr, ptr)
 declare void @zelo_empty_u8_slice(ptr)
 declare ptr @zelo_json_tape_unescape(ptr, i64, i64)
+declare i64 @zelo_regex_compile(ptr)
+declare void @zelo_regex_free(i64)
+declare i8 @zelo_regex_is_match_slice(i64, ptr, i64)
+declare i64 @zelo_regex_find_span_slice(i64, ptr, i64)
+declare i64 @zelo_regex_count_matches_slice(i64, ptr, i64)
+declare i64 @zelo_regex_count_lines_slice(i64, ptr, i64)
+declare i64 @zelo_regex_par_count_lines_slice(i64, ptr, i64)
+declare i64 @zelo_regex_grep_file_count(i64, ptr)
+declare void @abort()
+declare ptr @zelo_json_query_path_str(ptr, i64, ptr)
+declare i64 @zelo_json_query_path_i64(ptr, i64, ptr, i64)
+declare i64 @zelo_json_stream_sum_i64(ptr, i64, ptr, ptr)
+declare double @zelo_json_stream_sum_f64(ptr, i64, ptr, ptr)
+declare i64 @zelo_json_stream_count_eq_str(ptr, i64, ptr, ptr, ptr)
+declare i64 @zelo_json_stream_filter_sum_i64(ptr, i64, ptr, ptr, ptr, ptr)
+declare i64 @zelo_json_par_ndjson_filter_sum_i64(ptr, i64, ptr, ptr, ptr)
 declare i8 @zelo_json_tape_key_eq(ptr, i64, i64, ptr)
 declare i64 @zelo_json_tape_i64(ptr, i64, i64, i64)
 declare double @zelo_json_tape_f64(ptr, i64, i64, double)
@@ -4981,6 +4997,18 @@ impl<'a, 'b> FnGen<'a, 'b> {
     }
 
     fn emit_call(&mut self, callee: &str, args: &[(ParamMode, HirExpr)], ret_ty: &Ty) -> String {
+        if callee.starts_with("__eff_perform__") {
+            let _ = writeln!(self.body, "  call void @abort()");
+            return if *ret_ty == Ty::Void {
+                "void".into()
+            } else if ret_ty.is_float() {
+                "0.0".into()
+            } else if *ret_ty == Ty::Str {
+                "null".into()
+            } else {
+                "0".into()
+            };
+        }
         match callee {
             "println_i64" | "println" if args.len() == 1 && args[0].1.ty.is_int() => {
                 let raw = self.emit_expr(&args[0].1);
@@ -5639,6 +5667,134 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 0", len, raw);
                 let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 2", ptr, raw);
                 let _ = writeln!(self.body, "  {} = call ptr @zelo_json_tape_unescape(ptr {}, i64 {}, i64 {})", r, ptr, len, off);
+                return r;
+            }
+            "__rt_regex_compile" => {
+                let pat = self.emit_expr(&args[0].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_regex_compile(ptr {})", r, pat);
+                return r;
+            }
+            "__rt_regex_free" => {
+                let h = self.emit_expr(&args[0].1);
+                let _ = writeln!(self.body, "  call void @zelo_regex_free(i64 {})", h);
+                return "void".into();
+            }
+            "__rt_regex_is_match_slice" => {
+                let h = self.emit_expr(&args[0].1);
+                let s = self.emit_expr(&args[1].1);
+                let len = self.fresh_tmp();
+                let ptr = self.fresh_tmp();
+                let r8 = self.fresh_tmp();
+                let r1 = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 0", len, s);
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 2", ptr, s);
+                let _ = writeln!(self.body, "  {} = call i8 @zelo_regex_is_match_slice(i64 {}, ptr {}, i64 {})", r8, h, ptr, len);
+                let _ = writeln!(self.body, "  {} = icmp ne i8 {}, 0", r1, r8);
+                return r1;
+            }
+            "__rt_regex_find_span_slice" | "__rt_regex_count_matches_slice"
+            | "__rt_regex_count_lines_slice" | "__rt_regex_par_count_lines_slice" => {
+                let h = self.emit_expr(&args[0].1);
+                let s = self.emit_expr(&args[1].1);
+                let len = self.fresh_tmp();
+                let ptr = self.fresh_tmp();
+                let r = self.fresh_tmp();
+                let rt = match callee {
+                    "__rt_regex_find_span_slice" => "@zelo_regex_find_span_slice",
+                    "__rt_regex_count_matches_slice" => "@zelo_regex_count_matches_slice",
+                    "__rt_regex_count_lines_slice" => "@zelo_regex_count_lines_slice",
+                    _ => "@zelo_regex_par_count_lines_slice",
+                };
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 0", len, s);
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 2", ptr, s);
+                let _ = writeln!(self.body, "  {} = call i64 {}(i64 {}, ptr {}, i64 {})", r, rt, h, ptr, len);
+                return r;
+            }
+            "__rt_regex_grep_file_count" => {
+                let h = self.emit_expr(&args[0].1);
+                let p = self.emit_expr(&args[1].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_regex_grep_file_count(i64 {}, ptr {})", r, h, p);
+                return r;
+            }
+            "__rt_json_query_path_str" => {
+                let raw = self.emit_expr(&args[0].1);
+                let path = self.emit_expr(&args[1].1);
+                let len = self.fresh_tmp();
+                let ptr = self.fresh_tmp();
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 0", len, raw);
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 2", ptr, raw);
+                let _ = writeln!(self.body, "  {} = call ptr @zelo_json_query_path_str(ptr {}, i64 {}, ptr {})", r, ptr, len, path);
+                return r;
+            }
+            "__rt_json_query_path_i64" => {
+                let raw = self.emit_expr(&args[0].1);
+                let path = self.emit_expr(&args[1].1);
+                let def_v = self.emit_expr(&args[2].1);
+                let len = self.fresh_tmp();
+                let ptr = self.fresh_tmp();
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 0", len, raw);
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 2", ptr, raw);
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_json_query_path_i64(ptr {}, i64 {}, ptr {}, i64 {})", r, ptr, len, path, def_v);
+                return r;
+            }
+            "__rt_json_stream_sum_i64" => {
+                let raw = self.emit_expr(&args[0].1);
+                let ap = self.emit_expr(&args[1].1);
+                let sk = self.emit_expr(&args[2].1);
+                let len = self.fresh_tmp();
+                let ptr = self.fresh_tmp();
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 0", len, raw);
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 2", ptr, raw);
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_json_stream_sum_i64(ptr {}, i64 {}, ptr {}, ptr {})", r, ptr, len, ap, sk);
+                return r;
+            }
+            "__rt_json_stream_sum_f64" => {
+                let raw = self.emit_expr(&args[0].1);
+                let ap = self.emit_expr(&args[1].1);
+                let sk = self.emit_expr(&args[2].1);
+                let len = self.fresh_tmp();
+                let ptr = self.fresh_tmp();
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 0", len, raw);
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 2", ptr, raw);
+                let _ = writeln!(self.body, "  {} = call double @zelo_json_stream_sum_f64(ptr {}, i64 {}, ptr {}, ptr {})", r, ptr, len, ap, sk);
+                return r;
+            }
+            "__rt_json_stream_count_eq_str" | "__rt_json_par_ndjson_filter_sum_i64" => {
+                let raw = self.emit_expr(&args[0].1);
+                let a1 = self.emit_expr(&args[1].1);
+                let a2 = self.emit_expr(&args[2].1);
+                let a3 = self.emit_expr(&args[3].1);
+                let len = self.fresh_tmp();
+                let ptr = self.fresh_tmp();
+                let r = self.fresh_tmp();
+                let rt = if callee == "__rt_json_stream_count_eq_str" {
+                    "@zelo_json_stream_count_eq_str"
+                } else {
+                    "@zelo_json_par_ndjson_filter_sum_i64"
+                };
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 0", len, raw);
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 2", ptr, raw);
+                let _ = writeln!(self.body, "  {} = call i64 {}(ptr {}, i64 {}, ptr {}, ptr {}, ptr {})", r, rt, ptr, len, a1, a2, a3);
+                return r;
+            }
+            "__rt_json_stream_filter_sum_i64" => {
+                let raw = self.emit_expr(&args[0].1);
+                let ap = self.emit_expr(&args[1].1);
+                let fk = self.emit_expr(&args[2].1);
+                let fv = self.emit_expr(&args[3].1);
+                let sk = self.emit_expr(&args[4].1);
+                let len = self.fresh_tmp();
+                let ptr = self.fresh_tmp();
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 0", len, raw);
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 2", ptr, raw);
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_json_stream_filter_sum_i64(ptr {}, i64 {}, ptr {}, ptr {}, ptr {}, ptr {})", r, ptr, len, ap, fk, fv, sk);
                 return r;
             }
             "__rt_json_tape_key_eq" => {

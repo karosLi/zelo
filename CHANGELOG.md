@@ -4,6 +4,30 @@ All notable changes to **Zelo** (`kiln-sh/Zelo`) are documented in this file.
 
 ---
 
+## [1.7.0] - 2026-12-30
+
+### Zero-Alloc Higher-Order Stream Fusion, ARM64 NEON SIMD Regex + Streaming JSON Query, Zero-Cost Algebraic Effects & Metal 4 Quantized Prefill Dequant-GEMM
+
+- **Metal 4 Q8_0/Q4_0 Prefill Dequant-GEMM (`runtime/zelo_metal.m`, `examples/llm/qwen_metal4.zl`)**:
+  - Added GPU-private FP16 dequant scratchpad + coalesced `zl_dequant_q8_to_f16` / `zl_dequant_q4_to_f16` kernels feeding Metal 4 Neural Accelerator `mpp::tensor_ops::matmul2d` (`M >= 16`) and full-layer pre-warm before `t_pf0`.
+  - On Apple M5 Pro `SmolLM2-135M-Instruct` (`pp=64, tg=64`):
+    - **F16**: Prefill **16,753.9 tok/s** (vs `llama.cpp` `9,659.3`, **1.73× faster**), Decode **445.3 tok/s** (vs `413.7`, **1.08× faster**).
+    - **Q8_0**: Prefill **10,943.9 tok/s** (**+2.50×** from `4,369.2`, **96%** of `llama.cpp` `11,346.0`), Decode **523.5 tok/s** (vs `502.4`, **1.04× faster**).
+    - **Q4_0**: Prefill **12,312.4 tok/s** (**+2.53×** from `4,866.9`, **1.18× faster** than `llama.cpp` `10,401.4`), Decode **597.5 tok/s** (vs `579.7`, **1.03× faster**).
+- **Zero-Allocation Higher-Order Immutable Stream Fusion (`crates/zelo-syntax/src/{ast,parser,loader,hir}.rs`, `crates/zelo-opt/src/loop_closed_form.rs`)**:
+  - Added standalone `ExprKind::Range` (`start..end`, `start..=end`) and compile-time deforestation fusing `.map()`, `.filter()`, `.skip()`, `.take()`, `.enumerate()`, `.inspect()` + `.fold()`, `.sum()`, `.count()`, `.min_or()`, `.max_or()`, `.any()`, `.all()`, `.for_each()`, `.collect()`, `.par_sum()`, `.par_count()`, `.par_min()`, `.par_max()` over ranges, `Vec`/`Slice.iter()`, and `str.bytes()`.
+  - Zero intermediate closure structs allocated: scalar/parallel pipelines compile natively on Direct ARM64 `--dev` (`~5 ms`) and feed seamlessly into `loop_closed_form` (`(0..10^9).map(|i| i*17+5).map(|x| x%997).sum()` → `O(log M)` `affine_mod_sum`).
+- **ARM64 NEON SIMD Regex Engine (`std.regex`) & Streaming On-Demand JSON Query (`std.json`) (`runtime/zelo_rt.c`, `crates/zelo-syntax/src/{hir,stdlib}.rs`, `crates/zelo-verify/src/effects.rs`, `crates/zelo-codegen-llvm/src/ir_gen.rs`)**:
+  - Implemented linear-time Thompson NFA / dense Byte-DFA (ReDoS-immune) with 64B NEON literal & Teddy `vqtbl1q_u8` multi-literal prefilters, required-substring extraction across parenthesized alternations, and `\n`-snapped parallel `mmap` grep (`with fs.Read`).
+  - Added zero-allocation RFC 8259 on-demand JSON streaming query (`query_str`, `query_i64`, `stream_sum_i64`, `stream_sum_f64`, `stream_count_eq`, `stream_filter_sum_i64`, `par_ndjson_filter_sum_i64`).
+  - Verified M5 Pro head-to-head CLI parity: **1.80×–3.12× faster** than `ripgrep 15.2.0` on 64 MiB logs (`5.29–6.09 ms` vs `9.82–19.02 ms`), **10.52×–30.85× faster** than `jq 1.8.2` on 100k-record JSON/NDJSON (`4.65–12.89 ms` vs `125.44–143.45 ms`).
+- **Zero-Cost Monomorphized Algebraic Effects (`effect` / `perform` / `handle`) (`crates/zelo-syntax/src/{lexer,ast,parser,loader,hir}.rs`, `crates/zelo-verify/src/effects.rs`, `crates/zelo-codegen-native/src/arm64.rs`, `crates/zelo-codegen-llvm/src/ir_gen.rs`)**:
+  - Added `effect Name { fn op(...) -> Ret }`, `perform Name::op(...)`, and chained lexical `handle { ... } with Name { op(...) => ... }`, statically enforcing unhandled `perform` & escaping `main` effects (`E0401`), immutable `let` mutations (`E0232`), and non-tail `resume` (`E0236`).
+  - Interprocedurally specializes effectful & recursive functions with zero heap/stack-switching overhead on both Direct ARM64 (added `ParamMode::Mut` scalar pointers) and LLVM 22.
+  - Added [`examples/sidra_showcase.zl`](examples/sidra_showcase.zl) (zero `while`, Algebraic Effects + Stream Fusion, Direct ARM64 cold compile **5.46 ms** CLI / **2.22 ms** internal) and [`crates/zelo-cli/tests/v17_stream_fusion_regex_and_effects_tests.rs`](crates/zelo-cli/tests/v17_stream_fusion_regex_and_effects_tests.rs).
+
+---
+
 ## [1.6.0] - 2026-12-30
 
 ### Multi-Core Radix Sort, Metal 4 FP16 KV-Cache & Quantized Tied LM Head (Faster Decode than `llama.cpp`), 100% CPU Direct ARM64 Coverage

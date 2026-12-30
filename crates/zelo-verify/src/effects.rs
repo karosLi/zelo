@@ -12,7 +12,8 @@ pub fn builtin_effect(name: &str) -> Option<&'static str> {
         "arg_count" | "arg_i64" | "arg_str" => Some("env"),
         "fs_exists" | "fs_file_size" | "fs_read_str" | "fs_read_str_range" | "fs_read_u64_le"
         | "fs_read_bytes" | "fs_read_u8_slice" | "fs_read_u8_into" | "fs_read_f16_slice"
-        | "fs_read_f32_slice" | "fs_read_f16_into" | "fs_read_f32_into" => Some("fs.Read"),
+        | "fs_read_f32_slice" | "fs_read_f16_into" | "fs_read_f32_into"
+        | "__rt_regex_grep_file_count" => Some("fs.Read"),
         "fs_write_str" | "fs_write_bytes" | "fs_write_f16_vec" | "fs_write_f32_vec" => Some("fs.Write"),
         "http_listen" | "http_local_port" | "http_accept" | "http_req_method" | "http_req_path"
         | "http_req_body" | "http_respond" | "http_sse_begin" | "http_sse_send"
@@ -84,6 +85,23 @@ pub fn check_effects(prog: &HirProgram) -> Vec<Diagnostic> {
 
     for f in &prog.functions {
         let allowed = fn_effects.get(&f.name).cloned().unwrap_or_default();
+        if f.name == "main" {
+            for eff in &allowed {
+                if prog.user_effects.contains(eff) {
+                    errors.push(
+                        Diagnostic::error(
+                            "E0401",
+                            format!(
+                                "unhandled algebraic effect `{}` escapes `main`; wrap in `handle {{ ... }} with {} {{ ... }}`",
+                                eff, eff
+                            ),
+                            f.span,
+                        )
+                        .with_hint(format!("handle `{}` inside `main` with `handle {{ ... }} with {} {{ ... }}`", eff, eff)),
+                    );
+                }
+            }
+        }
         // Enforce package-level capability sandbox ceiling from `zelo.toml` (`E0402`)!
         if let Some(ref ceiling_raw) = f.allowed_caps {
             let mut ceiling: HashSet<String> = HashSet::new();
@@ -225,6 +243,21 @@ fn check_block_effects(
                 for (_, a) in args {
                     check_expr_effects(a, fn_name, allowed, fn_effects, errors);
                 }
+                if let Some(eff_name) = callee.strip_prefix("__eff_perform__").and_then(|s| s.split("__").next()) {
+                    if !allowed.contains(eff_name) {
+                        errors.push(
+                            Diagnostic::error(
+                                "E0401",
+                                format!(
+                                    "function `{}` performs `{}` without declaring `with {}` or enclosing `handle ... with {}`",
+                                    fn_name, eff_name, eff_name, eff_name
+                                ),
+                                *span,
+                            )
+                            .with_hint(format!("add `with {}` to `{}` or handle it with `handle {{ ... }} with {} {{ ... }}`", eff_name, fn_name, eff_name)),
+                        );
+                    }
+                }
                 if let Some(req_eff) = builtin_effect(callee) {
                     if !allowed.contains(req_eff) {
                         errors.push(
@@ -314,7 +347,21 @@ fn check_expr_effects(
             for (_, a) in args {
                 check_expr_effects(a, fn_name, allowed, fn_effects, errors);
             }
-            if let Some(req) = builtin_effect(callee) {
+            if let Some(eff_name) = callee.strip_prefix("__eff_perform__").and_then(|s| s.split("__").next()) {
+                if !allowed.contains(eff_name) {
+                    errors.push(
+                        Diagnostic::error(
+                            "E0401",
+                            format!(
+                                "function `{}` performs `{}` without declaring `with {}` or enclosing `handle ... with {}`",
+                                fn_name, eff_name, eff_name, eff_name
+                            ),
+                            expr.span,
+                        )
+                        .with_hint(format!("add `with {}` to `{}` or handle it with `handle {{ ... }} with {} {{ ... }}`", eff_name, fn_name, eff_name)),
+                    );
+                }
+            } else if let Some(req) = builtin_effect(callee) {
                 if !allowed.contains(req) {
                     errors.push(
                         Diagnostic::error(

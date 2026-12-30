@@ -79,6 +79,21 @@ static size_t g_cap_inflight_ranges = 0;
 static NSMutableArray<id<MTLBuffer>> *g_inflight_bufs = nil;
 
 static id<MTLBuffer> g_reduce_out_buf = nil;
+static id<MTLBuffer> g_dequant_f16_buf = nil;
+static size_t g_dequant_f16_cap = 0;
+
+static id<MTLBuffer> zelo_get_dequant_f16_buf_locked(size_t need_bytes) {
+    if (need_bytes == 0) return nil;
+    size_t aligned = (need_bytes + 0xFFFFFu) & ~((size_t)0xFFFFFu);
+    if (!g_dequant_f16_buf || g_dequant_f16_cap < aligned) {
+        if (g_dequant_f16_buf && g_inflight_bufs) {
+            [g_inflight_bufs addObject:g_dequant_f16_buf];
+        }
+        g_dequant_f16_buf = [g_dev newBufferWithLength:aligned options:MTLResourceStorageModePrivate];
+        g_dequant_f16_cap = g_dequant_f16_buf ? aligned : 0;
+    }
+    return g_dequant_f16_buf;
+}
 
 static inline int zelo_ranges_overlap(const void *p1, size_t len1, const void *p2, size_t len2) {
     if (!p1 || !p2 || len1 == 0 || len2 == 0) return 0;
@@ -469,7 +484,8 @@ static id<MTLComputePipelineState> zelo_get_pipeline_ex(const char *msl_src, con
             strncmp(kernel_name, "zl_gpu_red_", 11) == 0 ||
             strncmp(kernel_name, "zl_gpu_rowpar_", 14) == 0 ||
             strncmp(kernel_name, "zl_gemv_", 8) == 0 ||
-            strncmp(kernel_name, "zl_flash_attn_", 14) == 0) {
+            strncmp(kernel_name, "zl_flash_attn_", 14) == 0 ||
+            strncmp(kernel_name, "zl_dequant_", 11) == 0) {
             desc.threadGroupSizeIsMultipleOfThreadExecutionWidth = YES;
         }
 
@@ -1616,6 +1632,48 @@ static const char *ZELO_GEMM_MSL =
     "        *(device float4 *)(C + c_off + (m0 + 3u) * N + col8)      = acc30;\n"
     "        *(device float4 *)(C + c_off + (m0 + 3u) * N + col8 + 4u) = acc31;\n"
     "    }\n"
+    "}\n"
+    "\n"
+    "kernel void zl_dequant_q8_to_f16(\n"
+    "    device const char *Q [[buffer(0)]],\n"
+    "    device const half *S [[buffer(1)]],\n"
+    "    device half *B [[buffer(2)]],\n"
+    "    constant uint *d [[buffer(3)]],\n"
+    "    uint gid [[thread_position_in_grid]])\n"
+    "{\n"
+    "    uint N = d[1], K = d[2], q_off = d[5], s_off = d[6];\n"
+    "    uint vec_idx = gid << 3;\n"
+    "    uint total = K * N;\n"
+    "    if (vec_idx >= total) return;\n"
+    "    uint row = vec_idx / N;\n"
+    "    uint col = vec_idx - row * N;\n"
+    "    float sc = (float)S[s_off + row * (N >> 5) + (col >> 5)];\n"
+    "    device const char *qp = Q + q_off + vec_idx;\n"
+    "    char4 q0 = *(device const char4 *)qp;\n"
+    "    char4 q1 = *(device const char4 *)(qp + 4u);\n"
+    "    device half *bp = B + vec_idx;\n"
+    "    *(device half4 *)bp        = half4(float4(q0) * sc);\n"
+    "    *(device half4 *)(bp + 4u) = half4(float4(q1) * sc);\n"
+    "}\n"
+    "\n"
+    "kernel void zl_dequant_q4_to_f16(\n"
+    "    device const uchar *Q [[buffer(0)]],\n"
+    "    device const half *S [[buffer(1)]],\n"
+    "    device half *B [[buffer(2)]],\n"
+    "    constant uint *d [[buffer(3)]],\n"
+    "    uint gid [[thread_position_in_grid]])\n"
+    "{\n"
+    "    uint N = d[1], K = d[2], q_off = d[5], s_off = d[6];\n"
+    "    uint vec_idx = gid << 3;\n"
+    "    uint total = K * N;\n"
+    "    if (vec_idx >= total) return;\n"
+    "    uint row = vec_idx / N;\n"
+    "    uint col = vec_idx - row * N;\n"
+    "    float sc = (float)S[s_off + row * (N >> 5) + (col >> 5)];\n"
+    "    uchar4 qv = *(device const uchar4 *)(Q + q_off + (vec_idx >> 1));\n"
+    "    device half *bp = B + vec_idx;\n"
+    "    *(device half4 *)bp        = half4((float4(qv.x & 0x0Fu, qv.x >> 4, qv.y & 0x0Fu, qv.y >> 4) - 8.0f) * sc);\n"
+    "    *(device half4 *)(bp + 4u) = half4((float4(qv.z & 0x0Fu, qv.z >> 4, qv.w & 0x0Fu, qv.w >> 4) - 8.0f) * sc);\n"
     "}\n";
 
 #if defined(__MAC_26_0)
@@ -1910,6 +1968,46 @@ void zelo_gpu_matmul_q8_off(
         id<MTLBuffer> bufQ = zelo_wrap_buffer_locked(batch_ptrs[1], batch_lens[1], 0);
         id<MTLBuffer> bufS = zelo_wrap_buffer_locked(batch_ptrs[2], batch_lens[2], 0);
         id<MTLBuffer> bufC = zelo_wrap_buffer_locked(batch_ptrs[3], batch_lens[3], 1);
+#if defined(__MAC_26_0)
+        if (@available(macOS 26.0, *)) {
+            if (M >= 16 && (uint64_t)K * (uint64_t)N <= 16ULL * 1024ULL * 1024ULL) {
+                id<MTLBuffer> bufB16 = zelo_get_dequant_f16_buf_locked((size_t)K * (size_t)N * sizeof(uint16_t));
+                if (bufB16 != nil) {
+                    BOOL use128 = (M >= 128) && (N >= 128);
+                    const char *mpp_name = use128 ? "zl_mpp_gemm_f16_128" : "zl_mpp_gemm_f16_64";
+                    id<MTLComputePipelineState> dq_pso = zelo_get_pipeline(ZELO_GEMM_MSL, "zl_dequant_q8_to_f16");
+                    id<MTLComputePipelineState> mpp_pso = zelo_get_pipeline_ex(ZELO_MPP_GEMM_MSL, mpp_name, YES);
+                    zelo_ensure_encoder_locked();
+                    zelo_enc_set_pso_locked(dq_pso);
+                    zelo_enc_set_buf_locked(bufQ, 0);
+                    zelo_enc_set_buf_locked(bufS, 1);
+                    zelo_enc_set_buf_locked(bufB16, 2);
+                    zelo_enc_set_bytes_locked(dims, sizeof(dims), 3);
+                    NSUInteger dq_groups = (NSUInteger)((((uint64_t)K * (uint64_t)N) >> 3) + 255) / 256;
+                    [g_active_enc dispatchThreadgroups:MTLSizeMake(dq_groups, 1, 1)
+                                 threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+                    uint32_t mpp_dims[8] = {
+                        (uint32_t)M, (uint32_t)N, (uint32_t)K,
+                        (uint32_t)c_off, (uint32_t)a_off, 0, 0, 0
+                    };
+                    zelo_enc_set_pso_locked(mpp_pso);
+                    zelo_enc_set_buf_locked(bufA, 0);
+                    zelo_enc_set_buf_locked(bufB16, 1);
+                    zelo_enc_set_buf_locked(bufC, 2);
+                    zelo_enc_set_bytes_locked(mpp_dims, sizeof(mpp_dims), 3);
+                    if (use128) {
+                        MTLSize groups = MTLSizeMake((NSUInteger)(((uint64_t)N - 1) / 128 + 1), (NSUInteger)(((uint64_t)M - 1) / 128 + 1), 1);
+                        [g_active_enc dispatchThreadgroups:groups threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+                    } else {
+                        MTLSize groups = MTLSizeMake((NSUInteger)(((uint64_t)N - 1) / 64 + 1), (NSUInteger)(((uint64_t)M - 1) / 64 + 1), 1);
+                        [g_active_enc dispatchThreadgroups:groups threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+                    }
+                    pthread_mutex_unlock(&g_metal_mu);
+                    return;
+                }
+            }
+        }
+#endif
         BOOL use_sk32 = (M == 1) && (N <= 4096) && (K >= 256);
         BOOL use_sg32 = (M >= 8) && ((K & 31) == 0);
         const char *kname = (M == 1)
@@ -1997,6 +2095,46 @@ void zelo_gpu_matmul_q4_off(
         id<MTLBuffer> bufQ = zelo_wrap_buffer_locked(batch_ptrs[1], batch_lens[1], 0);
         id<MTLBuffer> bufS = zelo_wrap_buffer_locked(batch_ptrs[2], batch_lens[2], 0);
         id<MTLBuffer> bufC = zelo_wrap_buffer_locked(batch_ptrs[3], batch_lens[3], 1);
+#if defined(__MAC_26_0)
+        if (@available(macOS 26.0, *)) {
+            if (M >= 16 && (uint64_t)K * (uint64_t)N <= 16ULL * 1024ULL * 1024ULL) {
+                id<MTLBuffer> bufB16 = zelo_get_dequant_f16_buf_locked((size_t)K * (size_t)N * sizeof(uint16_t));
+                if (bufB16 != nil) {
+                    BOOL use128 = (M >= 128) && (N >= 128);
+                    const char *mpp_name = use128 ? "zl_mpp_gemm_f16_128" : "zl_mpp_gemm_f16_64";
+                    id<MTLComputePipelineState> dq_pso = zelo_get_pipeline(ZELO_GEMM_MSL, "zl_dequant_q4_to_f16");
+                    id<MTLComputePipelineState> mpp_pso = zelo_get_pipeline_ex(ZELO_MPP_GEMM_MSL, mpp_name, YES);
+                    zelo_ensure_encoder_locked();
+                    zelo_enc_set_pso_locked(dq_pso);
+                    zelo_enc_set_buf_locked(bufQ, 0);
+                    zelo_enc_set_buf_locked(bufS, 1);
+                    zelo_enc_set_buf_locked(bufB16, 2);
+                    zelo_enc_set_bytes_locked(dims, sizeof(dims), 3);
+                    NSUInteger dq_groups = (NSUInteger)((((uint64_t)K * (uint64_t)N) >> 3) + 255) / 256;
+                    [g_active_enc dispatchThreadgroups:MTLSizeMake(dq_groups, 1, 1)
+                                 threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+                    uint32_t mpp_dims[8] = {
+                        (uint32_t)M, (uint32_t)N, (uint32_t)K,
+                        (uint32_t)c_off, (uint32_t)a_off, 0, 0, 0
+                    };
+                    zelo_enc_set_pso_locked(mpp_pso);
+                    zelo_enc_set_buf_locked(bufA, 0);
+                    zelo_enc_set_buf_locked(bufB16, 1);
+                    zelo_enc_set_buf_locked(bufC, 2);
+                    zelo_enc_set_bytes_locked(mpp_dims, sizeof(mpp_dims), 3);
+                    if (use128) {
+                        MTLSize groups = MTLSizeMake((NSUInteger)(((uint64_t)N - 1) / 128 + 1), (NSUInteger)(((uint64_t)M - 1) / 128 + 1), 1);
+                        [g_active_enc dispatchThreadgroups:groups threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+                    } else {
+                        MTLSize groups = MTLSizeMake((NSUInteger)(((uint64_t)N - 1) / 64 + 1), (NSUInteger)(((uint64_t)M - 1) / 64 + 1), 1);
+                        [g_active_enc dispatchThreadgroups:groups threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+                    }
+                    pthread_mutex_unlock(&g_metal_mu);
+                    return;
+                }
+            }
+        }
+#endif
         BOOL use_sk32 = (M == 1) && (N <= 4096) && (K >= 256);
         BOOL use_sg32 = (M >= 8) && ((K & 31) == 0);
         const char *kname = (M == 1)

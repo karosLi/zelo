@@ -10,6 +10,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -5877,4 +5878,1482 @@ int64_t zelo_rt_affine_mod_sum(int64_t start, int64_t count, int64_t a, int64_t 
     uint64_t lin = (uint64_t)zelo_rt_arith_sum_i64(start, count, a, b);
     uint64_t fs = zelo_floor_sum_u64((uint64_t)count, (uint64_t)m, (uint64_t)a, b0);
     return (int64_t)(lin - (uint64_t)m * fs);
+}
+
+// ---------------------------------------------------------------------------
+// 13. ARM64 NEON SIMD Regex Engine (Linear-Time Thompson NFA / Byte-DFA)
+// ---------------------------------------------------------------------------
+#define ZELO_RX_MAX_NFA 512
+#define ZELO_RX_MAX_DFA 512
+#define ZELO_RX_MAX_HANDLES 256
+#define ZELO_RX_MAX_ALTS 8
+#define ZELO_RX_MAX_LIT 64
+
+typedef struct {
+    uint8_t bits[32];
+} ZeloRxClass;
+
+static inline void rx_cls_clear(ZeloRxClass *c) { memset(c->bits, 0, 32); }
+static inline void rx_cls_set(ZeloRxClass *c, uint8_t ch) { c->bits[ch >> 3] |= (uint8_t)(1u << (ch & 7)); }
+static inline int rx_cls_test(const ZeloRxClass *c, uint8_t ch) { return (c->bits[ch >> 3] >> (ch & 7)) & 1; }
+static inline void rx_cls_invert(ZeloRxClass *c) {
+    for (int i = 0; i < 32; i++) c->bits[i] = (uint8_t)(~c->bits[i]);
+}
+static inline void rx_cls_add_range(ZeloRxClass *c, uint8_t lo, uint8_t hi) {
+    for (int ch = lo; ch <= hi; ch++) rx_cls_set(c, (uint8_t)ch);
+}
+static inline void rx_cls_add_digit(ZeloRxClass *c, int neg) {
+    ZeloRxClass t; rx_cls_clear(&t); rx_cls_add_range(&t, '0', '9');
+    if (neg) rx_cls_invert(&t);
+    for (int i = 0; i < 32; i++) c->bits[i] |= t.bits[i];
+}
+static inline void rx_cls_add_word(ZeloRxClass *c, int neg) {
+    ZeloRxClass t; rx_cls_clear(&t);
+    rx_cls_add_range(&t, '0', '9'); rx_cls_add_range(&t, 'A', 'Z');
+    rx_cls_add_range(&t, 'a', 'z'); rx_cls_set(&t, '_');
+    if (neg) rx_cls_invert(&t);
+    for (int i = 0; i < 32; i++) c->bits[i] |= t.bits[i];
+}
+static inline void rx_cls_add_space(ZeloRxClass *c, int neg) {
+    ZeloRxClass t; rx_cls_clear(&t);
+    rx_cls_set(&t, ' '); rx_cls_set(&t, '\t'); rx_cls_set(&t, '\n');
+    rx_cls_set(&t, '\r'); rx_cls_set(&t, '\v'); rx_cls_set(&t, '\f');
+    if (neg) rx_cls_invert(&t);
+    for (int i = 0; i < 32; i++) c->bits[i] |= t.bits[i];
+}
+
+enum {
+    RX_OP_SPLIT = 1,
+    RX_OP_BYTE  = 2,
+    RX_OP_CLASS = 3,
+    RX_OP_BOL   = 4,
+    RX_OP_EOL   = 5,
+    RX_OP_WORDB = 6,
+    RX_OP_MATCH = 7
+};
+
+typedef struct {
+    uint8_t op;
+    uint8_t ch;
+    int16_t out1;
+    int16_t out2;
+    int16_t cls_idx;
+} ZeloRxInst;
+
+typedef struct {
+    int nfa_len;
+    int start_state;
+    int n_classes;
+    ZeloRxInst insts[ZELO_RX_MAX_NFA];
+    ZeloRxClass classes[64];
+
+    int anchored_bol;
+    int anchored_eol;
+    int has_anchors_or_wb;
+
+    // Pure literal fast path
+    int is_pure_lit;
+    uint8_t lit[ZELO_RX_MAX_LIT];
+    size_t lit_len;
+
+    // Required literal substring prefilter
+    int has_req_lit;
+    uint8_t req_lit[ZELO_RX_MAX_LIT];
+    size_t req_lit_len;
+
+    // Multi-literal alternation fast path (Teddy NEON nibble mask)
+    int n_alt_lits;
+    int alt_lits_exact; // 1 if whole regex is strictly alt_lits[0] | ... | alt_lits[k-1]
+    uint8_t alt_lits[ZELO_RX_MAX_ALTS][ZELO_RX_MAX_LIT];
+    size_t alt_lit_lens[ZELO_RX_MAX_ALTS];
+    uint8_t teddy_lo[16];
+    uint8_t teddy_hi[16];
+    uint8_t teddy_min_len;
+
+    // Eagerly compiled byte-DFA (for anchor-free patterns)
+    int dfa_ok;
+    int dfa_n_states;
+    uint16_t *dfa_trans; // [dfa_n_states][256]
+    uint8_t dfa_match[ZELO_RX_MAX_DFA];
+} ZeloRegex;
+
+typedef struct {
+    const char *src;
+    size_t len;
+    size_t pos;
+    ZeloRegex *rx;
+    int err;
+} ZeloRxParser;
+
+typedef struct {
+    int start;
+    int exits[128];
+    int n_exits;
+} ZeloRxFrag;
+
+static int rx_emit(ZeloRxParser *p, uint8_t op, uint8_t ch, int out1, int out2, int cls_idx) {
+    if (p->rx->nfa_len >= ZELO_RX_MAX_NFA) { p->err = 1; return -1; }
+    int id = p->rx->nfa_len++;
+    p->rx->insts[id].op = op;
+    p->rx->insts[id].ch = ch;
+    p->rx->insts[id].out1 = (int16_t)out1;
+    p->rx->insts[id].out2 = (int16_t)out2;
+    p->rx->insts[id].cls_idx = (int16_t)cls_idx;
+    return id;
+}
+
+static void rx_patch(ZeloRegex *rx, const ZeloRxFrag *f, int target) {
+    for (int i = 0; i < f->n_exits; i++) {
+        int e = f->exits[i];
+        int st = e >> 1;
+        if (e & 1) rx->insts[st].out2 = (int16_t)target;
+        else rx->insts[st].out1 = (int16_t)target;
+    }
+}
+
+static void rx_frag_add(ZeloRxFrag *f, int st, int slot) {
+    if (f->n_exits < 128) f->exits[f->n_exits++] = (st << 1) | (slot & 1);
+}
+
+static ZeloRxFrag rx_parse_alt(ZeloRxParser *p);
+
+static int rx_clone_sub(ZeloRxParser *p, int lo, int hi, ZeloRxFrag *out_frag) {
+    if (p->rx->nfa_len + (hi - lo) >= ZELO_RX_MAX_NFA) { p->err = 1; return -1; }
+    int base = p->rx->nfa_len;
+    for (int i = lo; i < hi; i++) {
+        ZeloRxInst ins = p->rx->insts[i];
+        if (ins.out1 >= lo && ins.out1 < hi) ins.out1 = (int16_t)(base + (ins.out1 - lo));
+        if (ins.out2 >= lo && ins.out2 < hi) ins.out2 = (int16_t)(base + (ins.out2 - lo));
+        p->rx->insts[base + (i - lo)] = ins;
+    }
+    p->rx->nfa_len = base + (hi - lo);
+    out_frag->start = base;
+    out_frag->n_exits = 0;
+    for (int i = lo; i < hi; i++) {
+        int ni = base + (i - lo);
+        if (p->rx->insts[ni].out1 == -1) rx_frag_add(out_frag, ni, 0);
+        if (p->rx->insts[ni].op == RX_OP_SPLIT && p->rx->insts[ni].out2 == -1) rx_frag_add(out_frag, ni, 1);
+    }
+    return base;
+}
+
+static int rx_parse_escape_byte(ZeloRxParser *p) {
+    if (p->pos >= p->len) { p->err = 1; return -1; }
+    char c = p->src[p->pos++];
+    switch (c) {
+        case 'n': return '\n';
+        case 'r': return '\r';
+        case 't': return '\t';
+        default: return (unsigned char)c;
+    }
+}
+
+static ZeloRxFrag rx_parse_class(ZeloRxParser *p) {
+    ZeloRxFrag f = { -1, {0}, 0 };
+    if (p->rx->n_classes >= 64) { p->err = 1; return f; }
+    int cidx = p->rx->n_classes++;
+    ZeloRxClass *cls = &p->rx->classes[cidx];
+    rx_cls_clear(cls);
+    int neg = 0;
+    if (p->pos < p->len && p->src[p->pos] == '^') { neg = 1; p->pos++; }
+    int first = 1;
+    while (p->pos < p->len && (first || p->src[p->pos] != ']')) {
+        first = 0;
+        if (p->src[p->pos] == '\\' && p->pos + 1 < p->len) {
+            char next = p->src[p->pos + 1];
+            if (next == 'd' || next == 'D' || next == 'w' || next == 'W' || next == 's' || next == 'S') {
+                p->pos += 2;
+                if (next == 'd') rx_cls_add_digit(cls, 0);
+                else if (next == 'D') rx_cls_add_digit(cls, 1);
+                else if (next == 'w') rx_cls_add_word(cls, 0);
+                else if (next == 'W') rx_cls_add_word(cls, 1);
+                else if (next == 's') rx_cls_add_space(cls, 0);
+                else rx_cls_add_space(cls, 1);
+                continue;
+            }
+            p->pos++;
+            int b = rx_parse_escape_byte(p);
+            if (b < 0) return f;
+            rx_cls_set(cls, (uint8_t)b);
+            continue;
+        }
+        uint8_t lo = (uint8_t)p->src[p->pos++];
+        if (p->pos + 1 < p->len && p->src[p->pos] == '-' && p->src[p->pos + 1] != ']') {
+            p->pos++;
+            uint8_t hi = (uint8_t)p->src[p->pos++];
+            if (hi < lo) { p->err = 1; return f; }
+            rx_cls_add_range(cls, lo, hi);
+        } else {
+            rx_cls_set(cls, lo);
+        }
+    }
+    if (p->pos >= p->len || p->src[p->pos] != ']') { p->err = 1; return f; }
+    p->pos++;
+    if (neg) rx_cls_invert(cls);
+    int st = rx_emit(p, RX_OP_CLASS, 0, -1, -1, cidx);
+    f.start = st;
+    rx_frag_add(&f, st, 0);
+    return f;
+}
+
+static ZeloRxFrag rx_parse_atom(ZeloRxParser *p) {
+    ZeloRxFrag f = { -1, {0}, 0 };
+    if (p->pos >= p->len) { p->err = 1; return f; }
+    char c = p->src[p->pos];
+    if (c == '(') {
+        p->pos++;
+        f = rx_parse_alt(p);
+        if (p->pos >= p->len || p->src[p->pos] != ')') { p->err = 1; return f; }
+        p->pos++;
+        return f;
+    }
+    if (c == '[') {
+        p->pos++;
+        return rx_parse_class(p);
+    }
+    if (c == '.') {
+        p->pos++;
+        if (p->rx->n_classes >= 64) { p->err = 1; return f; }
+        int cidx = p->rx->n_classes++;
+        rx_cls_clear(&p->rx->classes[cidx]);
+        rx_cls_invert(&p->rx->classes[cidx]);
+        p->rx->classes[cidx].bits['\n' >> 3] &= (uint8_t)(~(1u << ('\n' & 7)));
+        int st = rx_emit(p, RX_OP_CLASS, 0, -1, -1, cidx);
+        f.start = st;
+        rx_frag_add(&f, st, 0);
+        return f;
+    }
+    if (c == '^') {
+        p->pos++;
+        p->rx->has_anchors_or_wb = 1;
+        int st = rx_emit(p, RX_OP_BOL, 0, -1, -1, -1);
+        f.start = st;
+        rx_frag_add(&f, st, 0);
+        return f;
+    }
+    if (c == '$') {
+        p->pos++;
+        p->rx->has_anchors_or_wb = 1;
+        int st = rx_emit(p, RX_OP_EOL, 0, -1, -1, -1);
+        f.start = st;
+        rx_frag_add(&f, st, 0);
+        return f;
+    }
+    if (c == '\\') {
+        p->pos++;
+        if (p->pos >= p->len) { p->err = 1; return f; }
+        char n = p->src[p->pos];
+        if (n == 'd' || n == 'D' || n == 'w' || n == 'W' || n == 's' || n == 'S') {
+            p->pos++;
+            if (p->rx->n_classes >= 64) { p->err = 1; return f; }
+            int cidx = p->rx->n_classes++;
+            ZeloRxClass *cls = &p->rx->classes[cidx];
+            rx_cls_clear(cls);
+            if (n == 'd') rx_cls_add_digit(cls, 0);
+            else if (n == 'D') rx_cls_add_digit(cls, 1);
+            else if (n == 'w') rx_cls_add_word(cls, 0);
+            else if (n == 'W') rx_cls_add_word(cls, 1);
+            else if (n == 's') rx_cls_add_space(cls, 0);
+            else rx_cls_add_space(cls, 1);
+            int st = rx_emit(p, RX_OP_CLASS, 0, -1, -1, cidx);
+            f.start = st;
+            rx_frag_add(&f, st, 0);
+            return f;
+        }
+        if (n == 'b') {
+            p->pos++;
+            p->rx->has_anchors_or_wb = 1;
+            int st = rx_emit(p, RX_OP_WORDB, 0, -1, -1, -1);
+            f.start = st;
+            rx_frag_add(&f, st, 0);
+            return f;
+        }
+        int b = rx_parse_escape_byte(p);
+        if (b < 0) return f;
+        int st = rx_emit(p, RX_OP_BYTE, (uint8_t)b, -1, -1, -1);
+        f.start = st;
+        rx_frag_add(&f, st, 0);
+        return f;
+    }
+    p->pos++;
+    int st = rx_emit(p, RX_OP_BYTE, (uint8_t)c, -1, -1, -1);
+    f.start = st;
+    rx_frag_add(&f, st, 0);
+    return f;
+}
+
+static ZeloRxFrag rx_parse_quant(ZeloRxParser *p) {
+    int lo_state = p->rx->nfa_len;
+    ZeloRxFrag a = rx_parse_atom(p);
+    int hi_state = p->rx->nfa_len;
+    if (p->err || p->pos >= p->len) return a;
+    char q = p->src[p->pos];
+    if (q == '?') {
+        p->pos++;
+        int s = rx_emit(p, RX_OP_SPLIT, 0, a.start, -1, -1);
+        ZeloRxFrag r = a;
+        r.start = s;
+        rx_frag_add(&r, s, 1);
+        return r;
+    }
+    if (q == '*') {
+        p->pos++;
+        int s = rx_emit(p, RX_OP_SPLIT, 0, a.start, -1, -1);
+        rx_patch(p->rx, &a, s);
+        ZeloRxFrag r = { s, {0}, 0 };
+        rx_frag_add(&r, s, 1);
+        return r;
+    }
+    if (q == '+') {
+        p->pos++;
+        int s = rx_emit(p, RX_OP_SPLIT, 0, a.start, -1, -1);
+        rx_patch(p->rx, &a, s);
+        ZeloRxFrag r = { a.start, {0}, 0 };
+        rx_frag_add(&r, s, 1);
+        return r;
+    }
+    if (q == '{') {
+        size_t save = p->pos;
+        p->pos++;
+        int m = 0, has_m = 0;
+        while (p->pos < p->len && p->src[p->pos] >= '0' && p->src[p->pos] <= '9') {
+            m = m * 10 + (p->src[p->pos++] - '0');
+            has_m = 1;
+            if (m > 64) { p->err = 1; return a; }
+        }
+        int n = m, unbounded = 0;
+        if (has_m && p->pos < p->len && p->src[p->pos] == ',') {
+            p->pos++;
+            if (p->pos < p->len && p->src[p->pos] == '}') {
+                unbounded = 1;
+            } else {
+                n = 0;
+                while (p->pos < p->len && p->src[p->pos] >= '0' && p->src[p->pos] <= '9') {
+                    n = n * 10 + (p->src[p->pos++] - '0');
+                    if (n > 64) { p->err = 1; return a; }
+                }
+            }
+        }
+        if (has_m && p->pos < p->len && p->src[p->pos] == '}') {
+            p->pos++;
+            if (m == 0 && n == 0 && !unbounded) {
+                p->rx->nfa_len = lo_state;
+                int s = rx_emit(p, RX_OP_SPLIT, 0, -1, -1, -1);
+                ZeloRxFrag r = { s, {0}, 0 };
+                rx_frag_add(&r, s, 0);
+                return r;
+            }
+            ZeloRxFrag total = a;
+            if (m == 0) {
+                int s = rx_emit(p, RX_OP_SPLIT, 0, a.start, -1, -1);
+                total.start = s;
+                rx_frag_add(&total, s, 1);
+            }
+            int cur_start = a.start;
+            for (int k = 1; k < m; k++) {
+                ZeloRxFrag dup;
+                if (rx_clone_sub(p, lo_state, hi_state, &dup) < 0) return total;
+                rx_patch(p->rx, &total, dup.start);
+                total.n_exits = dup.n_exits;
+                memcpy(total.exits, dup.exits, sizeof(int) * (size_t)dup.n_exits);
+                cur_start = dup.start;
+            }
+            if (unbounded) {
+                if (m == 0) {
+                    int s = rx_emit(p, RX_OP_SPLIT, 0, a.start, -1, -1);
+                    rx_patch(p->rx, &a, s);
+                    ZeloRxFrag r = { s, {0}, 0 };
+                    rx_frag_add(&r, s, 1);
+                    return r;
+                }
+                ZeloRxFrag dup;
+                if (rx_clone_sub(p, lo_state, hi_state, &dup) < 0) return total;
+                int s = rx_emit(p, RX_OP_SPLIT, 0, dup.start, -1, -1);
+                rx_patch(p->rx, &dup, s);
+                rx_patch(p->rx, &total, s);
+                ZeloRxFrag r = { total.start, {0}, 0 };
+                rx_frag_add(&r, s, 1);
+                return r;
+            }
+            int start_opt = (m == 0) ? 1 : m;
+            for (int k = start_opt; k < n; k++) {
+                ZeloRxFrag dup;
+                if (rx_clone_sub(p, lo_state, hi_state, &dup) < 0) return total;
+                int s = rx_emit(p, RX_OP_SPLIT, 0, dup.start, -1, -1);
+                rx_patch(p->rx, &total, s);
+                total.n_exits = dup.n_exits;
+                memcpy(total.exits, dup.exits, sizeof(int) * (size_t)dup.n_exits);
+                rx_frag_add(&total, s, 1);
+            }
+            (void)cur_start;
+            return total;
+        }
+        p->pos = save;
+    }
+    return a;
+}
+
+static ZeloRxFrag rx_parse_concat(ZeloRxParser *p) {
+    ZeloRxFrag acc = { -1, {0}, 0 };
+    int has = 0;
+    while (p->pos < p->len && p->src[p->pos] != '|' && p->src[p->pos] != ')') {
+        ZeloRxFrag f = rx_parse_quant(p);
+        if (p->err) return acc;
+        if (!has) { acc = f; has = 1; }
+        else {
+            rx_patch(p->rx, &acc, f.start);
+            acc.n_exits = f.n_exits;
+            memcpy(acc.exits, f.exits, sizeof(int) * (size_t)f.n_exits);
+        }
+    }
+    if (!has) {
+        int s = rx_emit(p, RX_OP_SPLIT, 0, -1, -1, -1);
+        acc.start = s;
+        rx_frag_add(&acc, s, 0);
+    }
+    return acc;
+}
+
+static ZeloRxFrag rx_parse_alt(ZeloRxParser *p) {
+    ZeloRxFrag acc = rx_parse_concat(p);
+    while (!p->err && p->pos < p->len && p->src[p->pos] == '|') {
+        p->pos++;
+        ZeloRxFrag rhs = rx_parse_concat(p);
+        int s = rx_emit(p, RX_OP_SPLIT, 0, acc.start, rhs.start, -1);
+        ZeloRxFrag merged = { s, {0}, 0 };
+        for (int i = 0; i < acc.n_exits && merged.n_exits < 128; i++) merged.exits[merged.n_exits++] = acc.exits[i];
+        for (int i = 0; i < rhs.n_exits && merged.n_exits < 128; i++) merged.exits[merged.n_exits++] = rhs.exits[i];
+        acc = merged;
+    }
+    return acc;
+}
+
+static int rx_is_meta(char c) {
+    return c == '.' || c == '*' || c == '+' || c == '?' || c == '[' || c == ']'
+        || c == '(' || c == ')' || c == '{' || c == '}' || c == '|' || c == '^'
+        || c == '$' || c == '\\';
+}
+
+static void rx_analyze_prefilter(ZeloRegex *rx, const char *pat, size_t plen) {
+    const char *s = pat;
+    size_t n = plen;
+    int bol = 0, eol = 0;
+    if (n > 0 && s[0] == '^') { bol = 1; s++; n--; }
+    if (n > 0 && s[n - 1] == '$' && (n < 2 || s[n - 2] != '\\')) { eol = 1; n--; }
+    rx->anchored_bol = bol;
+    rx->anchored_eol = eol;
+
+    // 1. Check pure literal
+    int pure = 1;
+    uint8_t buf[ZELO_RX_MAX_LIT];
+    size_t blen = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (s[i] == '\\' && i + 1 < n) {
+            char nx = s[i + 1];
+            if (nx == 'd' || nx == 'D' || nx == 'w' || nx == 'W' || nx == 's' || nx == 'S' || nx == 'b') {
+                pure = 0; break;
+            }
+            if (blen >= ZELO_RX_MAX_LIT) { pure = 0; break; }
+            if (nx == 'n') buf[blen++] = '\n';
+            else if (nx == 'r') buf[blen++] = '\r';
+            else if (nx == 't') buf[blen++] = '\t';
+            else buf[blen++] = (uint8_t)nx;
+            i++;
+        } else if (rx_is_meta(s[i])) {
+            pure = 0; break;
+        } else {
+            if (blen >= ZELO_RX_MAX_LIT) { pure = 0; break; }
+            buf[blen++] = (uint8_t)s[i];
+        }
+    }
+    if (pure && blen > 0) {
+        rx->is_pure_lit = 1;
+        memcpy(rx->lit, buf, blen);
+        rx->lit_len = blen;
+        rx->has_req_lit = 1;
+        memcpy(rx->req_lit, buf, blen);
+        rx->req_lit_len = blen;
+        return;
+    }
+
+    // 2. Check pure alternation of literals (e.g. "ERROR|FATAL|PANIC")
+    if (!bol && !eol && strchr(s, '|') != NULL) {
+        int ok = 1, na = 0;
+        size_t i = 0;
+        uint8_t minl = 255;
+        while (i <= n) {
+            size_t start = i;
+            while (i < n && s[i] != '|') i++;
+            size_t segl = i - start;
+            if (segl == 0 || segl > ZELO_RX_MAX_LIT || na >= ZELO_RX_MAX_ALTS) { ok = 0; break; }
+            for (size_t k = 0; k < segl; k++) {
+                if (rx_is_meta(s[start + k])) { ok = 0; break; }
+                rx->alt_lits[na][k] = (uint8_t)s[start + k];
+            }
+            if (!ok) break;
+            rx->alt_lit_lens[na] = segl;
+            if (segl < minl) minl = (uint8_t)segl;
+            na++;
+            if (i == n) break;
+            i++;
+        }
+        if (ok && na >= 2) {
+            rx->n_alt_lits = na;
+            rx->alt_lits_exact = 1;
+            rx->teddy_min_len = minl;
+            memset(rx->teddy_lo, 0, 16);
+            memset(rx->teddy_hi, 0, 16);
+            for (int a = 0; a < na; a++) {
+                uint8_t b0 = rx->alt_lits[a][0];
+                rx->teddy_lo[b0 & 0x0F] |= (uint8_t)(1u << a);
+                rx->teddy_hi[(b0 >> 4) & 0x0F] |= (uint8_t)(1u << a);
+            }
+            return;
+        }
+    }
+
+    // 3. Extract longest mandatory literal factor at top level (paren depth 0, no top-level '|')
+    int has_top_level_alt = 0;
+    {
+        int d = 0, ic = 0;
+        for (size_t i = 0; i < n; i++) {
+            char c = s[i];
+            if (c == '\\' && i + 1 < n) { i++; continue; }
+            if (ic) { if (c == ']') ic = 0; continue; }
+            if (c == '[') { ic = 1; continue; }
+            if (c == '(') { d++; continue; }
+            if (c == ')') { if (d > 0) d--; continue; }
+            if (c == '|' && d == 0) { has_top_level_alt = 1; break; }
+        }
+    }
+    if (!has_top_level_alt) {
+        uint8_t cur_l[ZELO_RX_MAX_LIT], best_l[ZELO_RX_MAX_LIT];
+        size_t cur_n = 0, best_n = 0;
+        int depth = 0, in_cls = 0;
+        for (size_t i = 0; i < n; i++) {
+            char c = s[i];
+            if (c == '\\' && i + 1 < n) {
+                i++;
+                if (depth == 0 && !in_cls) { cur_n = 0; }
+                continue;
+            }
+            if (in_cls) { if (c == ']') in_cls = 0; continue; }
+            if (c == '[') { in_cls = 1; cur_n = 0; continue; }
+            if (c == '(') { depth++; cur_n = 0; continue; }
+            if (c == ')') { if (depth > 0) depth--; cur_n = 0; continue; }
+            if (depth == 0 && !rx_is_meta(c)) {
+                char next = (i + 1 < n) ? s[i + 1] : 0;
+                if (next == '?' || next == '*' || next == '{') {
+                    if (cur_n > best_n) { best_n = cur_n; memcpy(best_l, cur_l, cur_n); }
+                    cur_n = 0;
+                } else {
+                    if (cur_n < ZELO_RX_MAX_LIT) cur_l[cur_n++] = (uint8_t)c;
+                    if (next == '+') {
+                        if (cur_n > best_n) { best_n = cur_n; memcpy(best_l, cur_l, cur_n); }
+                        cur_n = 0;
+                    }
+                }
+            } else {
+                if (cur_n > best_n) { best_n = cur_n; memcpy(best_l, cur_l, cur_n); }
+                cur_n = 0;
+            }
+        }
+        if (cur_n > best_n) { best_n = cur_n; memcpy(best_l, cur_l, cur_n); }
+        if (best_n >= 2 && memchr(best_l, '\n', best_n) == NULL) {
+            rx->has_req_lit = 1;
+            memcpy(rx->req_lit, best_l, best_n);
+            rx->req_lit_len = best_n;
+        }
+    }
+}
+
+typedef struct {
+    uint64_t w[8]; // 512-bit NFA state set
+} ZeloRxSet;
+
+static inline void rx_set_zero(ZeloRxSet *s) { memset(s->w, 0, sizeof(s->w)); }
+static inline int rx_set_has(const ZeloRxSet *s, int i) { return (int)((s->w[i >> 6] >> (i & 63)) & 1ULL); }
+static inline void rx_set_add(ZeloRxSet *s, int i) { s->w[i >> 6] |= (1ULL << (i & 63)); }
+static inline int rx_set_eq(const ZeloRxSet *a, const ZeloRxSet *b) {
+    return memcmp(a->w, b->w, sizeof(a->w)) == 0;
+}
+
+static void rx_eps_closure_no_anchor(const ZeloRegex *rx, ZeloRxSet *set, int *stk, int st) {
+    int sp = 0;
+    if (!rx_set_has(set, st)) { rx_set_add(set, st); stk[sp++] = st; }
+    while (sp > 0) {
+        int u = stk[--sp];
+        const ZeloRxInst *ins = &rx->insts[u];
+        if (ins->op == RX_OP_SPLIT) {
+            if (ins->out1 >= 0 && !rx_set_has(set, ins->out1)) { rx_set_add(set, ins->out1); stk[sp++] = ins->out1; }
+            if (ins->out2 >= 0 && !rx_set_has(set, ins->out2)) { rx_set_add(set, ins->out2); stk[sp++] = ins->out2; }
+        }
+    }
+}
+
+static void rx_compile_dfa(ZeloRegex *rx) {
+    if (rx->has_anchors_or_wb) return;
+    rx->dfa_trans = (uint16_t *)malloc((size_t)ZELO_RX_MAX_DFA * 256u * sizeof(uint16_t));
+    if (!rx->dfa_trans) return;
+    ZeloRxSet *states = (ZeloRxSet *)calloc((size_t)ZELO_RX_MAX_DFA, sizeof(ZeloRxSet));
+    if (!states) { free(rx->dfa_trans); rx->dfa_trans = NULL; return; }
+    int stk[ZELO_RX_MAX_NFA];
+    rx_set_zero(&states[0]);
+    rx_eps_closure_no_anchor(rx, &states[0], stk, rx->start_state);
+    int n_states = 1;
+    for (int si = 0; si < n_states; si++) {
+        int is_m = 0;
+        for (int i = 0; i < rx->nfa_len; i++) {
+            if (rx_set_has(&states[si], i) && rx->insts[i].op == RX_OP_MATCH) { is_m = 1; break; }
+        }
+        rx->dfa_match[si] = (uint8_t)is_m;
+        if (is_m) {
+            for (int c = 0; c < 256; c++) rx->dfa_trans[si * 256 + c] = (uint16_t)si;
+            continue;
+        }
+        for (int c = 0; c < 256; c++) {
+            ZeloRxSet nxt;
+            rx_set_zero(&nxt);
+            // Always allow starting a new match at any position (unanchored)
+            rx_eps_closure_no_anchor(rx, &nxt, stk, rx->start_state);
+            for (int i = 0; i < rx->nfa_len; i++) {
+                if (!rx_set_has(&states[si], i)) continue;
+                const ZeloRxInst *ins = &rx->insts[i];
+                if (ins->op == RX_OP_BYTE && ins->ch == (uint8_t)c) {
+                    if (ins->out1 >= 0) rx_eps_closure_no_anchor(rx, &nxt, stk, ins->out1);
+                } else if (ins->op == RX_OP_CLASS && rx_cls_test(&rx->classes[ins->cls_idx], (uint8_t)c)) {
+                    if (ins->out1 >= 0) rx_eps_closure_no_anchor(rx, &nxt, stk, ins->out1);
+                }
+            }
+            int found = -1;
+            for (int k = 0; k < n_states; k++) {
+                if (rx_set_eq(&states[k], &nxt)) { found = k; break; }
+            }
+            if (found < 0) {
+                if (n_states >= ZELO_RX_MAX_DFA) {
+                    free(states);
+                    free(rx->dfa_trans);
+                    rx->dfa_trans = NULL;
+                    rx->dfa_ok = 0;
+                    return;
+                }
+                found = n_states++;
+                states[found] = nxt;
+            }
+            rx->dfa_trans[si * 256 + c] = (uint16_t)found;
+        }
+    }
+    free(states);
+    rx->dfa_n_states = n_states;
+    rx->dfa_ok = 1;
+}
+
+static ZeloRegex *g_rx_handles[ZELO_RX_MAX_HANDLES];
+static pthread_mutex_t g_rx_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static ZeloRegex *rx_lookup(int64_t handle) {
+    if (handle <= 0 || handle >= ZELO_RX_MAX_HANDLES) return NULL;
+    pthread_mutex_lock(&g_rx_mu);
+    ZeloRegex *r = g_rx_handles[handle];
+    pthread_mutex_unlock(&g_rx_mu);
+    return r;
+}
+
+int64_t zelo_regex_compile(const char *pat) {
+    if (!pat) return 0;
+    size_t plen = strlen(pat);
+    if (plen == 0) return 0;
+    ZeloRegex *rx = (ZeloRegex *)calloc(1, sizeof(ZeloRegex));
+    if (!rx) return 0;
+    ZeloRxParser p = { pat, plen, 0, rx, 0 };
+    ZeloRxFrag f = rx_parse_alt(&p);
+    if (p.err || p.pos != p.len) {
+        free(rx);
+        return 0;
+    }
+    int m = rx_emit(&p, RX_OP_MATCH, 0, -1, -1, -1);
+    if (m < 0) { free(rx); return 0; }
+    rx_patch(rx, &f, m);
+    rx->start_state = f.start;
+    rx_analyze_prefilter(rx, pat, plen);
+    if (!rx->is_pure_lit && !rx->alt_lits_exact) {
+        rx_compile_dfa(rx);
+    }
+    pthread_mutex_lock(&g_rx_mu);
+    int64_t hid = 0;
+    for (int i = 1; i < ZELO_RX_MAX_HANDLES; i++) {
+        if (!g_rx_handles[i]) { g_rx_handles[i] = rx; hid = i; break; }
+    }
+    pthread_mutex_unlock(&g_rx_mu);
+    if (!hid) {
+        free(rx->dfa_trans);
+        free(rx);
+        return 0;
+    }
+    return hid;
+}
+
+void zelo_regex_free(int64_t handle) {
+    if (handle <= 0 || handle >= ZELO_RX_MAX_HANDLES) return;
+    pthread_mutex_lock(&g_rx_mu);
+    ZeloRegex *rx = g_rx_handles[handle];
+    g_rx_handles[handle] = NULL;
+    pthread_mutex_unlock(&g_rx_mu);
+    if (rx) {
+        free(rx->dfa_trans);
+        free(rx);
+    }
+}
+
+static inline int rx_is_word_ch(uint8_t c) {
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
+}
+
+static void rx_eps_add_ctx(const ZeloRegex *rx, ZeloRxSet *set, int *stk, int st,
+                           const uint8_t *buf, size_t len, size_t pos) {
+    int sp = 0;
+    if (!rx_set_has(set, st)) { rx_set_add(set, st); stk[sp++] = st; }
+    while (sp > 0) {
+        int u = stk[--sp];
+        const ZeloRxInst *ins = &rx->insts[u];
+        if (ins->op == RX_OP_SPLIT) {
+            if (ins->out1 >= 0 && !rx_set_has(set, ins->out1)) { rx_set_add(set, ins->out1); stk[sp++] = ins->out1; }
+            if (ins->out2 >= 0 && !rx_set_has(set, ins->out2)) { rx_set_add(set, ins->out2); stk[sp++] = ins->out2; }
+        } else if (ins->op == RX_OP_BOL) {
+            if (pos == 0 || buf[pos - 1] == '\n') {
+                if (ins->out1 >= 0 && !rx_set_has(set, ins->out1)) { rx_set_add(set, ins->out1); stk[sp++] = ins->out1; }
+            }
+        } else if (ins->op == RX_OP_EOL) {
+            if (pos == len || buf[pos] == '\n') {
+                if (ins->out1 >= 0 && !rx_set_has(set, ins->out1)) { rx_set_add(set, ins->out1); stk[sp++] = ins->out1; }
+            }
+        } else if (ins->op == RX_OP_WORDB) {
+            int lw = (pos > 0) ? rx_is_word_ch(buf[pos - 1]) : 0;
+            int rw = (pos < len) ? rx_is_word_ch(buf[pos]) : 0;
+            if (lw != rw && ins->out1 >= 0 && !rx_set_has(set, ins->out1)) {
+                rx_set_add(set, ins->out1); stk[sp++] = ins->out1;
+            }
+        }
+    }
+}
+
+static int rx_nfa_has_match(const ZeloRegex *rx, const ZeloRxSet *s) {
+    for (int i = 0; i < rx->nfa_len; i++) {
+        if (rx_set_has(s, i) && rx->insts[i].op == RX_OP_MATCH) return 1;
+    }
+    return 0;
+}
+
+static int rx_match_line_nfa(const ZeloRegex *rx, const uint8_t *line, size_t len) {
+    ZeloRxSet cur, nxt;
+    int stk[ZELO_RX_MAX_NFA];
+    rx_set_zero(&cur);
+    for (size_t pos = 0; pos <= len; pos++) {
+        rx_eps_add_ctx(rx, &cur, stk, rx->start_state, line, len, pos);
+        if (rx_nfa_has_match(rx, &cur)) return 1;
+        if (pos == len) break;
+        uint8_t ch = line[pos];
+        rx_set_zero(&nxt);
+        for (int i = 0; i < rx->nfa_len; i++) {
+            if (!rx_set_has(&cur, i)) continue;
+            const ZeloRxInst *ins = &rx->insts[i];
+            if (ins->op == RX_OP_BYTE && ins->ch == ch) {
+                if (ins->out1 >= 0) rx_eps_add_ctx(rx, &nxt, stk, ins->out1, line, len, pos + 1);
+            } else if (ins->op == RX_OP_CLASS && rx_cls_test(&rx->classes[ins->cls_idx], ch)) {
+                if (ins->out1 >= 0) rx_eps_add_ctx(rx, &nxt, stk, ins->out1, line, len, pos + 1);
+            }
+        }
+        cur = nxt;
+    }
+    return 0;
+}
+
+static int rx_match_line_dfa(const ZeloRegex *rx, const uint8_t *line, size_t len) {
+    uint16_t st = 0;
+    if (rx->dfa_match[0]) return 1;
+    for (size_t i = 0; i < len; i++) {
+        st = rx->dfa_trans[(size_t)st * 256u + line[i]];
+        if (rx->dfa_match[st]) return 1;
+    }
+    return 0;
+}
+
+static inline const uint8_t *rx_find_lit_neon(const uint8_t *p, const uint8_t *end,
+                                              const uint8_t *lit, size_t lit_len) {
+    if (lit_len == 0 || (size_t)(end - p) < lit_len) return NULL;
+    if (lit_len == 1) return (const uint8_t *)memchr(p, lit[0], (size_t)(end - p));
+    uint8_t first = lit[0];
+    uint8_t last = lit[lit_len - 1];
+    size_t max_start = (size_t)(end - p) - lit_len;
+    size_t i = 0;
+#if defined(__aarch64__)
+    uint8x16_t vf = vdupq_n_u8(first);
+    uint8x16_t vl = vdupq_n_u8(last);
+    while (i + 64 <= max_start + 1) {
+        uint8x16_t m0 = vandq_u8(vceqq_u8(vld1q_u8(p + i),      vf), vceqq_u8(vld1q_u8(p + i + lit_len - 1),      vl));
+        uint8x16_t m1 = vandq_u8(vceqq_u8(vld1q_u8(p + i + 16), vf), vceqq_u8(vld1q_u8(p + i + 16 + lit_len - 1), vl));
+        uint8x16_t m2 = vandq_u8(vceqq_u8(vld1q_u8(p + i + 32), vf), vceqq_u8(vld1q_u8(p + i + 32 + lit_len - 1), vl));
+        uint8x16_t m3 = vandq_u8(vceqq_u8(vld1q_u8(p + i + 48), vf), vceqq_u8(vld1q_u8(p + i + 48 + lit_len - 1), vl));
+        uint8x16_t any = vorrq_u8(vorrq_u8(m0, m1), vorrq_u8(m2, m3));
+        if (vmaxvq_u8(any)) {
+            uint8x8_t n0 = vshrn_n_u16(vreinterpretq_u16_u8(m0), 4);
+            uint8x8_t n1 = vshrn_n_u16(vreinterpretq_u16_u8(m1), 4);
+            uint8x8_t n2 = vshrn_n_u16(vreinterpretq_u16_u8(m2), 4);
+            uint8x8_t n3 = vshrn_n_u16(vreinterpretq_u16_u8(m3), 4);
+            uint64_t masks[4] = {
+                vget_lane_u64(vreinterpret_u64_u8(n0), 0),
+                vget_lane_u64(vreinterpret_u64_u8(n1), 0),
+                vget_lane_u64(vreinterpret_u64_u8(n2), 0),
+                vget_lane_u64(vreinterpret_u64_u8(n3), 0),
+            };
+            for (int c = 0; c < 4; c++) {
+                uint64_t bm = masks[c];
+                while (bm) {
+                    int bit = __builtin_ctzll(bm);
+                    size_t off = i + (size_t)c * 16 + (size_t)(bit >> 2);
+                    if (off <= max_start && memcmp(p + off + 1, lit + 1, lit_len - 2) == 0) {
+                        return p + off;
+                    }
+                    bm &= ~(0xFULL << (bit & ~3));
+                }
+            }
+        }
+        i += 64;
+    }
+#endif
+    while (i <= max_start) {
+        if (p[i] == first && p[i + lit_len - 1] == last && memcmp(p + i + 1, lit + 1, lit_len - 2) == 0) {
+            return p + i;
+        }
+        i++;
+    }
+    return NULL;
+}
+
+static inline const uint8_t *rx_find_alt_neon(const uint8_t *p, const uint8_t *end,
+                                              const ZeloRegex *rx, size_t *out_len) {
+    size_t n = (size_t)(end - p);
+    if (n < rx->teddy_min_len) return NULL;
+    size_t i = 0;
+#if defined(__aarch64__)
+    uint8x16_t lo_tbl = vld1q_u8(rx->teddy_lo);
+    uint8x16_t hi_tbl = vld1q_u8(rx->teddy_hi);
+    uint8x16_t mask0f = vdupq_n_u8(0x0F);
+    while (i + 64 <= n) {
+        uint8x16_t v0 = vld1q_u8(p + i);
+        uint8x16_t v1 = vld1q_u8(p + i + 16);
+        uint8x16_t v2 = vld1q_u8(p + i + 32);
+        uint8x16_t v3 = vld1q_u8(p + i + 48);
+        uint8x16_t m0 = vandq_u8(vqtbl1q_u8(lo_tbl, vandq_u8(v0, mask0f)), vqtbl1q_u8(hi_tbl, vshrq_n_u8(v0, 4)));
+        uint8x16_t m1 = vandq_u8(vqtbl1q_u8(lo_tbl, vandq_u8(v1, mask0f)), vqtbl1q_u8(hi_tbl, vshrq_n_u8(v1, 4)));
+        uint8x16_t m2 = vandq_u8(vqtbl1q_u8(lo_tbl, vandq_u8(v2, mask0f)), vqtbl1q_u8(hi_tbl, vshrq_n_u8(v2, 4)));
+        uint8x16_t m3 = vandq_u8(vqtbl1q_u8(lo_tbl, vandq_u8(v3, mask0f)), vqtbl1q_u8(hi_tbl, vshrq_n_u8(v3, 4)));
+        if (vmaxvq_u8(vorrq_u8(vorrq_u8(m0, m1), vorrq_u8(m2, m3)))) {
+            uint8x16_t ms[4] = { m0, m1, m2, m3 };
+            for (int c = 0; c < 4; c++) {
+                if (!vmaxvq_u8(ms[c])) continue;
+                uint8_t lanes[16];
+                vst1q_u8(lanes, ms[c]);
+                for (int j = 0; j < 16; j++) {
+                    uint8_t bm = lanes[j];
+                    while (bm) {
+                        int a = __builtin_ctz((unsigned)bm);
+                        bm &= (uint8_t)(bm - 1);
+                        size_t pos = i + (size_t)c * 16 + (size_t)j;
+                        size_t al = rx->alt_lit_lens[a];
+                        if (pos + al <= n && memcmp(p + pos, rx->alt_lits[a], al) == 0) {
+                            if (out_len) *out_len = al;
+                            return p + pos;
+                        }
+                    }
+                }
+            }
+        }
+        i += 64;
+    }
+#endif
+    while (i < n) {
+        uint8_t ch = p[i];
+        uint8_t bm = (uint8_t)(rx->teddy_lo[ch & 0x0F] & rx->teddy_hi[(ch >> 4) & 0x0F]);
+        while (bm) {
+            int a = __builtin_ctz((unsigned)bm);
+            bm &= (uint8_t)(bm - 1);
+            size_t al = rx->alt_lit_lens[a];
+            if (i + al <= n && memcmp(p + i, rx->alt_lits[a], al) == 0) {
+                if (out_len) *out_len = al;
+                return p + i;
+            }
+        }
+        i++;
+    }
+    return NULL;
+}
+
+static int rx_match_line(const ZeloRegex *rx, const uint8_t *line, size_t len) {
+    if (rx->is_pure_lit) {
+        if (rx->anchored_bol && rx->anchored_eol) {
+            return len == rx->lit_len && memcmp(line, rx->lit, len) == 0;
+        }
+        if (rx->anchored_bol) {
+            return len >= rx->lit_len && memcmp(line, rx->lit, rx->lit_len) == 0;
+        }
+        if (rx->anchored_eol) {
+            return len >= rx->lit_len && memcmp(line + len - rx->lit_len, rx->lit, rx->lit_len) == 0;
+        }
+        return rx_find_lit_neon(line, line + len, rx->lit, rx->lit_len) != NULL;
+    }
+    if (rx->alt_lits_exact) {
+        return rx_find_alt_neon(line, line + len, rx, NULL) != NULL;
+    }
+    if (rx->dfa_ok) {
+        return rx_match_line_dfa(rx, line, len);
+    }
+    return rx_match_line_nfa(rx, line, len);
+}
+
+int8_t zelo_regex_is_match_slice(int64_t handle, const uint8_t *data, int64_t len) {
+    const ZeloRegex *rx = rx_lookup(handle);
+    if (!rx || (!data && len > 0) || len < 0) return 0;
+    const uint8_t *p = data;
+    const uint8_t *end = data + len;
+    if (!rx->has_anchors_or_wb && rx->is_pure_lit && !rx->anchored_bol && !rx->anchored_eol) {
+        return rx_find_lit_neon(p, end, rx->lit, rx->lit_len) != NULL ? 1 : 0;
+    }
+    if (rx->alt_lits_exact) {
+        return rx_find_alt_neon(p, end, rx, NULL) != NULL ? 1 : 0;
+    }
+    if (rx->dfa_ok) {
+        return rx_match_line_dfa(rx, p, (size_t)len) ? 1 : 0;
+    }
+    while (p <= end) {
+        const uint8_t *nl = (const uint8_t *)memchr(p, '\n', (size_t)(end - p));
+        const uint8_t *le = nl ? nl : end;
+        if (rx_match_line(rx, p, (size_t)(le - p))) return 1;
+        if (!nl) break;
+        p = nl + 1;
+    }
+    return 0;
+}
+
+int64_t zelo_regex_find_span_slice(int64_t handle, const uint8_t *data, int64_t len) {
+    const ZeloRegex *rx = rx_lookup(handle);
+    if (!rx || !data || len <= 0) return -1;
+    const uint8_t *end = data + len;
+    if (rx->is_pure_lit && !rx->anchored_bol && !rx->anchored_eol && memchr(rx->lit, '\n', rx->lit_len) == NULL) {
+        const uint8_t *hit = rx_find_lit_neon(data, end, rx->lit, rx->lit_len);
+        if (!hit) return -1;
+        int64_t s = (int64_t)(hit - data);
+        int64_t e = s + (int64_t)rx->lit_len;
+        return (s << 32) | (e & 0xffffffffLL);
+    }
+    if (rx->alt_lits_exact) {
+        size_t al = 0;
+        const uint8_t *hit = rx_find_alt_neon(data, end, rx, &al);
+        if (!hit) return -1;
+        int64_t s = (int64_t)(hit - data);
+        int64_t e = s + (int64_t)al;
+        return (s << 32) | (e & 0xffffffffLL);
+    }
+    ZeloRxSet cur, nxt;
+    int stk[ZELO_RX_MAX_NFA];
+    for (int64_t start = 0; start <= len; start++) {
+        rx_set_zero(&cur);
+        rx_eps_add_ctx(rx, &cur, stk, rx->start_state, data, (size_t)len, (size_t)start);
+        int64_t last_end = rx_nfa_has_match(rx, &cur) ? start : -1;
+        for (int64_t pos = start; pos < len; pos++) {
+            uint8_t ch = data[pos];
+            rx_set_zero(&nxt);
+            int any = 0;
+            for (int i = 0; i < rx->nfa_len; i++) {
+                if (!rx_set_has(&cur, i)) continue;
+                const ZeloRxInst *ins = &rx->insts[i];
+                if (ins->op == RX_OP_BYTE && ins->ch == ch) {
+                    if (ins->out1 >= 0) { rx_eps_add_ctx(rx, &nxt, stk, ins->out1, data, (size_t)len, (size_t)(pos + 1)); any = 1; }
+                } else if (ins->op == RX_OP_CLASS && rx_cls_test(&rx->classes[ins->cls_idx], ch)) {
+                    if (ins->out1 >= 0) { rx_eps_add_ctx(rx, &nxt, stk, ins->out1, data, (size_t)len, (size_t)(pos + 1)); any = 1; }
+                }
+            }
+            if (!any) break;
+            cur = nxt;
+            if (rx_nfa_has_match(rx, &cur)) last_end = pos + 1;
+        }
+        if (last_end >= 0) return (start << 32) | (last_end & 0xffffffffLL);
+    }
+    return -1;
+}
+
+int64_t zelo_regex_count_matches_slice(int64_t handle, const uint8_t *data, int64_t len) {
+    const ZeloRegex *rx = rx_lookup(handle);
+    if (!rx || !data || len <= 0) return 0;
+    int64_t cnt = 0, off = 0;
+    while (off < len) {
+        int64_t sp = zelo_regex_find_span_slice(handle, data + off, len - off);
+        if (sp < 0) break;
+        int64_t s = sp >> 32;
+        int64_t e = sp & 0xffffffffLL;
+        cnt++;
+        off += (e > s) ? e : (s + 1);
+    }
+    return cnt;
+}
+
+static inline int64_t rx_count_lines_range(const ZeloRegex *rx, const uint8_t *data,
+                                           size_t start, size_t end) {
+    int64_t count = 0;
+    const uint8_t *p = data + start;
+    const uint8_t *lim = data + end;
+
+    if (rx->is_pure_lit && !rx->anchored_bol && !rx->anchored_eol && memchr(rx->lit, '\n', rx->lit_len) == NULL) {
+        while (p < lim) {
+            const uint8_t *hit = rx_find_lit_neon(p, lim, rx->lit, rx->lit_len);
+            if (!hit) break;
+            count++;
+            const uint8_t *nl = (const uint8_t *)memchr(hit + rx->lit_len, '\n', (size_t)(lim - (hit + rx->lit_len)));
+            if (!nl) break;
+            p = nl + 1;
+        }
+        return count;
+    }
+
+    if (rx->alt_lits_exact) {
+        while (p < lim) {
+            size_t al = 0;
+            const uint8_t *hit = rx_find_alt_neon(p, lim, rx, &al);
+            if (!hit) break;
+            count++;
+            const uint8_t *nl = (const uint8_t *)memchr(hit + al, '\n', (size_t)(lim - (hit + al)));
+            if (!nl) break;
+            p = nl + 1;
+        }
+        return count;
+    }
+
+    if (rx->has_req_lit) {
+        const uint8_t *search_from = p;
+        while (search_from < lim) {
+            const uint8_t *hit = rx_find_lit_neon(search_from, lim, rx->req_lit, rx->req_lit_len);
+            if (!hit) break;
+            // Find enclosing line [ls, le)
+            const uint8_t *ls = hit;
+            while (ls > p && ls[-1] != '\n') ls--;
+            const uint8_t *nl = (const uint8_t *)memchr(hit + rx->req_lit_len, '\n', (size_t)(lim - (hit + rx->req_lit_len)));
+            const uint8_t *le = nl ? nl : lim;
+            if (rx_match_line(rx, ls, (size_t)(le - ls))) count++;
+            if (!nl) break;
+            search_from = nl + 1;
+            p = nl + 1;
+        }
+        return count;
+    }
+
+    while (p < lim) {
+        const uint8_t *nl = (const uint8_t *)memchr(p, '\n', (size_t)(lim - p));
+        const uint8_t *le = nl ? nl : lim;
+        if (rx_match_line(rx, p, (size_t)(le - p))) count++;
+        if (!nl) break;
+        p = nl + 1;
+    }
+    return count;
+}
+
+int64_t zelo_regex_count_lines_slice(int64_t handle, const uint8_t *data, int64_t len) {
+    const ZeloRegex *rx = rx_lookup(handle);
+    if (!rx || !data || len <= 0) return 0;
+    return rx_count_lines_range(rx, data, 0, (size_t)len);
+}
+
+typedef struct {
+    const ZeloRegex *rx;
+    const uint8_t *data;
+    size_t len;
+    size_t n_tiles;
+    int64_t partial[64];
+} ZeloRxParCtx;
+
+static void rx_par_worker(int64_t start, int64_t end, void *raw_ctx) {
+    ZeloRxParCtx *ctx = (ZeloRxParCtx *)raw_ctx;
+    for (int64_t tid = start; tid < end && tid < (int64_t)ctx->n_tiles; tid++) {
+        size_t chunk = ctx->len / ctx->n_tiles;
+        size_t s = (size_t)tid * chunk;
+        size_t e = ((size_t)tid + 1 == ctx->n_tiles) ? ctx->len : (s + chunk);
+        if (s > 0) {
+            const uint8_t *nl = (const uint8_t *)memchr(ctx->data + s, '\n', ctx->len - s);
+            s = nl ? (size_t)(nl - ctx->data) + 1 : ctx->len;
+        }
+        if (e < ctx->len) {
+            const uint8_t *nl = (const uint8_t *)memchr(ctx->data + e, '\n', ctx->len - e);
+            e = nl ? (size_t)(nl - ctx->data) + 1 : ctx->len;
+        }
+        ctx->partial[tid] = (s < e) ? rx_count_lines_range(ctx->rx, ctx->data, s, e) : 0;
+    }
+}
+
+int64_t zelo_regex_par_count_lines_slice(int64_t handle, const uint8_t *data, int64_t len) {
+    const ZeloRegex *rx = rx_lookup(handle);
+    if (!rx || !data || len <= 0) return 0;
+    if (len < 256 * 1024) return rx_count_lines_range(rx, data, 0, (size_t)len);
+    size_t tiles = 16;
+    ZeloRxParCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.rx = rx;
+    ctx.data = data;
+    ctx.len = (size_t)len;
+    ctx.n_tiles = tiles;
+    zelo_par_for_tiles((int64_t)tiles, 1, rx_par_worker, &ctx);
+    int64_t total = 0;
+    for (size_t i = 0; i < tiles; i++) total += ctx.partial[i];
+    return total;
+}
+
+int64_t zelo_regex_grep_file_count(int64_t handle, const char *path) {
+    const ZeloRegex *rx = rx_lookup(handle);
+    if (!rx || !path) return -1;
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size < 0) { close(fd); return -1; }
+    size_t sz = (size_t)st.st_size;
+    if (sz == 0) { close(fd); return 0; }
+    void *mapped = mmap(NULL, sz, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (mapped == MAP_FAILED) {
+        uint8_t *buf = (uint8_t *)malloc(sz);
+        if (!buf) { close(fd); return -1; }
+        size_t got = 0;
+        while (got < sz) {
+            ssize_t r = pread(fd, buf + got, sz - got, (off_t)got);
+            if (r <= 0) break;
+            got += (size_t)r;
+        }
+        close(fd);
+        int64_t res = zelo_regex_par_count_lines_slice(handle, buf, (int64_t)got);
+        free(buf);
+        return res;
+    }
+    (void)madvise(mapped, sz, MADV_SEQUENTIAL);
+    int64_t res = zelo_regex_par_count_lines_slice(handle, (const uint8_t *)mapped, (int64_t)sz);
+    munmap(mapped, sz);
+    close(fd);
+    return res;
+}
+
+// ---------------------------------------------------------------------------
+// 14. Zero-Allocation Streaming On-Demand JSON Query Engine (`std.json`)
+// ---------------------------------------------------------------------------
+static inline size_t jq_skip_ws(const uint8_t *raw, size_t len, size_t i) {
+    while (i < len) {
+        uint8_t c = raw[i];
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') i++;
+        else break;
+    }
+    return i;
+}
+
+static size_t jq_skip_value(const uint8_t *raw, size_t len, size_t i) {
+    i = jq_skip_ws(raw, len, i);
+    if (i >= len) return len;
+    uint8_t c = raw[i];
+    if (c == '"') {
+        int64_t end = zelo_json_scan_str(raw, len, i);
+        return (end < 0) ? len : (size_t)end;
+    }
+    if (c == '{' || c == '[') {
+        int depth = 1;
+        i++;
+        while (i < len && depth > 0) {
+            uint8_t b = raw[i];
+            if (b == '"') {
+                int64_t end = zelo_json_scan_str(raw, len, i);
+                if (end < 0) return len;
+                i = (size_t)end;
+                continue;
+            }
+            if (b == '{' || b == '[') depth++;
+            else if (b == '}' || b == ']') depth--;
+            i++;
+        }
+        return i;
+    }
+    if (c == '-' || (c >= '0' && c <= '9')) {
+        int64_t end = zelo_json_scan_num(raw, len, i);
+        return (end < 0) ? len : (size_t)end;
+    }
+    while (i < len) {
+        uint8_t b = raw[i];
+        if (b == ',' || b == '}' || b == ']' || b == ' ' || b == '\t' || b == '\n' || b == '\r') break;
+        i++;
+    }
+    return i;
+}
+
+static inline int jq_str_eq_raw(const uint8_t *raw, size_t len, size_t quote_off, const char *target, size_t tlen) {
+    if (quote_off >= len || raw[quote_off] != '"') return 0;
+    size_t s = quote_off + 1;
+    if (s + tlen < len && raw[s + tlen] == '"' && memcmp(raw + s, target, tlen) == 0) {
+        if (!memchr(raw + s, '\\', tlen)) return 1;
+    }
+    return 0;
+}
+
+static int jq_parse_i64_raw(const uint8_t *raw, size_t len, size_t i, int64_t *out) {
+    i = jq_skip_ws(raw, len, i);
+    if (i >= len) return 0;
+    int neg = 0;
+    if (raw[i] == '-') { neg = 1; i++; }
+    if (i >= len || raw[i] < '0' || raw[i] > '9') return 0;
+    uint64_t val = 0;
+    while (i < len && raw[i] >= '0' && raw[i] <= '9') {
+        val = val * 10u + (uint64_t)(raw[i] - '0');
+        i++;
+    }
+    *out = neg ? -(int64_t)val : (int64_t)val;
+    return 1;
+}
+
+static int jq_parse_f64_raw(const uint8_t *raw, size_t len, size_t i, double *out) {
+    i = jq_skip_ws(raw, len, i);
+    int64_t end = zelo_json_scan_num(raw, len, i);
+    if (end <= (int64_t)i) return 0;
+    size_t n = (size_t)end - i;
+    char tmp[64];
+    if (n >= sizeof(tmp)) return 0;
+    memcpy(tmp, raw + i, n);
+    tmp[n] = '\0';
+    *out = strtod(tmp, NULL);
+    return 1;
+}
+
+static size_t jq_seek_path(const uint8_t *raw, size_t len, const char *path) {
+    size_t i = jq_skip_ws(raw, len, 0);
+    if (!path || !path[0] || (path[0] == '.' && path[1] == '\0')) return i;
+    const char *p = path;
+    while (*p) {
+        while (*p == '.') p++;
+        if (!*p) break;
+        if (*p == '[') {
+            p++;
+            size_t target_idx = 0;
+            while (*p >= '0' && *p <= '9') { target_idx = target_idx * 10 + (size_t)(*p - '0'); p++; }
+            if (*p == ']') p++;
+            i = jq_skip_ws(raw, len, i);
+            if (i >= len || raw[i] != '[') return len;
+            i = jq_skip_ws(raw, len, i + 1);
+            size_t cur_idx = 0;
+            while (i < len && raw[i] != ']') {
+                if (cur_idx == target_idx) break;
+                i = jq_skip_value(raw, len, i);
+                i = jq_skip_ws(raw, len, i);
+                if (i < len && raw[i] == ',') i = jq_skip_ws(raw, len, i + 1);
+                cur_idx++;
+            }
+            if (cur_idx != target_idx || i >= len || raw[i] == ']') return len;
+        } else {
+            const char *ks = p;
+            while (*p && *p != '.' && *p != '[') p++;
+            size_t klen = (size_t)(p - ks);
+            i = jq_skip_ws(raw, len, i);
+            if (i >= len || raw[i] != '{') return len;
+            i = jq_skip_ws(raw, len, i + 1);
+            int found = 0;
+            while (i < len && raw[i] != '}') {
+                if (raw[i] != '"') return len;
+                size_t koff = i;
+                int64_t kend = zelo_json_scan_str(raw, len, koff);
+                if (kend < 0) return len;
+                i = jq_skip_ws(raw, len, (size_t)kend);
+                if (i >= len || raw[i] != ':') return len;
+                i = jq_skip_ws(raw, len, i + 1);
+                if (jq_str_eq_raw(raw, len, koff, ks, klen)) { found = 1; break; }
+                i = jq_skip_value(raw, len, i);
+                i = jq_skip_ws(raw, len, i);
+                if (i < len && raw[i] == ',') i = jq_skip_ws(raw, len, i + 1);
+            }
+            if (!found) return len;
+        }
+    }
+    return i;
+}
+
+char *zelo_json_query_path_str(const uint8_t *raw, int64_t len, const char *path) {
+    if (!raw || len <= 0) return zelo_str_empty();
+    size_t i = jq_seek_path(raw, (size_t)len, path);
+    if (i >= (size_t)len || raw[i] != '"') return zelo_str_empty();
+    return zelo_json_tape_unescape(raw, len, (int64_t)i);
+}
+
+int64_t zelo_json_query_path_i64(const uint8_t *raw, int64_t len, const char *path, int64_t def_val) {
+    if (!raw || len <= 0) return def_val;
+    size_t i = jq_seek_path(raw, (size_t)len, path);
+    int64_t v = def_val;
+    if (i < (size_t)len && jq_parse_i64_raw(raw, (size_t)len, i, &v)) return v;
+    return def_val;
+}
+
+static int jq_scan_obj_query(
+    const uint8_t *raw, size_t len, size_t *pos,
+    const char *fkey, size_t fklen,
+    const char *fval, size_t fvlen,
+    const char *skey, size_t sklen,
+    int need_filter, int *matched_out, int64_t *sum_i64_out, double *sum_f64_out, int want_f64
+) {
+    size_t i = jq_skip_ws(raw, len, *pos);
+    if (i >= len || raw[i] != '{') { *pos = jq_skip_value(raw, len, i); return 0; }
+    i = jq_skip_ws(raw, len, i + 1);
+    int matched = need_filter ? 0 : 1;
+    int got_sum = 0;
+    int64_t sv_i64 = 0;
+    double sv_f64 = 0.0;
+    while (i < len && raw[i] != '}') {
+        if (raw[i] != '"') { *pos = jq_skip_value(raw, len, i); return 0; }
+        size_t koff = i;
+        int64_t kend = zelo_json_scan_str(raw, len, koff);
+        if (kend < 0) { *pos = len; return 0; }
+        i = jq_skip_ws(raw, len, (size_t)kend);
+        if (i >= len || raw[i] != ':') { *pos = len; return 0; }
+        i = jq_skip_ws(raw, len, i + 1);
+        if (need_filter && !matched && jq_str_eq_raw(raw, len, koff, fkey, fklen)) {
+            if (raw[i] == '"') {
+                matched = jq_str_eq_raw(raw, len, i, fval, fvlen);
+            } else {
+                size_t ve = jq_skip_value(raw, len, i);
+                if (ve - i == fvlen && memcmp(raw + i, fval, fvlen) == 0) matched = 1;
+            }
+            i = jq_skip_value(raw, len, i);
+        } else if (skey && !got_sum && jq_str_eq_raw(raw, len, koff, skey, sklen)) {
+            if (want_f64) got_sum = jq_parse_f64_raw(raw, len, i, &sv_f64);
+            else got_sum = jq_parse_i64_raw(raw, len, i, &sv_i64);
+            i = jq_skip_value(raw, len, i);
+        } else {
+            i = jq_skip_value(raw, len, i);
+        }
+        i = jq_skip_ws(raw, len, i);
+        if (i < len && raw[i] == ',') i = jq_skip_ws(raw, len, i + 1);
+    }
+    if (i < len && raw[i] == '}') i++;
+    *pos = i;
+    if (matched_out) *matched_out = matched;
+    if (matched && got_sum) {
+        if (want_f64 && sum_f64_out) *sum_f64_out += sv_f64;
+        else if (!want_f64 && sum_i64_out) *sum_i64_out += sv_i64;
+    }
+    return 1;
+}
+
+int64_t zelo_json_stream_sum_i64(const uint8_t *raw, int64_t len, const char *array_path, const char *sum_key) {
+    if (!raw || len <= 0 || !sum_key) return 0;
+    size_t sklen = strlen(sum_key);
+    size_t i = jq_seek_path(raw, (size_t)len, array_path);
+    if (i >= (size_t)len || raw[i] != '[') return 0;
+    i = jq_skip_ws(raw, (size_t)len, i + 1);
+    int64_t sum = 0;
+    while (i < (size_t)len && raw[i] != ']') {
+        if (!jq_scan_obj_query(raw, (size_t)len, &i, NULL, 0, NULL, 0, sum_key, sklen, 0, NULL, &sum, NULL, 0)) break;
+        i = jq_skip_ws(raw, (size_t)len, i);
+        if (i < (size_t)len && raw[i] == ',') i = jq_skip_ws(raw, (size_t)len, i + 1);
+    }
+    return sum;
+}
+
+double zelo_json_stream_sum_f64(const uint8_t *raw, int64_t len, const char *array_path, const char *sum_key) {
+    if (!raw || len <= 0 || !sum_key) return 0.0;
+    size_t sklen = strlen(sum_key);
+    size_t i = jq_seek_path(raw, (size_t)len, array_path);
+    if (i >= (size_t)len || raw[i] != '[') return 0.0;
+    i = jq_skip_ws(raw, (size_t)len, i + 1);
+    double sum = 0.0;
+    while (i < (size_t)len && raw[i] != ']') {
+        if (!jq_scan_obj_query(raw, (size_t)len, &i, NULL, 0, NULL, 0, sum_key, sklen, 0, NULL, NULL, &sum, 1)) break;
+        i = jq_skip_ws(raw, (size_t)len, i);
+        if (i < (size_t)len && raw[i] == ',') i = jq_skip_ws(raw, (size_t)len, i + 1);
+    }
+    return sum;
+}
+
+int64_t zelo_json_stream_count_eq_str(const uint8_t *raw, int64_t len, const char *array_path,
+                                      const char *filter_key, const char *filter_val) {
+    if (!raw || len <= 0 || !filter_key || !filter_val) return 0;
+    size_t fklen = strlen(filter_key), fvlen = strlen(filter_val);
+    size_t i = jq_seek_path(raw, (size_t)len, array_path);
+    if (i >= (size_t)len || raw[i] != '[') return 0;
+    i = jq_skip_ws(raw, (size_t)len, i + 1);
+    int64_t count = 0;
+    while (i < (size_t)len && raw[i] != ']') {
+        int matched = 0;
+        if (!jq_scan_obj_query(raw, (size_t)len, &i, filter_key, fklen, filter_val, fvlen, NULL, 0, 1, &matched, NULL, NULL, 0)) break;
+        if (matched) count++;
+        i = jq_skip_ws(raw, (size_t)len, i);
+        if (i < (size_t)len && raw[i] == ',') i = jq_skip_ws(raw, (size_t)len, i + 1);
+    }
+    return count;
+}
+
+int64_t zelo_json_stream_filter_sum_i64(const uint8_t *raw, int64_t len, const char *array_path,
+                                        const char *filter_key, const char *filter_val, const char *sum_key) {
+    if (!raw || len <= 0 || !filter_key || !filter_val || !sum_key) return 0;
+    size_t fklen = strlen(filter_key), fvlen = strlen(filter_val), sklen = strlen(sum_key);
+    size_t i = jq_seek_path(raw, (size_t)len, array_path);
+    if (i >= (size_t)len || raw[i] != '[') return 0;
+    i = jq_skip_ws(raw, (size_t)len, i + 1);
+    int64_t sum = 0;
+    while (i < (size_t)len && raw[i] != ']') {
+        if (!jq_scan_obj_query(raw, (size_t)len, &i, filter_key, fklen, filter_val, fvlen, sum_key, sklen, 1, NULL, &sum, NULL, 0)) break;
+        i = jq_skip_ws(raw, (size_t)len, i);
+        if (i < (size_t)len && raw[i] == ',') i = jq_skip_ws(raw, (size_t)len, i + 1);
+    }
+    return sum;
+}
+
+typedef struct {
+    const uint8_t *raw;
+    size_t len;
+    const char *fkey; size_t fklen;
+    const char *fval; size_t fvlen;
+    const char *skey; size_t sklen;
+    size_t n_tiles;
+    int64_t partial[64];
+} ZeloNdjsonCtx;
+
+static void jq_ndjson_worker(int64_t start, int64_t end, void *raw_ctx) {
+    ZeloNdjsonCtx *ctx = (ZeloNdjsonCtx *)raw_ctx;
+    for (int64_t tid = start; tid < end && tid < (int64_t)ctx->n_tiles; tid++) {
+        size_t chunk = ctx->len / ctx->n_tiles;
+        size_t s = (size_t)tid * chunk;
+        size_t e = ((size_t)tid + 1 == ctx->n_tiles) ? ctx->len : (s + chunk);
+        if (s > 0) {
+            const uint8_t *nl = (const uint8_t *)memchr(ctx->raw + s, '\n', ctx->len - s);
+            s = nl ? (size_t)(nl - ctx->raw) + 1 : ctx->len;
+        }
+        if (e < ctx->len) {
+            const uint8_t *nl = (const uint8_t *)memchr(ctx->raw + e, '\n', ctx->len - e);
+            e = nl ? (size_t)(nl - ctx->raw) + 1 : ctx->len;
+        }
+        int64_t sum = 0;
+        size_t i = s;
+        while (i < e) {
+            i = jq_skip_ws(ctx->raw, e, i);
+            if (i >= e) break;
+            if (!jq_scan_obj_query(ctx->raw, e, &i, ctx->fkey, ctx->fklen, ctx->fval, ctx->fvlen, ctx->skey, ctx->sklen, 1, NULL, &sum, NULL, 0)) {
+                const uint8_t *nl = (const uint8_t *)memchr(ctx->raw + i, '\n', e - i);
+                i = nl ? (size_t)(nl - ctx->raw) + 1 : e;
+            }
+        }
+        ctx->partial[tid] = sum;
+    }
+}
+
+int64_t zelo_json_par_ndjson_filter_sum_i64(const uint8_t *raw, int64_t len,
+                                            const char *filter_key, const char *filter_val, const char *sum_key) {
+    if (!raw || len <= 0 || !filter_key || !filter_val || !sum_key) return 0;
+    size_t tiles = ((size_t)len < 256 * 1024) ? 1 : 16;
+    ZeloNdjsonCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.raw = raw; ctx.len = (size_t)len;
+    ctx.fkey = filter_key; ctx.fklen = strlen(filter_key);
+    ctx.fval = filter_val; ctx.fvlen = strlen(filter_val);
+    ctx.skey = sum_key; ctx.sklen = strlen(sum_key);
+    ctx.n_tiles = tiles;
+    if (tiles == 1) jq_ndjson_worker(0, 1, &ctx);
+    else zelo_par_for_tiles((int64_t)tiles, 1, jq_ndjson_worker, &ctx);
+    int64_t total = 0;
+    for (size_t i = 0; i < tiles; i++) total += ctx.partial[i];
+    return total;
 }

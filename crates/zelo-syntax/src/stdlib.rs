@@ -927,6 +927,13 @@ fn std_enc__hex_decode(s: str) -> Vec<u8> {
             ("get_str", "fn(json: str, key: str) -> str"),
             ("get_i64", "fn(json: str, key: str, default: i64) -> i64"),
             ("escape", "fn(s: str) -> str"),
+            ("query_str", "fn(data: Slice<u8>, path: str) -> str"),
+            ("query_i64", "fn(data: Slice<u8>, path: str, default: i64) -> i64"),
+            ("stream_sum_i64", "fn(data: Slice<u8>, array_path: str, sum_key: str) -> i64"),
+            ("stream_sum_f64", "fn(data: Slice<u8>, array_path: str, sum_key: str) -> f64"),
+            ("stream_count_eq", "fn(data: Slice<u8>, array_path: str, filter_key: str, filter_val: str) -> i64"),
+            ("stream_filter_sum_i64", "fn(data: Slice<u8>, array_path: str, filter_key: str, filter_val: str, sum_key: str) -> i64"),
+            ("par_ndjson_filter_sum_i64", "fn(data: Slice<u8>, filter_key: str, filter_val: str, sum_key: str) -> i64"),
         ],
         source: r#"
 fn std_json__next_idx(tape: Slice<i64>, idx: i64) -> i64 {
@@ -1162,6 +1169,101 @@ fn std_json__count_keys(s: str) -> i64 {
 fn std_json__get_str(json: str, key: str) -> str { json_get_str(json, key) }
 fn std_json__get_i64(json: str, key: str, default: i64) -> i64 { json_get_i64(json, key, default) }
 fn std_json__escape(s: str) -> str { json_escape(s) }
+fn std_json__query_str(data: Slice<u8>, path: str) -> str { __rt_json_query_path_str(data, path) }
+fn std_json__query_i64(data: Slice<u8>, path: str, default: i64) -> i64 { __rt_json_query_path_i64(data, path, default) }
+fn std_json__stream_sum_i64(data: Slice<u8>, array_path: str, sum_key: str) -> i64 { __rt_json_stream_sum_i64(data, array_path, sum_key) }
+fn std_json__stream_sum_f64(data: Slice<u8>, array_path: str, sum_key: str) -> f64 { __rt_json_stream_sum_f64(data, array_path, sum_key) }
+fn std_json__stream_count_eq(data: Slice<u8>, array_path: str, filter_key: str, filter_val: str) -> i64 { __rt_json_stream_count_eq_str(data, array_path, filter_key, filter_val) }
+fn std_json__stream_filter_sum_i64(data: Slice<u8>, array_path: str, filter_key: str, filter_val: str, sum_key: str) -> i64 { __rt_json_stream_filter_sum_i64(data, array_path, filter_key, filter_val, sum_key) }
+fn std_json__par_ndjson_filter_sum_i64(data: Slice<u8>, filter_key: str, filter_val: str, sum_key: str) -> i64 { __rt_json_par_ndjson_filter_sum_i64(data, filter_key, filter_val, sum_key) }
+"#,
+    },
+    StdModuleSpec {
+        name: "regex",
+        summary: "Linear-time Thompson NFA / Byte-DFA regex engine with ARM64 NEON SIMD prefilters and parallel mmap grep",
+        exports: &[
+            ("compile", "fn(pattern: str) -> Regex"),
+            ("is_match", "fn(pattern: str, text: str) -> bool"),
+            ("find", "fn(pattern: str, text: str) -> i64"),
+            ("count_matches", "fn(pattern: str, text: str) -> i64"),
+            ("count_lines", "fn(pattern: str, data: Slice<u8>) -> i64"),
+            ("par_count_lines", "fn(pattern: str, data: Slice<u8>) -> i64"),
+            ("grep_file_count", "fn(pattern: str, path: str) -> i64 with fs.Read"),
+        ],
+        source: r#"
+struct Regex {
+    id: i64,
+}
+impl Regex {
+    fn is_valid(self) -> bool { self.id > 0 }
+    fn is_match_bytes(self, data: Slice<u8>) -> bool { __rt_regex_is_match_slice(self.id, data) }
+    fn is_match(self, text: str) -> bool {
+        let v = __rt_str_to_u8_vec(text)
+        __rt_regex_is_match_slice(self.id, v[0..v.len()])
+    }
+    fn find_bytes(self, data: Slice<u8>) -> i64 {
+        let sp = __rt_regex_find_span_slice(self.id, data)
+        if sp < 0 { -1 } else { sp >> 32 }
+    }
+    fn find_end_bytes(self, data: Slice<u8>) -> i64 {
+        let sp = __rt_regex_find_span_slice(self.id, data)
+        if sp < 0 { -1 } else { sp & 0xffffffff }
+    }
+    fn find(self, text: str) -> i64 {
+        let v = __rt_str_to_u8_vec(text)
+        self.find_bytes(v[0..v.len()])
+    }
+    fn count_matches_bytes(self, data: Slice<u8>) -> i64 { __rt_regex_count_matches_slice(self.id, data) }
+    fn count_matches(self, text: str) -> i64 {
+        let v = __rt_str_to_u8_vec(text)
+        __rt_regex_count_matches_slice(self.id, v[0..v.len()])
+    }
+    fn count_lines(self, data: Slice<u8>) -> i64 { __rt_regex_count_lines_slice(self.id, data) }
+    fn par_count_lines(self, data: Slice<u8>) -> i64 { __rt_regex_par_count_lines_slice(self.id, data) }
+    fn grep_file_count(self, path: str) -> i64 with fs.Read { __rt_regex_grep_file_count(self.id, path) }
+    fn free(self) {
+        if self.id > 0 { __rt_regex_free(self.id) }
+    }
+}
+fn std_regex__compile(pattern: str) -> Regex {
+    Regex { id: __rt_regex_compile(pattern) }
+}
+fn std_regex__is_match(pattern: str, text: str) -> bool {
+    let re = std_regex__compile(pattern)
+    let ok = re.is_match(text)
+    re.free()
+    ok
+}
+fn std_regex__find(pattern: str, text: str) -> i64 {
+    let re = std_regex__compile(pattern)
+    let pos = re.find(text)
+    re.free()
+    pos
+}
+fn std_regex__count_matches(pattern: str, text: str) -> i64 {
+    let re = std_regex__compile(pattern)
+    let n = re.count_matches(text)
+    re.free()
+    n
+}
+fn std_regex__count_lines(pattern: str, data: Slice<u8>) -> i64 {
+    let re = std_regex__compile(pattern)
+    let n = re.count_lines(data)
+    re.free()
+    n
+}
+fn std_regex__par_count_lines(pattern: str, data: Slice<u8>) -> i64 {
+    let re = std_regex__compile(pattern)
+    let n = re.par_count_lines(data)
+    re.free()
+    n
+}
+fn std_regex__grep_file_count(pattern: str, path: str) -> i64 with fs.Read {
+    let re = std_regex__compile(pattern)
+    let n = re.grep_file_count(path)
+    re.free()
+    n
+}
 "#,
     },
     StdModuleSpec {

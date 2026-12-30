@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use zelo_syntax::ast::{AssignOp, BinOp, ExecSpace, UnaryOp};
+use zelo_syntax::ast::{AssignOp, BinOp, ExecSpace, ParamMode, UnaryOp};
 use zelo_syntax::hir::*;
 
 /// Compiled in-memory AArch64 (Apple Silicon ARM64) code + read-only data bundle.
@@ -1630,6 +1630,7 @@ pub fn compile_program_arm64_with_proofs(
             table_locals: HashMap::new(),
             vec_locals: HashMap::new(),
             slice_locals: HashSet::new(),
+            mut_scalar_locals: HashSet::new(),
             struct_locals: HashMap::new(),
             next_slot: 0,
             max_slot: 0,
@@ -2044,6 +2045,7 @@ struct FnCodegen<'a> {
     table_locals: HashMap<String, TableLocalLayout>,
     vec_locals: HashMap<String, VecLocalLayout>,
     slice_locals: HashSet<String>,
+    mut_scalar_locals: HashSet<String>,
     struct_locals: HashMap<String, StructLocalLayout>,
     next_slot: u32,
     max_slot: u32,
@@ -2423,6 +2425,12 @@ impl<'a> FnCodegen<'a> {
                         },
                     );
                 }
+                _ if p.mode == ParamMode::Mut && (p.ty.is_scalar() || p.ty == Ty::Str) => {
+                    let off = self.alloc_local(&p.name, p.ty.clone());
+                    self.asm.str_uoff(gpr_idx, 31, off);
+                    self.mut_scalar_locals.insert(p.name.clone());
+                    gpr_idx += 1;
+                }
                 t if t.is_float() => {
                     let off = self.alloc_local(&p.name, p.ty.clone());
                     self.asm.fmov_x_from_d(9, fpr_idx);
@@ -2690,10 +2698,16 @@ impl<'a> FnCodegen<'a> {
                         .get(name)
                         .cloned()
                         .ok_or_else(|| format!("unknown local `{}`", name))?;
+                    let is_mut_ptr = self.mut_scalar_locals.contains(name);
                     self.compile_expr(value)?;
                     if l_ty.is_float() || ty.is_float() {
                         if !matches!(op, AssignOp::Assign) {
-                            self.asm.ldr_uoff(9, 31, off);
+                            if is_mut_ptr {
+                                self.asm.ldr_uoff(10, 31, off);
+                                self.asm.ldr_uoff(9, 10, 0);
+                            } else {
+                                self.asm.ldr_uoff(9, 31, off);
+                            }
                             self.asm.fmov_d_from_x(1, 9);
                             match op {
                                 AssignOp::AddAssign => self.asm.fadd_d(0, 1, 0),
@@ -2704,10 +2718,20 @@ impl<'a> FnCodegen<'a> {
                             }
                         }
                         self.asm.fmov_x_from_d(0, 0);
-                        self.asm.str_uoff(0, 31, off);
+                        if is_mut_ptr {
+                            self.asm.ldr_uoff(10, 31, off);
+                            self.asm.str_uoff(0, 10, 0);
+                        } else {
+                            self.asm.str_uoff(0, 31, off);
+                        }
                     } else {
                         if !matches!(op, AssignOp::Assign) {
-                            self.asm.ldr_uoff(9, 31, off);
+                            if is_mut_ptr {
+                                self.asm.ldr_uoff(10, 31, off);
+                                self.asm.ldr_uoff(9, 10, 0);
+                            } else {
+                                self.asm.ldr_uoff(9, 31, off);
+                            }
                             match op {
                                 AssignOp::AddAssign => self.asm.add_reg(0, 9, 0),
                                 AssignOp::SubAssign => self.asm.sub_reg(0, 9, 0),
@@ -2720,7 +2744,12 @@ impl<'a> FnCodegen<'a> {
                                 AssignOp::Assign => {}
                             }
                         }
-                        self.asm.str_uoff(0, 31, off);
+                        if is_mut_ptr {
+                            self.asm.ldr_uoff(10, 31, off);
+                            self.asm.str_uoff(0, 10, 0);
+                        } else {
+                            self.asm.str_uoff(0, 31, off);
+                        }
                     }
                 }
                 HirLValue::Field { base, field, ty, .. } => {
@@ -3346,7 +3375,12 @@ impl<'a> FnCodegen<'a> {
             }
             HirExprKind::Var(name) => {
                 if let Some(&(off, ref ty)) = self.locals.get(name) {
-                    self.asm.ldr_uoff(0, 31, off);
+                    if self.mut_scalar_locals.contains(name) {
+                        self.asm.ldr_uoff(9, 31, off);
+                        self.asm.ldr_uoff(0, 9, 0);
+                    } else {
+                        self.asm.ldr_uoff(0, 31, off);
+                    }
                     if ty.is_float() {
                         self.asm.fmov_d_from_x(0, 0);
                     }
@@ -4356,7 +4390,15 @@ impl<'a> FnCodegen<'a> {
             | "__map_get_or_generic" | "__map_get_opt"
             | "__map_contains_generic" | "__map_remove_generic"
             | "__rt_affine_pow_u64" | "__rt_arith_sum_i64"
-            | "__rt_can_affine_mod_sum" | "__rt_affine_mod_sum" => {
+            | "__rt_can_affine_mod_sum" | "__rt_affine_mod_sum"
+            | "__rt_regex_compile" | "__rt_regex_free" | "__rt_regex_is_match_slice"
+            | "__rt_regex_find_span_slice" | "__rt_regex_count_matches_slice"
+            | "__rt_regex_count_lines_slice" | "__rt_regex_par_count_lines_slice"
+            | "__rt_regex_grep_file_count" | "__rt_json_query_path_str"
+            | "__rt_json_query_path_i64" | "__rt_json_stream_sum_i64"
+            | "__rt_json_stream_sum_f64" | "__rt_json_stream_count_eq_str"
+            | "__rt_json_stream_filter_sum_i64"
+            | "__rt_json_par_ndjson_filter_sum_i64" => {
                 return Err(format!("builtin `{}` requires C/SIMD/Metal runtime (LLVM backend)", callee));
             }
             _ => {}
@@ -4365,9 +4407,22 @@ impl<'a> FnCodegen<'a> {
         let base = self.next_slot;
         let _ = self.alloc_slots(args.len() as u32);
         let top = self.next_slot;
-        for (idx, (_, a)) in args.iter().enumerate() {
-            self.compile_expr(a)?;
+        for (idx, (mode, a)) in args.iter().enumerate() {
             let off = 16 + (base + idx as u32) * 8;
+            if *mode == ParamMode::Mut && (a.ty.is_scalar() || a.ty == Ty::Str) {
+                if let HirExprKind::Var(vname) = &a.kind {
+                    if let Some(&(voff, _)) = self.locals.get(vname) {
+                        if self.mut_scalar_locals.contains(vname) {
+                            self.asm.ldr_uoff(0, 31, voff);
+                        } else {
+                            self.asm.add_imm(0, 31, voff);
+                        }
+                        self.asm.str_uoff(0, 31, off);
+                        continue;
+                    }
+                }
+            }
+            self.compile_expr(a)?;
             if a.ty.is_float() {
                 self.asm.fmov_x_from_d(0, 0);
             }
@@ -4377,9 +4432,12 @@ impl<'a> FnCodegen<'a> {
 
         let mut gpr = 0u32;
         let mut fpr = 0u32;
-        for (idx, (_, a)) in args.iter().enumerate() {
+        for (idx, (mode, a)) in args.iter().enumerate() {
             let off = 16 + (base + idx as u32) * 8;
-            if a.ty.is_float() {
+            if *mode == ParamMode::Mut && (a.ty.is_scalar() || a.ty == Ty::Str) {
+                self.asm.ldr_uoff(gpr, 31, off);
+                gpr += 1;
+            } else if a.ty.is_float() {
                 self.asm.ldr_uoff(9, 31, off);
                 self.asm.fmov_d_from_x(fpr, 9);
                 fpr += 1;

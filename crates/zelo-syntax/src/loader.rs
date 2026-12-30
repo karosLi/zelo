@@ -764,6 +764,11 @@ fn resolve_local_imports(
                 prog.tables.push(t);
             }
         }
+        for eff in sub.effects {
+            if !prog.effects.iter().any(|x| x.name == eff.name) {
+                prog.effects.push(eff);
+            }
+        }
         for mut im in sub.impls {
             for m in &mut im.methods {
                 m.is_test = false;
@@ -1011,6 +1016,30 @@ fn rewrite_expr_fn_calls(
             rewrite_block_fn_calls(body, renames, bound);
             if ins {
                 bound.remove(var);
+            }
+        }
+        ExprKind::Range { start, end, .. } => {
+            rewrite_expr_fn_calls(start, renames, bound);
+            rewrite_expr_fn_calls(end, renames, bound);
+        }
+        ExprKind::Perform { args, .. } => {
+            for a in args {
+                rewrite_expr_fn_calls(&mut a.expr, renames, bound);
+            }
+        }
+        ExprKind::Handle { body, clauses, .. } => {
+            rewrite_block_fn_calls(body, renames, bound);
+            for cl in clauses {
+                let mut added = Vec::new();
+                for p in &cl.params {
+                    if bound.insert(p.clone()) {
+                        added.push(p.clone());
+                    }
+                }
+                rewrite_block_fn_calls(&mut cl.body, renames, bound);
+                for p in added {
+                    bound.remove(&p);
+                }
             }
         }
         ExprKind::Closure { params, body, .. } => {

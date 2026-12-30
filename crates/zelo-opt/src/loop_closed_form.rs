@@ -301,6 +301,29 @@ fn subst_vars(e: &mut HirExpr, map: &HashMap<String, String>) {
     }
 }
 
+fn rewrite_expr(expr: &mut HirExpr, seq: &mut usize, stats: &mut OptStats) {
+    match &mut expr.kind {
+        HirExprKind::IfExpr { then_block, else_block, cond } => {
+            rewrite_expr(cond, seq, stats);
+            rewrite_block(then_block, seq, stats);
+            rewrite_block(else_block, seq, stats);
+        }
+        HirExprKind::Binary { lhs, rhs, .. } => {
+            rewrite_expr(lhs, seq, stats);
+            rewrite_expr(rhs, seq, stats);
+        }
+        HirExprKind::Unary { operand, .. } | HirExprKind::Cast { expr: operand, .. } => {
+            rewrite_expr(operand, seq, stats);
+        }
+        HirExprKind::Call { args, .. } => {
+            for (_, a) in args {
+                rewrite_expr(a, seq, stats);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn rewrite_block(blk: &mut HirBlock, seq: &mut usize, stats: &mut OptStats) {
     let mut out = Vec::with_capacity(blk.stmts.len());
     let stmts = std::mem::take(&mut blk.stmts);
@@ -308,7 +331,20 @@ fn rewrite_block(blk: &mut HirBlock, seq: &mut usize, stats: &mut OptStats) {
     while i < stmts.len() {
         let mut s = stmts[i].clone();
         match &mut s {
-            HirStmt::If { then_block, else_block, .. } => {
+            HirStmt::Let { value, .. } | HirStmt::Expr(value) => {
+                rewrite_expr(value, seq, stats);
+                out.push(s);
+            }
+            HirStmt::Assign { value, .. } => {
+                rewrite_expr(value, seq, stats);
+                out.push(s);
+            }
+            HirStmt::Return { value: Some(value), .. } => {
+                rewrite_expr(value, seq, stats);
+                out.push(s);
+            }
+            HirStmt::If { cond, then_block, else_block, .. } => {
+                rewrite_expr(cond, seq, stats);
                 rewrite_block(then_block, seq, stats);
                 if let Some(eb) = else_block {
                     rewrite_block(eb, seq, stats);
@@ -347,6 +383,9 @@ fn rewrite_block(blk: &mut HirBlock, seq: &mut usize, stats: &mut OptStats) {
         i += 1;
     }
     blk.stmts = out;
+    if let Some(ref mut t) = blk.tail_expr {
+        rewrite_expr(t, seq, stats);
+    }
 }
 
 /// Matches `x = a * x + b`, `x = x * a + b`, `x = x + b`, `x = (a * x + b) & mask` (with power-of-2-minus-1 mask).

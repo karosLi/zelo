@@ -180,6 +180,7 @@ pub struct HirProgram {
     pub extern_fns: Vec<HirExternFn>,
     pub functions: Vec<HirFn>,
     pub generic_map_fns: HashMap<(Ty, Ty), (String, String)>,
+    pub user_effects: HashSet<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -722,6 +723,7 @@ pub fn lower_and_monomorphize(prog: &Program) -> Result<HirProgram, Vec<Diagnost
         extern_fns: lowerer.hir_extern_fns,
         functions: lowerer.hir_fns,
         generic_map_fns: lowerer.generic_map_fns,
+        user_effects: lowerer.effect_decls.keys().cloned().collect(),
     })
 }
 
@@ -730,6 +732,14 @@ struct TraitImplEntry {
     type_params: Vec<String>,
     type_param_bounds: Vec<(String, Vec<String>)>,
     target_type_args: Vec<TypeExpr>,
+}
+
+#[derive(Debug, Clone)]
+struct ActiveHandler {
+    id: usize,
+    effect_name: String,
+    clauses: HashMap<String, EffectHandlerClause>,
+    captures: Vec<(String, Ty, bool)>,
 }
 
 struct Lowerer<'a> {
@@ -743,6 +753,9 @@ struct Lowerer<'a> {
     enum_templates: HashMap<String, &'a EnumDecl>,
     table_decls: HashMap<String, &'a TableDecl>,
     extern_decls: HashMap<String, &'a ExternFnDecl>,
+    effect_decls: HashMap<String, &'a EffectDecl>,
+    active_handlers: Vec<ActiveHandler>,
+    handler_seq: usize,
     fn_templates: HashMap<String, &'a FnDecl>,
     const_types: HashMap<String, Ty>,
 
@@ -794,6 +807,10 @@ impl<'a> Lowerer<'a> {
         for ef in &prog.extern_fns {
             extern_decls.insert(ef.name.clone(), ef);
         }
+        let mut effect_decls = HashMap::new();
+        for eff in &prog.effects {
+            effect_decls.insert(eff.name.clone(), eff);
+        }
         let mut fn_templates = HashMap::new();
         for f in &prog.functions {
             fn_templates.insert(f.name.clone(), f);
@@ -809,6 +826,9 @@ impl<'a> Lowerer<'a> {
             enum_templates,
             table_decls,
             extern_decls,
+            effect_decls,
+            active_handlers: Vec::new(),
+            handler_seq: 0,
             fn_templates,
             const_types: HashMap::new(),
             monomorphized_structs: HashMap::new(),
@@ -1037,7 +1057,11 @@ impl<'a> Lowerer<'a> {
             for p in &decl.params {
                 let ty = self.resolve_type(&p.ty, &subst, p.span);
                 param_tys.push(ty.clone());
-                env.define(p.name.clone(), ty.clone());
+                if p.mode == ParamMode::Mut {
+                    env.define_mut(p.name.clone(), ty.clone());
+                } else {
+                    env.define(p.name.clone(), ty.clone());
+                }
                 params.push(HirParam {
                     name: p.name.clone(),
                     mode: p.mode,
@@ -1309,7 +1333,11 @@ impl<'a> Lowerer<'a> {
                     None => hval.ty.clone(),
                 };
                 coerce_expr_to_expected(&mut hval, &resolved_ty);
-                env.define(name.clone(), resolved_ty.clone());
+                if *mutable {
+                    env.define_mut(name.clone(), resolved_ty.clone());
+                } else {
+                    env.define(name.clone(), resolved_ty.clone());
+                }
                 HirStmt::Let {
                     name: name.clone(),
                     mutable: *mutable,
@@ -2249,6 +2277,15 @@ impl<'a> Lowerer<'a> {
                     }
                 }
                 let mangled = mangle_fn_name(callee, &concrete_targs);
+                if let Some(spec_call) = self.try_specialize_effectful_call(
+                    callee,
+                    &concrete_targs,
+                    &mangled,
+                    hargs.clone(),
+                    span,
+                ) {
+                    return spec_call;
+                }
                 let ret_ty = if self.extern_decls.contains_key(&mangled) {
                     self.validate_and_coerce_extern_call_args(&mangled, &mut hargs, span)
                 } else if let Some((ptys, r)) = self.fn_sigs.get(&mangled).cloned() {
@@ -2611,6 +2648,9 @@ impl<'a> Lowerer<'a> {
                 }
             }
             ExprKind::MethodCall { receiver, method, args } => {
+                if let Some(fused) = self.try_lower_stream_pipeline(receiver, method, args, env, subst, span) {
+                    return fused;
+                }
                 // Check for imported module namespace call: `math.gcd(a, b)`, `sort.sort_slice(mut s)`, `blas.cblas_sdot(...)`
                 if let ExprKind::Var(mod_alias) = &receiver.kind {
                     if let Some(prefix) = self.module_aliases.get(mod_alias).cloned() {
@@ -3343,6 +3383,24 @@ impl<'a> Lowerer<'a> {
             }
             ExprKind::Closure { params, ret_ty, body } => {
                 self.lower_closure(params, ret_ty, body, None, env, subst, span)
+            }
+            ExprKind::Perform { effect_name, op_name, args } => {
+                self.lower_perform(effect_name, op_name, args, env, subst, span)
+            }
+            ExprKind::Handle { body, effect_name, clauses } => {
+                self.lower_handle(body, effect_name, clauses, env, subst, span)
+            }
+            ExprKind::Range { .. } => {
+                self.errors.push(Diagnostic::error(
+                    "E0234",
+                    "range expression `a..b` must be consumed by a stream method (e.g. `.map(...)`, `.sum()`, `.collect()`) or `for` loop",
+                    span,
+                ));
+                HirExpr {
+                    kind: HirExprKind::IntLit(0),
+                    ty: Ty::I64,
+                    span,
+                }
             }
             ExprKind::Try(inner) => {
                 let he = self.lower_expr(inner, env, subst);
@@ -4206,6 +4264,1265 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    fn lower_stream_closure_inline(
+        &mut self,
+        closure_expr: &Expr,
+        bindings: Vec<(String, HirExpr)>,
+        env: &mut TypeEnv,
+        subst: &HashMap<String, Ty>,
+    ) -> Option<(Vec<HirStmt>, HirExpr)> {
+        let ExprKind::Closure { params, ret_ty, body } = &closure_expr.kind else {
+            return None;
+        };
+        if params.len() != bindings.len() {
+            self.errors.push(Diagnostic::error(
+                "E0234",
+                format!(
+                    "stream closure expects {} parameter(s), got {}",
+                    bindings.len(),
+                    params.len()
+                ),
+                closure_expr.span,
+            ));
+            return None;
+        }
+        env.push_scope();
+        let mut prelude = Vec::with_capacity(bindings.len());
+        for (p, (_role, val_expr)) in params.iter().zip(bindings.into_iter()) {
+            let mut v = val_expr;
+            if let Some(ref pte) = p.ty {
+                let exp_ty = self.resolve_type(pte, subst, p.span);
+                coerce_expr_to_expected(&mut v, &exp_ty);
+            }
+            let bty = v.ty.clone();
+            prelude.push(HirStmt::Let {
+                name: p.name.clone(),
+                mutable: false,
+                ty: bty.clone(),
+                value: v,
+                span: p.span,
+            });
+            env.define(p.name.clone(), bty);
+        }
+        let mut hbody = self.lower_block(body, env, subst);
+        env.pop_scope();
+        if let Some(rte) = ret_ty {
+            let exp_ret = self.resolve_type(rte, subst, closure_expr.span);
+            if let Some(ref mut t) = hbody.tail_expr {
+                coerce_expr_to_expected(t, &exp_ret);
+                hbody.ty = t.ty.clone();
+            }
+        }
+        let out_ty = hbody.ty.clone();
+        let tail = if let Some(t) = hbody.tail_expr.take() {
+            prelude.extend(hbody.stmts);
+            *t
+        } else {
+            prelude.extend(hbody.stmts);
+            HirExpr {
+                kind: HirExprKind::IntLit(0),
+                ty: out_ty,
+                span: closure_expr.span,
+            }
+        };
+        Some((prelude, tail))
+    }
+
+    fn try_lower_stream_pipeline(
+        &mut self,
+        receiver: &Expr,
+        term_method: &str,
+        term_args: &[CallArg],
+        env: &mut TypeEnv,
+        subst: &HashMap<String, Ty>,
+        span: Span,
+    ) -> Option<HirExpr> {
+        let is_terminal = matches!(
+            term_method,
+            "fold"
+                | "sum"
+                | "count"
+                | "min_or"
+                | "max_or"
+                | "any"
+                | "all"
+                | "for_each"
+                | "collect"
+                | "par_sum"
+                | "par_count"
+                | "par_min"
+                | "par_max"
+        );
+        if !is_terminal {
+            return None;
+        }
+
+        enum StreamAdapter<'a> {
+            Map(&'a Expr),
+            Filter(&'a Expr),
+            Take(&'a Expr),
+            Skip(&'a Expr),
+            Enumerate,
+            Inspect(&'a Expr),
+        }
+        let mut adapters_rev: Vec<StreamAdapter<'_>> = Vec::new();
+        let mut cur: &Expr = receiver;
+        loop {
+            match &cur.kind {
+                ExprKind::MethodCall { receiver: inner, method, args } => match method.as_str() {
+                    "map" if args.len() == 1 => {
+                        adapters_rev.push(StreamAdapter::Map(&args[0].expr));
+                        cur = inner;
+                    }
+                    "filter" if args.len() == 1 => {
+                        adapters_rev.push(StreamAdapter::Filter(&args[0].expr));
+                        cur = inner;
+                    }
+                    "take" if args.len() == 1 => {
+                        adapters_rev.push(StreamAdapter::Take(&args[0].expr));
+                        cur = inner;
+                    }
+                    "skip" if args.len() == 1 => {
+                        adapters_rev.push(StreamAdapter::Skip(&args[0].expr));
+                        cur = inner;
+                    }
+                    "enumerate" if args.is_empty() => {
+                        adapters_rev.push(StreamAdapter::Enumerate);
+                        cur = inner;
+                    }
+                    "inspect" if args.len() == 1 => {
+                        adapters_rev.push(StreamAdapter::Inspect(&args[0].expr));
+                        cur = inner;
+                    }
+                    "iter" if args.is_empty() => break,
+                    "bytes" if args.is_empty() => break,
+                    _ => return None,
+                },
+                ExprKind::Range { .. } => break,
+                _ => return None,
+            }
+        }
+
+        let sid = self.synth_id;
+        self.synth_id += 1;
+        let iv_name = format!("__sf_iv_{}", sid);
+        let mut outer_stmts: Vec<HirStmt> = Vec::new();
+
+        enum SourceKind {
+            Range,
+            VecOrSlice(String, Ty),
+            StrBytes(String),
+        }
+        let (src_kind, mut start_expr, mut end_expr, inclusive, elem_ty) = match &cur.kind {
+            ExprKind::Range { start, end, inclusive } => {
+                let hs = self.lower_expr(start, env, subst);
+                let he = self.lower_expr(end, env, subst);
+                let ety = if hs.ty.is_int() { hs.ty.clone() } else { Ty::I64 };
+                (SourceKind::Range, hs, he, *inclusive, ety)
+            }
+            ExprKind::MethodCall { receiver: src_rec, method, args }
+                if args.is_empty() && method == "iter" =>
+            {
+                let hsrc = self.lower_expr(src_rec, env, subst);
+                let ety = match &hsrc.ty {
+                    Ty::Vec(t) | Ty::Slice(t) => (**t).clone(),
+                    _ => return None,
+                };
+                let src_var_name = format!("__sf_src_{}", sid);
+                let src_ty = hsrc.ty.clone();
+                outer_stmts.push(HirStmt::Let {
+                    name: src_var_name.clone(),
+                    mutable: false,
+                    ty: src_ty.clone(),
+                    value: hsrc,
+                    span,
+                });
+                let len_expr = HirExpr {
+                    kind: HirExprKind::VecLen {
+                        vec: Box::new(HirExpr {
+                            kind: HirExprKind::Var(src_var_name.clone()),
+                            ty: src_ty,
+                            span,
+                        }),
+                    },
+                    ty: Ty::I64,
+                    span,
+                };
+                (
+                    SourceKind::VecOrSlice(src_var_name, ety.clone()),
+                    HirExpr { kind: HirExprKind::IntLit(0), ty: Ty::I64, span },
+                    len_expr,
+                    false,
+                    ety,
+                )
+            }
+            ExprKind::MethodCall { receiver: src_rec, method, args }
+                if args.is_empty() && method == "bytes" =>
+            {
+                let hsrc = self.lower_expr(src_rec, env, subst);
+                if hsrc.ty != Ty::Str {
+                    return None;
+                }
+                let src_var_name = format!("__sf_src_{}", sid);
+                outer_stmts.push(HirStmt::Let {
+                    name: src_var_name.clone(),
+                    mutable: false,
+                    ty: Ty::Str,
+                    value: hsrc,
+                    span,
+                });
+                let len_expr = HirExpr {
+                    kind: HirExprKind::StrLen {
+                        str_expr: Box::new(HirExpr {
+                            kind: HirExprKind::Var(src_var_name.clone()),
+                            ty: Ty::Str,
+                            span,
+                        }),
+                    },
+                    ty: Ty::I64,
+                    span,
+                };
+                (
+                    SourceKind::StrBytes(src_var_name),
+                    HirExpr { kind: HirExprKind::IntLit(0), ty: Ty::I64, span },
+                    len_expr,
+                    false,
+                    Ty::I64,
+                )
+            }
+            _ => return None,
+        };
+
+        let mut adapters: Vec<StreamAdapter<'_>> = adapters_rev;
+        adapters.reverse();
+
+        let is_par = matches!(term_method, "par_sum" | "par_count" | "par_min" | "par_max");
+        if is_par {
+            let mut par_end = if inclusive {
+                HirExpr {
+                    kind: HirExprKind::Binary {
+                        op: BinOp::Add,
+                        lhs: Box::new(end_expr),
+                        rhs: Box::new(HirExpr { kind: HirExprKind::IntLit(1), ty: Ty::I64, span }),
+                    },
+                    ty: Ty::I64,
+                    span,
+                }
+            } else {
+                end_expr
+            };
+            let mut par_start = start_expr;
+            let mut leading_open = true;
+            let mut par_body_stmts: Vec<HirStmt> = Vec::new();
+            let mut par_conds: Vec<HirExpr> = Vec::new();
+            let mut cur_elem = match &src_kind {
+                SourceKind::Range => HirExpr {
+                    kind: HirExprKind::Var(iv_name.clone()),
+                    ty: elem_ty.clone(),
+                    span,
+                },
+                SourceKind::VecOrSlice(sv, et) => HirExpr {
+                    kind: HirExprKind::VecIndex {
+                        vec: Box::new(HirExpr {
+                            kind: HirExprKind::Var(sv.clone()),
+                            ty: Ty::Vec(Box::new(et.clone())),
+                            span,
+                        }),
+                        index: Box::new(HirExpr {
+                            kind: HirExprKind::Var(iv_name.clone()),
+                            ty: Ty::I64,
+                            span,
+                        }),
+                    },
+                    ty: et.clone(),
+                    span,
+                },
+                SourceKind::StrBytes(sv) => HirExpr {
+                    kind: HirExprKind::Call {
+                        callee: "str_byte_at".to_string(),
+                        args: vec![
+                            (ParamMode::Read, HirExpr { kind: HirExprKind::Var(sv.clone()), ty: Ty::Str, span }),
+                            (ParamMode::Read, HirExpr { kind: HirExprKind::Var(iv_name.clone()), ty: Ty::I64, span }),
+                        ],
+                    },
+                    ty: Ty::I64,
+                    span,
+                },
+            };
+            let mut a_seq = 0usize;
+            for ad in adapters {
+                match ad {
+                    StreamAdapter::Skip(kexpr) if leading_open => {
+                        let hk = self.lower_expr(kexpr, env, subst);
+                        let sk_name = format!("__sf_psk_{}_{}", sid, a_seq);
+                        a_seq += 1;
+                        outer_stmts.push(HirStmt::Let { name: sk_name.clone(), mutable: false, ty: Ty::I64, value: hk, span });
+                        let skv = HirExpr { kind: HirExprKind::Var(sk_name), ty: Ty::I64, span };
+                        let safe_sk = HirExpr {
+                            kind: HirExprKind::IfExpr {
+                                cond: Box::new(HirExpr {
+                                    kind: HirExprKind::Binary { op: BinOp::Gt, lhs: Box::new(skv.clone()), rhs: Box::new(HirExpr { kind: HirExprKind::IntLit(0), ty: Ty::I64, span }) },
+                                    ty: Ty::Bool,
+                                    span,
+                                }),
+                                then_block: HirBlock { stmts: Vec::new(), tail_expr: Some(Box::new(skv)), ty: Ty::I64, span },
+                                else_block: HirBlock { stmts: Vec::new(), tail_expr: Some(Box::new(HirExpr { kind: HirExprKind::IntLit(0), ty: Ty::I64, span })), ty: Ty::I64, span },
+                            },
+                            ty: Ty::I64,
+                            span,
+                        };
+                        let cand = HirExpr {
+                            kind: HirExprKind::Binary { op: BinOp::Add, lhs: Box::new(par_start), rhs: Box::new(safe_sk) },
+                            ty: Ty::I64,
+                            span,
+                        };
+                        let sn = format!("__sf_ps_{}_{}", sid, a_seq);
+                        a_seq += 1;
+                        outer_stmts.push(HirStmt::Let { name: sn.clone(), mutable: false, ty: Ty::I64, value: cand, span });
+                        par_start = HirExpr { kind: HirExprKind::Var(sn), ty: Ty::I64, span };
+                    }
+                    StreamAdapter::Take(kexpr) if leading_open => {
+                        let hk = self.lower_expr(kexpr, env, subst);
+                        let tk_name = format!("__sf_ptk_{}_{}", sid, a_seq);
+                        a_seq += 1;
+                        outer_stmts.push(HirStmt::Let { name: tk_name.clone(), mutable: false, ty: Ty::I64, value: hk, span });
+                        let tkv = HirExpr { kind: HirExprKind::Var(tk_name), ty: Ty::I64, span };
+                        let lim = HirExpr {
+                            kind: HirExprKind::Binary {
+                                op: BinOp::Add,
+                                lhs: Box::new(par_start.clone()),
+                                rhs: Box::new(HirExpr {
+                                    kind: HirExprKind::IfExpr {
+                                        cond: Box::new(HirExpr {
+                                            kind: HirExprKind::Binary { op: BinOp::Gt, lhs: Box::new(tkv.clone()), rhs: Box::new(HirExpr { kind: HirExprKind::IntLit(0), ty: Ty::I64, span }) },
+                                            ty: Ty::Bool,
+                                            span,
+                                        }),
+                                        then_block: HirBlock { stmts: Vec::new(), tail_expr: Some(Box::new(tkv)), ty: Ty::I64, span },
+                                        else_block: HirBlock { stmts: Vec::new(), tail_expr: Some(Box::new(HirExpr { kind: HirExprKind::IntLit(0), ty: Ty::I64, span })), ty: Ty::I64, span },
+                                    },
+                                    ty: Ty::I64,
+                                    span,
+                                }),
+                            },
+                            ty: Ty::I64,
+                            span,
+                        };
+                        let en = format!("__sf_pe_{}_{}", sid, a_seq);
+                        a_seq += 1;
+                        outer_stmts.push(HirStmt::Let { name: en.clone(), mutable: false, ty: Ty::I64, value: lim, span });
+                        let env_v = HirExpr { kind: HirExprKind::Var(en), ty: Ty::I64, span };
+                        par_end = HirExpr {
+                            kind: HirExprKind::IfExpr {
+                                cond: Box::new(HirExpr {
+                                    kind: HirExprKind::Binary { op: BinOp::Lt, lhs: Box::new(env_v.clone()), rhs: Box::new(par_end.clone()) },
+                                    ty: Ty::Bool,
+                                    span,
+                                }),
+                                then_block: HirBlock { stmts: Vec::new(), tail_expr: Some(Box::new(env_v)), ty: Ty::I64, span },
+                                else_block: HirBlock { stmts: Vec::new(), tail_expr: Some(Box::new(par_end)), ty: Ty::I64, span },
+                            },
+                            ty: Ty::I64,
+                            span,
+                        };
+                    }
+                    StreamAdapter::Map(c) => {
+                        leading_open = false;
+                        let (pre, val) = self.lower_stream_closure_inline(c, vec![("x".into(), cur_elem.clone())], env, subst)?;
+                        let mn = format!("__sf_pm_{}_{}", sid, a_seq);
+                        a_seq += 1;
+                        let mty = val.ty.clone();
+                        par_body_stmts.extend(pre);
+                        par_body_stmts.push(HirStmt::Let { name: mn.clone(), mutable: false, ty: mty.clone(), value: val, span });
+                        cur_elem = HirExpr { kind: HirExprKind::Var(mn), ty: mty, span };
+                    }
+                    StreamAdapter::Filter(c) => {
+                        leading_open = false;
+                        let (pre, pred) = self.lower_stream_closure_inline(c, vec![("x".into(), cur_elem.clone())], env, subst)?;
+                        par_body_stmts.extend(pre);
+                        par_conds.push(pred);
+                    }
+                    StreamAdapter::Take(_) | StreamAdapter::Skip(_) | StreamAdapter::Enumerate | StreamAdapter::Inspect(_) => {
+                        self.errors.push(Diagnostic::error(
+                            "E0234",
+                            format!("stateful/side-effect adapter cannot be used inside `.{}()`; use sequential `.fold()`/`.sum()`/`.count()`", term_method),
+                            span,
+                        ));
+                        return Some(HirExpr { kind: HirExprKind::IntLit(0), ty: Ty::I64, span });
+                    }
+                }
+            }
+            let (op, init_expr, raw_val) = match term_method {
+                "par_sum" => {
+                    let id = if cur_elem.ty.is_float() {
+                        HirExpr { kind: HirExprKind::FloatLit(0.0), ty: cur_elem.ty.clone(), span }
+                    } else {
+                        HirExpr { kind: HirExprKind::IntLit(0), ty: cur_elem.ty.clone(), span }
+                    };
+                    (ReduceOp::Add, id, cur_elem)
+                }
+                "par_count" => (
+                    ReduceOp::Add,
+                    HirExpr { kind: HirExprKind::IntLit(0), ty: Ty::I64, span },
+                    HirExpr { kind: HirExprKind::IntLit(1), ty: Ty::I64, span },
+                ),
+                "par_min" | "par_max" => {
+                    let init_e = term_args
+                        .first()
+                        .map(|a| self.lower_expr(&a.expr, env, subst))
+                        .unwrap_or(HirExpr { kind: HirExprKind::IntLit(0), ty: cur_elem.ty.clone(), span });
+                    let rop = if term_method == "par_min" { ReduceOp::Min } else { ReduceOp::Max };
+                    (rop, init_e, cur_elem)
+                }
+                _ => unreachable!(),
+            };
+            let res_ty = init_expr.ty.clone();
+            let mut val_expr = raw_val;
+            coerce_expr_to_expected(&mut val_expr, &res_ty);
+            let combined_tail = if par_conds.is_empty() {
+                val_expr
+            } else {
+                let mut cond = par_conds.remove(0);
+                for c in par_conds {
+                    cond = HirExpr {
+                        kind: HirExprKind::Binary { op: BinOp::And, lhs: Box::new(cond), rhs: Box::new(c) },
+                        ty: Ty::Bool,
+                        span,
+                    };
+                }
+                HirExpr {
+                    kind: HirExprKind::IfExpr {
+                        cond: Box::new(cond),
+                        then_block: HirBlock { stmts: Vec::new(), tail_expr: Some(Box::new(val_expr)), ty: res_ty.clone(), span },
+                        else_block: HirBlock { stmts: Vec::new(), tail_expr: Some(Box::new(init_expr.clone())), ty: res_ty.clone(), span },
+                    },
+                    ty: res_ty.clone(),
+                    span,
+                }
+            };
+            let pr = HirExpr {
+                kind: HirExprKind::ParReduce {
+                    op,
+                    init: Box::new(init_expr),
+                    var: iv_name,
+                    start: Box::new(par_start),
+                    end: Box::new(par_end),
+                    exec: ExecSpace::Par,
+                    body: HirBlock { stmts: par_body_stmts, tail_expr: Some(Box::new(combined_tail)), ty: res_ty.clone(), span },
+                },
+                ty: res_ty.clone(),
+                span,
+            };
+            return Some(HirExpr {
+                kind: HirExprKind::IfExpr {
+                    cond: Box::new(HirExpr { kind: HirExprKind::BoolLit(true), ty: Ty::Bool, span }),
+                    then_block: HirBlock { stmts: outer_stmts, tail_expr: Some(Box::new(pr)), ty: res_ty.clone(), span },
+                    else_block: HirBlock {
+                        stmts: Vec::new(),
+                        tail_expr: Some(Box::new(if res_ty.is_float() {
+                            HirExpr { kind: HirExprKind::FloatLit(0.0), ty: res_ty.clone(), span }
+                        } else {
+                            HirExpr { kind: HirExprKind::IntLit(0), ty: res_ty.clone(), span }
+                        })),
+                        ty: res_ty.clone(),
+                        span,
+                    },
+                },
+                ty: res_ty,
+                span,
+            });
+        }
+
+        let mut loop_stmts: Vec<HirStmt> = Vec::new();
+        let mut leading_open = true;
+        let mut enumerated = false;
+        let mut enum_var_name = String::new();
+        let mut cur_elem = match &src_kind {
+            SourceKind::Range => HirExpr { kind: HirExprKind::Var(iv_name.clone()), ty: elem_ty.clone(), span },
+            SourceKind::VecOrSlice(sv, et) => HirExpr {
+                kind: HirExprKind::VecIndex {
+                    vec: Box::new(HirExpr { kind: HirExprKind::Var(sv.clone()), ty: Ty::Vec(Box::new(et.clone())), span }),
+                    index: Box::new(HirExpr { kind: HirExprKind::Var(iv_name.clone()), ty: Ty::I64, span }),
+                },
+                ty: et.clone(),
+                span,
+            },
+            SourceKind::StrBytes(sv) => HirExpr {
+                kind: HirExprKind::Call {
+                    callee: "str_byte_at".to_string(),
+                    args: vec![
+                        (ParamMode::Read, HirExpr { kind: HirExprKind::Var(sv.clone()), ty: Ty::Str, span }),
+                        (ParamMode::Read, HirExpr { kind: HirExprKind::Var(iv_name.clone()), ty: Ty::I64, span }),
+                    ],
+                },
+                ty: Ty::I64,
+                span,
+            },
+        };
+        let mut a_seq = 0usize;
+        let mut loop_inclusive = inclusive;
+        for ad in adapters {
+            match ad {
+                StreamAdapter::Skip(kexpr) if leading_open => {
+                    let hk = self.lower_expr(kexpr, env, subst);
+                    let sk_name = format!("__sf_sk_{}_{}", sid, a_seq);
+                    a_seq += 1;
+                    outer_stmts.push(HirStmt::Let { name: sk_name.clone(), mutable: false, ty: Ty::I64, value: hk, span });
+                    let skv = HirExpr { kind: HirExprKind::Var(sk_name), ty: Ty::I64, span };
+                    let pos_sk = HirExpr {
+                        kind: HirExprKind::IfExpr {
+                            cond: Box::new(HirExpr { kind: HirExprKind::Binary { op: BinOp::Gt, lhs: Box::new(skv.clone()), rhs: Box::new(HirExpr { kind: HirExprKind::IntLit(0), ty: Ty::I64, span }) }, ty: Ty::Bool, span }),
+                            then_block: HirBlock { stmts: Vec::new(), tail_expr: Some(Box::new(skv)), ty: Ty::I64, span },
+                            else_block: HirBlock { stmts: Vec::new(), tail_expr: Some(Box::new(HirExpr { kind: HirExprKind::IntLit(0), ty: Ty::I64, span })), ty: Ty::I64, span },
+                        },
+                        ty: Ty::I64,
+                        span,
+                    };
+                    let sn = format!("__sf_s_{}_{}", sid, a_seq);
+                    a_seq += 1;
+                    outer_stmts.push(HirStmt::Let { name: sn.clone(), mutable: false, ty: Ty::I64, value: HirExpr { kind: HirExprKind::Binary { op: BinOp::Add, lhs: Box::new(start_expr), rhs: Box::new(pos_sk) }, ty: Ty::I64, span }, span });
+                    start_expr = HirExpr { kind: HirExprKind::Var(sn), ty: Ty::I64, span };
+                }
+                StreamAdapter::Take(kexpr) if leading_open => {
+                    let hk = self.lower_expr(kexpr, env, subst);
+                    let tk_name = format!("__sf_tk_{}_{}", sid, a_seq);
+                    a_seq += 1;
+                    outer_stmts.push(HirStmt::Let { name: tk_name.clone(), mutable: false, ty: Ty::I64, value: hk, span });
+                    let tkv = HirExpr { kind: HirExprKind::Var(tk_name), ty: Ty::I64, span };
+                    let pos_tk = HirExpr {
+                        kind: HirExprKind::IfExpr {
+                            cond: Box::new(HirExpr { kind: HirExprKind::Binary { op: BinOp::Gt, lhs: Box::new(tkv.clone()), rhs: Box::new(HirExpr { kind: HirExprKind::IntLit(0), ty: Ty::I64, span }) }, ty: Ty::Bool, span }),
+                            then_block: HirBlock { stmts: Vec::new(), tail_expr: Some(Box::new(tkv)), ty: Ty::I64, span },
+                            else_block: HirBlock { stmts: Vec::new(), tail_expr: Some(Box::new(HirExpr { kind: HirExprKind::IntLit(0), ty: Ty::I64, span })), ty: Ty::I64, span },
+                        },
+                        ty: Ty::I64,
+                        span,
+                    };
+                    let lim_name = format!("__sf_lim_{}_{}", sid, a_seq);
+                    a_seq += 1;
+                    let excl_end = if loop_inclusive {
+                        HirExpr { kind: HirExprKind::Binary { op: BinOp::Add, lhs: Box::new(end_expr), rhs: Box::new(HirExpr { kind: HirExprKind::IntLit(1), ty: Ty::I64, span }) }, ty: Ty::I64, span }
+                    } else {
+                        end_expr
+                    };
+                    loop_inclusive = false;
+                    let sum_end = HirExpr { kind: HirExprKind::Binary { op: BinOp::Add, lhs: Box::new(start_expr.clone()), rhs: Box::new(pos_tk) }, ty: Ty::I64, span };
+                    outer_stmts.push(HirStmt::Let {
+                        name: lim_name.clone(),
+                        mutable: false,
+                        ty: Ty::I64,
+                        value: HirExpr {
+                            kind: HirExprKind::IfExpr {
+                                cond: Box::new(HirExpr { kind: HirExprKind::Binary { op: BinOp::Lt, lhs: Box::new(sum_end.clone()), rhs: Box::new(excl_end.clone()) }, ty: Ty::Bool, span }),
+                                then_block: HirBlock { stmts: Vec::new(), tail_expr: Some(Box::new(sum_end)), ty: Ty::I64, span },
+                                else_block: HirBlock { stmts: Vec::new(), tail_expr: Some(Box::new(excl_end)), ty: Ty::I64, span },
+                            },
+                            ty: Ty::I64,
+                            span,
+                        },
+                        span,
+                    });
+                    end_expr = HirExpr { kind: HirExprKind::Var(lim_name), ty: Ty::I64, span };
+                }
+                StreamAdapter::Skip(kexpr) => {
+                    let hk = self.lower_expr(kexpr, env, subst);
+                    let rem_name = format!("__sf_skr_{}_{}", sid, a_seq);
+                    a_seq += 1;
+                    outer_stmts.push(HirStmt::Let { name: rem_name.clone(), mutable: true, ty: Ty::I64, value: hk, span });
+                    loop_stmts.push(HirStmt::If {
+                        cond: HirExpr { kind: HirExprKind::Binary { op: BinOp::Gt, lhs: Box::new(HirExpr { kind: HirExprKind::Var(rem_name.clone()), ty: Ty::I64, span }), rhs: Box::new(HirExpr { kind: HirExprKind::IntLit(0), ty: Ty::I64, span }) }, ty: Ty::Bool, span },
+                        then_block: HirBlock {
+                            stmts: vec![
+                                HirStmt::Assign { target: HirLValue::Var { name: rem_name, ty: Ty::I64, span }, op: AssignOp::SubAssign, value: HirExpr { kind: HirExprKind::IntLit(1), ty: Ty::I64, span }, span },
+                                HirStmt::Continue(span),
+                            ],
+                            tail_expr: None,
+                            ty: Ty::Void,
+                            span,
+                        },
+                        else_block: None,
+                        span,
+                    });
+                }
+                StreamAdapter::Take(kexpr) => {
+                    let hk = self.lower_expr(kexpr, env, subst);
+                    let rem_name = format!("__sf_tkr_{}_{}", sid, a_seq);
+                    a_seq += 1;
+                    outer_stmts.push(HirStmt::Let { name: rem_name.clone(), mutable: true, ty: Ty::I64, value: hk, span });
+                    loop_stmts.push(HirStmt::If {
+                        cond: HirExpr { kind: HirExprKind::Binary { op: BinOp::Le, lhs: Box::new(HirExpr { kind: HirExprKind::Var(rem_name.clone()), ty: Ty::I64, span }), rhs: Box::new(HirExpr { kind: HirExprKind::IntLit(0), ty: Ty::I64, span }) }, ty: Ty::Bool, span },
+                        then_block: HirBlock { stmts: vec![HirStmt::Break(span)], tail_expr: None, ty: Ty::Void, span },
+                        else_block: None,
+                        span,
+                    });
+                    loop_stmts.push(HirStmt::Assign { target: HirLValue::Var { name: rem_name, ty: Ty::I64, span }, op: AssignOp::SubAssign, value: HirExpr { kind: HirExprKind::IntLit(1), ty: Ty::I64, span }, span });
+                }
+                StreamAdapter::Enumerate => {
+                    leading_open = false;
+                    let ev = format!("__sf_en_{}_{}", sid, a_seq);
+                    let cur_ev = format!("__sf_enc_{}_{}", sid, a_seq);
+                    a_seq += 1;
+                    outer_stmts.push(HirStmt::Let { name: ev.clone(), mutable: true, ty: Ty::I64, value: HirExpr { kind: HirExprKind::IntLit(0), ty: Ty::I64, span }, span });
+                    loop_stmts.push(HirStmt::Let { name: cur_ev.clone(), mutable: false, ty: Ty::I64, value: HirExpr { kind: HirExprKind::Var(ev.clone()), ty: Ty::I64, span }, span });
+                    loop_stmts.push(HirStmt::Assign { target: HirLValue::Var { name: ev, ty: Ty::I64, span }, op: AssignOp::AddAssign, value: HirExpr { kind: HirExprKind::IntLit(1), ty: Ty::I64, span }, span });
+                    enumerated = true;
+                    enum_var_name = cur_ev;
+                }
+                StreamAdapter::Map(c) => {
+                    leading_open = false;
+                    let binds = if enumerated {
+                        vec![("i".into(), HirExpr { kind: HirExprKind::Var(enum_var_name.clone()), ty: Ty::I64, span }), ("x".into(), cur_elem.clone())]
+                    } else {
+                        vec![("x".into(), cur_elem.clone())]
+                    };
+                    let (pre, val) = self.lower_stream_closure_inline(c, binds, env, subst)?;
+                    let mn = format!("__sf_m_{}_{}", sid, a_seq);
+                    a_seq += 1;
+                    let mty = val.ty.clone();
+                    loop_stmts.extend(pre);
+                    loop_stmts.push(HirStmt::Let { name: mn.clone(), mutable: false, ty: mty.clone(), value: val, span });
+                    cur_elem = HirExpr { kind: HirExprKind::Var(mn), ty: mty, span };
+                }
+                StreamAdapter::Filter(c) => {
+                    leading_open = false;
+                    let binds = if enumerated {
+                        vec![("i".into(), HirExpr { kind: HirExprKind::Var(enum_var_name.clone()), ty: Ty::I64, span }), ("x".into(), cur_elem.clone())]
+                    } else {
+                        vec![("x".into(), cur_elem.clone())]
+                    };
+                    let (pre, pred) = self.lower_stream_closure_inline(c, binds, env, subst)?;
+                    loop_stmts.extend(pre);
+                    loop_stmts.push(HirStmt::If {
+                        cond: HirExpr { kind: HirExprKind::Unary { op: UnaryOp::Not, operand: Box::new(pred) }, ty: Ty::Bool, span },
+                        then_block: HirBlock { stmts: vec![HirStmt::Continue(span)], tail_expr: None, ty: Ty::Void, span },
+                        else_block: None,
+                        span,
+                    });
+                }
+                StreamAdapter::Inspect(c) => {
+                    leading_open = false;
+                    let binds = if enumerated {
+                        vec![("i".into(), HirExpr { kind: HirExprKind::Var(enum_var_name.clone()), ty: Ty::I64, span }), ("x".into(), cur_elem.clone())]
+                    } else {
+                        vec![("x".into(), cur_elem.clone())]
+                    };
+                    let (pre, _val) = self.lower_stream_closure_inline(c, binds, env, subst)?;
+                    loop_stmts.extend(pre);
+                }
+            }
+        }
+
+        let acc_name = format!("__sf_acc_{}", sid);
+        let (res_ty, fallback_expr) = match term_method {
+            "sum" => {
+                let rty = cur_elem.ty.clone();
+                let z = if rty.is_float() {
+                    HirExpr { kind: HirExprKind::FloatLit(0.0), ty: rty.clone(), span }
+                } else {
+                    HirExpr { kind: HirExprKind::IntLit(0), ty: rty.clone(), span }
+                };
+                outer_stmts.push(HirStmt::Let { name: acc_name.clone(), mutable: true, ty: rty.clone(), value: z.clone(), span });
+                loop_stmts.push(HirStmt::Assign { target: HirLValue::Var { name: acc_name.clone(), ty: rty.clone(), span }, op: AssignOp::AddAssign, value: cur_elem, span });
+                (rty, z)
+            }
+            "count" => {
+                let z = HirExpr { kind: HirExprKind::IntLit(0), ty: Ty::I64, span };
+                outer_stmts.push(HirStmt::Let { name: acc_name.clone(), mutable: true, ty: Ty::I64, value: z.clone(), span });
+                loop_stmts.push(HirStmt::Assign { target: HirLValue::Var { name: acc_name.clone(), ty: Ty::I64, span }, op: AssignOp::AddAssign, value: HirExpr { kind: HirExprKind::IntLit(1), ty: Ty::I64, span }, span });
+                (Ty::I64, z)
+            }
+            "min_or" | "max_or" => {
+                let def_e = term_args
+                    .first()
+                    .map(|a| self.lower_expr(&a.expr, env, subst))
+                    .unwrap_or(HirExpr { kind: HirExprKind::IntLit(0), ty: cur_elem.ty.clone(), span });
+                let rty = cur_elem.ty.clone();
+                let seen_name = format!("__sf_seen_{}", sid);
+                outer_stmts.push(HirStmt::Let { name: seen_name.clone(), mutable: true, ty: Ty::Bool, value: HirExpr { kind: HirExprKind::BoolLit(false), ty: Ty::Bool, span }, span });
+                outer_stmts.push(HirStmt::Let { name: acc_name.clone(), mutable: true, ty: rty.clone(), value: def_e.clone(), span });
+                let cmp_op = if term_method == "min_or" { BinOp::Lt } else { BinOp::Gt };
+                let cond = HirExpr {
+                    kind: HirExprKind::Binary {
+                        op: BinOp::Or,
+                        lhs: Box::new(HirExpr { kind: HirExprKind::Unary { op: UnaryOp::Not, operand: Box::new(HirExpr { kind: HirExprKind::Var(seen_name.clone()), ty: Ty::Bool, span }) }, ty: Ty::Bool, span }),
+                        rhs: Box::new(HirExpr { kind: HirExprKind::Binary { op: cmp_op, lhs: Box::new(cur_elem.clone()), rhs: Box::new(HirExpr { kind: HirExprKind::Var(acc_name.clone()), ty: rty.clone(), span }) }, ty: Ty::Bool, span }),
+                    },
+                    ty: Ty::Bool,
+                    span,
+                };
+                loop_stmts.push(HirStmt::If {
+                    cond,
+                    then_block: HirBlock {
+                        stmts: vec![
+                            HirStmt::Assign { target: HirLValue::Var { name: acc_name.clone(), ty: rty.clone(), span }, op: AssignOp::Assign, value: cur_elem, span },
+                            HirStmt::Assign { target: HirLValue::Var { name: seen_name, ty: Ty::Bool, span }, op: AssignOp::Assign, value: HirExpr { kind: HirExprKind::BoolLit(true), ty: Ty::Bool, span }, span },
+                        ],
+                        tail_expr: None,
+                        ty: Ty::Void,
+                        span,
+                    },
+                    else_block: None,
+                    span,
+                });
+                (rty, def_e)
+            }
+            "fold" if term_args.len() == 2 => {
+                let init_e = self.lower_expr(&term_args[0].expr, env, subst);
+                let rty = init_e.ty.clone();
+                outer_stmts.push(HirStmt::Let { name: acc_name.clone(), mutable: true, ty: rty.clone(), value: init_e.clone(), span });
+                let binds = if enumerated {
+                    vec![("acc".into(), HirExpr { kind: HirExprKind::Var(acc_name.clone()), ty: rty.clone(), span }), ("i".into(), HirExpr { kind: HirExprKind::Var(enum_var_name.clone()), ty: Ty::I64, span }), ("x".into(), cur_elem)]
+                } else {
+                    vec![("acc".into(), HirExpr { kind: HirExprKind::Var(acc_name.clone()), ty: rty.clone(), span }), ("x".into(), cur_elem)]
+                };
+                let (pre, mut next_acc) = self.lower_stream_closure_inline(&term_args[1].expr, binds, env, subst)?;
+                coerce_expr_to_expected(&mut next_acc, &rty);
+                loop_stmts.extend(pre);
+                loop_stmts.push(HirStmt::Assign { target: HirLValue::Var { name: acc_name.clone(), ty: rty.clone(), span }, op: AssignOp::Assign, value: next_acc, span });
+                (rty, init_e)
+            }
+            "any" if term_args.len() == 1 => {
+                let z = HirExpr { kind: HirExprKind::BoolLit(false), ty: Ty::Bool, span };
+                outer_stmts.push(HirStmt::Let { name: acc_name.clone(), mutable: true, ty: Ty::Bool, value: z.clone(), span });
+                let binds = if enumerated {
+                    vec![("i".into(), HirExpr { kind: HirExprKind::Var(enum_var_name.clone()), ty: Ty::I64, span }), ("x".into(), cur_elem)]
+                } else {
+                    vec![("x".into(), cur_elem)]
+                };
+                let (pre, pred) = self.lower_stream_closure_inline(&term_args[0].expr, binds, env, subst)?;
+                loop_stmts.extend(pre);
+                loop_stmts.push(HirStmt::If {
+                    cond: pred,
+                    then_block: HirBlock {
+                        stmts: vec![
+                            HirStmt::Assign { target: HirLValue::Var { name: acc_name.clone(), ty: Ty::Bool, span }, op: AssignOp::Assign, value: HirExpr { kind: HirExprKind::BoolLit(true), ty: Ty::Bool, span }, span },
+                            HirStmt::Break(span),
+                        ],
+                        tail_expr: None,
+                        ty: Ty::Void,
+                        span,
+                    },
+                    else_block: None,
+                    span,
+                });
+                (Ty::Bool, z)
+            }
+            "all" if term_args.len() == 1 => {
+                let t = HirExpr { kind: HirExprKind::BoolLit(true), ty: Ty::Bool, span };
+                outer_stmts.push(HirStmt::Let { name: acc_name.clone(), mutable: true, ty: Ty::Bool, value: t.clone(), span });
+                let binds = if enumerated {
+                    vec![("i".into(), HirExpr { kind: HirExprKind::Var(enum_var_name.clone()), ty: Ty::I64, span }), ("x".into(), cur_elem)]
+                } else {
+                    vec![("x".into(), cur_elem)]
+                };
+                let (pre, pred) = self.lower_stream_closure_inline(&term_args[0].expr, binds, env, subst)?;
+                loop_stmts.extend(pre);
+                loop_stmts.push(HirStmt::If {
+                    cond: HirExpr { kind: HirExprKind::Unary { op: UnaryOp::Not, operand: Box::new(pred) }, ty: Ty::Bool, span },
+                    then_block: HirBlock {
+                        stmts: vec![
+                            HirStmt::Assign { target: HirLValue::Var { name: acc_name.clone(), ty: Ty::Bool, span }, op: AssignOp::Assign, value: HirExpr { kind: HirExprKind::BoolLit(false), ty: Ty::Bool, span }, span },
+                            HirStmt::Break(span),
+                        ],
+                        tail_expr: None,
+                        ty: Ty::Void,
+                        span,
+                    },
+                    else_block: None,
+                    span,
+                });
+                (Ty::Bool, t)
+            }
+            "for_each" if term_args.len() == 1 => {
+                let binds = if enumerated {
+                    vec![("i".into(), HirExpr { kind: HirExprKind::Var(enum_var_name.clone()), ty: Ty::I64, span }), ("x".into(), cur_elem)]
+                } else {
+                    vec![("x".into(), cur_elem)]
+                };
+                let (pre, val) = self.lower_stream_closure_inline(&term_args[0].expr, binds, env, subst)?;
+                loop_stmts.extend(pre);
+                if !matches!(val.kind, HirExprKind::IntLit(0)) || val.ty != Ty::Void {
+                    loop_stmts.push(HirStmt::Expr(val));
+                }
+                (Ty::Void, HirExpr { kind: HirExprKind::IntLit(0), ty: Ty::Void, span })
+            }
+            "collect" if term_args.is_empty() => {
+                let ety = cur_elem.ty.clone();
+                let vty = Ty::Vec(Box::new(ety.clone()));
+                outer_stmts.push(HirStmt::Let {
+                    name: acc_name.clone(),
+                    mutable: true,
+                    ty: vty.clone(),
+                    value: HirExpr { kind: HirExprKind::VecNew { elem_ty: ety, capacity: None, zeroed: false }, ty: vty.clone(), span },
+                    span,
+                });
+                loop_stmts.push(HirStmt::Expr(HirExpr {
+                    kind: HirExprKind::VecPush { vec: Box::new(HirExpr { kind: HirExprKind::Var(acc_name.clone()), ty: vty.clone(), span }), value: Box::new(cur_elem) },
+                    ty: Ty::Void,
+                    span,
+                }));
+                (vty, HirExpr { kind: HirExprKind::VecNew { elem_ty: Ty::I64, capacity: None, zeroed: false }, ty: Ty::Vec(Box::new(Ty::I64)), span })
+            }
+            _ => return None,
+        };
+
+        outer_stmts.push(HirStmt::ForRange {
+            var: iv_name,
+            start: start_expr,
+            end: end_expr,
+            inclusive: loop_inclusive,
+            exec: ExecSpace::Seq,
+            body: HirBlock { stmts: loop_stmts, tail_expr: None, ty: Ty::Void, span },
+            span,
+        });
+        let tail_expr = if res_ty == Ty::Void {
+            None
+        } else {
+            Some(Box::new(HirExpr { kind: HirExprKind::Var(acc_name), ty: res_ty.clone(), span }))
+        };
+        let else_tail = if res_ty == Ty::Void {
+            None
+        } else {
+            Some(Box::new(fallback_expr))
+        };
+        Some(HirExpr {
+            kind: HirExprKind::IfExpr {
+                cond: Box::new(HirExpr { kind: HirExprKind::BoolLit(true), ty: Ty::Bool, span }),
+                then_block: HirBlock { stmts: outer_stmts, tail_expr, ty: res_ty.clone(), span },
+                else_block: HirBlock { stmts: Vec::new(), tail_expr: else_tail, ty: res_ty.clone(), span },
+            },
+            ty: res_ty,
+            span,
+        })
+    }
+
+    fn lower_handle(
+        &mut self,
+        body: &Block,
+        effect_name: &str,
+        clauses: &[EffectHandlerClause],
+        env: &mut TypeEnv,
+        subst: &HashMap<String, Ty>,
+        span: Span,
+    ) -> HirExpr {
+        let Some(eff_decl) = self.effect_decls.get(effect_name).copied() else {
+            self.errors.push(Diagnostic::error(
+                "E0235",
+                format!("unknown effect `{}` in `handle ... with {}`", effect_name, effect_name),
+                span,
+            ));
+            return HirExpr { kind: HirExprKind::IntLit(0), ty: Ty::I64, span };
+        };
+        let mut clause_map: HashMap<String, EffectHandlerClause> = HashMap::new();
+        for cl in clauses {
+            let mut normalized = cl.clone();
+            self.normalize_tail_resume(&mut normalized.body, eff_decl, &cl.op_name, cl.span);
+            let Some(op_decl) = eff_decl.ops.iter().find(|o| o.name == cl.op_name) else {
+                self.errors.push(Diagnostic::error(
+                    "E0235",
+                    format!("effect `{}` has no operation `{}`", effect_name, cl.op_name),
+                    cl.span,
+                ));
+                continue;
+            };
+            if cl.params.len() != op_decl.params.len() {
+                self.errors.push(Diagnostic::error(
+                    "E0235",
+                    format!(
+                        "handler clause `{}::{}` expects {} parameter(s), got {}",
+                        effect_name,
+                        cl.op_name,
+                        op_decl.params.len(),
+                        cl.params.len()
+                    ),
+                    cl.span,
+                ));
+            }
+            clause_map.insert(cl.op_name.clone(), normalized);
+        }
+        for op in &eff_decl.ops {
+            if !clause_map.contains_key(&op.name) {
+                self.errors.push(Diagnostic::error(
+                    "E0235",
+                    format!("missing handler clause for operation `{}::{}`", effect_name, op.name),
+                    span,
+                ));
+            }
+        }
+
+        // Collect free variables captured from enclosing scope across all handler clauses
+        let mut free_order = Vec::new();
+        let mut free_seen = HashSet::new();
+        let mut mutated_free = HashSet::new();
+        for cl in clause_map.values() {
+            let mut bound: HashSet<String> = cl.params.iter().cloned().collect();
+            collect_free_vars_block(&cl.body, &mut bound, &mut free_order, &mut free_seen, &mut mutated_free);
+        }
+        let mut captures = Vec::new();
+        for name in free_order {
+            if self.const_types.contains_key(&name) || self.module_aliases.contains_key(&name) {
+                continue;
+            }
+            if let Some(ty) = env.lookup(&name) {
+                let is_mut = mutated_free.contains(&name);
+                if is_mut && !env.is_mutable(&name) {
+                    self.errors.push(Diagnostic::error(
+                        "E0232",
+                        format!(
+                            "handler clause cannot mutate immutable `let` binding `{}`; declare it with `var`",
+                            name
+                        ),
+                        span,
+                    ));
+                }
+                captures.push((name, ty, is_mut));
+            }
+        }
+
+        let hid = self.handler_seq;
+        self.handler_seq += 1;
+        self.active_handlers.push(ActiveHandler {
+            id: hid,
+            effect_name: effect_name.to_string(),
+            clauses: clause_map,
+            captures,
+        });
+        let hbody = self.lower_block(body, env, subst);
+        self.active_handlers.pop();
+        let rty = hbody.ty.clone();
+        let else_tail = if rty == Ty::Void {
+            None
+        } else {
+            Some(Box::new(if rty.is_float() {
+                HirExpr { kind: HirExprKind::FloatLit(0.0), ty: rty.clone(), span }
+            } else {
+                HirExpr { kind: HirExprKind::IntLit(0), ty: rty.clone(), span }
+            }))
+        };
+        HirExpr {
+            kind: HirExprKind::IfExpr {
+                cond: Box::new(HirExpr { kind: HirExprKind::BoolLit(true), ty: Ty::Bool, span }),
+                then_block: hbody,
+                else_block: HirBlock { stmts: Vec::new(), tail_expr: else_tail, ty: rty.clone(), span },
+            },
+            ty: rty,
+            span,
+        }
+    }
+
+    fn normalize_tail_resume(&mut self, blk: &mut Block, eff_decl: &EffectDecl, op_name: &str, span: Span) {
+        let expects_void = eff_decl
+            .ops
+            .iter()
+            .find(|o| o.name == op_name)
+            .is_some_and(|o| o.ret_ty == TypeExpr::Void);
+        if let Some(tail) = blk.tail_expr.take() {
+            if let ExprKind::Call { ref callee, ref args, .. } = tail.kind {
+                if callee == "resume" {
+                    if let Some(a0) = args.first() {
+                        blk.tail_expr = Some(Box::new(a0.expr.clone()));
+                    } else if expects_void {
+                        blk.tail_expr = None;
+                    } else {
+                        self.errors.push(Diagnostic::error(
+                            "E0236",
+                            format!("`resume(...)` in `{}::{}` requires a value", eff_decl.name, op_name),
+                            span,
+                        ));
+                    }
+                } else {
+                    blk.tail_expr = Some(tail);
+                }
+            } else {
+                blk.tail_expr = Some(tail);
+            }
+        }
+        if let Some(last) = blk.stmts.last_mut() {
+            if let Stmt::Expr(e) = last {
+                if let ExprKind::Call { ref callee, ref args, .. } = e.kind {
+                    if callee == "resume" {
+                        if let Some(a0) = args.first() {
+                            let val = a0.expr.clone();
+                            *last = Stmt::Expr(val);
+                        } else if expects_void {
+                            blk.stmts.pop();
+                        }
+                    }
+                }
+            } else if let Stmt::Return { value: Some(e), span: rsp } = last {
+                if let ExprKind::Call { ref callee, ref args, .. } = e.kind {
+                    if callee == "resume" {
+                        let rsp = *rsp;
+                        if let Some(a0) = args.first() {
+                            *last = Stmt::Return { value: Some(a0.expr.clone()), span: rsp };
+                        } else if expects_void {
+                            *last = Stmt::Return { value: None, span: rsp };
+                        }
+                    }
+                }
+            }
+        }
+        // Reject any remaining non-tail `resume(...)` calls
+        if block_has_call_to(blk, "resume") {
+            self.errors.push(Diagnostic::error(
+                "E0236",
+                "non-tail multi-shot `resume` is not supported in zero-cost stackless handlers; place `resume(...)` in tail position",
+                span,
+            ));
+        }
+    }
+
+    fn lower_perform(
+        &mut self,
+        effect_name: &str,
+        op_name: &str,
+        args: &[CallArg],
+        env: &mut TypeEnv,
+        subst: &HashMap<String, Ty>,
+        span: Span,
+    ) -> HirExpr {
+        let Some(eff_decl) = self.effect_decls.get(effect_name).copied() else {
+            self.errors.push(Diagnostic::error(
+                "E0235",
+                format!("unknown effect `{}` in `perform {}::{}`", effect_name, effect_name, op_name),
+                span,
+            ));
+            return HirExpr { kind: HirExprKind::IntLit(0), ty: Ty::I64, span };
+        };
+        let Some(op_decl) = eff_decl.ops.iter().find(|o| o.name == op_name) else {
+            self.errors.push(Diagnostic::error(
+                "E0235",
+                format!("effect `{}` has no operation `{}`", effect_name, op_name),
+                span,
+            ));
+            return HirExpr { kind: HirExprKind::IntLit(0), ty: Ty::I64, span };
+        };
+        if args.len() != op_decl.params.len() {
+            self.errors.push(Diagnostic::error(
+                "E0235",
+                format!(
+                    "`perform {}::{}` expects {} argument(s), got {}",
+                    effect_name,
+                    op_name,
+                    op_decl.params.len(),
+                    args.len()
+                ),
+                span,
+            ));
+        }
+        let mut hargs: Vec<(ParamMode, HirExpr)> = Vec::with_capacity(args.len());
+        for (idx, a) in args.iter().enumerate() {
+            let mut ha = self.lower_expr(&a.expr, env, subst);
+            if let Some(p) = op_decl.params.get(idx) {
+                let pty = self.resolve_type(&p.ty, subst, p.span);
+                coerce_expr_to_expected(&mut ha, &pty);
+            }
+            hargs.push((a.mode, ha));
+        }
+        let ret_ty = self.resolve_type(&op_decl.ret_ty, subst, span);
+
+        if let Some(h_idx) = self.active_handlers.iter().rposition(|h| h.effect_name == effect_name) {
+            let clause = self.active_handlers[h_idx].clauses.get(op_name).cloned();
+            if let Some(cl) = clause {
+                let saved_handlers = self.active_handlers.split_off(h_idx);
+                env.push_scope();
+                let mut stmts = Vec::with_capacity(cl.params.len());
+                for (pname, (_, val)) in cl.params.iter().zip(hargs.into_iter()) {
+                    let vty = val.ty.clone();
+                    stmts.push(HirStmt::Let {
+                        name: pname.clone(),
+                        mutable: false,
+                        ty: vty.clone(),
+                        value: val,
+                        span: cl.span,
+                    });
+                    env.define(pname.clone(), vty);
+                }
+                let mut cbody = self.lower_block(&cl.body, env, subst);
+                env.pop_scope();
+                self.active_handlers.extend(saved_handlers);
+                if let Some(ref mut t) = cbody.tail_expr {
+                    coerce_expr_to_expected(t, &ret_ty);
+                    cbody.ty = ret_ty.clone();
+                } else {
+                    cbody.ty = ret_ty.clone();
+                }
+                stmts.extend(cbody.stmts);
+                let tail_expr = if ret_ty == Ty::Void { None } else { cbody.tail_expr.take() };
+                let else_tail = if ret_ty == Ty::Void {
+                    None
+                } else {
+                    Some(Box::new(if ret_ty.is_float() {
+                        HirExpr { kind: HirExprKind::FloatLit(0.0), ty: ret_ty.clone(), span }
+                    } else {
+                        HirExpr { kind: HirExprKind::IntLit(0), ty: ret_ty.clone(), span }
+                    }))
+                };
+                return HirExpr {
+                    kind: HirExprKind::IfExpr {
+                        cond: Box::new(HirExpr { kind: HirExprKind::BoolLit(true), ty: Ty::Bool, span }),
+                        then_block: HirBlock { stmts, tail_expr, ty: ret_ty.clone(), span },
+                        else_block: HirBlock { stmts: Vec::new(), tail_expr: else_tail, ty: ret_ty.clone(), span },
+                    },
+                    ty: ret_ty,
+                    span,
+                };
+            }
+        }
+
+        // Unhandled perform: verified by `zelo-verify/src/effects.rs` (E0401 if not declared in `with Effect`)
+        HirExpr {
+            kind: HirExprKind::Call {
+                callee: format!("__eff_perform__{}__{}", effect_name, op_name),
+                args: hargs,
+            },
+            ty: ret_ty,
+            span,
+        }
+    }
+
+    fn try_specialize_effectful_call(
+        &mut self,
+        callee: &str,
+        concrete_targs: &[Ty],
+        base_mangled: &str,
+        mut hargs: Vec<(ParamMode, HirExpr)>,
+        span: Span,
+    ) -> Option<HirExpr> {
+        if self.active_handlers.is_empty() {
+            return None;
+        }
+        let decl = *self.fn_templates.get(callee)?;
+        // Find innermost active handler for each user effect declared by `decl`
+        let mut chosen: Vec<ActiveHandler> = Vec::new();
+        let mut handled_names: HashSet<String> = HashSet::new();
+        for eff in &decl.effects {
+            if !self.effect_decls.contains_key(eff) {
+                continue;
+            }
+            if let Some(h) = self.active_handlers.iter().rev().find(|ah| ah.effect_name == *eff) {
+                chosen.push(h.clone());
+                handled_names.insert(eff.clone());
+            }
+        }
+        if chosen.is_empty() {
+            return None;
+        }
+        // Build deterministic specialized symbol name and deduplicated capture list
+        let ids: Vec<String> = chosen.iter().map(|h| h.id.to_string()).collect();
+        let spec_name = format!("{}__eh_{}", base_mangled, ids.join("_"));
+        let mut caps: Vec<(String, Ty, bool)> = Vec::new();
+        let mut cap_seen: HashSet<String> = HashSet::new();
+        for h in &chosen {
+            for (cn, cty, is_mut) in &h.captures {
+                if cap_seen.insert(cn.clone()) {
+                    caps.push((cn.clone(), cty.clone(), *is_mut));
+                } else if *is_mut {
+                    if let Some(existing) = caps.iter_mut().find(|(n, _, _)| n == cn) {
+                        existing.2 = true;
+                    }
+                }
+            }
+        }
+
+        let mut fsubst = HashMap::new();
+        for (tp, ct) in decl.type_params.iter().zip(concrete_targs.iter()) {
+            fsubst.insert(tp.clone(), ct.clone());
+        }
+        for (p, (_, ha)) in decl.params.iter().zip(hargs.iter_mut()) {
+            let exp_t = self.resolve_type(&p.ty, &fsubst, ha.span);
+            coerce_expr_to_expected(ha, &exp_t);
+        }
+        let ret_ty = self.resolve_type(&decl.ret_ty, &fsubst, span);
+
+        if !self.instantiated_fns.contains(&spec_name) {
+            self.instantiated_fns.insert(spec_name.clone());
+            let mut params = Vec::new();
+            let mut param_tys = Vec::new();
+            let mut cenv = TypeEnv::new(&self.const_types);
+            for p in &decl.params {
+                let pty = self.resolve_type(&p.ty, &fsubst, p.span);
+                param_tys.push(pty.clone());
+                if p.mode == ParamMode::Mut {
+                    cenv.define_mut(p.name.clone(), pty.clone());
+                } else {
+                    cenv.define(p.name.clone(), pty.clone());
+                }
+                params.push(HirParam {
+                    name: p.name.clone(),
+                    mode: p.mode,
+                    ty: pty,
+                    split_fields: p.split_fields.clone(),
+                    span: p.span,
+                });
+            }
+            for (cn, cty, is_mut) in &caps {
+                let mode = if *is_mut { ParamMode::Mut } else { ParamMode::Read };
+                param_tys.push(cty.clone());
+                if *is_mut {
+                    cenv.define_mut(cn.clone(), cty.clone());
+                } else {
+                    cenv.define(cn.clone(), cty.clone());
+                }
+                params.push(HirParam {
+                    name: cn.clone(),
+                    mode,
+                    ty: cty.clone(),
+                    split_fields: Vec::new(),
+                    span,
+                });
+            }
+            self.fn_sigs.insert(spec_name.clone(), (param_tys, ret_ty.clone()));
+
+            let saved_ret = std::mem::replace(&mut self.current_ret_ty, ret_ty.clone());
+            let mut spec_effects: Vec<String> = decl
+                .effects
+                .iter()
+                .filter(|e| !handled_names.contains(*e))
+                .cloned()
+                .collect();
+            for outer_e in &self.current_fn_effects {
+                if !spec_effects.contains(outer_e) {
+                    spec_effects.push(outer_e.clone());
+                }
+            }
+            let saved_effects = std::mem::replace(&mut self.current_fn_effects, spec_effects.clone());
+
+            let hbody = self.lower_block(&decl.body, &mut cenv, &fsubst);
+
+            self.current_fn_effects = saved_effects;
+            self.current_ret_ty = saved_ret;
+
+            self.hir_fns.push(HirFn {
+                name: spec_name.clone(),
+                is_pub: false,
+                params,
+                ret_ty: ret_ty.clone(),
+                provenance_of: decl.provenance_of.clone(),
+                effects: spec_effects,
+                requires: Vec::new(),
+                ensures: Vec::new(),
+                specialize: decl.specialize,
+                is_test: false,
+                is_bench: false,
+                package_origin: decl.package_origin.clone(),
+                allowed_caps: decl.allowed_caps.clone(),
+                body: hbody,
+                span: decl.span,
+            });
+        }
+
+        for (cn, cty, is_mut) in caps {
+            let mode = if is_mut { ParamMode::Mut } else { ParamMode::Read };
+            hargs.push((mode, HirExpr { kind: HirExprKind::Var(cn), ty: cty, span }));
+        }
+        Some(HirExpr {
+            kind: HirExprKind::Call { callee: spec_name, args: hargs },
+            ty: ret_ty,
+            span,
+        })
+    }
+
     fn lower_closure(
         &mut self,
         params: &[ClosureParam],
@@ -4765,6 +6082,21 @@ fn subst_self_expr(
             subst_self_expr(end, self_ty, target_name, target_type_args);
             subst_self_block(body, self_ty, target_name, target_type_args);
         }
+        ExprKind::Range { start, end, .. } => {
+            subst_self_expr(start, self_ty, target_name, target_type_args);
+            subst_self_expr(end, self_ty, target_name, target_type_args);
+        }
+        ExprKind::Perform { args, .. } => {
+            for a in args {
+                subst_self_expr(&mut a.expr, self_ty, target_name, target_type_args);
+            }
+        }
+        ExprKind::Handle { body, clauses, .. } => {
+            subst_self_block(body, self_ty, target_name, target_type_args);
+            for cl in clauses {
+                subst_self_block(&mut cl.body, self_ty, target_name, target_type_args);
+            }
+        }
         ExprKind::Closure { params, ret_ty, body } => {
             for p in params {
                 if let Some(ref mut t) = p.ty {
@@ -5256,6 +6588,30 @@ fn collect_free_vars_expr(
                 bound.remove(var);
             }
         }
+        ExprKind::Range { start, end, .. } => {
+            collect_free_vars_expr(start, bound, free_order, free_seen, mutated_free);
+            collect_free_vars_expr(end, bound, free_order, free_seen, mutated_free);
+        }
+        ExprKind::Perform { args, .. } => {
+            for a in args {
+                collect_free_vars_expr(&a.expr, bound, free_order, free_seen, mutated_free);
+            }
+        }
+        ExprKind::Handle { body, clauses, .. } => {
+            collect_free_vars_block(body, bound, free_order, free_seen, mutated_free);
+            for cl in clauses {
+                let mut added = Vec::new();
+                for p in &cl.params {
+                    if bound.insert(p.clone()) {
+                        added.push(p.clone());
+                    }
+                }
+                collect_free_vars_block(&cl.body, bound, free_order, free_seen, mutated_free);
+                for p in added {
+                    bound.remove(&p);
+                }
+            }
+        }
         ExprKind::Closure { params, body, .. } => {
             let mut added = Vec::new();
             for p in params {
@@ -5331,12 +6687,18 @@ fn builtin_return_type(name: &str, _args: &[(ParamMode, HirExpr)]) -> Option<Ty>
         "fs_read_u8_slice" | "__rt_base64_encode_slice" | "__rt_base64_decode_slice"
         | "__rt_str_to_u8_vec" => Ty::Vec(Box::new(Ty::U8)),
         "__rt_empty_u8_slice" => Ty::Slice(Box::new(Ty::U8)),
-        "__rt_json_tape_unescape" | "__rt_json_tape_stringify" => Ty::Str,
-        "__rt_json_tape_key_eq" => Ty::Bool,
+        "__rt_json_tape_unescape" | "__rt_json_tape_stringify" | "__rt_json_query_path_str" => Ty::Str,
+        "__rt_json_tape_key_eq" | "__rt_regex_is_match_slice" => Ty::Bool,
         "__rt_json_tape_i64" | "__rt_affine_pow_u64" | "__rt_arith_sum_i64"
-        | "__rt_affine_mod_sum" => Ty::I64,
+        | "__rt_affine_mod_sum" | "__rt_regex_compile" | "__rt_regex_find_span_slice"
+        | "__rt_regex_count_matches_slice" | "__rt_regex_count_lines_slice"
+        | "__rt_regex_par_count_lines_slice" | "__rt_regex_grep_file_count"
+        | "__rt_json_query_path_i64" | "__rt_json_stream_sum_i64"
+        | "__rt_json_stream_count_eq_str" | "__rt_json_stream_filter_sum_i64"
+        | "__rt_json_par_ndjson_filter_sum_i64" => Ty::I64,
+        "__rt_regex_free" => Ty::Void,
         "__rt_can_affine_mod_sum" => Ty::Bool,
-        "__rt_json_tape_f64" => Ty::F64,
+        "__rt_json_tape_f64" | "__rt_json_stream_sum_f64" => Ty::F64,
         "fs_read_f16_slice" => Ty::Vec(Box::new(Ty::F16)),
         "fs_read_f32_slice" => Ty::Vec(Box::new(Ty::F32)),
         "str_eq" | "json_validate" | "fs_exists" => Ty::Bool,
@@ -5346,24 +6708,86 @@ fn builtin_return_type(name: &str, _args: &[(ParamMode, HirExpr)]) -> Option<Ty>
     })
 }
 
+fn block_has_call_to(blk: &Block, target: &str) -> bool {
+    for s in &blk.stmts {
+        let hit = match s {
+            Stmt::Let { value, .. } | Stmt::Expr(value) | Stmt::Assign { value, .. } | Stmt::Assert { cond: value, .. } => {
+                expr_has_call_to(value, target)
+            }
+            Stmt::Return { value: Some(v), .. } => expr_has_call_to(v, target),
+            Stmt::If { cond, then_block, else_block, .. } => {
+                expr_has_call_to(cond, target)
+                    || block_has_call_to(then_block, target)
+                    || else_block.as_ref().is_some_and(|eb| block_has_call_to(eb, target))
+            }
+            Stmt::While { cond, body, .. } => expr_has_call_to(cond, target) || block_has_call_to(body, target),
+            Stmt::ForRange { start, end, body, .. } => {
+                expr_has_call_to(start, target) || expr_has_call_to(end, target) || block_has_call_to(body, target)
+            }
+            Stmt::ForEach { iter, body, .. } | Stmt::ForEachKV { iter, body, .. } => {
+                expr_has_call_to(iter, target) || block_has_call_to(body, target)
+            }
+            _ => false,
+        };
+        if hit {
+            return true;
+        }
+    }
+    blk.tail_expr.as_deref().is_some_and(|e| expr_has_call_to(e, target))
+}
+
+fn expr_has_call_to(e: &Expr, target: &str) -> bool {
+    match &e.kind {
+        ExprKind::Call { callee, args, .. } => {
+            callee == target || args.iter().any(|a| expr_has_call_to(&a.expr, target))
+        }
+        ExprKind::Binary { lhs, rhs, .. } => expr_has_call_to(lhs, target) || expr_has_call_to(rhs, target),
+        ExprKind::Unary { operand, .. } | ExprKind::Cast { expr: operand, .. } | ExprKind::Try(operand) => {
+            expr_has_call_to(operand, target)
+        }
+        ExprKind::MethodCall { receiver, args, .. } => {
+            expr_has_call_to(receiver, target) || args.iter().any(|a| expr_has_call_to(&a.expr, target))
+        }
+        ExprKind::StaticCall { args, .. } | ExprKind::Perform { args, .. } => {
+            args.iter().any(|a| expr_has_call_to(&a.expr, target))
+        }
+        ExprKind::IfExpr { cond, then_block, else_block } => {
+            expr_has_call_to(cond, target) || block_has_call_to(then_block, target) || block_has_call_to(else_block, target)
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            expr_has_call_to(scrutinee, target) || arms.iter().any(|a| block_has_call_to(&a.body, target))
+        }
+        ExprKind::Handle { body, clauses, .. } => {
+            block_has_call_to(body, target) || clauses.iter().any(|c| block_has_call_to(&c.body, target))
+        }
+        ExprKind::Range { start, end, .. } => expr_has_call_to(start, target) || expr_has_call_to(end, target),
+        ExprKind::Closure { body, .. } => block_has_call_to(body, target),
+        _ => false,
+    }
+}
+
 struct TypeEnv {
     scopes: Vec<HashMap<String, Ty>>,
+    mut_vars: Vec<HashSet<String>>,
 }
 
 impl TypeEnv {
     fn new(consts: &HashMap<String, Ty>) -> Self {
         Self {
             scopes: vec![consts.clone()],
+            mut_vars: vec![HashSet::new()],
         }
     }
 
     fn push_scope(&mut self) {
         self.scopes.push(HashMap::new());
+        self.mut_vars.push(HashSet::new());
     }
 
     fn pop_scope(&mut self) {
         if self.scopes.len() > 1 {
             self.scopes.pop();
+            self.mut_vars.pop();
         }
     }
 
@@ -5371,6 +6795,24 @@ impl TypeEnv {
         if let Some(top) = self.scopes.last_mut() {
             top.insert(name, ty);
         }
+    }
+
+    fn define_mut(&mut self, name: String, ty: Ty) {
+        if let Some(top) = self.scopes.last_mut() {
+            top.insert(name.clone(), ty);
+        }
+        if let Some(mtop) = self.mut_vars.last_mut() {
+            mtop.insert(name);
+        }
+    }
+
+    fn is_mutable(&self, name: &str) -> bool {
+        for (scope, mscope) in self.scopes.iter().zip(self.mut_vars.iter()).rev() {
+            if scope.contains_key(name) {
+                return mscope.contains(name);
+            }
+        }
+        false
     }
 
     fn lookup(&self, name: &str) -> Option<Ty> {

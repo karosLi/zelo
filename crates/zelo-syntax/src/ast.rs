@@ -224,6 +224,30 @@ pub struct ExternFnDecl {
 }
 
 #[derive(Debug, Clone)]
+pub struct EffectOpDecl {
+    pub name: String,
+    pub params: Vec<Param>,
+    pub ret_ty: TypeExpr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct EffectDecl {
+    pub name: String,
+    pub is_pub: bool,
+    pub ops: Vec<EffectOpDecl>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct EffectHandlerClause {
+    pub op_name: String,
+    pub params: Vec<String>,
+    pub body: Block,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
 pub struct Program {
     pub imports: Vec<ImportDecl>,
     pub resolved_modules: Vec<(String, String)>,
@@ -231,6 +255,7 @@ pub struct Program {
     pub structs: Vec<StructDecl>,
     pub enums: Vec<EnumDecl>,
     pub traits: Vec<TraitDecl>,
+    pub effects: Vec<EffectDecl>,
     pub tables: Vec<TableDecl>,
     pub impls: Vec<ImplDecl>,
     pub extern_fns: Vec<ExternFnDecl>,
@@ -515,5 +540,20 @@ pub enum ExprKind {
         params: Vec<ClosureParam>,
         ret_ty: Option<TypeExpr>,
         body: Block,
+    },
+    Range {
+        start: Box<Expr>,
+        end: Box<Expr>,
+        inclusive: bool,
+    },
+    Perform {
+        effect_name: String,
+        op_name: String,
+        args: Vec<CallArg>,
+    },
+    Handle {
+        body: Block,
+        effect_name: String,
+        clauses: Vec<EffectHandlerClause>,
     },
 }
