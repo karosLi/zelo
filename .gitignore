@@ -3,12 +3,15 @@
 **/*.rs.bk
 
 # Zelo compiler & Metal caches
+/build/
 .zelo-cache/
 zelo-metal-cache/
 *.metallib
 *.binarch
 *.o
 *.ll
+*.zelo_tmp.o
+*.zelo_test_tmp.zl
 
 # Editors & OS metadata
 .DS_Store

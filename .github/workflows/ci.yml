@@ -6,66 +6,31 @@ on:
   pull_request:
     branches: [ main ]
 
-env:
-  CARGO_TERM_COLOR: always
-
 jobs:
   macos-arm64:
-    name: macOS Apple Silicon (Direct ARM64 + LLVM + Verify)
+    name: macOS Apple Silicon (Pure-Zelo Self-Host Fixed Point)
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-      - name: Build release workspace (zero external Cargo deps)
-        run: cargo build --release --workspace
-      - name: Run unit & integration tests
+      - name: Install LLVM
+        run: brew install llvm
+      - name: Verify three-stage self-hosting fixed point (0% Rust, 0% C, 0% ObjC)
+        run: sh bootstrap/bootstrap.sh --verify
+      - name: Run pure-Zelo test suites
         run: |
-          # GitHub virtualized macOS runners do not expose a physical Metal GPU device;
-          # run full Metal 4 GPU suites whenever a Metal device is present, and skip only
-          # physical-GPU tests on headless CI VMs.
-          if system_profiler SPDisplaysDataType 2>/dev/null | grep -qi "Metal"; then
-            cargo test --release --workspace
-          else
-            cargo test --release --workspace -- --skip gpu_2d_grid_octagon_proof_and_simdgroup_gemm --skip gpu_fp16_neural_accel_and_shared_tile_stencil --skip metal4_transformer_block_end_to_end --skip metal4_end_to_end_safetensors_bpe_llm_parity --skip metal4_q8_quant_qkv_bias_tied_and_hf_converter_end_to_end --skip metal4_openai_compatible_llm_http_server_end_to_end
-          fi
-      - name: Smoke-test zero-LLVM Direct ARM64 CLI, MAP_JIT, zelo test/bench/doc/fmt & packaging
+          ./build/zeloc test tests/smoke.zl
+          ./build/zeloc test tests/stage2_full.zl
+      - name: Verify CPU examples, Wasm32 emitter, and LLM frontend check
         run: |
-          ./target/release/zelo --version
-          ./target/release/zelo fmt --check examples tests benches
-          ./target/release/zelo test
-          ./target/release/zelo bench benches/micro_bench.zl --iters 500 --samples 3
-          ./target/release/zelo doc examples tests benches --std -o /tmp/zelo_ci_docs
-          ./target/release/zelo proofs examples/octagon_generics.zl
-          ./target/release/zelo run --jit examples/direct_enum_str_match.zl
-          ./target/release/zelo run --jit examples/direct_vec_struct_neon.zl
-          sh -n install.sh
-          python3 scripts/package_vsix.py --out /tmp/zelo_ci.vsix
-          python3 -m json.tool editors/vscode/package.json >/dev/null
-          python3 -m json.tool editors/vscode/syntaxes/zelo.tmLanguage.json >/dev/null
-
-  linux-x64:
-    name: Linux x86-64 (Frontend, Octagon DBM, E-Graph, ELF/Wasm, Packaging)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-      - name: Build, run cross-platform tests & smoke-test tooling/packaging
-        run: |
-          cargo build --release --workspace
-          cargo test --release --lib --workspace
-          cargo test --release --test integration_tests -- \
-            octagon_proves_binary_search_and_rejects_broken_invariant \
-            octagon_proves_sliding_window_two_pointer_2d_and_guarded_div \
-            rejects_oob_div0_capabilities_ownership_and_aliasing \
-            function_level_incremental_early_cutoff \
-            embedded_stdlib_and_gpu_effect_purity_firewall \
-            lsp_protocol_and_pkg_manager_end_to_end \
-            security_p0_par_data_race_and_contract_soundness \
-            security_p2_zelo_toml_supply_chain_sandbox_and_pkg_verify
-          ./target/release/zelo --version
-          ./target/release/zelo fmt --check examples tests benches
-          ./target/release/zelo doc examples tests benches --std -o /tmp/zelo_ci_docs
-          sh -n install.sh
-          python3 scripts/package_vsix.py --out /tmp/zelo_ci.vsix
+          ./build/zeloc run --release examples/tail_lcg.zl
+          ./build/zeloc run --release examples/direct_neon_table.zl
+          ./build/zeloc run --release examples/direct_vec_struct_neon.zl
+          ./build/zeloc run --release examples/direct_enum_str_match.zl
+          ./build/zeloc run --release examples/octagon_generics.zl
+          ./build/zeloc run --release examples/sidra_showcase.zl
+          ./build/zeloc check examples/gpu_fp16_shared.zl
+          ./build/zeloc build --target wasm32 examples/wasm_ui_showcase.zl -o /tmp/zelo_ci.wasm
+          ./build/zeloc check examples/llm/qwen_metal4.zl
+          ./build/zeloc check examples/llm/openai_server.zl
+          ./build/zeloc check benches/pure_zelo_bench.zl
+          sh -n bootstrap/bootstrap.sh

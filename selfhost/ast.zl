@@ -81,6 +81,9 @@ fn nk_slice() -> i64 { 38 }
 fn nk_fstr() -> i64 { 39 }
 fn nk_assert() -> i64 { 40 }
 fn nk_gpu_for() -> i64 { 41 }
+fn nk_try() -> i64 { 42 }
+fn nk_shared() -> i64 { 43 }
+fn nk_handle() -> i64 { 44 }
 
 // Unary op codes
 fn uop_neg() -> i64 { 1 }
@@ -132,6 +135,10 @@ fn ck_fn() -> i64 { 1 }
 fn ck_extern() -> i64 { 2 }
 fn ck_ord_cmp() -> i64 { 3 }
 fn ck_prefetch_vec() -> i64 { 4 }
+fn ck_str_len() -> i64 { 5 }
+fn ck_gpu_local_r() -> i64 { 6 }
+fn ck_gpu_local_c() -> i64 { 7 }
+fn ck_gpu_barrier() -> i64 { 8 }
 
 struct Ast {
     // Interned strings
@@ -232,6 +239,8 @@ struct Ast {
     // v2.4.0 feature flags & paths
     needs_std_runtime: i64,
     needs_metal: i64,
+    uses_std_rt: i64,
+    needs_gguf: i64,
     exe_path: i64,
 
     // Verification proof counters
@@ -344,6 +353,8 @@ fn ast_new() -> Ast with ffi {
         link_libs: rt.ibuf_new(16),
         needs_std_runtime: 0,
         needs_metal: 0,
+        uses_std_rt: 0,
+        needs_gguf: 0,
         exe_path: 0,
         proved_div0: 0,
         proved_nonneg_div: 0,

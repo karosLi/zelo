@@ -37,6 +37,18 @@ fn emit_simd_scalar_helpers(mut dst: RtByteBuf) with ffi {
     emit_line(mut dst, "}")
     emit_line(mut dst, "")
 
+    emit_line(mut dst, "@__zl_mtl_global = internal global ptr null, align 8")
+    emit_line(mut dst, "define internal ptr @__zl_hw_mtl_slot() #0 {")
+    emit_line(mut dst, "  ret ptr @__zl_mtl_global")
+    emit_line(mut dst, "}")
+    emit_line(mut dst, "")
+
+    emit_line(mut dst, "@__zl_mtl_free_fn = internal global ptr null, align 8")
+    emit_line(mut dst, "define internal ptr @__zl_hw_mtl_free_slot() #0 {")
+    emit_line(mut dst, "  ret ptr @__zl_mtl_free_fn")
+    emit_line(mut dst, "}")
+    emit_line(mut dst, "")
+
     emit_line(mut dst, "define internal void @__zl_hw_prefetch(ptr %p) #0 {")
     emit_line(mut dst, "  call void @llvm.prefetch.p0(ptr %p, i32 0, i32 3, i32 1)")
     emit_line(mut dst, "  ret void")

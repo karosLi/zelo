@@ -168,6 +168,22 @@ fn resolve_callee_id(mut a: ast.Ast, mut s: Sema, nid: i64, callee_sid: i64, mod
         rt.ibuf_set(mut a.nd, nid, ast.ck_prefetch_vec())
         return ast.ty_void()
     }
+    if tok.str_eq_cstr(a.pool, callee_sid, "str_len".as_ptr()) {
+        rt.ibuf_set(mut a.nd, nid, ast.ck_str_len())
+        return ast.ty_i64()
+    }
+    if tok.str_eq_cstr(a.pool, callee_sid, "gpu_local_r".as_ptr()) {
+        rt.ibuf_set(mut a.nd, nid, ast.ck_gpu_local_r())
+        return ast.ty_i64()
+    }
+    if tok.str_eq_cstr(a.pool, callee_sid, "gpu_local_c".as_ptr()) {
+        rt.ibuf_set(mut a.nd, nid, ast.ck_gpu_local_c())
+        return ast.ty_i64()
+    }
+    if tok.str_eq_cstr(a.pool, callee_sid, "gpu_barrier".as_ptr()) {
+        rt.ibuf_set(mut a.nd, nid, ast.ck_gpu_barrier())
+        return ast.ty_void()
+    }
     if tok.str_len(a.pool, callee_sid) >= 8 {
         let ptr = tok.str_ptr(a.pool, callee_sid)
         if ((ptr.read(0) as i64) & 255) == 95 && ((ptr.read(1) as i64) & 255) == 95
@@ -232,6 +248,36 @@ fn sema_node(mut a: ast.Ast, mut s: Sema, nid: i64) -> i64 with ffi {
     } else if k == ast.nk_assert() {
         let _ = sema_node(mut a, mut s, rt.ibuf_get(a.na, nid))
         out_ty = ast.ty_void()
+    } else if k == ast.nk_shared() {
+        let sname = rt.ibuf_get(a.na, nid)
+        let elem_ty = rt.ibuf_get(a.nb, nid)
+        let vty = ast.ast_intern_vec(mut a, elem_ty)
+        sema_add_local(mut s, sname, vty, 1)
+        out_ty = ast.ty_void()
+    } else if k == ast.nk_try() {
+        let inner = rt.ibuf_get(a.na, nid)
+        let ity = sema_node(mut a, mut s, inner)
+        if ast.ty_is_enum(a, ity) {
+            let eid = rt.ibuf_get(a.ty_elem, ity)
+            if eid >= 0 && eid < a.en_name.len {
+                let ename = rt.ibuf_get(a.en_name, eid)
+                let vlen = rt.ibuf_get(a.en_vlen, eid)
+                // Result::Ok is variant 0; Option::Some is variant 1
+                var ok_pty = ast.ty_i64()
+                if tok.str_eq_cstr(a.pool, ename, "Option".as_ptr()) && vlen >= 2 {
+                    let pt = ast.ast_enum_var_payload_ty(a, eid, 1)
+                    if pt >= 0 { ok_pty = pt }
+                } else if vlen >= 1 {
+                    let pt = ast.ast_enum_var_payload_ty(a, eid, 0)
+                    if pt >= 0 { ok_pty = pt }
+                }
+                out_ty = ok_pty
+            } else {
+                out_ty = ast.ty_i64()
+            }
+        } else {
+            out_ty = ity
+        }
     } else if k == ast.nk_gpu_for() {
         let is_2d = rt.ibuf_get(a.na, nid)
         let mstart = rt.ibuf_get(a.nb, nid)
@@ -258,8 +304,13 @@ fn sema_node(mut a: ast.Ast, mut s: Sema, nid: i64) -> i64 with ffi {
     } else if k == ast.nk_index() {
         let obj = rt.ibuf_get(a.na, nid)
         let idx = rt.ibuf_get(a.nb, nid)
+        let idx2 = rt.ibuf_get(a.nc, nid)
+        let is_2d = rt.ibuf_get(a.nd, nid)
         let obj_ty = sema_node(mut a, mut s, obj)
         let _ = sema_node(mut a, mut s, idx)
+        if is_2d != 0 {
+            let _ = sema_node(mut a, mut s, idx2)
+        }
         if ast.ty_is_vec(a, obj_ty) || ast.ty_is_slice(a, obj_ty) || ast.ty_is_ptr(a, obj_ty) {
             out_ty = rt.ibuf_get(a.ty_elem, obj_ty)
         } else if obj_ty == ast.ty_str() {
@@ -433,7 +484,7 @@ fn sema_node(mut a: ast.Ast, mut s: Sema, nid: i64) -> i64 with ffi {
             } else if pat_kind == ast.pat_bool() {
                 if pat_aux != 0 { seen_true = true } else { seen_false = true }
             } else if pat_kind == ast.pat_enum() {
-                let target_en = if pat_en_sid > 0 { ast.ast_find_enum(a, pat_en_sid) } else { en_id }
+                let target_en = if en_id >= 0 { en_id } else if pat_en_sid > 0 { ast.ast_find_enum(a, pat_en_sid) } else { -1 }
                 if target_en >= 0 {
                     let vidx = ast.ast_find_enum_variant(a, target_en, pat_var_sid)
                     if vidx < 0 {
@@ -592,12 +643,13 @@ fn sema_node(mut a: ast.Ast, mut s: Sema, nid: i64) -> i64 with ffi {
                 }
             } else if ast.ty_is_map(a, recv_ty) {
                 let vt = rt.ibuf_get(a.ty_aux, recv_ty)
-                if tok.str_eq_cstr(a.pool, msid, "insert".as_ptr()) || tok.str_eq_cstr(a.pool, msid, "remove".as_ptr())
+                if tok.str_eq_cstr(a.pool, msid, "insert".as_ptr())
                     || tok.str_eq_cstr(a.pool, msid, "clear".as_ptr()) || tok.str_eq_cstr(a.pool, msid, "drop".as_ptr()) {
                     out_ty = ast.ty_void()
                 } else if tok.str_eq_cstr(a.pool, msid, "get".as_ptr()) || tok.str_eq_cstr(a.pool, msid, "get_or".as_ptr()) {
                     out_ty = vt
-                } else if tok.str_eq_cstr(a.pool, msid, "contains".as_ptr()) || tok.str_eq_cstr(a.pool, msid, "is_empty".as_ptr()) {
+                } else if tok.str_eq_cstr(a.pool, msid, "contains".as_ptr()) || tok.str_eq_cstr(a.pool, msid, "remove".as_ptr())
+                    || tok.str_eq_cstr(a.pool, msid, "is_empty".as_ptr()) {
                     out_ty = ast.ty_bool()
                 } else if tok.str_eq_cstr(a.pool, msid, "len".as_ptr()) {
                     out_ty = ast.ty_i64()

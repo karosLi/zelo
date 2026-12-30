@@ -1,0 +1,3 @@
+*.zl linguist-language=Zelo linguist-detectable=true
+bootstrap/bootstrap.sh linguist-vendored
+bootstrap/zeloc_stage2.ll.gz linguist-generated

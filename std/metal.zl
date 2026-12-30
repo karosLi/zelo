@@ -1,4 +1,4 @@
-// Pure-Zelo Metal 4 Unified Memory Driver (Zero Objective-C `.m` files).
+// std/metal.zl — 100% Pure-Zelo Metal 4 Unified Memory Driver (Zero Objective-C `.m` files).
 // Uses direct Objective-C runtime ABI (`sel_registerName`, `objc_getClass`, typed `objc_msgSend`).
 // Do NOT use `@"objc_msgSend$<sel>"` stubs. On ARM64 AAPCS64, `MTLSize` (24B > 16B) is passed by pointer.
 
@@ -20,6 +20,9 @@ extern "C" fn __zl_autorelease_push() -> MutPtr<u8>
 @link_name("objc_autoreleasePoolPop")
 extern "C" fn __zl_autorelease_pop(pool: MutPtr<u8>)
 
+@link_name("malloc_size")
+extern "C" fn __zl_mtl_malloc_size(p: Ptr<u8>) -> u64
+
 @link_name("objc_msgSend")
 extern "C" fn __zl_msg_0(obj: Ptr<u8>, sel: Ptr<u8>) -> MutPtr<u8>
 
@@ -33,10 +36,19 @@ extern "C" fn __zl_msg_1p(obj: Ptr<u8>, sel: Ptr<u8>, a: Ptr<u8>) -> MutPtr<u8>
 extern "C" fn __zl_msg_v1p(obj: Ptr<u8>, sel: Ptr<u8>, a: Ptr<u8>)
 
 @link_name("objc_msgSend")
+extern "C" fn __zl_msg_v1u(obj: Ptr<u8>, sel: Ptr<u8>, a: u64)
+
+@link_name("objc_msgSend")
+extern "C" fn __zl_msg_v1b(obj: Ptr<u8>, sel: Ptr<u8>, a: u8)
+
+@link_name("objc_msgSend")
+extern "C" fn __zl_msg_v1p_i(obj: Ptr<u8>, sel: Ptr<u8>, bytes: Ptr<u8>, len: u64, idx: u64)
+
+@link_name("objc_msgSend")
 extern "C" fn __zl_msg_v2pi(obj: Ptr<u8>, sel: Ptr<u8>, a: Ptr<u8>, b: u64, c: u64)
 
 @link_name("objc_msgSend")
-extern "C" fn __zl_msg_vpi(obj: Ptr<u8>, sel: Ptr<u8>, a: Ptr<u8>, b: u64, c: u64)
+extern "C" fn __zl_msg_buf_len(obj: Ptr<u8>, sel: Ptr<u8>, len: u64, opts: u64) -> MutPtr<u8>
 
 @link_name("objc_msgSend")
 extern "C" fn __zl_msg_buf_copy(obj: Ptr<u8>, sel: Ptr<u8>, bytes: Ptr<u8>, len: u64, opts: u64) -> MutPtr<u8>
@@ -48,6 +60,9 @@ extern "C" fn __zl_msg_buf_nocopy(obj: Ptr<u8>, sel: Ptr<u8>, bytes: Ptr<u8>, le
 extern "C" fn __zl_msg_new_lib_src(obj: Ptr<u8>, sel: Ptr<u8>, src: Ptr<u8>, opts: Ptr<u8>, err_out: MutPtr<Ptr<u8>>) -> MutPtr<u8>
 
 @link_name("objc_msgSend")
+extern "C" fn __zl_msg_new_pso_desc(obj: Ptr<u8>, sel: Ptr<u8>, desc: Ptr<u8>, opts: u64, refl: Ptr<u8>, err_out: MutPtr<Ptr<u8>>) -> MutPtr<u8>
+
+@link_name("objc_msgSend")
 extern "C" fn __zl_msg_new_pso(obj: Ptr<u8>, sel: Ptr<u8>, fn_obj: Ptr<u8>, err_out: MutPtr<Ptr<u8>>) -> MutPtr<u8>
 
 @link_name("objc_msgSend")
@@ -56,11 +71,26 @@ extern "C" fn __zl_msg_dispatch(obj: Ptr<u8>, sel: Ptr<u8>, grid: Ptr<MtlSize>, 
 @link_name("objc_msgSend")
 extern "C" fn __zl_msg_max_threads(obj: Ptr<u8>, sel: Ptr<u8>) -> u64
 
+@link_name("objc_msgSend")
+extern "C" fn __zl_msg_status(obj: Ptr<u8>, sel: Ptr<u8>) -> i64
+
+@link_name("objc_msgSend")
+extern "C" fn __zl_msg_retain(obj: Ptr<u8>, sel: Ptr<u8>) -> MutPtr<u8>
+
+@link_name("objc_msgSend")
+extern "C" fn __zl_msg_release(obj: Ptr<u8>, sel: Ptr<u8>)
+
 @link_name("malloc")
 extern "C" fn __zl_mtl_malloc(sz: u64) -> MutPtr<u8>
 
+@link_name("calloc")
+extern "C" fn __zl_mtl_calloc(n: u64, sz: u64) -> MutPtr<u8>
+
 @link_name("free")
 extern "C" fn __zl_mtl_free(p: MutPtr<u8>)
+
+@link_name("memcpy")
+extern "C" fn __zl_mtl_memcpy(dst: MutPtr<u8>, src: Ptr<u8>, n: u64) -> MutPtr<u8>
 
 @link_name("strlen")
 extern "C" fn __zl_mtl_strlen(s: Ptr<u8>) -> u64
@@ -71,18 +101,17 @@ struct MtlSize {
     d: i64,
 }
 
-// Persistent runtime state for device, command queue, default library, and 64-entry PSO cache.
-// Stored in a single heap-allocated state struct pointer (lazy-initialized).
-struct MtlState {
-    device: MutPtr<u8>,
-    queue: MutPtr<u8>,
-    lib: MutPtr<u8>,
-    pso_keys: MutPtr<i64>, // 64 entries: FNV-1a hash of kernel name
-    pso_vals: MutPtr<MutPtr<u8>>, // 64 entries: id<MTLComputePipelineState>
-}
+// Persistent singleton MtlState stored as 16 i64 words (128 bytes) in @__zl_mtl_global:
+// [0]=device, [1]=queue, [2]=active_cb, [3]=active_enc, [4]=bound_pso,
+// [5]=lib_tbl (16*3 i64: msl_ptr, use_m4, id<MTLLibrary>),
+// [6]=pso_tbl (256*4 i64: msl_ptr, khash, use_m4, id<MTLComputePipelineState>),
+// [7]=buf_cache (64*3 i64: host_ptr, aligned_len, id<MTLBuffer>),
+// [8]=staged_tbl (64*3 i64: host_ptr, byte_len, id<MTLBuffer>), [9]=n_staged,
+// [10]=inflight_bufs (256 i64: id<MTLBuffer>), [11]=n_inflight,
+// [12]=dequant_f16_buf, [13]=dequant_f16_bytes, [14]=init_failed, [15]=bound_bufs (32 i64)
 
 @trusted_rt
-fn __zl_mtl_fnv1a(s: Ptr<u8>) -> i64 {
+fn __zl_mtl_fnv1a_cstr(s: Ptr<u8>) -> i64 {
     var h: i64 = 0xcbf29ce484222325
     let n = __zl_mtl_strlen(s) as i64
     var i: i64 = 0
@@ -102,320 +131,1215 @@ fn __zl_mtl_nsstring(cstr: Ptr<u8>) -> MutPtr<u8> {
 }
 
 @trusted_rt
-fn std_metal__create_state() -> MutPtr<MtlState> {
-    let dev = __zl_mtl_create_device()
-    if dev.is_null() {
-        return MutPtr<MtlState>::null()
-    }
-    let q_sel = __zl_sel("newCommandQueue".as_ptr())
-    let queue = __zl_msg_0(dev.as_const(), q_sel)
-    let lib_sel = __zl_sel("newDefaultLibrary".as_ptr())
-    let lib = __zl_msg_0(dev.as_const(), lib_sel)
-
-    let keys_raw = __zl_mtl_malloc(512 as u64)
-    let vals_raw = __zl_mtl_malloc(512 as u64)
-    let keys = MutPtr<i64>::cast(keys_raw)
-    let vals = MutPtr<MutPtr<u8>>::cast(vals_raw)
+fn __zl_mtl_str_starts(s: Ptr<u8>, pfx: Ptr<u8>) -> bool {
+    let pn = __zl_mtl_strlen(pfx) as i64
     var i: i64 = 0
-    while i < 64 {
-        keys.write(i, 0)
-        vals.write(i, MutPtr<u8>::null())
+    while i < pn {
+        if s.read(i) != pfx.read(i) { return false }
         i = i + 1
     }
+    true
+}
 
-    let st_raw = __zl_mtl_malloc(40 as u64)
-    let st = MutPtr<MtlState>::cast(st_raw)
-    let p_dev = MutPtr<MutPtr<u8>>::cast(st_raw)
-    p_dev.write(0, dev)
-    p_dev.write(1, queue)
-    p_dev.write(2, lib)
-    p_dev.write(3, keys_raw)
-    p_dev.write(4, vals_raw)
+@trusted_rt
+fn __zl_mtl_get_state() -> MutPtr<i64> {
+    let slot = __zl_hw_mtl_slot()
+    let existing = slot.read(0)
+    if !existing.is_null() {
+        return MutPtr<i64>::cast(existing)
+    }
+    let st_raw = __zl_mtl_calloc(16 as u64, 8 as u64)
+    let st = MutPtr<i64>::cast(st_raw)
+    let dev = __zl_mtl_create_device()
+    if dev.is_null() {
+        st.write(14, 1)
+        slot.write(0, st_raw)
+        return st
+    }
+    let queue = __zl_msg_0(dev.as_const(), __zl_sel("newCommandQueue".as_ptr()))
+    st.write(0, dev.addr() as i64)
+    st.write(1, queue.addr() as i64)
+    st.write(5, __zl_mtl_calloc(48 as u64, 8 as u64).addr() as i64)
+    st.write(6, __zl_mtl_calloc(1024 as u64, 8 as u64).addr() as i64)
+    st.write(7, __zl_mtl_calloc(192 as u64, 8 as u64).addr() as i64)
+    st.write(8, __zl_mtl_calloc(192 as u64, 8 as u64).addr() as i64)
+    st.write(10, __zl_mtl_calloc(256 as u64, 8 as u64).addr() as i64)
+    st.write(15, __zl_mtl_calloc(32 as u64, 8 as u64).addr() as i64)
+    slot.write(0, st_raw)
     st
 }
 
 @trusted_rt
-fn std_metal__wrap_buffer(st: Ptr<MtlState>, data: Ptr<u8>, byte_len: i64) -> MutPtr<u8> {
-    if st.is_null() || data.is_null() || byte_len <= 0 {
+fn __zl_mtl_has_device(st: MutPtr<i64>) -> bool {
+    st.read(0) != 0 && st.read(14) == 0
+}
+
+@trusted_rt
+fn __zl_mtl_retain_inflight(st: MutPtr<i64>, buf: Ptr<u8>) {
+    let n = st.read(11)
+    if n >= 256 {
+        gpu_sync()
+    }
+    let n2 = st.read(11)
+    let arr = MutPtr<i64>::from_addr(st.read(10) as u64)
+    let _ = __zl_msg_retain(buf, __zl_sel("retain".as_ptr()))
+    arr.write(n2, buf.addr() as i64)
+    st.write(11, n2 + 1)
+}
+
+@trusted_rt
+fn __zl_mtl_ensure_enc(st: MutPtr<i64>) {
+    if st.read(2) != 0 { return }
+    let queue = Ptr<u8>::from_addr(st.read(1) as u64)
+    let cb = __zl_msg_0(queue, __zl_sel("commandBufferWithUnretainedReferences".as_ptr()))
+    let _ = __zl_msg_retain(cb.as_const(), __zl_sel("retain".as_ptr()))
+    let enc = __zl_msg_0(cb.as_const(), __zl_sel("computeCommandEncoder".as_ptr()))
+    let _ = __zl_msg_retain(enc.as_const(), __zl_sel("retain".as_ptr()))
+    st.write(2, cb.addr() as i64)
+    st.write(3, enc.addr() as i64)
+    st.write(4, 0)
+    let bbufs = MutPtr<i64>::from_addr(st.read(15) as u64)
+    var i: i64 = 0
+    while i < 32 {
+        bbufs.write(i, 0)
+        i = i + 1
+    }
+}
+
+@trusted_rt
+fn __zl_mtl_enc_set_pso(st: MutPtr<i64>, pso: Ptr<u8>) {
+    let p_i64 = pso.addr() as i64
+    if st.read(4) == p_i64 { return }
+    let enc = Ptr<u8>::from_addr(st.read(3) as u64)
+    __zl_msg_v1p(enc, __zl_sel("setComputePipelineState:".as_ptr()), pso)
+    st.write(4, p_i64)
+}
+
+@trusted_rt
+fn __zl_mtl_enc_set_buf(st: MutPtr<i64>, buf: Ptr<u8>, idx: i64) {
+    let bbufs = MutPtr<i64>::from_addr(st.read(15) as u64)
+    let bi = buf.addr() as i64
+    if idx < 32 && bbufs.read(idx) == bi { return }
+    let enc = Ptr<u8>::from_addr(st.read(3) as u64)
+    __zl_msg_v2pi(enc, __zl_sel("setBuffer:offset:atIndex:".as_ptr()), buf, 0 as u64, idx as u64)
+    if idx < 32 { bbufs.write(idx, bi) }
+}
+
+@trusted_rt
+fn __zl_mtl_enc_set_bytes(st: MutPtr<i64>, ptr: Ptr<u8>, len: i64, idx: i64) {
+    let bbufs = MutPtr<i64>::from_addr(st.read(15) as u64)
+    if idx < 32 { bbufs.write(idx, 0) }
+    let enc = Ptr<u8>::from_addr(st.read(3) as u64)
+    __zl_msg_v1p_i(enc, __zl_sel("setBytes:length:atIndex:".as_ptr()), ptr, len as u64, idx as u64)
+}
+
+@trusted_rt
+fn __zl_mtl_wrap_buf(st: MutPtr<i64>, ptr: Ptr<u8>, byte_len: i64, writable: i64) -> MutPtr<u8> {
+    if ptr.is_null() || byte_len <= 0 {
         return MutPtr<u8>::null()
     }
-    let dev_p = Ptr<MutPtr<u8>>::cast(Ptr<u8>::cast(st))
-    let dev = dev_p.read(0)
-    // MTLResourceStorageModeShared = 0
-    if (data.addr() & 16383) == 0 && (byte_len & 16383) == 0 {
-        let sel_nc = __zl_sel("newBufferWithBytesNoCopy:length:options:deallocator:".as_ptr())
-        let buf = __zl_msg_buf_nocopy(dev.as_const(), sel_nc, data, byte_len as u64, 0 as u64, Ptr<u8>::null())
-        if !buf.is_null() {
-            return buf
+    let dev = Ptr<u8>::from_addr(st.read(0) as u64)
+    let cache = MutPtr<i64>::from_addr(st.read(7) as u64)
+    let p_addr = ptr.addr() as i64
+
+    var i: i64 = 0
+    while i < 64 {
+        let cp = cache.read(i * 3)
+        let cl = cache.read(i * 3 + 1)
+        let cb = cache.read(i * 3 + 2)
+        if cb != 0 && cp == p_addr && cl >= byte_len {
+            let bp = MutPtr<u8>::from_addr(cb as u64)
+            __zl_mtl_retain_inflight(st, bp.as_const())
+            return bp
+        }
+        i = i + 1
+    }
+
+    // Zero-copy path for 16 KiB VM-page-aligned heap allocations
+    if (p_addr & 16383) == 0 {
+        let aligned_len = (byte_len + 16383) & (-16384)
+        let msz = __zl_mtl_malloc_size(ptr) as i64
+        if msz >= aligned_len {
+            let sel_nc = __zl_sel("newBufferWithBytesNoCopy:length:options:deallocator:".as_ptr())
+            let buf = __zl_msg_buf_nocopy(dev, sel_nc, ptr, aligned_len as u64, 0 as u64, Ptr<u8>::null())
+            if !buf.is_null() {
+                var placed = false
+                i = 0
+                while i < 64 {
+                    if cache.read(i * 3 + 2) == 0 {
+                        cache.write(i * 3, p_addr)
+                        cache.write(i * 3 + 1, aligned_len)
+                        cache.write(i * 3 + 2, buf.addr() as i64)
+                        placed = true
+                        break
+                    }
+                    i = i + 1
+                }
+                if !placed {
+                    let old_b = Ptr<u8>::from_addr(cache.read(2) as u64)
+                    if !old_b.is_null() { __zl_msg_release(old_b, __zl_sel("release".as_ptr())) }
+                    cache.write(0, p_addr)
+                    cache.write(1, aligned_len)
+                    cache.write(2, buf.addr() as i64)
+                }
+                __zl_mtl_retain_inflight(st, buf.as_const())
+                return buf
+            }
         }
     }
-    let sel_cp = __zl_sel("newBufferWithBytes:length:options:".as_ptr())
-    __zl_msg_buf_copy(dev.as_const(), sel_cp, data, byte_len as u64, 0 as u64)
+
+    // Staged copy fallback for small / unaligned buffers
+    let n_st = st.read(9)
+    let stbl = MutPtr<i64>::from_addr(st.read(8) as u64)
+    if writable != 0 {
+        i = 0
+        while i < n_st {
+            if stbl.read(i * 3) == p_addr && stbl.read(i * 3 + 1) >= byte_len {
+                let bp = MutPtr<u8>::from_addr(stbl.read(i * 3 + 2) as u64)
+                __zl_mtl_retain_inflight(st, bp.as_const())
+                return bp
+            }
+            i = i + 1
+        }
+    }
+    let sbuf = __zl_msg_buf_copy(dev, __zl_sel("newBufferWithBytes:length:options:".as_ptr()), ptr, byte_len as u64, 0 as u64)
+    if writable != 0 {
+        if n_st >= 64 {
+            gpu_sync()
+        }
+        let n_st2 = st.read(9)
+        let _ = __zl_msg_retain(sbuf.as_const(), __zl_sel("retain".as_ptr()))
+        stbl.write(n_st2 * 3, p_addr)
+        stbl.write(n_st2 * 3 + 1, byte_len)
+        stbl.write(n_st2 * 3 + 2, sbuf.addr() as i64)
+        st.write(9, n_st2 + 1)
+    }
+    __zl_mtl_retain_inflight(st, sbuf.as_const())
+    sbuf
 }
 
 @trusted_rt
-fn std_metal__get_pso(st: Ptr<MtlState>, kernel_name: Ptr<u8>) -> MutPtr<u8> {
-    if st.is_null() || kernel_name.is_null() {
-        return MutPtr<u8>::null()
+fn __zl_mtl_get_dequant_f16_buf(st: MutPtr<i64>, need_bytes: i64) -> MutPtr<u8> {
+    if need_bytes <= 0 { return MutPtr<u8>::null() }
+    let cur_p = st.read(12)
+    let cur_b = st.read(13)
+    if cur_p != 0 && cur_b >= need_bytes {
+        return MutPtr<u8>::from_addr(cur_p as u64)
     }
-    let st_p = Ptr<MutPtr<u8>>::cast(Ptr<u8>::cast(st))
-    let dev = st_p.read(0)
-    let lib = st_p.read(2)
-    let keys = MutPtr<i64>::cast(st_p.read(3))
-    let vals = MutPtr<MutPtr<u8>>::cast(st_p.read(4))
-
-    let h = __zl_mtl_fnv1a(kernel_name)
-    let slot = h & 63
-    if keys.read(slot) == h {
-        return vals.read(slot)
+    if cur_p != 0 {
+        gpu_sync()
+        __zl_msg_release(Ptr<u8>::from_addr(cur_p as u64), __zl_sel("release".as_ptr()))
     }
-
-    if lib.is_null() {
-        return MutPtr<u8>::null()
+    let dev = Ptr<u8>::from_addr(st.read(0) as u64)
+    let buf = __zl_msg_buf_len(dev, __zl_sel("newBufferWithLength:options:".as_ptr()), need_bytes as u64, 0 as u64)
+    if !buf.is_null() {
+        st.write(12, buf.addr() as i64)
+        st.write(13, need_bytes)
     }
-    let ns_name = __zl_mtl_nsstring(kernel_name)
-    let fn_sel = __zl_sel("newFunctionWithName:".as_ptr())
-    let fn_obj = __zl_msg_1p(lib.as_const(), fn_sel, ns_name.as_const())
-    if fn_obj.is_null() {
-        return MutPtr<u8>::null()
-    }
-    let err_raw = __zl_mtl_malloc(8 as u64)
-    let err_p = MutPtr<Ptr<u8>>::cast(err_raw)
-    err_p.write(0, Ptr<u8>::null())
-    let pso_sel = __zl_sel("newComputePipelineStateWithFunction:error:".as_ptr())
-    let pso = __zl_msg_new_pso(dev.as_const(), pso_sel, fn_obj.as_const(), err_p)
-    __zl_mtl_free(err_raw)
-    if !pso.is_null() {
-        keys.write(slot, h)
-        vals.write(slot, pso)
-    }
-    pso
+    buf
 }
 
 @trusted_rt
-fn std_metal__compile_msl_pso(st: Ptr<MtlState>, msl_src: Ptr<u8>, kernel_name: Ptr<u8>) -> MutPtr<u8> {
-    if st.is_null() || msl_src.is_null() || kernel_name.is_null() {
-        return MutPtr<u8>::null()
+fn __zl_mtl_get_lib(st: MutPtr<i64>, msl_src: Ptr<u8>, use_m4: i64) -> MutPtr<u8> {
+    let ltbl = MutPtr<i64>::from_addr(st.read(5) as u64)
+    let m_addr = msl_src.addr() as i64
+    var i: i64 = 0
+    while i < 16 {
+        let lp = ltbl.read(i * 3)
+        let lm = ltbl.read(i * 3 + 1)
+        let lh = ltbl.read(i * 3 + 2)
+        if lh != 0 && lp == m_addr && lm == use_m4 {
+            return MutPtr<u8>::from_addr(lh as u64)
+        }
+        i = i + 1
     }
-    let st_p = Ptr<MutPtr<u8>>::cast(Ptr<u8>::cast(st))
-    let dev = st_p.read(0)
-    let keys = MutPtr<i64>::cast(st_p.read(3))
-    let vals = MutPtr<MutPtr<u8>>::cast(st_p.read(4))
 
-    let h = __zl_mtl_fnv1a(kernel_name)
-    let slot = h & 63
-    if keys.read(slot) == h {
-        return vals.read(slot)
-    }
-
+    let dev = Ptr<u8>::from_addr(st.read(0) as u64)
     let pool = __zl_autorelease_push()
     let ns_src = __zl_mtl_nsstring(msl_src)
+    let opts_cls = __zl_objc_class("MTLCompileOptions".as_ptr())
+    let opts = __zl_msg_0(__zl_msg_0(opts_cls, __zl_sel("alloc".as_ptr())).as_const(), __zl_sel("init".as_ptr()))
+    // MTLMathModeFast = 2
+    __zl_msg_v1u(opts.as_const(), __zl_sel("setMathMode:".as_ptr()), 2 as u64)
+    if use_m4 != 0 {
+        // MTLLanguageVersion4_0 = 262144 (4 << 16)
+        __zl_msg_v1u(opts.as_const(), __zl_sel("setLanguageVersion:".as_ptr()), 262144 as u64)
+    }
     let err_raw = __zl_mtl_malloc(8 as u64)
     let err_p = MutPtr<Ptr<u8>>::cast(err_raw)
     err_p.write(0, Ptr<u8>::null())
-    let lib_sel = __zl_sel("newLibraryWithSource:options:error:".as_ptr())
-    let lib = __zl_msg_new_lib_src(dev.as_const(), lib_sel, ns_src.as_const(), Ptr<u8>::null(), err_p)
-    if lib.is_null() {
-        __zl_mtl_free(err_raw)
-        __zl_autorelease_pop(pool)
-        return MutPtr<u8>::null()
-    }
-    let ns_name = __zl_mtl_nsstring(kernel_name)
-    let fn_sel = __zl_sel("newFunctionWithName:".as_ptr())
-    let fn_obj = __zl_msg_1p(lib.as_const(), fn_sel, ns_name.as_const())
-    if fn_obj.is_null() {
-        __zl_mtl_free(err_raw)
-        __zl_autorelease_pop(pool)
-        return MutPtr<u8>::null()
-    }
-    err_p.write(0, Ptr<u8>::null())
-    let pso_sel = __zl_sel("newComputePipelineStateWithFunction:error:".as_ptr())
-    let pso = __zl_msg_new_pso(dev.as_const(), pso_sel, fn_obj.as_const(), err_p)
+    let lib = __zl_msg_new_lib_src(dev, __zl_sel("newLibraryWithSource:options:error:".as_ptr()), ns_src.as_const(), opts.as_const(), err_p)
     __zl_mtl_free(err_raw)
+    __zl_msg_release(opts.as_const(), __zl_sel("release".as_ptr()))
+    if !lib.is_null() {
+        i = 0
+        while i < 16 {
+            if ltbl.read(i * 3 + 2) == 0 {
+                ltbl.write(i * 3, m_addr)
+                ltbl.write(i * 3 + 1, use_m4)
+                ltbl.write(i * 3 + 2, lib.addr() as i64)
+                break
+            }
+            i = i + 1
+        }
+    }
     __zl_autorelease_pop(pool)
+    lib
+}
+
+@trusted_rt
+fn __zl_mtl_get_pso_ex(st: MutPtr<i64>, msl_src: Ptr<u8>, kname: Ptr<u8>, use_m4: i64) -> MutPtr<u8> {
+    let ptbl = MutPtr<i64>::from_addr(st.read(6) as u64)
+    let m_addr = msl_src.addr() as i64
+    let kh = __zl_mtl_fnv1a_cstr(kname)
+    let start_slot = (kh ^ m_addr ^ use_m4) & 255
+    var probe: i64 = 0
+    while probe < 256 {
+        let slot = (start_slot + probe) & 255
+        let sp = ptbl.read(slot * 4 + 3)
+        if sp == 0 { break }
+        if ptbl.read(slot * 4) == m_addr && ptbl.read(slot * 4 + 1) == kh && ptbl.read(slot * 4 + 2) == use_m4 {
+            return MutPtr<u8>::from_addr(sp as u64)
+        }
+        probe = probe + 1
+    }
+
+    let lib = __zl_mtl_get_lib(st, msl_src, use_m4)
+    if lib.is_null() { return MutPtr<u8>::null() }
+    let dev = Ptr<u8>::from_addr(st.read(0) as u64)
+    let pool = __zl_autorelease_push()
+    let fn_obj = __zl_msg_1p(lib.as_const(), __zl_sel("newFunctionWithName:".as_ptr()), __zl_mtl_nsstring(kname).as_const())
+    if fn_obj.is_null() {
+        __zl_autorelease_pop(pool)
+        return MutPtr<u8>::null()
+    }
+    let desc_cls = __zl_objc_class("MTLComputePipelineDescriptor".as_ptr())
+    let desc = __zl_msg_0(__zl_msg_0(desc_cls, __zl_sel("alloc".as_ptr())).as_const(), __zl_sel("init".as_ptr()))
+    __zl_msg_v1p(desc.as_const(), __zl_sel("setComputeFunction:".as_ptr()), fn_obj.as_const())
+
+    if __zl_mtl_str_starts(kname, "zl_simdgroup_gemm".as_ptr())
+        || __zl_mtl_str_starts(kname, "zl_mpp_gemm_".as_ptr())
+        || __zl_mtl_str_starts(kname, "zl_fused_mpp_".as_ptr())
+        || __zl_mtl_str_starts(kname, "zl_gemv_".as_ptr())
+        || __zl_mtl_str_starts(kname, "zl_flash_attn_".as_ptr())
+        || __zl_mtl_str_starts(kname, "zl_dequant_".as_ptr())
+        || __zl_mtl_str_starts(kname, "zl_rms_norm_".as_ptr())
+        || __zl_mtl_str_starts(kname, "zl_residual_rms_norm_".as_ptr())
+        || __zl_mtl_str_starts(kname, "zl_argmax_".as_ptr()) {
+        __zl_msg_v1b(desc.as_const(), __zl_sel("setThreadGroupSizeIsMultipleOfThreadExecutionWidth:".as_ptr()), 1 as u8)
+    }
+
+    let err_raw = __zl_mtl_malloc(8 as u64)
+    let err_p = MutPtr<Ptr<u8>>::cast(err_raw)
+    err_p.write(0, Ptr<u8>::null())
+    let pso = __zl_msg_new_pso_desc(dev, __zl_sel("newComputePipelineStateWithDescriptor:options:reflection:error:".as_ptr()), desc.as_const(), 0 as u64, Ptr<u8>::null(), err_p)
+    __zl_mtl_free(err_raw)
+    __zl_msg_release(desc.as_const(), __zl_sel("release".as_ptr()))
+    __zl_msg_release(fn_obj.as_const(), __zl_sel("release".as_ptr()))
+    __zl_autorelease_pop(pool)
+
     if !pso.is_null() {
-        keys.write(slot, h)
-        vals.write(slot, pso)
+        probe = 0
+        while probe < 256 {
+            let slot = (start_slot + probe) & 255
+            if ptbl.read(slot * 4 + 3) == 0 {
+                ptbl.write(slot * 4, m_addr)
+                ptbl.write(slot * 4 + 1, kh)
+                ptbl.write(slot * 4 + 2, use_m4)
+                ptbl.write(slot * 4 + 3, pso.addr() as i64)
+                break
+            }
+            probe = probe + 1
+        }
     }
     pso
 }
 
 @trusted_rt
-fn std_metal__dispatch_1d(
-    st: Ptr<MtlState>,
-    pso: Ptr<u8>,
-    bufs: Ptr<Ptr<u8>>,
-    nbufs: i64,
-    n: i64,
-) -> i64 {
-    if st.is_null() || pso.is_null() || n <= 0 {
-        return -1
-    }
-    let pool = __zl_autorelease_push()
-    let st_p = Ptr<MutPtr<u8>>::cast(Ptr<u8>::cast(st))
-    let queue = st_p.read(1)
-
-    let cb_sel = __zl_sel("commandBuffer".as_ptr())
-    let cb = __zl_msg_0(queue.as_const(), cb_sel)
-    let enc_sel = __zl_sel("computeCommandEncoder".as_ptr())
-    let enc = __zl_msg_0(cb.as_const(), enc_sel)
-    let set_pso_sel = __zl_sel("setComputePipelineState:".as_ptr())
-    __zl_msg_v1p(enc.as_const(), set_pso_sel, pso)
-
-    let set_buf_sel = __zl_sel("setBuffer:offset:atIndex:".as_ptr())
-    var i: i64 = 0
-    while i < nbufs {
-        __zl_msg_v2pi(enc.as_const(), set_buf_sel, bufs.read(i), 0 as u64, i as u64)
-        i = i + 1
-    }
-
-    let max_t_sel = __zl_sel("maxTotalThreadsPerThreadgroup".as_ptr())
-    let max_t = __zl_msg_max_threads(pso, max_t_sel) as i64
-    let tg_w = if max_t >= 256 { 256 } else if max_t > 0 { max_t } else { 64 }
-
+fn __zl_mtl_dispatch_tg(st: MutPtr<i64>, gx: i64, gy: i64, gz: i64, tx: i64, ty: i64, tz: i64) {
     let gs_raw = __zl_mtl_malloc(48 as u64)
     let gs = MutPtr<i64>::cast(gs_raw)
-    gs.write(0, n); gs.write(1, 1); gs.write(2, 1)
-    gs.write(3, if n < tg_w { n } else { tg_w }); gs.write(4, 1); gs.write(5, 1)
-    let grid_p = Ptr<MtlSize>::cast(gs_raw)
-    let tg_p = Ptr<MtlSize>::cast(gs_raw.offset(24))
-
-    let disp_sel = __zl_sel("dispatchThreads:threadsPerThreadgroup:".as_ptr())
-    __zl_msg_dispatch(enc.as_const(), disp_sel, grid_p, tg_p)
+    gs.write(0, gx); gs.write(1, gy); gs.write(2, gz)
+    gs.write(3, tx); gs.write(4, ty); gs.write(5, tz)
+    let enc = Ptr<u8>::from_addr(st.read(3) as u64)
+    __zl_msg_dispatch(enc, __zl_sel("dispatchThreadgroups:threadsPerThreadgroup:".as_ptr()), Ptr<MtlSize>::cast(gs_raw), Ptr<MtlSize>::cast(gs_raw.offset(24)))
     __zl_mtl_free(gs_raw)
+}
 
-    let end_sel = __zl_sel("endEncoding".as_ptr())
-    __zl_msg_v0(enc.as_const(), end_sel)
-    let commit_sel = __zl_sel("commit".as_ptr())
-    __zl_msg_v0(cb.as_const(), commit_sel)
-    let wait_sel = __zl_sel("waitUntilCompleted".as_ptr())
-    __zl_msg_v0(cb.as_const(), wait_sel)
+@trusted_rt
+fn __zl_mtl_dispatch_threads(st: MutPtr<i64>, gx: i64, gy: i64, gz: i64, tx: i64, ty: i64, tz: i64) {
+    let gs_raw = __zl_mtl_malloc(48 as u64)
+    let gs = MutPtr<i64>::cast(gs_raw)
+    gs.write(0, gx); gs.write(1, gy); gs.write(2, gz)
+    gs.write(3, tx); gs.write(4, ty); gs.write(5, tz)
+    let enc = Ptr<u8>::from_addr(st.read(3) as u64)
+    __zl_msg_dispatch(enc, __zl_sel("dispatchThreads:threadsPerThreadgroup:".as_ptr()), Ptr<MtlSize>::cast(gs_raw), Ptr<MtlSize>::cast(gs_raw.offset(24)))
+    __zl_mtl_free(gs_raw)
+}
+
+@trusted_rt
+fn gpu_sync() {
+    let st = __zl_mtl_get_state()
+    let cb_i = st.read(2)
+    let n_st = st.read(9)
+    let n_in = st.read(11)
+    if cb_i == 0 && n_st == 0 && n_in == 0 { return }
+
+    let pool = __zl_autorelease_push()
+    let enc_i = st.read(3)
+    if enc_i != 0 {
+        let enc = Ptr<u8>::from_addr(enc_i as u64)
+        __zl_msg_v0(enc, __zl_sel("endEncoding".as_ptr()))
+        __zl_msg_release(enc, __zl_sel("release".as_ptr()))
+        st.write(3, 0)
+    }
+    st.write(2, 0)
+    st.write(4, 0)
+    if cb_i != 0 {
+        let cb = Ptr<u8>::from_addr(cb_i as u64)
+        __zl_msg_v0(cb, __zl_sel("commit".as_ptr()))
+        __zl_msg_v0(cb, __zl_sel("waitUntilCompleted".as_ptr()))
+        __zl_msg_release(cb, __zl_sel("release".as_ptr()))
+    }
+    let stbl = MutPtr<i64>::from_addr(st.read(8) as u64)
+    var i: i64 = 0
+    while i < n_st {
+        let hp = MutPtr<u8>::from_addr(stbl.read(i * 3) as u64)
+        let bl = stbl.read(i * 3 + 1)
+        let sb = Ptr<u8>::from_addr(stbl.read(i * 3 + 2) as u64)
+        let src = __zl_msg_0(sb, __zl_sel("contents".as_ptr()))
+        if !hp.is_null() && !src.is_null() && bl > 0 {
+            let _ = __zl_mtl_memcpy(hp, src.as_const(), bl as u64)
+        }
+        __zl_msg_release(sb, __zl_sel("release".as_ptr()))
+        i = i + 1
+    }
+    st.write(9, 0)
+
+    let infl = MutPtr<i64>::from_addr(st.read(10) as u64)
+    i = 0
+    while i < n_in {
+        let b = Ptr<u8>::from_addr(infl.read(i) as u64)
+        if !b.is_null() { __zl_msg_release(b, __zl_sel("release".as_ptr())) }
+        i = i + 1
+    }
+    st.write(11, 0)
+    __zl_autorelease_pop(pool)
+}
+
+// Generic launchers used by Stage 2 `gpu for` 1D/2D compiler codegen.
+@trusted_rt
+fn __zl_gpu_launch_1d(
+    msl_src: Ptr<u8>,
+    kname: Ptr<u8>,
+    ptrs: Ptr<Ptr<u8>>,
+    byte_lens: Ptr<i64>,
+    writables: Ptr<i64>,
+    n_bufs: i64,
+    scalars: Ptr<u64>,
+    n_scalars: i64,
+    n: i64,
+) -> i64 {
+    if n <= 0 { return 0 }
+    let st = __zl_mtl_get_state()
+    if !__zl_mtl_has_device(st) { return -1 }
+    let pso = __zl_mtl_get_pso_ex(st, msl_src, kname, 0)
+    if pso.is_null() { return -1 }
+
+    let pool = __zl_autorelease_push()
+    __zl_mtl_ensure_enc(st)
+    __zl_mtl_enc_set_pso(st, pso.as_const())
+    var i: i64 = 0
+    while i < n_bufs {
+        let b = __zl_mtl_wrap_buf(st, ptrs.read(i), byte_lens.read(i), writables.read(i))
+        __zl_mtl_enc_set_buf(st, b.as_const(), i)
+        i = i + 1
+    }
+    let nr = __zl_mtl_malloc(8 as u64)
+    MutPtr<i64>::cast(nr).write(0, n)
+    __zl_mtl_enc_set_bytes(st, nr.as_const(), 8, n_bufs)
+    __zl_mtl_free(nr)
+    if n_scalars > 0 {
+        __zl_mtl_enc_set_bytes(st, Ptr<u8>::cast(scalars), n_scalars * 8, n_bufs + 1)
+    }
+    let tg = if n < 256 { n } else { 256 }
+    __zl_mtl_dispatch_threads(st, n, 1, 1, tg, 1, 1)
     __zl_autorelease_pop(pool)
     0
 }
 
 @trusted_rt
-fn std_metal__dispatch_2d(
-    st: Ptr<MtlState>,
-    pso: Ptr<u8>,
-    bufs: Ptr<Ptr<u8>>,
-    nbufs: i64,
-    w: i64,
+fn __zl_gpu_launch_2d(
+    msl_src: Ptr<u8>,
+    kname: Ptr<u8>,
+    ptrs: Ptr<Ptr<u8>>,
+    byte_lens: Ptr<i64>,
+    writables: Ptr<i64>,
+    n_bufs: i64,
+    scalars: Ptr<u64>,
+    n_scalars: i64,
     h: i64,
+    w: i64,
 ) -> i64 {
-    if st.is_null() || pso.is_null() || w <= 0 || h <= 0 {
-        return -1
-    }
+    if h <= 0 || w <= 0 { return 0 }
+    let st = __zl_mtl_get_state()
+    if !__zl_mtl_has_device(st) { return -1 }
+    let pso = __zl_mtl_get_pso_ex(st, msl_src, kname, 0)
+    if pso.is_null() { return -1 }
+
     let pool = __zl_autorelease_push()
-    let st_p = Ptr<MutPtr<u8>>::cast(Ptr<u8>::cast(st))
-    let queue = st_p.read(1)
-
-    let cb = __zl_msg_0(queue.as_const(), __zl_sel("commandBuffer".as_ptr()))
-    let enc = __zl_msg_0(cb.as_const(), __zl_sel("computeCommandEncoder".as_ptr()))
-    __zl_msg_v1p(enc.as_const(), __zl_sel("setComputePipelineState:".as_ptr()), pso)
-
-    let set_buf_sel = __zl_sel("setBuffer:offset:atIndex:".as_ptr())
+    __zl_mtl_ensure_enc(st)
+    __zl_mtl_enc_set_pso(st, pso.as_const())
     var i: i64 = 0
-    while i < nbufs {
-        __zl_msg_v2pi(enc.as_const(), set_buf_sel, bufs.read(i), 0 as u64, i as u64)
+    while i < n_bufs {
+        let b = __zl_mtl_wrap_buf(st, ptrs.read(i), byte_lens.read(i), writables.read(i))
+        __zl_mtl_enc_set_buf(st, b.as_const(), i)
         i = i + 1
     }
-
-    let gs_raw = __zl_mtl_malloc(48 as u64)
-    let gs = MutPtr<i64>::cast(gs_raw)
-    gs.write(0, w); gs.write(1, h); gs.write(2, 1)
+    let hw_raw = __zl_mtl_malloc(16 as u64)
+    let hw = MutPtr<i64>::cast(hw_raw)
+    hw.write(0, h)
+    hw.write(1, w)
+    __zl_mtl_enc_set_bytes(st, hw_raw.as_const(), 16, n_bufs)
+    __zl_mtl_free(hw_raw)
+    if n_scalars > 0 {
+        __zl_mtl_enc_set_bytes(st, Ptr<u8>::cast(scalars), n_scalars * 8, n_bufs + 1)
+    }
     let tx = if w < 16 { w } else { 16 }
     let ty = if h < 16 { h } else { 16 }
-    gs.write(3, tx); gs.write(4, ty); gs.write(5, 1)
-    let grid_p = Ptr<MtlSize>::cast(gs_raw)
-    let tg_p = Ptr<MtlSize>::cast(gs_raw.offset(24))
-
-    __zl_msg_dispatch(enc.as_const(), __zl_sel("dispatchThreads:threadsPerThreadgroup:".as_ptr()), grid_p, tg_p)
-    __zl_mtl_free(gs_raw)
-
-    __zl_msg_v0(enc.as_const(), __zl_sel("endEncoding".as_ptr()))
-    __zl_msg_v0(cb.as_const(), __zl_sel("commit".as_ptr()))
-    __zl_msg_v0(cb.as_const(), __zl_sel("waitUntilCompleted".as_ptr()))
+    __zl_mtl_dispatch_threads(st, w, h, 1, tx, ty, 1)
     __zl_autorelease_pop(pool)
     0
 }
 
+// ============================================================================
+// High-Level Metal 4 Compute Kernels (1:1 replacement for runtime/zelo_metal.m)
+// ============================================================================
+
 @trusted_rt
-fn std_metal__sync(st: Ptr<MtlState>) {
-    if st.is_null() { return }
+fn gpu_matmul_f32(c: Vec<f32>, a: Vec<f32>, b: Vec<f32>, m: i64, n: i64, k: i64) {
+    if m <= 0 || n <= 0 || k <= 0 { return }
+    let st = __zl_mtl_get_state()
+    if !__zl_mtl_has_device(st) { return }
     let pool = __zl_autorelease_push()
-    let st_p = Ptr<MutPtr<u8>>::cast(Ptr<u8>::cast(st))
-    let queue = st_p.read(1)
-    let cb = __zl_msg_0(queue.as_const(), __zl_sel("commandBuffer".as_ptr()))
-    __zl_msg_v0(cb.as_const(), __zl_sel("commit".as_ptr()))
-    __zl_msg_v0(cb.as_const(), __zl_sel("waitUntilCompleted".as_ptr()))
+    let ba = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(a.as_ptr()), a.len() * 4, 0)
+    let bb = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(b.as_ptr()), b.len() * 4, 0)
+    let bc = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(c.as_ptr()), c.len() * 4, 1)
+    let dims_raw = __zl_mtl_malloc(16 as u64)
+    let d = MutPtr<u32>::cast(dims_raw)
+    d.write(0, m as u32); d.write(1, n as u32); d.write(2, k as u32); d.write(3, 0 as u32)
+
+    if m >= 64 && n >= 64 && k >= 32 {
+        let pso = __zl_mtl_get_pso_ex(st, __zl_msl_mpp_gemm(), "zl_mpp_gemm_f32_64".as_ptr(), 1)
+        if !pso.is_null() {
+            __zl_mtl_ensure_enc(st)
+            __zl_mtl_enc_set_pso(st, pso.as_const())
+            __zl_mtl_enc_set_buf(st, ba.as_const(), 0)
+            __zl_mtl_enc_set_buf(st, bb.as_const(), 1)
+            __zl_mtl_enc_set_buf(st, bc.as_const(), 2)
+            __zl_mtl_enc_set_bytes(st, dims_raw.as_const(), 16, 3)
+            __zl_mtl_dispatch_tg(st, (n - 1) / 64 + 1, (m - 1) / 64 + 1, 1, 128, 1, 1)
+            __zl_mtl_free(dims_raw)
+            __zl_autorelease_pop(pool)
+            return
+        }
+    }
+    let pso = __zl_mtl_get_pso_ex(st, __zl_msl_gemm(), "zl_gemm_general".as_ptr(), 0)
+    __zl_mtl_ensure_enc(st)
+    __zl_mtl_enc_set_pso(st, pso.as_const())
+    __zl_mtl_enc_set_buf(st, ba.as_const(), 0)
+    __zl_mtl_enc_set_buf(st, bb.as_const(), 1)
+    __zl_mtl_enc_set_buf(st, bc.as_const(), 2)
+    __zl_mtl_enc_set_bytes(st, dims_raw.as_const(), 16, 3)
+    let tx = if n < 16 { n } else { 16 }
+    let ty = if m < 16 { m } else { 16 }
+    __zl_mtl_dispatch_threads(st, n, m, 1, tx, ty, 1)
+    __zl_mtl_free(dims_raw)
     __zl_autorelease_pop(pool)
 }
 
 @trusted_rt
-fn std_metal__matmul_f16_f32(
-    st: Ptr<MtlState>,
-    a_ptr: Ptr<u8>,
-    b_ptr: Ptr<u8>,
-    c_ptr: MutPtr<u8>,
-    m: i64,
-    n: i64,
-    k: i64,
-) -> i64 {
-    let msl = "#include <metal_stdlib>\nusing namespace metal;\nkernel void zl_mm_f16_f32(device const half* A [[buffer(0)]], device const half* B [[buffer(1)]], device float* C [[buffer(2)]], constant uint3& D [[buffer(3)]], uint2 gid [[thread_position_in_grid]]) { if (gid.x >= D.y || gid.y >= D.x) return; float s = 0.0f; for (uint i = 0; i < D.z; ++i) s += float(A[gid.y * D.z + i]) * float(B[i * D.y + gid.x]); C[gid.y * D.y + gid.x] = s; }\n"
-    let pso = std_metal__compile_msl_pso(st, msl.as_ptr(), "zl_mm_f16_f32".as_ptr())
-    if pso.is_null() { return -1 }
+fn gpu_matmul_f16_off(
+    c: Vec<f32>, c_off: i64,
+    a: Vec<f16>, a_off: i64,
+    b: Vec<f16>, b_off: i64,
+    m: i64, n: i64, k: i64,
+) {
+    if m <= 0 || n <= 0 || k <= 0 { return }
+    let st = __zl_mtl_get_state()
+    if !__zl_mtl_has_device(st) { return }
+    let pool = __zl_autorelease_push()
+    let ba = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(a.as_ptr()), a.len() * 2, 0)
+    let bb = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(b.as_ptr()), b.len() * 2, 0)
+    let bc = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(c.as_ptr()), c.len() * 4, 1)
+    let dims_raw = __zl_mtl_malloc(32 as u64)
+    let d = MutPtr<u32>::cast(dims_raw)
+    d.write(0, m as u32); d.write(1, n as u32); d.write(2, k as u32)
+    d.write(3, c_off as u32); d.write(4, a_off as u32); d.write(5, b_off as u32)
+    d.write(6, 0 as u32); d.write(7, 0 as u32)
 
-    let ba = std_metal__wrap_buffer(st, a_ptr, m * k * 2)
-    let bb = std_metal__wrap_buffer(st, b_ptr, k * n * 2)
-    let bc = std_metal__wrap_buffer(st, c_ptr.as_const(), m * n * 4)
-    let dims_raw = __zl_mtl_malloc(16 as u64)
-    let dims = MutPtr<u32>::cast(dims_raw)
-    dims.write(0, m as u32)
-    dims.write(1, n as u32)
-    dims.write(2, k as u32)
-    dims.write(3, 0 as u32)
-    let bd = std_metal__wrap_buffer(st, dims_raw.as_const(), 16)
+    if m == 1 && (n & 3) == 0 && (c_off & 3) == 0 && (b_off & 3) == 0 {
+        let use_sk = n <= 4096 && k >= 256
+        let kname = if use_sk { "zl_gemv_f16_sk32".as_ptr() } else { "zl_gemv_f16_vec4".as_ptr() }
+        let pso = __zl_mtl_get_pso_ex(st, __zl_msl_gemm(), kname, 0)
+        __zl_mtl_ensure_enc(st)
+        __zl_mtl_enc_set_pso(st, pso.as_const())
+        __zl_mtl_enc_set_buf(st, ba.as_const(), 0)
+        __zl_mtl_enc_set_buf(st, bb.as_const(), 1)
+        __zl_mtl_enc_set_buf(st, bc.as_const(), 2)
+        __zl_mtl_enc_set_bytes(st, dims_raw.as_const(), 32, 3)
+        let groups = if use_sk { (n - 1) / 32 + 1 } else { (n - 1) / 256 + 1 }
+        __zl_mtl_dispatch_tg(st, groups, 1, 1, 256, 1, 1)
+        __zl_mtl_free(dims_raw)
+        __zl_autorelease_pop(pool)
+        return
+    }
 
-    let arr_raw = __zl_mtl_malloc(32 as u64)
-    let arr = MutPtr<Ptr<u8>>::cast(arr_raw)
-    arr.write(0, ba.as_const())
-    arr.write(1, bb.as_const())
-    arr.write(2, bc.as_const())
-    arr.write(3, bd.as_const())
-    let rc = std_metal__dispatch_2d(st, pso.as_const(), arr.as_const(), 4, n, m)
-    __zl_mtl_free(arr_raw)
+    if m >= 2 {
+        let use128 = m >= 128 && n >= 128
+        let kname = if use128 { "zl_mpp_gemm_f16_128".as_ptr() } else { "zl_mpp_gemm_f16_64".as_ptr() }
+        let pso = __zl_mtl_get_pso_ex(st, __zl_msl_mpp_gemm(), kname, 1)
+        if !pso.is_null() {
+            __zl_mtl_ensure_enc(st)
+            __zl_mtl_enc_set_pso(st, pso.as_const())
+            __zl_mtl_enc_set_buf(st, ba.as_const(), 0)
+            __zl_mtl_enc_set_buf(st, bb.as_const(), 1)
+            __zl_mtl_enc_set_buf(st, bc.as_const(), 2)
+            __zl_mtl_enc_set_bytes(st, dims_raw.as_const(), 32, 3)
+            if use128 {
+                __zl_mtl_dispatch_tg(st, (n - 1) / 128 + 1, (m - 1) / 128 + 1, 1, 256, 1, 1)
+            } else {
+                __zl_mtl_dispatch_tg(st, (n - 1) / 64 + 1, (m - 1) / 64 + 1, 1, 128, 1, 1)
+            }
+            __zl_mtl_free(dims_raw)
+            __zl_autorelease_pop(pool)
+            return
+        }
+    }
+
+    let pso = __zl_mtl_get_pso_ex(st, __zl_msl_gemm(), "zl_gemm_f16_general".as_ptr(), 0)
+    __zl_mtl_ensure_enc(st)
+    __zl_mtl_enc_set_pso(st, pso.as_const())
+    __zl_mtl_enc_set_buf(st, ba.as_const(), 0)
+    __zl_mtl_enc_set_buf(st, bb.as_const(), 1)
+    __zl_mtl_enc_set_buf(st, bc.as_const(), 2)
+    __zl_mtl_enc_set_bytes(st, dims_raw.as_const(), 32, 3)
+    let tx = if n < 16 { n } else { 16 }
+    let ty = if m < 16 { m } else { 16 }
+    __zl_mtl_dispatch_threads(st, n, m, 1, tx, ty, 1)
     __zl_mtl_free(dims_raw)
-    rc
+    __zl_autorelease_pop(pool)
 }
 
 @trusted_rt
-fn std_metal__swiglu_f16(
-    st: Ptr<MtlState>,
-    gate_ptr: Ptr<u8>,
-    up_ptr: Ptr<u8>,
-    out_ptr: MutPtr<u8>,
-    n: i64,
-) -> i64 {
-    let msl = "#include <metal_stdlib>\nusing namespace metal;\nkernel void zl_swiglu_f16(device const half* G [[buffer(0)]], device const half* U [[buffer(1)]], device half* O [[buffer(2)]], constant uint& N [[buffer(3)]], uint i [[thread_position_in_grid]]) { if (i >= N) return; float g = float(G[i]); float u = float(U[i]); O[i] = half((g / (1.0f + exp(-g))) * u); }\n"
-    let pso = std_metal__compile_msl_pso(st, msl.as_ptr(), "zl_swiglu_f16".as_ptr())
-    if pso.is_null() { return -1 }
+fn gpu_matmul_f16(c: Vec<f32>, a: Vec<f16>, b: Vec<f16>, m: i64, n: i64, k: i64) {
+    gpu_matmul_f16_off(c, 0, a, 0, b, 0, m, n, k)
+}
 
-    let bg = std_metal__wrap_buffer(st, gate_ptr, n * 2)
-    let bu = std_metal__wrap_buffer(st, up_ptr, n * 2)
-    let bo = std_metal__wrap_buffer(st, out_ptr.as_const(), n * 2)
-    let nr = __zl_mtl_malloc(8 as u64)
+@trusted_rt
+fn gpu_matmul_q8_off(
+    c: Vec<f32>, c_off: i64,
+    a: Vec<f16>, a_off: i64,
+    q: Vec<u8>, q_off: i64,
+    s: Vec<f16>, s_off: i64,
+    m: i64, n: i64, k: i64,
+) {
+    if m <= 0 || n <= 0 || k <= 0 { return }
+    let st = __zl_mtl_get_state()
+    if !__zl_mtl_has_device(st) { return }
+    let pool = __zl_autorelease_push()
+    let ba = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(a.as_ptr()), a.len() * 2, 0)
+    let bq = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(q.as_ptr()), q.len(), 0)
+    let bs = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(s.as_ptr()), s.len() * 2, 0)
+    let bc = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(c.as_ptr()), c.len() * 4, 1)
+    let dims_raw = __zl_mtl_malloc(32 as u64)
+    let d = MutPtr<u32>::cast(dims_raw)
+    d.write(0, m as u32); d.write(1, n as u32); d.write(2, k as u32)
+    d.write(3, c_off as u32); d.write(4, a_off as u32); d.write(5, q_off as u32); d.write(6, s_off as u32); d.write(7, 0 as u32)
+
+    if m >= 16 && (k * n) <= 67108864 {
+        let bb16 = __zl_mtl_get_dequant_f16_buf(st, k * n * 2)
+        if !bb16.is_null() {
+            let dq = __zl_mtl_get_pso_ex(st, __zl_msl_gemm(), "zl_dequant_q8_to_f16".as_ptr(), 0)
+            __zl_mtl_ensure_enc(st)
+            __zl_mtl_enc_set_pso(st, dq.as_const())
+            __zl_mtl_enc_set_buf(st, bq.as_const(), 0)
+            __zl_mtl_enc_set_buf(st, bs.as_const(), 1)
+            __zl_mtl_enc_set_buf(st, bb16.as_const(), 2)
+            __zl_mtl_enc_set_bytes(st, dims_raw.as_const(), 32, 3)
+            let cols8 = n >> 3
+            let tgx = if cols8 >= 32 { 32 } else if cols8 >= 16 { 16 } else if cols8 >= 8 { 8 } else { 4 }
+            let tgy = 256 / tgx
+            __zl_mtl_dispatch_tg(st, (cols8 + tgx - 1) / tgx, (k + tgy - 1) / tgy, 1, tgx, tgy, 1)
+
+            let use128 = m >= 128 && n >= 128
+            let mk = if use128 { "zl_mpp_gemm_f16_128".as_ptr() } else { "zl_mpp_gemm_f16_64".as_ptr() }
+            let mpp = __zl_mtl_get_pso_ex(st, __zl_msl_mpp_gemm(), mk, 1)
+            d.write(5, 0 as u32); d.write(6, 0 as u32)
+            __zl_mtl_enc_set_pso(st, mpp.as_const())
+            __zl_mtl_enc_set_buf(st, ba.as_const(), 0)
+            __zl_mtl_enc_set_buf(st, bb16.as_const(), 1)
+            __zl_mtl_enc_set_buf(st, bc.as_const(), 2)
+            __zl_mtl_enc_set_bytes(st, dims_raw.as_const(), 32, 3)
+            if use128 {
+                __zl_mtl_dispatch_tg(st, (n - 1) / 128 + 1, (m - 1) / 128 + 1, 1, 256, 1, 1)
+            } else {
+                __zl_mtl_dispatch_tg(st, (n - 1) / 64 + 1, (m - 1) / 64 + 1, 1, 128, 1, 1)
+            }
+            __zl_mtl_free(dims_raw)
+            __zl_autorelease_pop(pool)
+            return
+        }
+    }
+
+    let use_sk = m == 1 && n <= 4096 && k >= 256
+    let kname = if m == 1 {
+        if use_sk { "zl_gemv_q8_sk32".as_ptr() } else { "zl_gemv_q8_vec4".as_ptr() }
+    } else {
+        "zl_gemm_q8_vec4".as_ptr()
+    }
+    let pso = __zl_mtl_get_pso_ex(st, __zl_msl_gemm(), kname, 0)
+    __zl_mtl_ensure_enc(st)
+    __zl_mtl_enc_set_pso(st, pso.as_const())
+    __zl_mtl_enc_set_buf(st, ba.as_const(), 0)
+    __zl_mtl_enc_set_buf(st, bq.as_const(), 1)
+    __zl_mtl_enc_set_buf(st, bs.as_const(), 2)
+    __zl_mtl_enc_set_buf(st, bc.as_const(), 3)
+    __zl_mtl_enc_set_bytes(st, dims_raw.as_const(), 32, 4)
+    if m == 1 {
+        let groups = if use_sk { (n - 1) / 32 + 1 } else { (n - 1) / 256 + 1 }
+        __zl_mtl_dispatch_tg(st, groups, 1, 1, 256, 1, 1)
+    } else {
+        let cols4 = n / 4
+        let rows4 = (m - 1) / 4 + 1
+        let tx = if cols4 < 8 { cols4 } else { 8 }
+        let ty = if rows4 < 8 { rows4 } else { 8 }
+        __zl_mtl_dispatch_threads(st, cols4, rows4, 1, tx, ty, 1)
+    }
+    __zl_mtl_free(dims_raw)
+    __zl_autorelease_pop(pool)
+}
+
+@trusted_rt
+fn gpu_matmul_q4_off(
+    c: Vec<f32>, c_off: i64,
+    a: Vec<f16>, a_off: i64,
+    q: Vec<u8>, q_off: i64,
+    s: Vec<f16>, s_off: i64,
+    m: i64, n: i64, k: i64,
+) {
+    if m <= 0 || n <= 0 || k <= 0 { return }
+    let st = __zl_mtl_get_state()
+    if !__zl_mtl_has_device(st) { return }
+    let pool = __zl_autorelease_push()
+    let ba = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(a.as_ptr()), a.len() * 2, 0)
+    let bq = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(q.as_ptr()), q.len(), 0)
+    let bs = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(s.as_ptr()), s.len() * 2, 0)
+    let bc = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(c.as_ptr()), c.len() * 4, 1)
+    let dims_raw = __zl_mtl_malloc(32 as u64)
+    let d = MutPtr<u32>::cast(dims_raw)
+    d.write(0, m as u32); d.write(1, n as u32); d.write(2, k as u32)
+    d.write(3, c_off as u32); d.write(4, a_off as u32); d.write(5, q_off as u32); d.write(6, s_off as u32); d.write(7, 0 as u32)
+
+    if m >= 16 && (k * n) <= 67108864 {
+        let bb16 = __zl_mtl_get_dequant_f16_buf(st, k * n * 2)
+        if !bb16.is_null() {
+            let dq = __zl_mtl_get_pso_ex(st, __zl_msl_gemm(), "zl_dequant_q4_to_f16".as_ptr(), 0)
+            __zl_mtl_ensure_enc(st)
+            __zl_mtl_enc_set_pso(st, dq.as_const())
+            __zl_mtl_enc_set_buf(st, bq.as_const(), 0)
+            __zl_mtl_enc_set_buf(st, bs.as_const(), 1)
+            __zl_mtl_enc_set_buf(st, bb16.as_const(), 2)
+            __zl_mtl_enc_set_bytes(st, dims_raw.as_const(), 32, 3)
+            let cols8 = n >> 3
+            let tgx = if cols8 >= 32 { 32 } else if cols8 >= 16 { 16 } else if cols8 >= 8 { 8 } else { 4 }
+            let tgy = 256 / tgx
+            __zl_mtl_dispatch_tg(st, (cols8 + tgx - 1) / tgx, (k + tgy - 1) / tgy, 1, tgx, tgy, 1)
+
+            let use128 = m >= 128 && n >= 128
+            let mk = if use128 { "zl_mpp_gemm_f16_128".as_ptr() } else { "zl_mpp_gemm_f16_64".as_ptr() }
+            let mpp = __zl_mtl_get_pso_ex(st, __zl_msl_mpp_gemm(), mk, 1)
+            d.write(5, 0 as u32); d.write(6, 0 as u32)
+            __zl_mtl_enc_set_pso(st, mpp.as_const())
+            __zl_mtl_enc_set_buf(st, ba.as_const(), 0)
+            __zl_mtl_enc_set_buf(st, bb16.as_const(), 1)
+            __zl_mtl_enc_set_buf(st, bc.as_const(), 2)
+            __zl_mtl_enc_set_bytes(st, dims_raw.as_const(), 32, 3)
+            if use128 {
+                __zl_mtl_dispatch_tg(st, (n - 1) / 128 + 1, (m - 1) / 128 + 1, 1, 256, 1, 1)
+            } else {
+                __zl_mtl_dispatch_tg(st, (n - 1) / 64 + 1, (m - 1) / 64 + 1, 1, 128, 1, 1)
+            }
+            __zl_mtl_free(dims_raw)
+            __zl_autorelease_pop(pool)
+            return
+        }
+    }
+
+    let use_sk = m == 1 && n <= 4096 && k >= 256
+    let kname = if m == 1 {
+        if use_sk { "zl_gemv_q4_sk32".as_ptr() } else { "zl_gemv_q4_vec8".as_ptr() }
+    } else {
+        "zl_gemm_q4_vec8".as_ptr()
+    }
+    let pso = __zl_mtl_get_pso_ex(st, __zl_msl_gemm(), kname, 0)
+    __zl_mtl_ensure_enc(st)
+    __zl_mtl_enc_set_pso(st, pso.as_const())
+    __zl_mtl_enc_set_buf(st, ba.as_const(), 0)
+    __zl_mtl_enc_set_buf(st, bq.as_const(), 1)
+    __zl_mtl_enc_set_buf(st, bs.as_const(), 2)
+    __zl_mtl_enc_set_buf(st, bc.as_const(), 3)
+    __zl_mtl_enc_set_bytes(st, dims_raw.as_const(), 32, 4)
+    if m == 1 {
+        let groups = if use_sk { (n - 1) / 64 + 1 } else { (n - 1) / 512 + 1 }
+        __zl_mtl_dispatch_tg(st, groups, 1, 1, 256, 1, 1)
+    } else {
+        let cols8 = n / 8
+        let rows4 = (m - 1) / 4 + 1
+        let tx = if cols8 < 8 { cols8 } else { 8 }
+        let ty = if rows4 < 8 { rows4 } else { 8 }
+        __zl_mtl_dispatch_threads(st, cols8, rows4, 1, tx, ty, 1)
+    }
+    __zl_mtl_free(dims_raw)
+    __zl_autorelease_pop(pool)
+}
+
+@trusted_rt
+fn __zl_gguf_kernel_names(ggml_type: i64, mut out_bs: MutPtr<i64>, mut out_bb: MutPtr<i64>, mut out_gemv: MutPtr<Ptr<u8>>, mut out_dq: MutPtr<Ptr<u8>>) -> bool {
+    if ggml_type == 1 {
+        out_bs.write(0, 1); out_bb.write(0, 2)
+        out_gemv.write(0, "zl_gemv_gguf_f16".as_ptr())
+        out_dq.write(0, Ptr<u8>::null())
+        return true
+    }
+    if ggml_type == 0 {
+        out_bs.write(0, 1); out_bb.write(0, 4)
+        out_gemv.write(0, "zl_gemv_gguf_f32".as_ptr())
+        out_dq.write(0, "zl_dequant_f32_to_f16".as_ptr())
+        return true
+    }
+    if ggml_type == 2 {
+        out_bs.write(0, 32); out_bb.write(0, 18)
+        out_gemv.write(0, "zl_gemv_gguf_q4_0".as_ptr())
+        out_dq.write(0, "zl_dequant_q4_0_to_f16".as_ptr())
+        return true
+    }
+    if ggml_type == 8 {
+        out_bs.write(0, 32); out_bb.write(0, 34)
+        out_gemv.write(0, "zl_gemv_gguf_q8_0".as_ptr())
+        out_dq.write(0, "zl_dequant_q8_0_to_f16".as_ptr())
+        return true
+    }
+    if ggml_type == 12 {
+        out_bs.write(0, 256); out_bb.write(0, 144)
+        out_gemv.write(0, "zl_gemv_gguf_q4_k".as_ptr())
+        out_dq.write(0, "zl_dequant_q4_k_to_f16".as_ptr())
+        return true
+    }
+    if ggml_type == 14 {
+        out_bs.write(0, 256); out_bb.write(0, 210)
+        out_gemv.write(0, "zl_gemv_gguf_q6_k".as_ptr())
+        out_dq.write(0, "zl_dequant_q6_k_to_f16".as_ptr())
+        return true
+    }
+    if ggml_type == 30 {
+        out_bs.write(0, 1); out_bb.write(0, 2)
+        out_gemv.write(0, "zl_gemv_gguf_bf16".as_ptr())
+        out_dq.write(0, "zl_dequant_bf16_to_f16".as_ptr())
+        return true
+    }
+    false
+}
+
+@trusted_rt
+fn gpu_matmul_gguf_off(
+    c: Vec<f32>, c_off: i64,
+    a: Vec<f16>, a_off: i64,
+    w: Vec<u8>, w_byte_off: i64,
+    ggml_type: i64,
+    m: i64, n: i64, k: i64,
+) {
+    if m <= 0 || n <= 0 || k <= 0 { return }
+    let st = __zl_mtl_get_state()
+    if !__zl_mtl_has_device(st) { return }
+    let tmp = __zl_mtl_malloc(32 as u64)
+    let bs_p = MutPtr<i64>::cast(tmp)
+    let bb_p = MutPtr<i64>::cast(tmp.offset(8))
+    let gemv_p = MutPtr<Ptr<u8>>::cast(tmp.offset(16))
+    let dq_p = MutPtr<Ptr<u8>>::cast(tmp.offset(24))
+    let ok = __zl_gguf_kernel_names(ggml_type, mut bs_p, mut bb_p, mut gemv_p, mut dq_p)
+    let blk_sz = bs_p.read(0)
+    let blk_bytes = bb_p.read(0)
+    let gemv_name = gemv_p.read(0)
+    let dq_name = dq_p.read(0)
+    __zl_mtl_free(tmp)
+    if !ok { return }
+
+    let bpr = k / blk_sz
+    let row_bytes = bpr * blk_bytes
+    let pool = __zl_autorelease_push()
+    let ba = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(a.as_ptr()), a.len() * 2, 0)
+    let bw = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(w.as_ptr()), w.len(), 0)
+    let bc = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(c.as_ptr()), c.len() * 4, 1)
+
+    let p_raw = __zl_mtl_malloc(32 as u64)
+    MutPtr<u64>::cast(p_raw).write(0, w_byte_off as u64)
+    let pu = MutPtr<u32>::cast(p_raw.offset(8))
+    pu.write(0, k as u32); pu.write(1, bpr as u32); pu.write(2, n as u32)
+    pu.write(3, c_off as u32); pu.write(4, a_off as u32); pu.write(5, row_bytes as u32)
+
+    if m == 1 {
+        let pso = __zl_mtl_get_pso_ex(st, __zl_msl_gguf(), gemv_name, 0)
+        if !pso.is_null() {
+            __zl_mtl_ensure_enc(st)
+            __zl_mtl_enc_set_pso(st, pso.as_const())
+            __zl_mtl_enc_set_buf(st, ba.as_const(), 0)
+            __zl_mtl_enc_set_buf(st, bw.as_const(), 1)
+            __zl_mtl_enc_set_buf(st, bc.as_const(), 2)
+            __zl_mtl_enc_set_bytes(st, p_raw.as_const(), 32, 3)
+            let rows_per_tg = if ggml_type == 1 || ggml_type == 30 { 16 } else { 8 }
+            let groups = (n - 1) / rows_per_tg + 1
+            __zl_mtl_dispatch_tg(st, groups, 1, 1, 128, 1, 1)
+        }
+        __zl_mtl_free(p_raw)
+        __zl_autorelease_pop(pool)
+        return
+    }
+
+    if ggml_type == 1 {
+        let nt_raw = __zl_mtl_malloc(32 as u64)
+        let nt = MutPtr<u32>::cast(nt_raw)
+        nt.write(0, m as u32); nt.write(1, n as u32); nt.write(2, k as u32)
+        nt.write(3, c_off as u32); nt.write(4, a_off as u32); nt.write(5, (w_byte_off >> 1) as u32)
+        nt.write(6, 0 as u32); nt.write(7, n as u32)
+        let use128 = (m >= 128 && n >= 1024) || (m >= 80 && n >= 4096)
+        let use64x128 = !use128 && m >= 64 && n >= 1024
+        let mname = if use128 { "zl_mpp_gemm_f16_nt_128".as_ptr() } else if use64x128 { "zl_mpp_gemm_f16_nt_64x128".as_ptr() } else { "zl_mpp_gemm_f16_nt_32x64".as_ptr() }
+        let pso = __zl_mtl_get_pso_ex(st, __zl_msl_mpp_gemm(), mname, 1)
+        __zl_mtl_ensure_enc(st)
+        __zl_mtl_enc_set_pso(st, pso.as_const())
+        __zl_mtl_enc_set_buf(st, ba.as_const(), 0)
+        __zl_mtl_enc_set_buf(st, bw.as_const(), 1)
+        __zl_mtl_enc_set_buf(st, bc.as_const(), 2)
+        __zl_mtl_enc_set_bytes(st, nt_raw.as_const(), 32, 3)
+        if use128 {
+            __zl_mtl_dispatch_tg(st, (n - 1) / 128 + 1, (m - 1) / 128 + 1, 1, 256, 1, 1)
+        } else if use64x128 {
+            __zl_mtl_dispatch_tg(st, (n - 1) / 128 + 1, (m - 1) / 64 + 1, 1, 256, 1, 1)
+        } else {
+            __zl_mtl_dispatch_tg(st, (n - 1) / 64 + 1, (m - 1) / 32 + 1, 1, 128, 1, 1)
+        }
+        __zl_mtl_free(nt_raw)
+        __zl_mtl_free(p_raw)
+        __zl_autorelease_pop(pool)
+        return
+    }
+
+    // Dequant -> FP16 -> Metal 4 MPP NT GEMM for quantized GGUF prefill
+    if !dq_name.is_null() {
+        let bb16 = __zl_mtl_get_dequant_f16_buf(st, n * k * 2)
+        if !bb16.is_null() {
+            let dq_pso = __zl_mtl_get_pso_ex(st, __zl_msl_gguf(), dq_name, 0)
+            __zl_mtl_ensure_enc(st)
+            __zl_mtl_enc_set_pso(st, dq_pso.as_const())
+            __zl_mtl_enc_set_buf(st, bw.as_const(), 0)
+            __zl_mtl_enc_set_buf(st, bb16.as_const(), 1)
+            __zl_mtl_enc_set_bytes(st, p_raw.as_const(), 32, 2)
+            let groups_dq = (n * bpr + 255) / 256
+            __zl_mtl_dispatch_tg(st, groups_dq, 1, 1, 256, 1, 1)
+
+            let nt_raw = __zl_mtl_malloc(32 as u64)
+            let nt = MutPtr<u32>::cast(nt_raw)
+            nt.write(0, m as u32); nt.write(1, n as u32); nt.write(2, k as u32)
+            nt.write(3, c_off as u32); nt.write(4, a_off as u32); nt.write(5, 0 as u32)
+            nt.write(6, 0 as u32); nt.write(7, n as u32)
+            let mpp = __zl_mtl_get_pso_ex(st, __zl_msl_mpp_gemm(), "zl_mpp_gemm_f16_nt_32x64".as_ptr(), 1)
+            __zl_mtl_enc_set_pso(st, mpp.as_const())
+            __zl_mtl_enc_set_buf(st, ba.as_const(), 0)
+            __zl_mtl_enc_set_buf(st, bb16.as_const(), 1)
+            __zl_mtl_enc_set_buf(st, bc.as_const(), 2)
+            __zl_mtl_enc_set_bytes(st, nt_raw.as_const(), 32, 3)
+            __zl_mtl_dispatch_tg(st, (n - 1) / 64 + 1, (m - 1) / 32 + 1, 1, 128, 1, 1)
+            __zl_mtl_free(nt_raw)
+        }
+    }
+    __zl_mtl_free(p_raw)
+    __zl_autorelease_pop(pool)
+}
+
+@trusted_rt
+fn gpu_matmul_gguf_qkv_off(
+    c: Vec<f32>, c_off: i64,
+    a: Vec<f16>, a_off: i64,
+    w: Vec<u8>,
+    wq_off: i64, tq: i64, nq: i64,
+    wk_off: i64, tk: i64, nk: i64,
+    wv_off: i64, tv: i64, nv: i64,
+    m: i64, k: i64,
+) {
+    gpu_matmul_gguf_off(c, c_off, a, a_off, w, wq_off, tq, m, nq, k)
+    gpu_matmul_gguf_off(c, c_off + nq, a, a_off, w, wk_off, tk, m, nk, k)
+    gpu_matmul_gguf_off(c, c_off + nq + nk, a, a_off, w, wv_off, tv, m, nv, k)
+}
+
+@trusted_rt
+fn gpu_matmul_gguf_gu_off(
+    c: Vec<f32>, c_off: i64,
+    a: Vec<f16>, a_off: i64,
+    w: Vec<u8>,
+    wg_off: i64, tg: i64, ng: i64,
+    wu_off: i64, tu: i64, nu: i64,
+    m: i64, k: i64,
+) {
+    gpu_matmul_gguf_off(c, c_off, a, a_off, w, wg_off, tg, m, ng, k)
+    gpu_matmul_gguf_off(c, c_off + ng, a, a_off, w, wu_off, tu, m, nu, k)
+}
+
+@trusted_rt
+fn __zl_gpu_flash_attn_impl(
+    is_f16: i64,
+    out_f16: Vec<f16>, out_off: i64,
+    q: Vec<f32>, q_off: i64,
+    k_ptr: Ptr<u8>, k_bytes: i64,
+    v_ptr: Ptr<u8>, v_bytes: i64,
+    kv_layer_off: i64, seq_len: i64, kv_len: i64, pos_offset: i64,
+    n_heads: i64, n_kv_heads: i64, head_dim: i64,
+) {
+    if seq_len <= 0 || kv_len <= 0 || n_heads <= 0 || head_dim <= 0 { return }
+    let st = __zl_mtl_get_state()
+    if !__zl_mtl_has_device(st) { return }
+    let pool = __zl_autorelease_push()
+    let bout = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(out_f16.as_ptr()), out_f16.len() * 2, 1)
+    let bq = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(q.as_ptr()), q.len() * 4, 0)
+    let bk = __zl_mtl_wrap_buf(st, k_ptr, k_bytes, 0)
+    let bv = __zl_mtl_wrap_buf(st, v_ptr, v_bytes, 0)
+    let kname = if is_f16 != 0 {
+        if head_dim == 64 { "zl_flash_attn_gqa_f16kv".as_ptr() } else { "zl_flash_attn_gqa_f16kv_gen".as_ptr() }
+    } else {
+        if head_dim == 64 { "zl_flash_attn_gqa_f32kv".as_ptr() } else { "zl_flash_attn_gqa_f32kv_gen".as_ptr() }
+    }
+    let pso = __zl_mtl_get_pso_ex(st, __zl_msl_flash_attn(), kname, 0)
+    if pso.is_null() {
+        __zl_autorelease_pop(pool)
+        return
+    }
+    let p_raw = __zl_mtl_malloc(40 as u64)
+    let p = MutPtr<u32>::cast(p_raw)
+    p.write(0, out_off as u32); p.write(1, q_off as u32); p.write(2, kv_layer_off as u32)
+    p.write(3, seq_len as u32); p.write(4, kv_len as u32); p.write(5, pos_offset as u32)
+    p.write(6, n_heads as u32); p.write(7, n_kv_heads as u32); p.write(8, head_dim as u32)
+    p.write(9, (n_heads / n_kv_heads) as u32)
+    __zl_mtl_ensure_enc(st)
+    __zl_mtl_enc_set_pso(st, pso.as_const())
+    __zl_mtl_enc_set_buf(st, bout.as_const(), 0)
+    __zl_mtl_enc_set_buf(st, bq.as_const(), 1)
+    __zl_mtl_enc_set_buf(st, bk.as_const(), 2)
+    __zl_mtl_enc_set_buf(st, bv.as_const(), 3)
+    __zl_mtl_enc_set_bytes(st, p_raw.as_const(), 40, 4)
+    __zl_mtl_dispatch_tg(st, n_heads, seq_len, 1, 256, 1, 1)
+    __zl_mtl_free(p_raw)
+    __zl_autorelease_pop(pool)
+}
+
+@trusted_rt
+fn gpu_flash_attn_f16kv(
+    out_f16: Vec<f16>, out_off: i64,
+    q: Vec<f32>, q_off: i64,
+    k: Vec<f16>, v: Vec<f16>,
+    kv_layer_off: i64, seq_len: i64, kv_len: i64, pos_offset: i64,
+    n_heads: i64, n_kv_heads: i64, head_dim: i64,
+) {
+    __zl_gpu_flash_attn_impl(1, out_f16, out_off, q, q_off, Ptr<u8>::cast(k.as_ptr()), k.len() * 2, Ptr<u8>::cast(v.as_ptr()), v.len() * 2, kv_layer_off, seq_len, kv_len, pos_offset, n_heads, n_kv_heads, head_dim)
+}
+
+@trusted_rt
+fn gpu_flash_attn_f32kv(
+    out_f16: Vec<f16>, out_off: i64,
+    q: Vec<f32>, q_off: i64,
+    k: Vec<f32>, v: Vec<f32>,
+    kv_layer_off: i64, seq_len: i64, kv_len: i64, pos_offset: i64,
+    n_heads: i64, n_kv_heads: i64, head_dim: i64,
+) {
+    __zl_gpu_flash_attn_impl(0, out_f16, out_off, q, q_off, Ptr<u8>::cast(k.as_ptr()), k.len() * 4, Ptr<u8>::cast(v.as_ptr()), v.len() * 4, kv_layer_off, seq_len, kv_len, pos_offset, n_heads, n_kv_heads, head_dim)
+}
+
+@trusted_rt
+fn gpu_rms_norm_f16(
+    dst: Vec<f16>, dst_row_off: i64,
+    src: Vec<f32>, src_row_off: i64,
+    gamma: Vec<f32>, gamma_off: i64,
+    rows: i64, d_model: i64, rms_eps: f32,
+) {
+    if rows <= 0 || d_model <= 0 { return }
+    let st = __zl_mtl_get_state()
+    if !__zl_mtl_has_device(st) { return }
+    let pool = __zl_autorelease_push()
+    let bd = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(dst.as_ptr()), dst.len() * 2, 1)
+    let bs = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(src.as_ptr()), src.len() * 4, 0)
+    let bg = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(gamma.as_ptr()), gamma.len() * 4, 0)
+    let p_raw = __zl_mtl_malloc(20 as u64)
+    let pu = MutPtr<u32>::cast(p_raw)
+    pu.write(0, dst_row_off as u32); pu.write(1, src_row_off as u32)
+    pu.write(2, gamma_off as u32); pu.write(3, d_model as u32)
+    MutPtr<f32>::cast(p_raw.offset(16)).write(0, rms_eps)
+    let pso = __zl_mtl_get_pso_ex(st, __zl_msl_util(), "zl_rms_norm_f16".as_ptr(), 0)
+    __zl_mtl_ensure_enc(st)
+    __zl_mtl_enc_set_pso(st, pso.as_const())
+    __zl_mtl_enc_set_buf(st, bd.as_const(), 0)
+    __zl_mtl_enc_set_buf(st, bs.as_const(), 1)
+    __zl_mtl_enc_set_buf(st, bg.as_const(), 2)
+    __zl_mtl_enc_set_bytes(st, p_raw.as_const(), 20, 3)
+    let tg = if d_model < 1024 { 128 } else { 256 }
+    __zl_mtl_dispatch_tg(st, rows, 1, 1, tg, 1, 1)
+    __zl_mtl_free(p_raw)
+    __zl_autorelease_pop(pool)
+}
+
+@trusted_rt
+fn gpu_residual_rms_norm_f16(
+    dst: Vec<f16>, x: Vec<f32>, delta: Vec<f32>,
+    gamma: Vec<f32>, gamma_off: i64,
+    rows: i64, d_model: i64, rms_eps: f32,
+) {
+    if rows <= 0 || d_model <= 0 { return }
+    let st = __zl_mtl_get_state()
+    if !__zl_mtl_has_device(st) { return }
+    let pool = __zl_autorelease_push()
+    let bd = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(dst.as_ptr()), dst.len() * 2, 1)
+    let bx = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(x.as_ptr()), x.len() * 4, 1)
+    let bdl = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(delta.as_ptr()), delta.len() * 4, 0)
+    let bg = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(gamma.as_ptr()), gamma.len() * 4, 0)
+    let p_raw = __zl_mtl_malloc(20 as u64)
+    let pu = MutPtr<u32>::cast(p_raw)
+    pu.write(0, 0 as u32); pu.write(1, 0 as u32)
+    pu.write(2, gamma_off as u32); pu.write(3, d_model as u32)
+    MutPtr<f32>::cast(p_raw.offset(16)).write(0, rms_eps)
+    let pso = __zl_mtl_get_pso_ex(st, __zl_msl_util(), "zl_residual_rms_norm_f16".as_ptr(), 0)
+    __zl_mtl_ensure_enc(st)
+    __zl_mtl_enc_set_pso(st, pso.as_const())
+    __zl_mtl_enc_set_buf(st, bd.as_const(), 0)
+    __zl_mtl_enc_set_buf(st, bx.as_const(), 1)
+    __zl_mtl_enc_set_buf(st, bdl.as_const(), 2)
+    __zl_mtl_enc_set_buf(st, bg.as_const(), 3)
+    __zl_mtl_enc_set_bytes(st, p_raw.as_const(), 20, 4)
+    let tg = if d_model < 1024 { 128 } else { 256 }
+    __zl_mtl_dispatch_tg(st, rows, 1, 1, tg, 1, 1)
+    __zl_mtl_free(p_raw)
+    __zl_autorelease_pop(pool)
+}
+
+@trusted_rt
+fn gpu_argmax_f32(out_i64: Vec<i64>, logits: Vec<f32>, n: i64) {
+    if n <= 0 { return }
+    let st = __zl_mtl_get_state()
+    if !__zl_mtl_has_device(st) { return }
+    let pool = __zl_autorelease_push()
+    let bo = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(out_i64.as_ptr()), out_i64.len() * 8, 1)
+    let bl = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(logits.as_ptr()), logits.len() * 4, 0)
+    let nr = __zl_mtl_malloc(4 as u64)
     MutPtr<u32>::cast(nr).write(0, n as u32)
-    let bn = std_metal__wrap_buffer(st, nr.as_const(), 4)
-
-    let arr_raw = __zl_mtl_malloc(32 as u64)
-    let arr = MutPtr<Ptr<u8>>::cast(arr_raw)
-    arr.write(0, bg.as_const())
-    arr.write(1, bu.as_const())
-    arr.write(2, bo.as_const())
-    arr.write(3, bn.as_const())
-    let rc = std_metal__dispatch_1d(st, pso.as_const(), arr.as_const(), 4, n)
-    __zl_mtl_free(arr_raw)
+    let pso = __zl_mtl_get_pso_ex(st, __zl_msl_util(), "zl_argmax_f32".as_ptr(), 0)
+    __zl_mtl_ensure_enc(st)
+    __zl_mtl_enc_set_pso(st, pso.as_const())
+    __zl_mtl_enc_set_buf(st, bo.as_const(), 0)
+    __zl_mtl_enc_set_buf(st, bl.as_const(), 1)
+    __zl_mtl_enc_set_bytes(st, nr.as_const(), 4, 2)
+    __zl_mtl_dispatch_tg(st, 1, 1, 1, 256, 1, 1)
     __zl_mtl_free(nr)
-    rc
+    __zl_autorelease_pop(pool)
+}
+
+@trusted_rt
+fn gpu_qkv_rope_cache_f16(
+    q_out: Vec<f32>, k_cache: Vec<f16>, v_cache: Vec<f16>, qkv: Vec<f32>,
+    bq: Vec<f32>, bk: Vec<f32>, bv: Vec<f32>,
+    cos_t: Vec<f32>, sin_t: Vec<f32>,
+    layer: i64, has_bias: i64, layer_base: i64, pos_offset: i64,
+    seq_len: i64, d_model: i64, kv_dim: i64, head_dim: i64, rope_neox: i64,
+) {
+    if seq_len <= 0 || d_model <= 0 || kv_dim <= 0 || head_dim <= 0 { return }
+    let st = __zl_mtl_get_state()
+    if !__zl_mtl_has_device(st) { return }
+    let pool = __zl_autorelease_push()
+    let bq_out = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(q_out.as_ptr()), q_out.len() * 4, 1)
+    let bk_c = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(k_cache.as_ptr()), k_cache.len() * 2, 1)
+    let bv_c = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(v_cache.as_ptr()), v_cache.len() * 2, 1)
+    let bqkv = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(qkv.as_ptr()), qkv.len() * 4, 0)
+    let bcos = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(cos_t.as_ptr()), cos_t.len() * 4, 0)
+    let bsin = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(sin_t.as_ptr()), sin_t.len() * 4, 0)
+    let bbq = if has_bias == 1 { __zl_mtl_wrap_buf(st, Ptr<u8>::cast(bq.as_ptr()), bq.len() * 4, 0) } else { bqkv }
+    let bbk = if has_bias == 1 { __zl_mtl_wrap_buf(st, Ptr<u8>::cast(bk.as_ptr()), bk.len() * 4, 0) } else { bqkv }
+    let bbv = if has_bias == 1 { __zl_mtl_wrap_buf(st, Ptr<u8>::cast(bv.as_ptr()), bv.len() * 4, 0) } else { bqkv }
+    let p_raw = __zl_mtl_malloc(36 as u64)
+    let p = MutPtr<u32>::cast(p_raw)
+    p.write(0, layer as u32); p.write(1, has_bias as u32); p.write(2, layer_base as u32)
+    p.write(3, pos_offset as u32); p.write(4, seq_len as u32); p.write(5, d_model as u32)
+    p.write(6, kv_dim as u32); p.write(7, head_dim as u32); p.write(8, rope_neox as u32)
+    let pso = __zl_mtl_get_pso_ex(st, __zl_msl_util(), "zl_qkv_rope_cache_f16".as_ptr(), 0)
+    __zl_mtl_ensure_enc(st)
+    __zl_mtl_enc_set_pso(st, pso.as_const())
+    __zl_mtl_enc_set_buf(st, bq_out.as_const(), 0)
+    __zl_mtl_enc_set_buf(st, bk_c.as_const(), 1)
+    __zl_mtl_enc_set_buf(st, bv_c.as_const(), 2)
+    __zl_mtl_enc_set_buf(st, bqkv.as_const(), 3)
+    __zl_mtl_enc_set_buf(st, bbq.as_const(), 4)
+    __zl_mtl_enc_set_buf(st, bbk.as_const(), 5)
+    __zl_mtl_enc_set_buf(st, bbv.as_const(), 6)
+    __zl_mtl_enc_set_buf(st, bcos.as_const(), 7)
+    __zl_mtl_enc_set_buf(st, bsin.as_const(), 8)
+    __zl_mtl_enc_set_bytes(st, p_raw.as_const(), 36, 9)
+    let pairs = d_model / 2 + kv_dim / 2
+    let tgx = if pairs < 128 { pairs } else { 128 }
+    __zl_mtl_dispatch_threads(st, pairs, seq_len, 1, tgx, 1, 1)
+    __zl_mtl_free(p_raw)
+    __zl_autorelease_pop(pool)
+}
+
+@trusted_rt
+fn gpu_swiglu_f16(dst: Vec<f16>, gu: Vec<f32>, rows: i64, d_ff: i64) {
+    if rows <= 0 || d_ff <= 0 { return }
+    let st = __zl_mtl_get_state()
+    if !__zl_mtl_has_device(st) { return }
+    let pool = __zl_autorelease_push()
+    let bd = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(dst.as_ptr()), dst.len() * 2, 1)
+    let bg = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(gu.as_ptr()), gu.len() * 4, 0)
+    let p_raw = __zl_mtl_malloc(8 as u64)
+    let p = MutPtr<u32>::cast(p_raw)
+    p.write(0, rows as u32); p.write(1, d_ff as u32)
+    let pso = __zl_mtl_get_pso_ex(st, __zl_msl_util(), "zl_swiglu_f16".as_ptr(), 0)
+    __zl_mtl_ensure_enc(st)
+    __zl_mtl_enc_set_pso(st, pso.as_const())
+    __zl_mtl_enc_set_buf(st, bd.as_const(), 0)
+    __zl_mtl_enc_set_buf(st, bg.as_const(), 1)
+    __zl_mtl_enc_set_bytes(st, p_raw.as_const(), 8, 2)
+    let nt = if (d_ff & 3) == 0 { rows * (d_ff >> 2) } else { rows * d_ff }
+    let tg = if nt < 256 { nt } else { 256 }
+    __zl_mtl_dispatch_threads(st, nt, 1, 1, tg, 1, 1)
+    __zl_mtl_free(p_raw)
+    __zl_autorelease_pop(pool)
+}
+
+@trusted_rt
+fn gpu_embed_one_f16(dst: Vec<f32>, embed: Vec<f16>, tid: i64, d_model: i64) {
+    if d_model <= 0 { return }
+    let st = __zl_mtl_get_state()
+    if !__zl_mtl_has_device(st) { return }
+    let pool = __zl_autorelease_push()
+    let bd = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(dst.as_ptr()), dst.len() * 4, 1)
+    let be = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(embed.as_ptr()), embed.len() * 2, 0)
+    let p_raw = __zl_mtl_malloc(16 as u64)
+    MutPtr<u64>::cast(p_raw).write(0, (tid * d_model) as u64)
+    MutPtr<u32>::cast(p_raw.offset(8)).write(0, d_model as u32)
+    MutPtr<u32>::cast(p_raw.offset(12)).write(0, 0 as u32)
+    let pso = __zl_mtl_get_pso_ex(st, __zl_msl_util(), "zl_embed_one_f16".as_ptr(), 0)
+    __zl_mtl_ensure_enc(st)
+    __zl_mtl_enc_set_pso(st, pso.as_const())
+    __zl_mtl_enc_set_buf(st, bd.as_const(), 0)
+    __zl_mtl_enc_set_buf(st, be.as_const(), 1)
+    __zl_mtl_enc_set_bytes(st, p_raw.as_const(), 16, 2)
+    let nt = if (d_model & 3) == 0 { d_model >> 2 } else { d_model }
+    let tg = if nt < 256 { nt } else { 256 }
+    __zl_mtl_dispatch_threads(st, nt, 1, 1, tg, 1, 1)
+    __zl_mtl_free(p_raw)
+    __zl_autorelease_pop(pool)
 }

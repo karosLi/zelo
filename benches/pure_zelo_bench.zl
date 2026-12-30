@@ -1,0 +1,117 @@
+// benches/pure_zelo_bench.zl — 100% Pure-Zelo CPU + Apple Silicon Metal 4 GPU Benchmark Suite.
+// Zero Rust, zero C, zero Python.
+// Run: ./build/zeloc run --release benches/pure_zelo_bench.zl
+
+use std.crypto as crypto
+use std.hash as hash
+use std.sort as sort
+
+fn tail_lcg(steps: i64, state: i64) -> i64 {
+    if steps <= 0 {
+        return state
+    }
+    let next = (state * 1103515245 + 12345) & 2147483647
+    become tail_lcg(steps - 1, next)
+}
+
+fn collatz_sum(limit: i64) -> i64 {
+    var total: i64 = 0
+    for start in 1..(limit + 1) {
+        var n = start
+        var steps: i64 = 0
+        while n != 1 {
+            if (n & 1) == 0 {
+                n = n >> 1
+            } else {
+                n = n * 3 + 1
+            }
+            steps = steps + 1
+        }
+        total = total + steps
+    }
+    total
+}
+
+fn main() -> i64 with io, clock {
+    // 1. tail_lcg (50M)
+    let t0 = clock_ns()
+    let lcg = tail_lcg(50_000_000, 42)
+    let t1 = clock_ns()
+    println_str(f"tail_lcg(50M): {(t1 - t0) / 1000000} ms (sum={lcg})")
+
+    // 2. collatz (200k)
+    let t2 = clock_ns()
+    let cz = collatz_sum(200_000)
+    let t3 = clock_ns()
+    println_str(f"collatz(200k): {(t3 - t2) / 1000000} ms (sum={cz})")
+
+    // 3. crc32c (16 MiB)
+    let n_crc: i64 = 16 * 1024 * 1024
+    var buf_c = Vec<u8>::zeroed(n_crc)
+    for i in 0..n_crc {
+        buf_c[i] = ((i * 131 + 17) & 255) as u8
+    }
+    let t4 = clock_ns()
+    let crc = hash.crc32c_bytes(buf_c.as_slice())
+    let t5 = clock_ns()
+    println_str(f"crc32c(16MiB): {(t5 - t4) / 1000000} ms (crc={crc})")
+
+    // 4. sha256 (8 MiB)
+    let n_sha: i64 = 8 * 1024 * 1024
+    var buf_s = Vec<u8>::zeroed(n_sha)
+    for i in 0..n_sha {
+        buf_s[i] = ((i * 37 + 9) & 255) as u8
+    }
+    let t6 = clock_ns()
+    let dig = crypto.sha256_hex(buf_s.as_slice())
+    let t7 = clock_ns()
+    println_str(f"sha256(8MiB): {(t7 - t6) / 1000000} ms (hex={dig[0..16]})")
+
+    // 5. sort (500k i64)
+    let n_sort: i64 = 500_000
+    var arr = Vec<i64>::zeroed(n_sort)
+    var rng: i64 = 123456789
+    for i in 0..n_sort {
+        rng = (rng * 1103515245 + 12345) & 2147483647
+        arr[i] = rng
+    }
+    let t8 = clock_ns()
+    sort.sort_i64(mut arr.as_slice())
+    let t9 = clock_ns()
+    println_str(f"sort(500k): {(t9 - t8) / 1000000} ms (min={arr[0]} max={arr[n_sort - 1]})")
+
+    // 6. mapint (200k SwissTable insert + lookup)
+    let m = Map<i64, i64>::new()
+    let t10 = clock_ns()
+    for i in 0..200_000 {
+        m.insert(i * 7 + 3, i)
+    }
+    var msum: i64 = 0
+    for i in 0..200_000 {
+        msum = msum + m.get_or(i * 7 + 3, 0)
+    }
+    let t11 = clock_ns()
+    println_str(f"mapint(200k): {(t11 - t10) / 1000000} ms (sum={msum})")
+
+    // 7. Metal 4 FP16->FP32 GEMM (1024x1024)
+    let gn: i64 = 1024
+    let ge = gn * gn
+    var ga = Vec<f16>::zeroed(ge)
+    var gb = Vec<f16>::zeroed(ge)
+    var gc = Vec<f32>::zeroed(ge)
+    for i in 0..ge {
+        ga[i] = ((i & 7) as f32 * 0.125) as f16
+        gb[i] = (((i * 3) & 7) as f32 * 0.125) as f16
+    }
+    gpu_matmul_f16(gc, ga, gb, gn, gn, gn)
+    gpu_sync()
+    let t12 = clock_ns()
+    for rep in 0..10 {
+        gpu_matmul_f16(gc, ga, gb, gn, gn, gn)
+    }
+    gpu_sync()
+    let t13 = clock_ns()
+    let ms10 = (t13 - t12) / 1000000
+    println_str(f"metal4_gemm_f16(1024x1024 x10): {ms10} ms (c0={gc[0] as i64})")
+    0
+}

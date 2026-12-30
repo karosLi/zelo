@@ -407,6 +407,10 @@ fn clone_node(mut a: ast.Ast, nid: i64, tp_start: i64, tp_len: i64, targs: RtI64
         rt.ibuf_free(mut pts)
         return ast.ast_add_node(mut a, k, nstart, fb, fc, fd, line)
     }
+    if k == ast.nk_try() {
+        fa = clone_node(mut a, fa, tp_start, tp_len, targs)
+        return ast.ast_add_node(mut a, k, fa, fb, fc, fd, line)
+    }
     ast.ast_add_node(mut a, k, fa, fb, fc, fd, line)
 }
 
@@ -453,7 +457,243 @@ fn instantiate_fn(mut a: ast.Ast, tmpl_fi: i64, msid: i64, targs: RtI64Buf) -> i
     fid
 }
 
+fn subst_eff_calls_in_node(mut a: ast.Ast, nid: i64, arms_start: i64, arms_count: i64, empty_targs: RtI64Buf) with ffi {
+    if nid < 0 || nid >= a.nk.len { return }
+    let k = rt.ibuf_get(a.nk, nid)
+    let fa = rt.ibuf_get(a.na, nid)
+    let fb = rt.ibuf_get(a.nb, nid)
+    let fc = rt.ibuf_get(a.nc, nid)
+    let fd = rt.ibuf_get(a.nd, nid)
+    let line = rt.ibuf_get(a.nline, nid)
+
+    if k == ast.nk_call() {
+        var ai: i64 = 0
+        while ai < arms_count {
+            let arm_fn = rt.ibuf_get(a.list_items, arms_start + ai * 3)
+            if arm_fn == fa {
+                let arm_psid = rt.ibuf_get(a.list_items, arms_start + ai * 3 + 1)
+                let arm_hbody = rt.ibuf_get(a.list_items, arms_start + ai * 3 + 2)
+                let cloned = clone_node(mut a, arm_hbody, 0, 0, empty_targs)
+                if arm_psid != 0 && fc >= 1 {
+                    let arg0 = rt.ibuf_get(a.list_items, fb + 1)
+                    let let_n = ast.ast_add_node(mut a, ast.nk_let(), arm_psid, ast.ty_unknown(), arg0, 0, line)
+                    var stmts = rt.ibuf_new(2)
+                    rt.ibuf_push(mut stmts, let_n)
+                    var tail: i64 = cloned
+                    if rt.ibuf_get(a.nk, cloned) == ast.nk_block() && rt.ibuf_get(a.nc, cloned) < 0 {
+                        rt.ibuf_push(mut stmts, cloned)
+                        tail = -1
+                    }
+                    let sstart = ast.ast_push_list(mut a, stmts)
+                    let slen = stmts.len
+                    rt.ibuf_free(mut stmts)
+                    rt.ibuf_set(mut a.nk, nid, ast.nk_block())
+                    rt.ibuf_set(mut a.na, nid, sstart)
+                    rt.ibuf_set(mut a.nb, nid, slen)
+                    rt.ibuf_set(mut a.nc, nid, tail)
+                    rt.ibuf_set(mut a.nd, nid, 0)
+                } else if rt.ibuf_get(a.nk, cloned) == ast.nk_block() {
+                    rt.ibuf_set(mut a.nk, nid, ast.nk_block())
+                    rt.ibuf_set(mut a.na, nid, rt.ibuf_get(a.na, cloned))
+                    rt.ibuf_set(mut a.nb, nid, rt.ibuf_get(a.nb, cloned))
+                    rt.ibuf_set(mut a.nc, nid, rt.ibuf_get(a.nc, cloned))
+                    rt.ibuf_set(mut a.nd, nid, 0)
+                } else {
+                    rt.ibuf_set(mut a.nk, nid, ast.nk_block())
+                    rt.ibuf_set(mut a.na, nid, 0)
+                    rt.ibuf_set(mut a.nb, nid, 0)
+                    rt.ibuf_set(mut a.nc, nid, cloned)
+                    rt.ibuf_set(mut a.nd, nid, 0)
+                }
+                return
+            }
+            ai = ai + 1
+        }
+        var i: i64 = 0
+        while i < fc {
+            subst_eff_calls_in_node(mut a, rt.ibuf_get(a.list_items, fb + i * 2 + 1), arms_start, arms_count, empty_targs)
+            i = i + 1
+        }
+        return
+    }
+    if k == ast.nk_block() {
+        var i: i64 = 0
+        while i < fb {
+            subst_eff_calls_in_node(mut a, rt.ibuf_get(a.list_items, fa + i), arms_start, arms_count, empty_targs)
+            i = i + 1
+        }
+        subst_eff_calls_in_node(mut a, fc, arms_start, arms_count, empty_targs)
+        return
+    }
+    if k == ast.nk_let() {
+        subst_eff_calls_in_node(mut a, fc, arms_start, arms_count, empty_targs)
+        return
+    }
+    if k == ast.nk_assign() || k == ast.nk_while() || k == ast.nk_index() {
+        subst_eff_calls_in_node(mut a, fa, arms_start, arms_count, empty_targs)
+        subst_eff_calls_in_node(mut a, fb, arms_start, arms_count, empty_targs)
+        return
+    }
+    if k == ast.nk_return() || k == ast.nk_expr_stmt() || k == ast.nk_assert() || k == ast.nk_field() || k == ast.nk_cast() {
+        subst_eff_calls_in_node(mut a, fa, arms_start, arms_count, empty_targs)
+        return
+    }
+    if k == ast.nk_unary() {
+        subst_eff_calls_in_node(mut a, fb, arms_start, arms_count, empty_targs)
+        return
+    }
+    if k == ast.nk_binary() {
+        subst_eff_calls_in_node(mut a, fb, arms_start, arms_count, empty_targs)
+        subst_eff_calls_in_node(mut a, fc, arms_start, arms_count, empty_targs)
+        return
+    }
+    if k == ast.nk_if() || k == ast.nk_slice() {
+        subst_eff_calls_in_node(mut a, fa, arms_start, arms_count, empty_targs)
+        subst_eff_calls_in_node(mut a, fb, arms_start, arms_count, empty_targs)
+        subst_eff_calls_in_node(mut a, fc, arms_start, arms_count, empty_targs)
+        return
+    }
+    if k == ast.nk_for() {
+        subst_eff_calls_in_node(mut a, fb, arms_start, arms_count, empty_targs)
+        subst_eff_calls_in_node(mut a, fc, arms_start, arms_count, empty_targs)
+        subst_eff_calls_in_node(mut a, fd, arms_start, arms_count, empty_targs)
+        return
+    }
+}
+
+fn rewrite_handles_in_node(mut a: ast.Ast, nid: i64, empty_targs: RtI64Buf) with ffi {
+    if nid < 0 || nid >= a.nk.len { return }
+    let k = rt.ibuf_get(a.nk, nid)
+    let fa = rt.ibuf_get(a.na, nid)
+    let fb = rt.ibuf_get(a.nb, nid)
+    let fc = rt.ibuf_get(a.nc, nid)
+    let fd = rt.ibuf_get(a.nd, nid)
+    let line = rt.ibuf_get(a.nline, nid)
+
+    if k == ast.nk_handle() {
+        let hblk = fa
+        let arms_start = fb
+        let arms_count = fc
+        rewrite_handles_in_node(mut a, hblk, empty_targs)
+        var call_nid = rt.ibuf_get(a.nc, hblk)
+        if call_nid < 0 && rt.ibuf_get(a.nb, hblk) > 0 {
+            let h_sstart = rt.ibuf_get(a.na, hblk)
+            let h_slen = rt.ibuf_get(a.nb, hblk)
+            call_nid = rt.ibuf_get(a.list_items, h_sstart + h_slen - 1)
+            if rt.ibuf_get(a.nk, call_nid) == ast.nk_expr_stmt() {
+                call_nid = rt.ibuf_get(a.na, call_nid)
+            }
+        }
+        if call_nid >= 0 && rt.ibuf_get(a.nk, call_nid) == ast.nk_call() {
+            let callee_sid = rt.ibuf_get(a.na, call_nid)
+            let c_astart = rt.ibuf_get(a.nb, call_nid)
+            let c_alen = rt.ibuf_get(a.nc, call_nid)
+            let fid = ast.ast_find_fn(a, callee_sid)
+            if fid >= 0 {
+                let orig_body = rt.ibuf_get(a.fn_body, fid)
+                let cloned_body = clone_node(mut a, orig_body, 0, 0, empty_targs)
+                subst_eff_calls_in_node(mut a, cloned_body, arms_start, arms_count, empty_targs)
+                let pstart = rt.ibuf_get(a.fn_pstart, fid)
+                let plen = rt.ibuf_get(a.fn_plen, fid)
+                var stmts = rt.ibuf_new(plen + 8)
+                var pi: i64 = 0
+                while pi < plen && pi < c_alen {
+                    let pname = rt.ibuf_get(a.param_items, pstart + pi * 3)
+                    let pty = rt.ibuf_get(a.param_items, pstart + pi * 3 + 1)
+                    let pmut = rt.ibuf_get(a.param_items, pstart + pi * 3 + 2)
+                    let arg_e = rt.ibuf_get(a.list_items, c_astart + pi * 2 + 1)
+                    let let_n = ast.ast_add_node(mut a, ast.nk_let(), pname, pty, arg_e, pmut, line)
+                    rt.ibuf_push(mut stmts, let_n)
+                    pi = pi + 1
+                }
+                var tail: i64 = cloned_body
+                if rt.ibuf_get(a.nk, cloned_body) == ast.nk_block() {
+                    let bs = rt.ibuf_get(a.na, cloned_body)
+                    let bl = rt.ibuf_get(a.nb, cloned_body)
+                    var bi: i64 = 0
+                    while bi < bl {
+                        rt.ibuf_push(mut stmts, rt.ibuf_get(a.list_items, bs + bi))
+                        bi = bi + 1
+                    }
+                    tail = rt.ibuf_get(a.nc, cloned_body)
+                }
+                let new_sstart = ast.ast_push_list(mut a, stmts)
+                let new_slen = stmts.len
+                rt.ibuf_free(mut stmts)
+                rt.ibuf_set(mut a.nk, nid, ast.nk_block())
+                rt.ibuf_set(mut a.na, nid, new_sstart)
+                rt.ibuf_set(mut a.nb, nid, new_slen)
+                rt.ibuf_set(mut a.nc, nid, tail)
+                rt.ibuf_set(mut a.nd, nid, 0)
+                return
+            }
+        }
+        rt.ibuf_set(mut a.nk, nid, ast.nk_block())
+        rt.ibuf_set(mut a.na, nid, rt.ibuf_get(a.na, hblk))
+        rt.ibuf_set(mut a.nb, nid, rt.ibuf_get(a.nb, hblk))
+        rt.ibuf_set(mut a.nc, nid, rt.ibuf_get(a.nc, hblk))
+        rt.ibuf_set(mut a.nd, nid, 0)
+        return
+    }
+    if k == ast.nk_block() {
+        var i: i64 = 0
+        while i < fb {
+            rewrite_handles_in_node(mut a, rt.ibuf_get(a.list_items, fa + i), empty_targs)
+            i = i + 1
+        }
+        rewrite_handles_in_node(mut a, fc, empty_targs)
+        return
+    }
+    if k == ast.nk_let() {
+        rewrite_handles_in_node(mut a, fc, empty_targs)
+        return
+    }
+    if k == ast.nk_assign() || k == ast.nk_while() || k == ast.nk_index() {
+        rewrite_handles_in_node(mut a, fa, empty_targs)
+        rewrite_handles_in_node(mut a, fb, empty_targs)
+        return
+    }
+    if k == ast.nk_return() || k == ast.nk_expr_stmt() || k == ast.nk_assert() || k == ast.nk_field() || k == ast.nk_cast() {
+        rewrite_handles_in_node(mut a, fa, empty_targs)
+        return
+    }
+    if k == ast.nk_unary() {
+        rewrite_handles_in_node(mut a, fb, empty_targs)
+        return
+    }
+    if k == ast.nk_binary() {
+        rewrite_handles_in_node(mut a, fb, empty_targs)
+        rewrite_handles_in_node(mut a, fc, empty_targs)
+        return
+    }
+    if k == ast.nk_if() || k == ast.nk_slice() {
+        rewrite_handles_in_node(mut a, fa, empty_targs)
+        rewrite_handles_in_node(mut a, fb, empty_targs)
+        rewrite_handles_in_node(mut a, fc, empty_targs)
+        return
+    }
+    if k == ast.nk_for() {
+        rewrite_handles_in_node(mut a, fb, empty_targs)
+        rewrite_handles_in_node(mut a, fc, empty_targs)
+        rewrite_handles_in_node(mut a, fd, empty_targs)
+        return
+    }
+}
+
+fn specialize_handles(mut a: ast.Ast) with ffi {
+    var empty_targs = rt.ibuf_new(1)
+    let n_fn = a.fn_name.len
+    var fi: i64 = 0
+    while fi < n_fn {
+        let body = rt.ibuf_get(a.fn_body, fi)
+        rewrite_handles_in_node(mut a, body, empty_targs)
+        fi = fi + 1
+    }
+    rt.ibuf_free(mut empty_targs)
+}
+
 fn monomorphize(mut a: ast.Ast) with ffi {
+    specialize_handles(mut a)
     if !has_any_generic_activity(a) {
         return
     }

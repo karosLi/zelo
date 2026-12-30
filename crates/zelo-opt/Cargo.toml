@@ -1,8 +1,0 @@
-[package]
-name = "zelo-opt"
-version.workspace = true
-edition.workspace = true
-
-[dependencies]
-zelo-syntax = { path = "../zelo-syntax" }
-zelo-verify = { path = "../zelo-verify" }

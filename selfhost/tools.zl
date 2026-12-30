@@ -235,7 +235,7 @@ fn tool_test_emit_harness(
         rt.buf_push_u8(mut harness, rt.buf_get_u8(src, i))
         i = i + 1
     }
-    rt.buf_push_str(mut harness, "\n\nfn main() with io {\n")
+    rt.buf_push_str(mut harness, "\n\nfn main() -> i64 with io {\n")
     var t: i64 = 0
     while t < starts.len {
         let ns = rt.ibuf_get(starts, t)
@@ -256,7 +256,13 @@ fn tool_test_emit_harness(
         rt.buf_push_str(mut harness, "\")\n")
         t = t + 1
     }
-    rt.buf_push_str(mut harness, "}\n")
+    rt.buf_push_str(mut harness, "    0\n}\n")
+}
+
+fn tool_argv_push(mut argv_buf: RtByteBuf, p: Ptr<u8>) with ffi {
+    let raw = MutPtr<Ptr<u8> >::cast(argv_buf.data.offset(argv_buf.len))
+    raw.write(0, p)
+    argv_buf.len = argv_buf.len + 8
 }
 
 fn tool_test(path: Ptr<u8>) -> i64 with ffi {
@@ -281,25 +287,41 @@ fn tool_test(path: Ptr<u8>) -> i64 with ffi {
     rt.write_stdout(summary.data.as_const(), summary.len)
     rt.buf_free(mut summary)
 
-    var t: i64 = 0
-    while t < count {
-        let ns = rt.ibuf_get(starts, t)
-        let nl = rt.ibuf_get(lens, t)
-        var line = rt.buf_new(64)
-        rt.buf_push_str(mut line, "  test ")
-        var k: i64 = 0
-        while k < nl {
-            rt.buf_push_u8(mut line, rt.buf_get_u8(src, ns + k))
-            k = k + 1
-        }
-        rt.buf_push_u8(mut line, 10 as u8)
-        rt.write_stdout(line.data.as_const(), line.len)
-        rt.buf_free(mut line)
-        t = t + 1
+    if count == 0 {
+        rt.ibuf_free(mut starts)
+        rt.ibuf_free(mut lens)
+        rt.buf_free(mut src)
+        return 0
     }
 
+    var harness = rt.buf_new(src.len + 512)
+    tool_test_emit_harness(src, starts, lens, mut harness)
     rt.ibuf_free(mut starts)
     rt.ibuf_free(mut lens)
     rt.buf_free(mut src)
-    0
+
+    var tmp_path = rt.buf_new(128)
+    rt.buf_push_cstr(mut tmp_path, path)
+    rt.buf_push_str(mut tmp_path, ".zelo_test_tmp.zl")
+    rt.buf_push_u8(mut tmp_path, 0 as u8)
+
+    let wrc = rt.write_file_buf(tmp_path.data.as_const(), harness)
+    rt.buf_free(mut harness)
+    if wrc < 0 {
+        rt.buf_free(mut tmp_path)
+        return 2
+    }
+
+    let self_exe = rt.argv_cstr(0)
+    var argv_buf = rt.buf_new(64)
+    tool_argv_push(mut argv_buf, self_exe)
+    tool_argv_push(mut argv_buf, "run".as_ptr())
+    tool_argv_push(mut argv_buf, "--release".as_ptr())
+    tool_argv_push(mut argv_buf, tmp_path.data.as_const())
+    tool_argv_push(mut argv_buf, Ptr<u8>::null())
+    let rc = rt.spawn_wait(self_exe, Ptr<Ptr<u8> >::cast(argv_buf.data.as_const()))
+    rt.buf_free(mut argv_buf)
+    let _ = rt.unlink_file(tmp_path.data.as_const())
+    rt.buf_free(mut tmp_path)
+    rc
 }

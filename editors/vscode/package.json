@@ -1,8 +1,8 @@
 {
   "name": "zelo-lang",
   "displayName": "Zelo Language",
-  "description": "Syntax highlighting, multi-file Go-to-Definition, context-aware dot completion, and live Octagon/DBM static proof LSP (`zelo lsp`) for the Zelo programming language (.zl).",
-  "version": "1.8.0",
+  "description": "Syntax highlighting and language configuration for the pure-Zelo self-hosted programming language (.zl).",
+  "version": "2.5.0",
   "publisher": "kiln-sh",
   "license": "MIT",
   "repository": {
@@ -15,10 +15,6 @@
   "categories": [
     "Programming Languages"
   ],
-  "activationEvents": [
-    "onLanguage:zelo"
-  ],
-  "main": "./extension.js",
   "contributes": {
     "languages": [
       {
@@ -39,24 +35,6 @@
         "scopeName": "source.zelo",
         "path": "./syntaxes/zelo.tmLanguage.json"
       }
-    ],
-    "configuration": {
-      "title": "Zelo",
-      "properties": {
-        "zelo.serverPath": {
-          "type": "string",
-          "default": "zelo",
-          "description": "Path to the `zelo` compiler binary used to launch `zelo lsp`."
-        },
-        "zelo.inlayProofHints": {
-          "type": "boolean",
-          "default": true,
-          "description": "Display live `/* DBM proved */` Octagon static verification inlay hints."
-        }
-      }
-    }
-  },
-  "dependencies": {
-    "vscode-languageclient": "^9.0.1"
+    ]
   }
 }

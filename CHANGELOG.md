@@ -4,6 +4,26 @@ All notable changes to **Zelo** (`karosLi/zelo`) are documented in this file.
 
 ---
 
+## [2.5.0] - 2026-12-30
+
+### 100% Pure-Zelo Self-Hosted Repository (`0% Rust / 0% C / 0% ObjC / 0% Python`)
+
+- **Pure-Zelo Cutover**:
+  - Archived the Stage 0 Rust/C/Objective-C toolchain on branch `stage0-archive` (tag `v2.4.0`).
+  - Removed all `.rs`, `.c`, `.m`, `.py`, `.swift`, `.rb`, `.js`, `Cargo.toml`, and `Cargo.lock` files from `main` (61 pure `.zl` files remaining; clean-room verified `CLEANROOM_NON_ZL_CODE_FILES=0`).
+- **Pure-Zelo Runtime, Metal 4 Shared-SRAM & GGUF LLM (`std/`)**:
+  - Extracted Metal 4 MSL shader suites into `std/metal_msl.zl` and implemented direct ObjC-runtime Metal 4 dispatch (`std/metal.zl`) with zero-copy 16 KiB unified-memory caching and `gpu_matmul_f16` / `zl_flash_attn_gqa_f16kv`.
+  - Added pure-Zelo `mmap` GGUF v2/v3 K-Quant loader (`std/gguf_rt.zl`) and zero-Python Safetensors/tokenizer generator (`examples/llm/gen_tiny_model.zl`).
+  - Added 16 KiB `posix_memalign`, `str_from_ptr`, `__zl_str_slice`, CLI/clock/math preludes, and Darwin POSIX socket HTTP/1.1 + SSE APIs in `std/runtime.zl`.
+- **Stage 2 Compiler Extensions (`selfhost/`)**:
+  - Wired `msl_emit.zl` into `ir_emit.zl` for native Metal 4 2D `shared tile` SRAM execution (`examples/gpu_fp16_shared.zl`: `sum=13153337344`, `blur128=332922880`).
+  - Added algebraic effects (`effect` / `perform` / `handle` with `specialize_handles` in `mono.zl`) and zero-alloc range stream fusion `(lo..hi).map().filter().fold()` (`examples/sidra_showcase.zl`: `24897486`).
+  - Regenerated portable LLVM IR seed `bootstrap/zeloc_stage2.ll.gz` and verified byte-for-byte three-stage fixed point (`Stage-2 == Stage-3`).
+- **Verification**:
+  - `28/28` standalone `.zl` entrypoints pass `zeloc check`; `tests/smoke.zl` (`5/5`), `tests/stage2_full.zl` (`5/5`), `gpu_gemm_2d.zl` (`251920384`), `gpu_fp16_shared.zl` (`blur128=332922880`), `sidra_showcase.zl` (`24897486`), and `qwen_metal4.zl` tiny model inference all verified in `/tmp/zelo_cleanroom`.
+
+---
+
 ## [2.4.0] - 2026-12-30
 
 ### Complete 4-Pillar Stage 2 Pure-Zelo Self-Hosted Toolchain (`0% Rust / 0% C / 0% ObjC` Clean-Room Verified)

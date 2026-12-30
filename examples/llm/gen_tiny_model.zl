@@ -1,0 +1,153 @@
+// examples/llm/gen_tiny_model.zl — 100% Pure-Zelo Tiny LLM Fixture Generator (Zero Python).
+// Emits a deterministic tiny FP16 Safetensors Transformer model + tokenizer.txt for end-to-end
+// Metal 4 inference verification with `examples/llm/qwen_metal4.zl`.
+//
+// Usage: ./build/zeloc run --release examples/llm/gen_tiny_model.zl
+
+use std.fs as fs
+
+fn push_u64_le(mut out: Vec<u8>, v: i64) {
+    out.push((v & 255) as u8)
+    out.push(((v >> 8) & 255) as u8)
+    out.push(((v >> 16) & 255) as u8)
+    out.push(((v >> 24) & 255) as u8)
+    out.push(((v >> 32) & 255) as u8)
+    out.push(((v >> 40) & 255) as u8)
+    out.push(((v >> 48) & 255) as u8)
+    out.push(((v >> 56) & 255) as u8)
+}
+
+fn push_f16_le(mut out: Vec<u8>, v: f32) with ffi {
+    let h = v as f16
+    var tmp = Vec<f16>::zeroed(1)
+    tmp[0] = h
+    let raw = Ptr<u8>::cast(tmp.as_ptr())
+    out.push(raw.read(0))
+    out.push(raw.read(1))
+}
+
+fn push_f32_le(mut out: Vec<u8>, v: f32) with ffi {
+    var tmp = Vec<f32>::zeroed(1)
+    tmp[0] = v
+    let raw = Ptr<u8>::cast(tmp.as_ptr())
+    out.push(raw.read(0))
+    out.push(raw.read(1))
+    out.push(raw.read(2))
+    out.push(raw.read(3))
+}
+
+fn append_f16_tensor(mut out: Vec<u8>, count: i64, seed: i64) with ffi {
+    var rng = seed
+    for i in 0..count {
+        rng = (rng * 1103515245 + 12345) & 2147483647
+        let fv = (((rng % 19) - 9) as f32) * 0.02
+        push_f16_le(mut out, fv)
+    }
+}
+
+fn append_f32_ones(mut out: Vec<u8>, count: i64) with ffi {
+    for i in 0..count {
+        push_f32_le(mut out, 1.0 as f32)
+    }
+}
+
+fn main() -> i64 with io, fs.Write, env, ffi {
+    let out_model = if arg_count() > 1 { arg_str(1) } else { "/tmp/zelo_tiny.safetensors" }
+    let out_tok = if arg_count() > 2 { arg_str(2) } else { "/tmp/zelo_tiny_tok.txt" }
+
+    // Tiny Qwen/Llama-style config: d_model=64, n_layers=1, n_heads=2, n_kv_heads=2, head_dim=32, d_ff=128, vocab=64
+    let d_model: i64 = 64
+    let n_layers: i64 = 1
+    let d_ff: i64 = 128
+    let vocab: i64 = 64
+
+    let b_embed = vocab * d_model * 2        // 8192
+    let b_norm = d_model * 4                 // 256
+    let b_q = d_model * d_model * 2          // 8192
+    let b_k = d_model * d_model * 2          // 8192
+    let b_v = d_model * d_model * 2          // 8192
+    let b_o = d_model * d_model * 2          // 8192
+    let b_g = d_model * d_ff * 2             // 16384
+    let b_u = d_model * d_ff * 2             // 16384
+    let b_d = d_ff * d_model * 2             // 16384
+    let b_lm = d_model * vocab * 2           // 8192
+
+    var off: i64 = 0
+    let o0 = off; off = off + b_embed
+    let o1 = off; off = off + b_norm
+    let o2 = off; off = off + b_q
+    let o3 = off; off = off + b_k
+    let o4 = off; off = off + b_v
+    let o5 = off; off = off + b_o
+    let o6 = off; off = off + b_norm
+    let o7 = off; off = off + b_g
+    let o8 = off; off = off + b_u
+    let o9 = off; off = off + b_d
+    let o10 = off; off = off + b_norm
+    let o11 = off; off = off + b_lm
+
+    let meta = "\"__metadata__\":{\"d_model\":\"64\",\"n_layers\":\"1\",\"n_heads\":\"2\",\"n_kv_heads\":\"2\",\"head_dim\":\"32\",\"d_ff\":\"128\",\"vocab_size\":\"64\",\"rope_theta\":\"10000\",\"bos_id\":\"0\",\"eos_id\":\"1\",\"quant_q4\":\"0\",\"quant_q8\":\"0\",\"has_qkv_bias\":\"0\",\"tie_word_embeddings\":\"0\",\"rms_norm_eps_e6\":\"10\",\"rope_neox\":\"1\",\"kv_f16\":\"1\"}"
+    let t0 = f"\"model.embed_tokens.weight\":{{\"dtype\":\"F16\",\"shape\":[64,64],\"data_offsets\":[{o0},{o0 + b_embed}]}}"
+    let t1 = f"\"model.layers.0.input_layernorm.weight\":{{\"dtype\":\"F32\",\"shape\":[64],\"data_offsets\":[{o1},{o1 + b_norm}]}}"
+    let t2 = f"\"model.layers.0.self_attn.q_proj.weight\":{{\"dtype\":\"F16\",\"shape\":[64,64],\"data_offsets\":[{o2},{o2 + b_q}]}}"
+    let t3 = f"\"model.layers.0.self_attn.k_proj.weight\":{{\"dtype\":\"F16\",\"shape\":[64,64],\"data_offsets\":[{o3},{o3 + b_k}]}}"
+    let t4 = f"\"model.layers.0.self_attn.v_proj.weight\":{{\"dtype\":\"F16\",\"shape\":[64,64],\"data_offsets\":[{o4},{o4 + b_v}]}}"
+    let t5 = f"\"model.layers.0.self_attn.o_proj.weight\":{{\"dtype\":\"F16\",\"shape\":[64,64],\"data_offsets\":[{o5},{o5 + b_o}]}}"
+    let t6 = f"\"model.layers.0.post_attention_layernorm.weight\":{{\"dtype\":\"F32\",\"shape\":[64],\"data_offsets\":[{o6},{o6 + b_norm}]}}"
+    let t7 = f"\"model.layers.0.mlp.gate_proj.weight\":{{\"dtype\":\"F16\",\"shape\":[64,128],\"data_offsets\":[{o7},{o7 + b_g}]}}"
+    let t8 = f"\"model.layers.0.mlp.up_proj.weight\":{{\"dtype\":\"F16\",\"shape\":[64,128],\"data_offsets\":[{o8},{o8 + b_u}]}}"
+    let t9 = f"\"model.layers.0.mlp.down_proj.weight\":{{\"dtype\":\"F16\",\"shape\":[128,64],\"data_offsets\":[{o9},{o9 + b_d}]}}"
+    let t10 = f"\"model.norm.weight\":{{\"dtype\":\"F32\",\"shape\":[64],\"data_offsets\":[{o10},{o10 + b_norm}]}}"
+    let t11 = f"\"lm_head.weight\":{{\"dtype\":\"F16\",\"shape\":[64,64],\"data_offsets\":[{o11},{o11 + b_lm}]}}"
+    let hdr = "{" + meta + "," + t0 + "," + t1 + "," + t2 + "," + t3 + "," + t4 + "," + t5 + "," + t6 + "," + t7 + "," + t8 + "," + t9 + "," + t10 + "," + t11 + "}"
+    let hlen = hdr.len()
+
+    var payload = Vec<u8>::with_capacity(8 + hlen + off)
+    push_u64_le(mut payload, hlen)
+    let hp = hdr.as_ptr()
+    for i in 0..hlen {
+        payload.push(hp.read(i))
+    }
+    append_f16_tensor(mut payload, vocab * d_model, 101)
+    append_f32_ones(mut payload, d_model)
+    append_f16_tensor(mut payload, d_model * d_model, 202)
+    append_f16_tensor(mut payload, d_model * d_model, 303)
+    append_f16_tensor(mut payload, d_model * d_model, 404)
+    append_f16_tensor(mut payload, d_model * d_model, 505)
+    append_f32_ones(mut payload, d_model)
+    append_f16_tensor(mut payload, d_model * d_ff, 606)
+    append_f16_tensor(mut payload, d_model * d_ff, 707)
+    append_f16_tensor(mut payload, d_ff * d_model, 808)
+    append_f32_ones(mut payload, d_model)
+    append_f16_tensor(mut payload, d_model * vocab, 909)
+
+    let _w = fs.write_bytes(out_model, Vec<i64>::zeroed(0))
+    // Write raw bytes directly via POSIX creat/write
+    let fd = __zl_c_creat(out_model.as_ptr(), 420 as u32)
+    if fd < (0 as i32) {
+        println_str("error: failed to create output safetensors")
+        return 1
+    }
+    let total = payload.len()
+    let rawp = Ptr<u8>::cast(payload.as_ptr())
+    var wr: i64 = 0
+    while wr < total {
+        let n = __zl_c_write(fd, rawp.offset(wr), (total - wr) as u64)
+        if n <= 0 { break }
+        wr = wr + n
+    }
+    let _cl = __zl_c_close(fd)
+
+    // Write tiny tokenizer.txt in exact `V <id> <hex_utf8>` format (vocab=64, single-byte ASCII/hex tokens)
+    let hex_chars = "0123456789abcdef"
+    var tk = ""
+    for i in 0..64 {
+        let ch = 65 + (i % 26)
+        let hhi = (ch >> 4) & 15
+        let hlo = ch & 15
+        tk = tk + f"V {i} {hex_chars[hhi..(hhi + 1)]}{hex_chars[hlo..(hlo + 1)]}\n"
+    }
+    let _wt = fs.write_str(out_tok, tk)
+    println_str(f"GEN_TINY_OK model={out_model} bytes={wr} tok={out_tok}")
+    0
+}

@@ -1,0 +1,125 @@
+// tests/stage2_full.zl — 100% Pure-Zelo Self-Hosted Integration Test Suite.
+// Run: ./build/zeloc test tests/stage2_full.zl
+
+use std.crypto as crypto
+use std.enc as enc
+use std.hash as hash
+use std.json as json
+use std.sort as sort
+
+struct BoxVal<T> {
+    v: T,
+}
+
+enum ExprVal {
+    Num(i64),
+    Pair(i64, i64),
+    Empty,
+}
+
+fn eval_expr(e: ExprVal) -> i64 {
+    match e {
+        ExprVal::Num(x) => x,
+        ExprVal::Pair(a, b) => a * 10 + b,
+        ExprVal::Empty => 0,
+    }
+}
+
+fn safe_div(a: i64, b: i64) -> Result<i64, str> {
+    if b == 0 {
+        return Result<i64, str>::Err("div0")
+    }
+    Result<i64, str>::Ok(a / b)
+}
+
+fn chain_div(a: i64, b: i64, c: i64) -> Result<i64, str> {
+    let x = safe_div(a, b)?
+    let y = safe_div(x, c)?
+    Result<i64, str>::Ok(y)
+}
+
+fn test_generics_and_multifield_enum() {
+    let b = BoxVal<i64> { v: 42 }
+    assert(b.v == 42)
+    assert(eval_expr(ExprVal::Num(7)) == 7)
+    assert(eval_expr(ExprVal::Pair(3, 8)) == 38)
+    assert(eval_expr(ExprVal::Empty) == 0)
+}
+
+fn test_try_operator_and_closed_range() {
+    let ok = match chain_div(100, 5, 4) {
+        Result::Ok(v) => v,
+        Result::Err(_) => -1,
+    }
+    assert(ok == 5)
+    let err = match chain_div(100, 0, 4) {
+        Result::Ok(_) => "ok",
+        Result::Err(e) => e,
+    }
+    assert(err == "div0")
+    var s: i64 = 0
+    for i in 1..=10 {
+        s = s + i
+    }
+    assert(s == 55)
+}
+
+fn test_crypto_hash_base64_and_sort() {
+    var data = Vec<u8>::zeroed(200)
+    for i in 0..200 {
+        data[i] = ((i * 13 + 7) & 255) as u8
+    }
+    let crc = hash.crc32c_bytes(data.as_slice())
+    assert(crc != (0 as u32))
+
+    let b64 = enc.base64_encode(data.as_slice())
+    let dec = enc.base64_decode(b64.as_slice())
+    assert(dec.len() == 200)
+    for i in 0..200 {
+        assert(dec[i] == data[i])
+    }
+
+    var msg = Vec<u8>::zeroed(3)
+    msg[0] = 97 as u8
+    msg[1] = 98 as u8
+    msg[2] = 99 as u8
+    let dig = crypto.sha256_hex(msg.as_slice())
+    assert(dig == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+
+    var nums = Vec<i64>::zeroed(5)
+    nums[0] = 40; nums[1] = 10; nums[2] = 50; nums[3] = 20; nums[4] = 30
+    sort.sort_i64(mut nums.as_slice())
+    assert(nums[0] == 10 && nums[4] == 50)
+}
+
+fn test_json_and_swisstable() {
+    let m = Map<str, i64>::new()
+    m.insert("alpha", 11)
+    m.insert("beta", 22)
+    assert(m.len() == 2)
+    assert(m.get_or("alpha", -1) == 11)
+    assert(m.remove("alpha"))
+    assert(!m.contains("alpha"))
+    assert(m.len() == 1)
+
+    let j = "{\"id\":42,\"name\":\"zelo\"}"
+    assert(json_get_i64(j, "id", -1) == 42)
+    assert(json_get_str(j, "name") == "zelo")
+}
+
+fn test_metal4_matmul_f16() {
+    let n: i64 = 64
+    let e = n * n
+    var a = Vec<f16>::zeroed(e)
+    var b = Vec<f16>::zeroed(e)
+    var c = Vec<f32>::zeroed(e)
+    for i in 0..e {
+        a[i] = 1.0 as f16
+        b[i] = 2.0 as f16
+    }
+    gpu_matmul_f16(c, a, b, n, n, n)
+    gpu_sync()
+    // Each output cell = sum_{k=0..63} 1.0 * 2.0 = 128.0
+    assert((c[0] as i64) == 128)
+    assert((c[e - 1] as i64) == 128)
+}

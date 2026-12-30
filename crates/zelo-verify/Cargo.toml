@@ -1,7 +1,0 @@
-[package]
-name = "zelo-verify"
-version.workspace = true
-edition.workspace = true
-
-[dependencies]
-zelo-syntax = { path = "../zelo-syntax" }
