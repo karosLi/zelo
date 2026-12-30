@@ -878,55 +878,447 @@ fn __zl_smap_drop(m: MutPtr<ZlSwissMap>) { __zl_map_drop(m) }
 // ============================================================================
 
 @trusted_rt
-fn __zl_af_sort_i64(data: MutPtr<i64>, n: i64, shift_in: i64, scratch: MutPtr<i64>, depth: i64) {
-    if n <= 32 {
-        var i: i64 = 1
-        while i < n {
-            let k = data.read(i)
-            var j = i - 1
-            while j >= 0 && data.read(j) > k {
-                data.write(j + 1, data.read(j))
-                j = j - 1
+fn __zl_ins_sort_i64(data: MutPtr<i64>, n: i64) {
+    var i: i64 = 1
+    while i < n {
+        let k = data.read(i)
+        var j = i - 1
+        while j >= 0 && data.read(j) > k {
+            data.write(j + 1, data.read(j))
+            j = j - 1
+        }
+        data.write(j + 1, k)
+        i = i + 1
+    }
+}
+
+@trusted_rt
+fn __zl_lsd12_bucket_i64(data: MutPtr<i64>, n: i64, rem_bits: i64, tmp: MutPtr<i64>, cnt_buf: MutPtr<i64>) {
+    let sign_flip: i64 = -9223372036854775807 - 1
+    if rem_bits <= 24 {
+        let b0_bits = if rem_bits < 12 { rem_bits } else { 12 }
+        let b0_bins = 1 << b0_bits
+        let b0_mask = b0_bins - 1
+        let do_p1 = rem_bits > 12
+        let b1_bits = if do_p1 { rem_bits - 12 } else { 0 }
+        let b1_bins = if do_p1 { 1 << b1_bits } else { 0 }
+        let b1_mask = if do_p1 { b1_bins - 1 } else { 0 }
+        let cnt0 = cnt_buf
+        let cnt1 = cnt_buf.offset(4096)
+        let _ = __zl_c_memset(MutPtr<u8>::cast(cnt0), 0 as i32, (b0_bins * 8) as u64)
+        if do_p1 {
+            let _ = __zl_c_memset(MutPtr<u8>::cast(cnt1), 0 as i32, (b1_bins * 8) as u64)
+        }
+        var i: i64 = 0
+        if do_p1 {
+            while i < n {
+                let k = data.read(i) ^ sign_flip
+                let d0 = k & b0_mask
+                let d1 = (k >> 12) & b1_mask
+                cnt0.write(d0, cnt0.read(d0) + 1)
+                cnt1.write(d1, cnt1.read(d1) + 1)
+                i = i + 1
             }
-            data.write(j + 1, k)
-            i = i + 1
+        } else {
+            while i < n {
+                let k = data.read(i) ^ sign_flip
+                let d0 = k & b0_mask
+                cnt0.write(d0, cnt0.read(d0) + 1)
+                i = i + 1
+            }
+        }
+        var skip0 = false
+        var sum: i64 = 0
+        var c: i64 = 0
+        while c < b0_bins {
+            let cnt = cnt0.read(c)
+            if cnt == n { skip0 = true }
+            cnt0.write(c, sum)
+            sum = sum + cnt
+            c = c + 1
+        }
+        var cur_in_tmp = false
+        if !skip0 {
+            i = 0
+            while i < n {
+                let v = data.read(i)
+                let d0 = (v ^ sign_flip) & b0_mask
+                let pos = cnt0.read(d0)
+                cnt0.write(d0, pos + 1)
+                tmp.write(pos, v)
+                i = i + 1
+            }
+            cur_in_tmp = true
+        }
+        if do_p1 {
+            var skip1 = false
+            sum = 0
+            c = 0
+            while c < b1_bins {
+                let cnt = cnt1.read(c)
+                if cnt == n { skip1 = true }
+                cnt1.write(c, sum)
+                sum = sum + cnt
+                c = c + 1
+            }
+            if !skip1 {
+                if cur_in_tmp {
+                    i = 0
+                    while i < n {
+                        let v = tmp.read(i)
+                        let d1 = ((v ^ sign_flip) >> 12) & b1_mask
+                        let pos = cnt1.read(d1)
+                        cnt1.write(d1, pos + 1)
+                        data.write(pos, v)
+                        i = i + 1
+                    }
+                    cur_in_tmp = false
+                } else {
+                    i = 0
+                    while i < n {
+                        let v = data.read(i)
+                        let d1 = ((v ^ sign_flip) >> 12) & b1_mask
+                        let pos = cnt1.read(d1)
+                        cnt1.write(d1, pos + 1)
+                        tmp.write(pos, v)
+                        i = i + 1
+                    }
+                    cur_in_tmp = true
+                }
+            }
+        }
+        if cur_in_tmp {
+            let _ = __zl_c_memcpy(MutPtr<u8>::cast(data), tmp.as_const(), (n * 8) as u64)
         }
         return
     }
-    let sign_flip: i64 = -9223372036854775807 - 1
-    let count = scratch.offset(depth * 768)
-    let offset = count.offset(256)
-    let endp = count.offset(512)
-    let _ = __zl_c_memset(MutPtr<u8>::cast(count), 0 as i32, 2048 as u64)
+    var src = data
+    var dst = tmp
+    var shift: i64 = 0
+    while shift < rem_bits {
+        let bits = if rem_bits - shift < 12 { rem_bits - shift } else { 12 }
+        let bins = 1 << bits
+        let mask = bins - 1
+        let _ = __zl_c_memset(MutPtr<u8>::cast(cnt_buf), 0 as i32, (bins * 8) as u64)
+        var i: i64 = 0
+        while i < n {
+            let d = ((src.read(i) ^ sign_flip) >> shift) & mask
+            cnt_buf.write(d, cnt_buf.read(d) + 1)
+            i = i + 1
+        }
+        var skip = false
+        var sum: i64 = 0
+        var c: i64 = 0
+        while c < bins {
+            let cnt = cnt_buf.read(c)
+            if cnt == n { skip = true }
+            cnt_buf.write(c, sum)
+            sum = sum + cnt
+            c = c + 1
+        }
+        if !skip {
+            i = 0
+            while i < n {
+                let v = src.read(i)
+                let d = ((v ^ sign_flip) >> shift) & mask
+                let pos = cnt_buf.read(d)
+                cnt_buf.write(d, pos + 1)
+                dst.write(pos, v)
+                i = i + 1
+            }
+            let sw = src
+            src = dst
+            dst = sw
+        }
+        shift = shift + 12
+    }
+    if src.addr() != data.addr() {
+        let _ = __zl_c_memcpy(MutPtr<u8>::cast(data), src.as_const(), (n * 8) as u64)
+    }
+}
 
-    var shift = shift_in
-    let first_key = data.read(0) ^ sign_flip
-    var diff: i64 = 0
+@trusted_rt
+fn __zl_hybrid_sort_i64(data: MutPtr<i64>, n: i64, rem_bits_in: i64, cnt_buf: MutPtr<i64>, depth: i64) {
+    if n <= 32 {
+        __zl_ins_sort_i64(data, n)
+        return
+    }
+    if n <= 65536 && rem_bits_in <= 24 {
+        let tmp = MutPtr<i64>::cast(__zl_c_malloc((n * 8) as u64))
+        __zl_lsd12_bucket_i64(data, n, rem_bits_in, tmp, cnt_buf)
+        __zl_c_free(MutPtr<u8>::cast(tmp))
+        return
+    }
+    let sign_flip: i64 = -9223372036854775807 - 1
+    var rem_bits = rem_bits_in
+    var top_shift = if rem_bits > 8 { rem_bits - 8 } else { 0 }
+    let count = cnt_buf
+    let offset = cnt_buf.offset(256)
+    let endp = cnt_buf.offset(512)
+    let _ = __zl_c_memset(MutPtr<u8>::cast(count), 0 as i32, 2048 as u64)
     var i: i64 = 0
     while i < n {
-        let key = data.read(i) ^ sign_flip
-        diff = diff | (key ^ first_key)
-        let b = (key >> shift) & 255
+        let b = ((data.read(i) ^ sign_flip) >> top_shift) & 255
         count.write(b, count.read(b) + 1)
         i = i + 1
     }
-    if diff == 0 { return }
-    let top_shift = ((63 - __zl_hw_clz64(diff)) >> 3) << 3
-    if top_shift < shift {
-        shift = top_shift
-        let _ = __zl_c_memset(MutPtr<u8>::cast(count), 0 as i32, 2048 as u64)
-        i = 0
-        while i < n {
-            let b = ((data.read(i) ^ sign_flip) >> shift) & 255
-            count.write(b, count.read(b) + 1)
-            i = i + 1
-        }
-    }
+    var max_b: i64 = 0
     var pos: i64 = 0
     var b: i64 = 0
     while b < 256 {
+        let c = count.read(b)
+        if c > max_b { max_b = c }
         offset.write(b, pos)
-        pos = pos + count.read(b)
+        pos = pos + c
+        endp.write(b, pos)
+        b = b + 1
+    }
+    if max_b == n {
+        if top_shift > 0 && depth < 8 {
+            __zl_hybrid_sort_i64(data, n, top_shift, cnt_buf, depth + 1)
+        }
+        return
+    }
+    b = 0
+    while b < 256 {
+        while offset.read(b) < endp.read(b) {
+            let cur_off = offset.read(b)
+            var cur = data.read(cur_off)
+            var dest_b = ((cur ^ sign_flip) >> top_shift) & 255
+            if dest_b == b {
+                offset.write(b, cur_off + 1)
+            } else {
+                while dest_b != b {
+                    let dst_idx = offset.read(dest_b)
+                    offset.write(dest_b, dst_idx + 1)
+                    let sw = data.read(dst_idx)
+                    data.write(dst_idx, cur)
+                    cur = sw
+                    dest_b = ((cur ^ sign_flip) >> top_shift) & 255
+                }
+                data.write(cur_off, cur)
+                offset.write(b, cur_off + 1)
+            }
+        }
+        b = b + 1
+    }
+    if top_shift == 0 { return }
+
+    // Copy bucket end points out before cnt_buf is reused by LSD12.
+    let ends_local = MutPtr<i64>::cast(__zl_c_malloc(2048 as u64))
+    let _ = __zl_c_memcpy(MutPtr<u8>::cast(ends_local), endp.as_const(), 2048 as u64)
+
+    let cap_n = if max_b <= 65536 { max_b } else { 65536 }
+    let tmp = if cap_n > 32 { MutPtr<i64>::cast(__zl_c_malloc((cap_n * 8) as u64)) } else { MutPtr<i64>::null() }
+    var start: i64 = 0
+    b = 0
+    while b < 256 {
+        let eb = ends_local.read(b)
+        let len_b = eb - start
+        if len_b <= 1 {
+            // done
+        } else if len_b <= 32 {
+            __zl_ins_sort_i64(data.offset(start), len_b)
+        } else if len_b <= 65536 && top_shift <= 24 {
+            __zl_lsd12_bucket_i64(data.offset(start), len_b, top_shift, tmp, cnt_buf)
+        } else if len_b <= 65536 && depth >= 7 {
+            __zl_lsd12_bucket_i64(data.offset(start), len_b, top_shift, tmp, cnt_buf)
+        } else {
+            __zl_hybrid_sort_i64(data.offset(start), len_b, top_shift, cnt_buf, depth + 1)
+        }
+        start = eb
+        b = b + 1
+    }
+    if !tmp.is_null() { __zl_c_free(MutPtr<u8>::cast(tmp)) }
+    __zl_c_free(MutPtr<u8>::cast(ends_local))
+}
+
+@trusted_rt
+fn __zl_sort_i64_raw(data: MutPtr<i64>, n: i64) {
+    if n <= 1 || data.is_null() { return }
+    if n <= 32 {
+        __zl_ins_sort_i64(data, n)
+        return
+    }
+    let sign_flip: i64 = -9223372036854775807 - 1
+    var prev = data.read(0)
+    let first_key = prev ^ sign_flip
+    var diff: i64 = 0
+    var sorted = true
+    var i: i64 = 1
+    while i < n {
+        let cur = data.read(i)
+        if cur < prev { sorted = false }
+        prev = cur
+        diff = diff | ((cur ^ sign_flip) ^ first_key)
+        i = i + 1
+    }
+    if diff == 0 || sorted { return }
+    let rem_bits = 64 - __zl_hw_clz64(diff)
+    let cnt_buf = MutPtr<i64>::cast(__zl_c_malloc((8192 * 8) as u64))
+    __zl_hybrid_sort_i64(data, n, rem_bits, cnt_buf, 0)
+    __zl_c_free(MutPtr<u8>::cast(cnt_buf))
+}
+
+@trusted_rt
+fn __zl_ins_sort_u32(data: MutPtr<u32>, n: i64) {
+    var i: i64 = 1
+    while i < n {
+        let k = data.read(i)
+        var j = i - 1
+        while j >= 0 && data.read(j) > k {
+            data.write(j + 1, data.read(j))
+            j = j - 1
+        }
+        data.write(j + 1, k)
+        i = i + 1
+    }
+}
+
+@trusted_rt
+fn __zl_lsd12_bucket_u32(data: MutPtr<u32>, n: i64, rem_bits: i64, tmp: MutPtr<u32>, cnt_buf: MutPtr<i64>) {
+    let b0_bits = if rem_bits < 12 { rem_bits } else { 12 }
+    let b0_bins = 1 << b0_bits
+    let b0_mask = b0_bins - 1
+    let do_p1 = rem_bits > 12
+    let b1_bits = if do_p1 { rem_bits - 12 } else { 0 }
+    let b1_bins = if do_p1 { 1 << b1_bits } else { 0 }
+    let b1_mask = if do_p1 { b1_bins - 1 } else { 0 }
+    let cnt0 = cnt_buf
+    let cnt1 = cnt_buf.offset(4096)
+    let _ = __zl_c_memset(MutPtr<u8>::cast(cnt0), 0 as i32, (b0_bins * 8) as u64)
+    if do_p1 {
+        let _ = __zl_c_memset(MutPtr<u8>::cast(cnt1), 0 as i32, (b1_bins * 8) as u64)
+    }
+    var i: i64 = 0
+    if do_p1 {
+        while i < n {
+            let k = (data.read(i) as i64) & 0xffffffff
+            cnt0.write(k & b0_mask, cnt0.read(k & b0_mask) + 1)
+            let d1 = (k >> 12) & b1_mask
+            cnt1.write(d1, cnt1.read(d1) + 1)
+            i = i + 1
+        }
+    } else {
+        while i < n {
+            let k = (data.read(i) as i64) & 0xffffffff
+            cnt0.write(k & b0_mask, cnt0.read(k & b0_mask) + 1)
+            i = i + 1
+        }
+    }
+    var skip0 = false
+    var sum: i64 = 0
+    var c: i64 = 0
+    while c < b0_bins {
+        let cnt = cnt0.read(c)
+        if cnt == n { skip0 = true }
+        cnt0.write(c, sum)
+        sum = sum + cnt
+        c = c + 1
+    }
+    var cur_in_tmp = false
+    if !skip0 {
+        i = 0
+        while i < n {
+            let v = data.read(i)
+            let d0 = (v as i64) & b0_mask
+            let pos = cnt0.read(d0)
+            cnt0.write(d0, pos + 1)
+            tmp.write(pos, v)
+            i = i + 1
+        }
+        cur_in_tmp = true
+    }
+    if do_p1 {
+        var skip1 = false
+        sum = 0
+        c = 0
+        while c < b1_bins {
+            let cnt = cnt1.read(c)
+            if cnt == n { skip1 = true }
+            cnt1.write(c, sum)
+            sum = sum + cnt
+            c = c + 1
+        }
+        if !skip1 {
+            if cur_in_tmp {
+                i = 0
+                while i < n {
+                    let v = tmp.read(i)
+                    let d1 = (((v as i64) & 0xffffffff) >> 12) & b1_mask
+                    let pos = cnt1.read(d1)
+                    cnt1.write(d1, pos + 1)
+                    data.write(pos, v)
+                    i = i + 1
+                }
+                cur_in_tmp = false
+            } else {
+                i = 0
+                while i < n {
+                    let v = data.read(i)
+                    let d1 = (((v as i64) & 0xffffffff) >> 12) & b1_mask
+                    let pos = cnt1.read(d1)
+                    cnt1.write(d1, pos + 1)
+                    tmp.write(pos, v)
+                    i = i + 1
+                }
+                cur_in_tmp = true
+            }
+        }
+    }
+    if cur_in_tmp {
+        let _ = __zl_c_memcpy(MutPtr<u8>::cast(data), tmp.as_const(), (n * 4) as u64)
+    }
+}
+
+@trusted_rt
+fn __zl_sort_u32_raw(data: MutPtr<u32>, n: i64) {
+    if n <= 1 || data.is_null() { return }
+    if n <= 32 {
+        __zl_ins_sort_u32(data, n)
+        return
+    }
+    var prev = (data.read(0) as i64) & 0xffffffff
+    let first_key = prev
+    var diff: i64 = 0
+    var sorted = true
+    var i: i64 = 1
+    while i < n {
+        let cur = (data.read(i) as i64) & 0xffffffff
+        if cur < prev { sorted = false }
+        prev = cur
+        diff = diff | (cur ^ first_key)
+        i = i + 1
+    }
+    if diff == 0 || sorted { return }
+    let rem_bits = 64 - __zl_hw_clz64(diff)
+    let cnt_buf = MutPtr<i64>::cast(__zl_c_malloc((8192 * 8) as u64))
+    if n <= 65536 && rem_bits <= 24 {
+        let tmp = MutPtr<u32>::cast(__zl_c_malloc((n * 4) as u64))
+        __zl_lsd12_bucket_u32(data, n, rem_bits, tmp, cnt_buf)
+        __zl_c_free(MutPtr<u8>::cast(tmp))
+        __zl_c_free(MutPtr<u8>::cast(cnt_buf))
+        return
+    }
+    let top_shift = if rem_bits > 8 { rem_bits - 8 } else { 0 }
+    let count = cnt_buf
+    let offset = cnt_buf.offset(256)
+    let endp = cnt_buf.offset(512)
+    let _ = __zl_c_memset(MutPtr<u8>::cast(count), 0 as i32, 2048 as u64)
+    i = 0
+    while i < n {
+        let b = (((data.read(i) as i64) & 0xffffffff) >> top_shift) & 255
+        count.write(b, count.read(b) + 1)
+        i = i + 1
+    }
+    var max_b: i64 = 0
+    var pos: i64 = 0
+    var b: i64 = 0
+    while b < 256 {
+        let c = count.read(b)
+        if c > max_b { max_b = c }
+        offset.write(b, pos)
+        pos = pos + c
         endp.write(b, pos)
         b = b + 1
     }
@@ -935,17 +1327,17 @@ fn __zl_af_sort_i64(data: MutPtr<i64>, n: i64, shift_in: i64, scratch: MutPtr<i6
         while offset.read(b) < endp.read(b) {
             let cur_off = offset.read(b)
             var cur = data.read(cur_off)
-            var dest_b = ((cur ^ sign_flip) >> shift) & 255
+            var dest_b = (((cur as i64) & 0xffffffff) >> top_shift) & 255
             if dest_b == b {
                 offset.write(b, cur_off + 1)
             } else {
                 while dest_b != b {
                     let dst_idx = offset.read(dest_b)
                     offset.write(dest_b, dst_idx + 1)
-                    let tmp = data.read(dst_idx)
+                    let sw = data.read(dst_idx)
                     data.write(dst_idx, cur)
-                    cur = tmp
-                    dest_b = ((cur ^ sign_flip) >> shift) & 255
+                    cur = sw
+                    dest_b = (((cur as i64) & 0xffffffff) >> top_shift) & 255
                 }
                 data.write(cur_off, cur)
                 offset.write(b, cur_off + 1)
@@ -953,126 +1345,29 @@ fn __zl_af_sort_i64(data: MutPtr<i64>, n: i64, shift_in: i64, scratch: MutPtr<i6
         }
         b = b + 1
     }
-    if shift > 0 && depth < 7 {
+    if top_shift > 0 {
+        let ends_local = MutPtr<i64>::cast(__zl_c_malloc(2048 as u64))
+        let _ = __zl_c_memcpy(MutPtr<u8>::cast(ends_local), endp.as_const(), 2048 as u64)
+        let tmp = MutPtr<u32>::cast(__zl_c_malloc((max_b * 4) as u64))
         var start: i64 = 0
         b = 0
         while b < 256 {
-            let eb = endp.read(b)
+            let eb = ends_local.read(b)
             let len_b = eb - start
-            if len_b > 32 {
-                __zl_af_sort_i64(data.offset(start), len_b, shift - 8, scratch, depth + 1)
-            } else if len_b > 1 {
-                var ii: i64 = start + 1
-                while ii < eb {
-                    let k = data.read(ii)
-                    var jj = ii - 1
-                    while jj >= start && data.read(jj) > k {
-                        data.write(jj + 1, data.read(jj))
-                        jj = jj - 1
-                    }
-                    data.write(jj + 1, k)
-                    ii = ii + 1
-                }
+            if len_b <= 1 {
+                // done
+            } else if len_b <= 32 {
+                __zl_ins_sort_u32(data.offset(start), len_b)
+            } else {
+                __zl_lsd12_bucket_u32(data.offset(start), len_b, top_shift, tmp, cnt_buf)
             }
             start = eb
             b = b + 1
         }
+        __zl_c_free(MutPtr<u8>::cast(tmp))
+        __zl_c_free(MutPtr<u8>::cast(ends_local))
     }
-}
-
-@trusted_rt
-fn __zl_sort_i64_raw(data: MutPtr<i64>, n: i64) {
-    if n <= 1 || data.is_null() { return }
-    if n <= 32 {
-        var i: i64 = 1
-        while i < n {
-            let k = data.read(i)
-            var j = i - 1
-            while j >= 0 && data.read(j) > k {
-                data.write(j + 1, data.read(j))
-                j = j - 1
-            }
-            data.write(j + 1, k)
-            i = i + 1
-        }
-        return
-    }
-    let scratch = MutPtr<i64>::cast(__zl_c_malloc((8 * 768 * 8) as u64))
-    __zl_af_sort_i64(data, n, 56, scratch, 0)
-    __zl_c_free(MutPtr<u8>::cast(scratch))
-}
-
-@trusted_rt
-fn __zl_sort_u32_raw(data: MutPtr<u32>, n: i64) {
-    if n <= 1 || data.is_null() { return }
-    if n <= 32 {
-        var i: i64 = 1
-        while i < n {
-            let k = data.read(i)
-            var j = i - 1
-            while j >= 0 && data.read(j) > k {
-                data.write(j + 1, data.read(j))
-                j = j - 1
-            }
-            data.write(j + 1, k)
-            i = i + 1
-        }
-        return
-    }
-    let tmp = MutPtr<u32>::cast(__zl_vec_alloc(n * 4))
-    let counts = MutPtr<i64>::cast(__zl_c_calloc(256 as u64, 8 as u64))
-    var src = data
-    var dst = tmp
-    var pass: i64 = 0
-    while pass < 4 {
-        let _ = __zl_c_memset(MutPtr<u8>::cast(counts), 0 as i32, 2048 as u64)
-        let shift = pass * 8
-        var i: i64 = 0
-        while i < n {
-            let b = (((src.read(i) as i64) >> shift) & 255)
-            counts.write(b, counts.read(b) + 1)
-            i = i + 1
-        }
-        var skip = false
-        var sb: i64 = 0
-        while sb < 256 {
-            if counts.read(sb) == n {
-                skip = true
-                break
-            }
-            sb = sb + 1
-        }
-        if skip {
-            pass = pass + 1
-            continue
-        }
-        var sum: i64 = 0
-        var c: i64 = 0
-        while c < 256 {
-            let cnt = counts.read(c)
-            counts.write(c, sum)
-            sum = sum + cnt
-            c = c + 1
-        }
-        i = 0
-        while i < n {
-            let v = src.read(i)
-            let b = (((v as i64) >> shift) & 255)
-            let pos = counts.read(b)
-            counts.write(b, pos + 1)
-            dst.write(pos, v)
-            i = i + 1
-        }
-        let swap = src
-        src = dst
-        dst = swap
-        pass = pass + 1
-    }
-    if src.addr() != data.addr() {
-        let _ = __zl_c_memcpy(MutPtr<u8>::cast(data), src.as_const(), (n * 4) as u64)
-    }
-    __zl_c_free(MutPtr<u8>::cast(counts))
-    __zl_vec_drop(MutPtr<u8>::cast(tmp))
+    __zl_c_free(MutPtr<u8>::cast(cnt_buf))
 }
 
 @trusted_rt
@@ -1325,6 +1620,16 @@ fn __zl_b64_val(c: i64) -> i64 {
 }
 
 @trusted_rt
+fn __zl_b64_dec_byte(c: i64) -> i64 {
+    if c >= 65 && c <= 90 { return c - 65 }
+    if c >= 97 && c <= 122 { return c - 71 }
+    if c >= 48 && c <= 57 { return c + 4 }
+    if c == 43 { return 62 }
+    if c == 47 { return 63 }
+    -1
+}
+
+@trusted_rt
 fn __rt_base64_encode_slice(data: Slice<u8>) -> Vec<u8> {
     let n = data.len()
     if n <= 0 { return Vec<u8>::new() }
@@ -1332,9 +1637,15 @@ fn __rt_base64_encode_slice(data: Slice<u8>) -> Vec<u8> {
     var out = Vec<u8>::zeroed(out_len)
     let sp = data.as_ptr()
     let dp = out.as_mut_ptr()
-    let lut = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".as_ptr()
     var i: i64 = 0
     var o: i64 = 0
+    // `__zl_hw_b64_enc48` reads 16 bytes at offset 36 (up to byte 52), so guard with `i + 52 <= n`.
+    while i + 52 <= n {
+        __zl_hw_b64_enc48(sp.offset(i), dp.offset(o))
+        i = i + 48
+        o = o + 64
+    }
+    let lut = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".as_ptr()
     while i + 12 <= n {
         let t0 = (((sp.read(i) as i64) & 255) << 16) | (((sp.read(i + 1) as i64) & 255) << 8) | ((sp.read(i + 2) as i64) & 255)
         let t1 = (((sp.read(i + 3) as i64) & 255) << 16) | (((sp.read(i + 4) as i64) & 255) << 8) | ((sp.read(i + 5) as i64) & 255)
@@ -1393,75 +1704,21 @@ fn __rt_base64_decode_slice(data: Slice<u8>) -> Vec<u8> {
     var out = Vec<u8>::zeroed(out_len)
     let dp = out.as_mut_ptr()
 
-    let tbl_raw = __zl_c_malloc(256 as u64)
-    let _ = __zl_c_memset(tbl_raw, 255 as i32, 256 as u64)
-    var k: i64 = 0
-    while k < 26 {
-        tbl_raw.write(65 + k, k as u8)
-        tbl_raw.write(97 + k, (26 + k) as u8)
-        k = k + 1
-    }
-    k = 0
-    while k < 10 {
-        tbl_raw.write(48 + k, (52 + k) as u8)
-        k = k + 1
-    }
-    tbl_raw.write(43, 62 as u8)
-    tbl_raw.write(47, 63 as u8)
-    let tbl = tbl_raw.as_const()
-
     let limit = if pad > 0 { n - 4 } else { n }
     var i: i64 = 0
     var o: i64 = 0
-    while i + 16 <= limit {
-        let a0 = (tbl.read((sp.read(i + 0) as i64) & 255) as i64)
-        let a1 = (tbl.read((sp.read(i + 1) as i64) & 255) as i64)
-        let a2 = (tbl.read((sp.read(i + 2) as i64) & 255) as i64)
-        let a3 = (tbl.read((sp.read(i + 3) as i64) & 255) as i64)
-        let b0 = (tbl.read((sp.read(i + 4) as i64) & 255) as i64)
-        let b1 = (tbl.read((sp.read(i + 5) as i64) & 255) as i64)
-        let b2 = (tbl.read((sp.read(i + 6) as i64) & 255) as i64)
-        let b3 = (tbl.read((sp.read(i + 7) as i64) & 255) as i64)
-        let c0 = (tbl.read((sp.read(i + 8) as i64) & 255) as i64)
-        let c1 = (tbl.read((sp.read(i + 9) as i64) & 255) as i64)
-        let c2 = (tbl.read((sp.read(i + 10) as i64) & 255) as i64)
-        let c3 = (tbl.read((sp.read(i + 11) as i64) & 255) as i64)
-        let d0 = (tbl.read((sp.read(i + 12) as i64) & 255) as i64)
-        let d1 = (tbl.read((sp.read(i + 13) as i64) & 255) as i64)
-        let d2 = (tbl.read((sp.read(i + 14) as i64) & 255) as i64)
-        let d3 = (tbl.read((sp.read(i + 15) as i64) & 255) as i64)
-        if ((a0 | a1 | a2 | a3 | b0 | b1 | b2 | b3 | c0 | c1 | c2 | c3 | d0 | d1 | d2 | d3) & 128) != 0 {
-            __zl_c_free(tbl_raw)
-            return Vec<u8>::new()
-        }
-        let t0 = (a0 << 18) | (a1 << 12) | (a2 << 6) | a3
-        let t1 = (b0 << 18) | (b1 << 12) | (b2 << 6) | b3
-        let t2 = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3
-        let t3 = (d0 << 18) | (d1 << 12) | (d2 << 6) | d3
-        dp.write(o + 0, ((t0 >> 16) & 255) as u8)
-        dp.write(o + 1, ((t0 >> 8) & 255) as u8)
-        dp.write(o + 2, (t0 & 255) as u8)
-        dp.write(o + 3, ((t1 >> 16) & 255) as u8)
-        dp.write(o + 4, ((t1 >> 8) & 255) as u8)
-        dp.write(o + 5, (t1 & 255) as u8)
-        dp.write(o + 6, ((t2 >> 16) & 255) as u8)
-        dp.write(o + 7, ((t2 >> 8) & 255) as u8)
-        dp.write(o + 8, (t2 & 255) as u8)
-        dp.write(o + 9, ((t3 >> 16) & 255) as u8)
-        dp.write(o + 10, ((t3 >> 8) & 255) as u8)
-        dp.write(o + 11, (t3 & 255) as u8)
-        i = i + 16
-        o = o + 12
+    while i + 64 <= limit {
+        let rc = __zl_hw_b64_dec64(sp.offset(i), dp.offset(o))
+        if rc < 0 { return Vec<u8>::new() }
+        i = i + 64
+        o = o + 48
     }
     while i < limit {
-        let v0 = (tbl.read((sp.read(i + 0) as i64) & 255) as i64)
-        let v1 = (tbl.read((sp.read(i + 1) as i64) & 255) as i64)
-        let v2 = (tbl.read((sp.read(i + 2) as i64) & 255) as i64)
-        let v3 = (tbl.read((sp.read(i + 3) as i64) & 255) as i64)
-        if ((v0 | v1 | v2 | v3) & 128) != 0 {
-            __zl_c_free(tbl_raw)
-            return Vec<u8>::new()
-        }
+        let v0 = __zl_b64_dec_byte((sp.read(i + 0) as i64) & 255)
+        let v1 = __zl_b64_dec_byte((sp.read(i + 1) as i64) & 255)
+        let v2 = __zl_b64_dec_byte((sp.read(i + 2) as i64) & 255)
+        let v3 = __zl_b64_dec_byte((sp.read(i + 3) as i64) & 255)
+        if (v0 | v1 | v2 | v3) < 0 { return Vec<u8>::new() }
         let t = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3
         dp.write(o + 0, ((t >> 16) & 255) as u8)
         dp.write(o + 1, ((t >> 8) & 255) as u8)
@@ -1473,24 +1730,16 @@ fn __rt_base64_decode_slice(data: Slice<u8>) -> Vec<u8> {
         let c0 = (sp.read(n - 4) as i64) & 255
         let c1 = (sp.read(n - 3) as i64) & 255
         let c2 = (sp.read(n - 2) as i64) & 255
-        let c3 = (sp.read(n - 1) as i64) & 255
-        let v0 = (tbl.read(c0) as i64)
-        let v1 = (tbl.read(c1) as i64)
-        if ((v0 | v1) & 128) != 0 {
-            __zl_c_free(tbl_raw)
-            return Vec<u8>::new()
-        }
+        let v0 = __zl_b64_dec_byte(c0)
+        let v1 = __zl_b64_dec_byte(c1)
+        if (v0 | v1) < 0 { return Vec<u8>::new() }
         let p2 = c2 == 61
-        let v2 = if p2 { 0 } else { (tbl.read(c2) as i64) }
-        if (v2 & 128) != 0 {
-            __zl_c_free(tbl_raw)
-            return Vec<u8>::new()
-        }
+        let v2 = if p2 { 0 } else { __zl_b64_dec_byte(c2) }
+        if v2 < 0 { return Vec<u8>::new() }
         let t = (v0 << 18) | (v1 << 12) | (v2 << 6)
         dp.write(o, ((t >> 16) & 255) as u8); o = o + 1
         if !p2 { dp.write(o, ((t >> 8) & 255) as u8) }
     }
-    __zl_c_free(tbl_raw)
     out
 }
 

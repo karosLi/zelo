@@ -975,6 +975,7 @@ fn __zl_gguf_type_info(
         out_bs.write(0, 32); out_bb.write(0, 22)
         out_dq.write(0, "zl_dequant_gguf_q5_0_to_f16".as_ptr())
         out_gemv.write(0, "zl_gemv_gguf_q5_0".as_ptr())
+        out_gemv_nr4.write(0, "zl_gemv_gguf_q5_0_nr4".as_ptr())
         out_fmpp_128x128.write(0, "zl_fused_mpp_q5_0_128x128".as_ptr())
         out_fmpp_128x64.write(0, "zl_fused_mpp_q5_0_128x64".as_ptr())
         out_fmpp_64x128.write(0, "zl_fused_mpp_q5_0_64x128".as_ptr())
@@ -1097,7 +1098,7 @@ fn gpu_matmul_gguf_off(
     pu.write(3, c_off as u32); pu.write(4, a_off as u32); pu.write(5, row_bytes as u32)
 
     if m == 1 {
-        let use_nr4 = n >= 1536 && !gemv_nr4_name.is_null()
+        let use_nr4 = n >= 512 && !gemv_nr4_name.is_null()
         let pick_gemv = if use_nr4 { gemv_nr4_name } else { gemv_name }
         let pso = __zl_mtl_get_pso_ex(st, __zl_msl_gguf(), pick_gemv, 0)
         if !pso.is_null() {
@@ -1145,9 +1146,10 @@ fn gpu_matmul_gguf_off(
 
     // Fused On-Chip Threadgroup-SRAM Dequant + Metal 4 MPP cooperative_tensor Prefill
     if m >= 8 && (k & 63) == 0 && !fmpp_32x64.is_null() {
+        let tg_128x64 = ((n + 63) / 64) * ((m + 127) / 128)
         let use128x128 = m >= 80 && n >= 4096
-        let use128x64 = !use128x128 && m >= 80 && n >= 128
-        let use64x128 = !use128x128 && !use128x64 && m >= 48 && n >= 1024
+        let use128x64 = !use128x128 && m >= 80 && n >= 128 && tg_128x64 >= 32
+        let use64x128 = !use128x128 && !use128x64 && m >= 48 && n >= 2048
         let fmpp_name = if use128x128 { fmpp_128x128 }
             else if use128x64 { fmpp_128x64 }
             else if use64x128 { fmpp_64x128 }
@@ -1271,8 +1273,8 @@ fn __zl_gpu_matmul_gguf_multi3(
             let all_q4_0 = t0 == 2 && t1 == 2 && ef_t2 == 2
             let all_q8_0 = t0 == 8 && t1 == 8 && ef_t2 == 8
             let all_q4_k = t0 == 12 && t1 == 12 && ef_t2 == 12
-            let all_kq = (t0 == 12 || t0 == 14) && (t1 == 12 || t1 == 14) && (ef_t2 == 12 || ef_t2 == 14)
-            let all_pf_mix = (t0 == 12 || t0 == 14 || t0 == 6 || t0 == 8) && (t1 == 12 || t1 == 14 || t1 == 6 || t1 == 8) && (ef_t2 == 12 || ef_t2 == 14 || ef_t2 == 6 || ef_t2 == 8)
+            let all_kq = (t0 == 12 || t0 == 14 || t0 == 6 || t0 == 8) && (t1 == 12 || t1 == 14 || t1 == 6 || t1 == 8) && (ef_t2 == 12 || ef_t2 == 14 || ef_t2 == 6 || ef_t2 == 8)
+            let all_pf_mix = all_kq
 
             let st = __zl_mtl_get_state()
             if !__zl_mtl_has_device(st) { return }
@@ -1308,10 +1310,19 @@ fn __zl_gpu_matmul_gguf_multi3(
             }
 
             if m >= 8 && (k & 63) == 0 && (n0 & 63) == 0 && (n1 & 63) == 0 && (all_q4_0 || all_q8_0 || all_q4_k || all_pf_mix) {
-                let kname = if all_q4_0 { "zl_fused_mpp_multi3_q4_0_128x64".as_ptr() }
+                let tg_128x64 = ((total_n + 63) / 64) * ((m + 127) / 128)
+                let use_32x64 = m < 160 && tg_128x64 < 40
+                let kname = if use_32x64 {
+                    if all_q4_0 { "zl_fused_mpp_multi3_q4_0_32x64".as_ptr() }
+                    else if all_q8_0 { "zl_fused_mpp_multi3_q8_0_32x64".as_ptr() }
+                    else if all_q4_k { "zl_fused_mpp_multi3_q4_k_32x64".as_ptr() }
+                    else { "zl_fused_mpp_multi3_kquant_32x64".as_ptr() }
+                } else {
+                    if all_q4_0 { "zl_fused_mpp_multi3_q4_0_128x64".as_ptr() }
                     else if all_q8_0 { "zl_fused_mpp_multi3_q8_0_128x64".as_ptr() }
                     else if all_q4_k { "zl_fused_mpp_multi3_q4_k_128x64".as_ptr() }
                     else { "zl_fused_mpp_multi3_kquant_128x64".as_ptr() }
+                }
                 let pso = __zl_mtl_get_pso_ex(st, __zl_msl_fused_mpp_gguf(), kname, 1)
                 if !pso.is_null() {
                     let ba = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(a.as_ptr()), a.len() * 2, 0)
@@ -1335,7 +1346,8 @@ fn __zl_gpu_matmul_gguf_multi3(
                     __zl_mtl_enc_set_buf(st, bc.as_const(), 2)
                     __zl_mtl_enc_set_bytes(st, p_raw.as_const(), 88, 3)
                     __zl_mtl_enc_set_bytes(st, m_raw.as_const(), 4, 4)
-                    __zl_mtl_dispatch_tg(st, (total_n - 1) / 64 + 1, (m - 1) / 128 + 1, 1, 128, 1, 1)
+                    let gy = if use_32x64 { (m - 1) / 32 + 1 } else { (m - 1) / 128 + 1 }
+                    __zl_mtl_dispatch_tg(st, (total_n - 1) / 64 + 1, gy, 1, 128, 1, 1)
                     return
                 }
             }
@@ -1385,6 +1397,59 @@ fn gpu_matmul_gguf_qkv_off(
     m: i64, k: i64,
 ) {
     __zl_gpu_matmul_gguf_multi3(c, c_off, a, a_off, w, wq_off, tq, nq, wk_off, tk, nk, wv_off, tv, nv, 3, m, k)
+}
+
+@trusted_rt
+fn gpu_matmul_gguf_gu_swiglu_f16(
+    dst: Vec<f16>, dst_off: i64,
+    gu_scratch: Vec<f32>,
+    a: Vec<f16>, a_off: i64,
+    w: Vec<u8>,
+    wg_off: i64, tg: i64,
+    wu_off: i64, tu: i64,
+    d_ff: i64, k: i64,
+) {
+    if d_ff <= 0 || k <= 0 { return }
+    if tg == tu && (tg == 2 || tg == 6 || tg == 8 || tg == 12 || tg == 14) && ((wg_off & 15) == 0) && ((wu_off & 15) == 0) {
+        let tmp = __zl_mtl_malloc(16 as u64)
+        let bs_p = MutPtr<i64>::cast(tmp)
+        let bb_p = MutPtr<i64>::cast(tmp.offset(8))
+        let ok = __zl_gguf_blk_info(tg, mut bs_p, mut bb_p)
+        let bs = bs_p.read(0); let bb = bb_p.read(0)
+        __zl_mtl_free(tmp)
+        if ok && (k % bs) == 0 {
+            let bpr = k / bs
+            let rb = bpr * bb
+            let st = __zl_mtl_get_state()
+            if !__zl_mtl_has_device(st) { return }
+            let pso = __zl_mtl_get_pso_ex(st, __zl_msl_gguf(), "zl_gemv_gguf_gu_swiglu_f16".as_ptr(), 0)
+            if !pso.is_null() {
+                let ba = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(a.as_ptr()), a.len() * 2, 0)
+                let bw = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(w.as_ptr()), w.len(), 0)
+                let bd = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(dst.as_ptr()), dst.len() * 2, 1)
+                let p_raw = MutPtr<u8>::from_addr(st.read(24) as u64)
+                let pw = MutPtr<u64>::cast(p_raw)
+                pw.write(0, wg_off as u64); pw.write(1, wu_off as u64); pw.write(2, wu_off as u64)
+                let pu = MutPtr<u32>::cast(p_raw.offset(24))
+                pu.write(0, rb as u32); pu.write(1, rb as u32); pu.write(2, rb as u32)
+                pu.write(3, d_ff as u32); pu.write(4, (d_ff * 2) as u32); pu.write(5, (d_ff * 2) as u32)
+                pu.write(6, tg as u32); pu.write(7, tu as u32); pu.write(8, tu as u32)
+                pu.write(9, bpr as u32); pu.write(10, bpr as u32); pu.write(11, bpr as u32)
+                pu.write(12, k as u32); pu.write(13, dst_off as u32); pu.write(14, a_off as u32)
+                __zl_mtl_ensure_enc(st)
+                __zl_mtl_enc_set_pso(st, pso.as_const())
+                __zl_mtl_enc_set_buf(st, ba.as_const(), 0)
+                __zl_mtl_enc_set_buf(st, bw.as_const(), 1)
+                __zl_mtl_enc_set_buf(st, bd.as_const(), 2)
+                __zl_mtl_enc_set_bytes(st, p_raw.as_const(), 88, 3)
+                let groups = (d_ff - 1) / 4 + 1
+                __zl_mtl_dispatch_tg(st, groups, 1, 1, 64, 1, 1)
+                return
+            }
+        }
+    }
+    gpu_matmul_gguf_gu_off(gu_scratch, 0, a, a_off, w, wg_off, tg, d_ff, wu_off, tu, d_ff, 1, k)
+    gpu_swiglu_f16(dst, gu_scratch, 1, d_ff)
 }
 
 @trusted_rt
@@ -1490,8 +1555,9 @@ fn gpu_rms_norm_f16(
 }
 
 @trusted_rt
-fn gpu_residual_rms_norm_f16(
-    dst: Vec<f16>, x: Vec<f32>, delta: Vec<f32>,
+fn gpu_residual_rms_norm_f16_off(
+    dst: Vec<f16>, dst_row_off: i64,
+    x: Vec<f32>, src_row_off: i64, delta: Vec<f32>,
     gamma: Vec<f32>, gamma_off: i64,
     rows: i64, d_model: i64, rms_eps: f32,
 ) {
@@ -1504,7 +1570,7 @@ fn gpu_residual_rms_norm_f16(
     let bg = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(gamma.as_ptr()), gamma.len() * 4, 0)
     let p_raw = MutPtr<u8>::from_addr(st.read(24) as u64)
     let pu = MutPtr<u32>::cast(p_raw)
-    pu.write(0, 0 as u32); pu.write(1, 0 as u32)
+    pu.write(0, dst_row_off as u32); pu.write(1, src_row_off as u32)
     pu.write(2, gamma_off as u32); pu.write(3, d_model as u32)
     MutPtr<f32>::cast(p_raw.offset(16)).write(0, rms_eps)
     let pso = __zl_mtl_get_pso_ex(st, __zl_msl_util(), "zl_residual_rms_norm_f16".as_ptr(), 0)
@@ -1517,6 +1583,15 @@ fn gpu_residual_rms_norm_f16(
     __zl_mtl_enc_set_bytes(st, p_raw.as_const(), 20, 4)
     let tg = if d_model < 1024 { 128 } else { 256 }
     __zl_mtl_dispatch_tg(st, rows, 1, 1, tg, 1, 1)
+}
+
+@trusted_rt
+fn gpu_residual_rms_norm_f16(
+    dst: Vec<f16>, x: Vec<f32>, delta: Vec<f32>,
+    gamma: Vec<f32>, gamma_off: i64,
+    rows: i64, d_model: i64, rms_eps: f32,
+) {
+    gpu_residual_rms_norm_f16_off(dst, 0, x, 0, delta, gamma, gamma_off, rows, d_model, rms_eps)
 }
 
 @trusted_rt

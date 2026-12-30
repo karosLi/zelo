@@ -1361,14 +1361,17 @@ fn main() -> i64 with io, env, clock, fs.Read {
     embed_lookup(mut x, embed_f16, all_ids, prompt_len, d_model)
     gpu_rms_norm_f16(x_norm, 0, x, 0, gamma1_all, 0, prompt_len, d_model, rms_eps)
     if is_gguf {
-        var seen_tmask: i64 = 0
+        var seen_qkv: i64 = 0
+        var seen_o: i64 = 0
+        var seen_gu: i64 = 0
+        var seen_d: i64 = 0
         for wl in 0..n_layers {
             let tq = g_q_type[wl]
             let tk = g_k_type[wl]
             let tv = g_v_type[wl]
             let bitq = gg.gguf_type_bit(tq) | gg.gguf_type_bit(tk) | gg.gguf_type_bit(tv)
-            if wl == 0 || (seen_tmask & bitq) == 0 {
-                seen_tmask = seen_tmask | bitq
+            if wl == 0 || (seen_qkv & bitq) == 0 {
+                seen_qkv = seen_qkv | bitq
                 if g_qkv_fused[wl] == 1 {
                     gpu_matmul_gguf_off(qkv_pf, 0, x_norm, 0, gguf_w_arena, g_q_off[wl], tq, prompt_len, qkv_dim, d_model)
                     gpu_matmul_gguf_off(qkv_dec, 0, x_norm_dec, 0, gguf_w_arena, g_q_off[wl], tq, 1, qkv_dim, d_model)
@@ -1379,28 +1382,28 @@ fn main() -> i64 with io, env, clock, fs.Read {
             }
             let to = g_o_type[wl]
             let bito = gg.gguf_type_bit(to)
-            if wl == 0 || (seen_tmask & bito) == 0 {
-                seen_tmask = seen_tmask | bito
+            if wl == 0 || (seen_o & bito) == 0 {
+                seen_o = seen_o | bito
                 gpu_matmul_gguf_off(proj, 0, attn_f16, 0, gguf_w_arena, g_o_off[wl], to, prompt_len, d_model, d_model)
                 gpu_matmul_gguf_off(proj_dec, 0, attn_dec_f16, 0, gguf_w_arena, g_o_off[wl], to, 1, d_model, d_model)
             }
             let tg = g_g_type[wl]
             let tu = g_u_type[wl]
             let bitg = gg.gguf_type_bit(tg) | gg.gguf_type_bit(tu)
-            if wl == 0 || (seen_tmask & bitg) == 0 {
-                seen_tmask = seen_tmask | bitg
+            if wl == 0 || (seen_gu & bitg) == 0 {
+                seen_gu = seen_gu | bitg
                 if g_gu_fused[wl] == 1 {
                     gpu_matmul_gguf_off(gu_pf, 0, x_norm, 0, gguf_w_arena, g_g_off[wl], tg, prompt_len, gu_dim, d_model)
                     gpu_matmul_gguf_off(gu_dec, 0, x_norm_dec, 0, gguf_w_arena, g_g_off[wl], tg, 1, gu_dim, d_model)
                 } else {
                     gpu_matmul_gguf_gu_off(gu_pf, 0, x_norm, 0, gguf_w_arena, g_g_off[wl], tg, d_ff, g_u_off[wl], tu, d_ff, prompt_len, d_model)
-                    gpu_matmul_gguf_gu_off(gu_dec, 0, x_norm_dec, 0, gguf_w_arena, g_g_off[wl], tg, d_ff, g_u_off[wl], tu, d_ff, 1, d_model)
+                    gpu_matmul_gguf_gu_swiglu_f16(ffn_dec, 0, gu_dec, x_norm_dec, 0, gguf_w_arena, g_g_off[wl], tg, g_u_off[wl], tu, d_ff, d_model)
                 }
             }
             let td = g_d_type[wl]
             let bitd = gg.gguf_type_bit(td)
-            if wl == 0 || (seen_tmask & bitd) == 0 {
-                seen_tmask = seen_tmask | bitd
+            if wl == 0 || (seen_d & bitd) == 0 {
+                seen_d = seen_d | bitd
                 gpu_matmul_gguf_off(down, 0, ffn_mid, 0, gguf_w_arena, g_d_off[wl], td, prompt_len, d_model, d_ff)
                 gpu_matmul_gguf_off(down_dec, 0, ffn_dec, 0, gguf_w_arena, g_d_off[wl], td, 1, d_model, d_ff)
             }
@@ -1589,10 +1592,9 @@ fn main() -> i64 with io, env, clock, fs.Read {
         if layer + 1 < n_layers {
             gpu_residual_rms_norm_f16(x_norm, x, down, gamma1_all, (layer + 1) * d_model, prompt_len, d_model, rms_eps)
         } else {
-            residual_add(mut x, down, sd)
+            gpu_residual_rms_norm_f16_off(x_norm_dec, 0, x, prompt_len - 1, down, final_norm, 0, 1, d_model, rms_eps)
         }
     }
-    gpu_rms_norm_f16(x_norm_dec, 0, x, prompt_len - 1, final_norm, 0, 1, d_model, rms_eps)
     if is_gguf {
         gpu_matmul_gguf_off(logits, 0, x_norm_dec, 0, gguf_w_arena, g_lm_off, g_lm_type, 1, vocab_size, d_model)
     } else if quant_q4 && use_quant_lm {
@@ -1664,17 +1666,20 @@ fn main() -> i64 with io, env, clock, fs.Read {
             if is_gguf {
                 if g_gu_fused[layer] == 1 {
                     gpu_matmul_gguf_off(gu_dec, 0, x_norm_dec, 0, gguf_w_arena, g_g_off[layer], g_g_type[layer], 1, gu_dim, d_model)
+                    gpu_swiglu_f16(ffn_dec, gu_dec, 1, d_ff)
                 } else {
-                    gpu_matmul_gguf_gu_off(gu_dec, 0, x_norm_dec, 0, gguf_w_arena, g_g_off[layer], g_g_type[layer], d_ff, g_u_off[layer], g_u_type[layer], d_ff, 1, d_model)
+                    gpu_matmul_gguf_gu_swiglu_f16(ffn_dec, 0, gu_dec, x_norm_dec, 0, gguf_w_arena, g_g_off[layer], g_g_type[layer], g_u_off[layer], g_u_type[layer], d_ff, d_model)
                 }
             } else if quant_q4 {
                 gpu_matmul_q4_off(gu_dec, 0, x_norm_dec, 0, wgu_q, layer * d_model * (gu_dim / 2), wgu_sc, layer * d_model * (gu_dim / 32), 1, gu_dim, d_model)
+                gpu_swiglu_f16(ffn_dec, gu_dec, 1, d_ff)
             } else if quant_q8 {
                 gpu_matmul_q8_off(gu_dec, 0, x_norm_dec, 0, wgu_q, layer * d_model * gu_dim, wgu_sc, layer * d_model * (gu_dim / 32), 1, gu_dim, d_model)
+                gpu_swiglu_f16(ffn_dec, gu_dec, 1, d_ff)
             } else {
                 gpu_matmul_f16_off(gu_dec, 0, x_norm_dec, 0, wgu_f16, layer * d_model * gu_dim, 1, gu_dim, d_model)
+                gpu_swiglu_f16(ffn_dec, gu_dec, 1, d_ff)
             }
-            gpu_swiglu_f16(ffn_dec, gu_dec, 1, d_ff)
             if is_gguf {
                 gpu_matmul_gguf_off(down_dec, 0, ffn_dec, 0, gguf_w_arena, g_d_off[layer], g_d_type[layer], 1, d_model, d_ff)
             } else if quant_q4 {
