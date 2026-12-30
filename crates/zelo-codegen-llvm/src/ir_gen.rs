@@ -859,6 +859,9 @@ declare double @zelo_gguf_meta_f64(i64, ptr, double)
 declare ptr @zelo_gguf_meta_str(i64, ptr)
 declare i8 @zelo_gguf_has_tensor(i64, ptr)
 declare i64 @zelo_gguf_tensor_dim(i64, ptr, i64)
+declare i64 @zelo_gguf_tensor_type(i64, ptr)
+declare i64 @zelo_gguf_tensor_bytes(i64, ptr)
+declare i64 @zelo_gguf_copy_raw_into(ptr, i64, i64, ptr)
 declare i64 @zelo_gguf_quant_mode(i64)
 declare ptr @zelo_gguf_export_bpe_text(i64)
 declare i64 @zelo_gguf_load_1d_f32_into(ptr, i64, i64, ptr)
@@ -905,6 +908,7 @@ declare void @zelo_gpu_matmul_f16(ptr, i64, ptr, i64, ptr, i64, i64, i64, i64)
 declare void @zelo_gpu_matmul_f16_off(ptr, i64, i64, ptr, i64, i64, ptr, i64, i64, i64, i64, i64)
 declare void @zelo_gpu_matmul_q8_off(ptr, i64, i64, ptr, i64, i64, ptr, i64, i64, ptr, i64, i64, i64, i64, i64)
 declare void @zelo_gpu_matmul_q4_off(ptr, i64, i64, ptr, i64, i64, ptr, i64, i64, ptr, i64, i64, i64, i64, i64)
+declare void @zelo_gpu_matmul_gguf_off(ptr, i64, i64, ptr, i64, i64, ptr, i64, i64, i64, i64, i64, i64)
 declare void @zelo_gpu_flash_attn_f16kv(ptr, i64, i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, i64, i64, i64, i64, i64, i64)
 declare void @zelo_gpu_flash_attn_f32kv(ptr, i64, i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, i64, i64, i64, i64, i64, i64)
 declare double @zelo_gpu_reduce_f64(ptr, ptr, i64, i64, i32, double, ptr, ptr, i32, ptr, i32)
@@ -1056,6 +1060,11 @@ entry:
         let ensures_vars = crate::drop_gen::collect_ensures_vars(&func.ensures);
         let fn_has_gpu = crate::block_uses_gpu(&func.body);
         let needs_entry_sync = self.uses_gpu && !fn_has_gpu && block_touches_containers(&func.body);
+        let cpu_only_vecs = if self.uses_gpu && fn_has_gpu {
+            compute_cpu_only_vecs(&func.body)
+        } else {
+            HashSet::new()
+        };
         let mut fg = FnGen {
             mctx: self,
             fn_name: func.name.clone(),
@@ -1080,6 +1089,7 @@ entry:
             current_ensures: func.ensures.clone(),
             drop_scopes: Vec::new(),
             gpu_dirty: fn_has_gpu,
+            cpu_only_vecs,
             in_loop_depth: 0,
             trap_file_glob,
             dbg_sp_id: Some(dbg_sp_id),
@@ -1309,6 +1319,8 @@ pub(crate) struct FnGen<'a, 'b> {
     drop_scopes: Vec<DropScope>,
     /// True iff async Metal GPU work may still be in flight for this function's CPU accesses.
     gpu_dirty: bool,
+    /// Local `Vec` bindings created by `VecNew` that never escape into any GPU kernel, call, slice, or alias.
+    cpu_only_vecs: HashSet<String>,
     in_loop_depth: usize,
     trap_file_glob: String,
     dbg_sp_id: Option<usize>,
@@ -1338,6 +1350,13 @@ impl<'a, 'b> FnGen<'a, 'b> {
         self.mctx
             .proofs
             .proved_div0_spans
+            .contains(&(self.proof_fn_name.clone(), span.start, span.end))
+    }
+
+    fn is_push_proved(&self, span: Span) -> bool {
+        self.mctx
+            .proofs
+            .proved_push_spans
             .contains(&(self.proof_fn_name.clone(), span.start, span.end))
     }
 
@@ -3130,6 +3149,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
             current_ensures: Vec::new(),
             drop_scopes: Vec::new(),
             gpu_dirty: false,
+            cpu_only_vecs: HashSet::new(),
             in_loop_depth: 0,
             trap_file_glob: parent_trap_file,
             dbg_sp_id: None,
@@ -3287,6 +3307,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
             current_ensures: Vec::new(),
             drop_scopes: Vec::new(),
             gpu_dirty: false,
+            cpu_only_vecs: HashSet::new(),
             in_loop_depth: 0,
             trap_file_glob: parent_trap_file,
             dbg_sp_id: None,
@@ -4118,9 +4139,30 @@ impl<'a, 'b> FnGen<'a, 'b> {
                     };
 
                     let len_p = self.fresh_tmp();
-                    let cap_p = self.fresh_tmp();
                     let data_p = self.fresh_tmp();
                     let len_v = self.fresh_tmp();
+
+                    if self.is_push_proved(expr.span) {
+                        // Octagon-proved `Vec::with_capacity` push: guaranteed owned with `len < cap` and `cap >= 1`.
+                        let dp_fast = self.fresh_tmp();
+                        let ep_fast = self.fresh_tmp();
+                        let len_next_fast = self.fresh_tmp();
+                        let _ = writeln!(self.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 0", len_p, slot);
+                        let _ = writeln!(self.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 2", data_p, slot);
+                        let _ = writeln!(self.body, "  {} = load i64, ptr {}", len_v, len_p);
+                        let _ = writeln!(self.body, "  {} = load ptr, ptr {}", dp_fast, data_p);
+                        let _ = writeln!(
+                            self.body,
+                            "  {} = getelementptr inbounds {}, ptr {}, i64 {}",
+                            ep_fast, elem_lty, dp_fast, len_v
+                        );
+                        let _ = writeln!(self.body, "  store {} {}, ptr {}", elem_lty, val, ep_fast);
+                        let _ = writeln!(self.body, "  {} = add nuw nsw i64 {}, 1", len_next_fast, len_v);
+                        let _ = writeln!(self.body, "  store i64 {}, ptr {}", len_next_fast, len_p);
+                        return "0".to_string();
+                    }
+
+                    let cap_p = self.fresh_tmp();
                     let cap_v = self.fresh_tmp();
                     let has_cap = self.fresh_tmp();
                     let l_fast = self.fresh_lbl("vpush_fast");
@@ -4207,7 +4249,10 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 "0".to_string()
             }
             HirExprKind::VecIndex { vec, index } => {
-                self.emit_gpu_sync_if_dirty();
+                let skip_sync = matches!(&vec.kind, HirExprKind::Var(n) if self.cpu_only_vecs.contains(n));
+                if !skip_sync {
+                    self.emit_gpu_sync_if_dirty();
+                }
                 let idx_v = self.emit_expr(index);
                 if let HirExprKind::Var(n) = &vec.kind {
                     let dp = self.load_vec_data_ptr(n);
@@ -5806,7 +5851,26 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let _ = writeln!(self.body, "  {} = call ptr @zelo_gguf_export_bpe_text(i64 {})", r, h);
                 return r;
             }
-            "gguf_load_1d_f32_into" | "gguf_load_embed_f16_into" | "gguf_load_mat_f16_into" if args.len() == 4 => {
+            "gguf_tensor_type" if args.len() == 2 => {
+                let h = self.emit_expr(&args[0].1);
+                let name = self.emit_expr(&args[1].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_gguf_tensor_type(i64 {}, ptr {})", r, h, name);
+                return r;
+            }
+            "gguf_tensor_bytes" if args.len() == 2 => {
+                let h = self.emit_expr(&args[0].1);
+                let name = self.emit_expr(&args[1].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_gguf_tensor_bytes(i64 {}, ptr {})", r, h, name);
+                return r;
+            }
+            "gguf_load_1d_f32_into"
+            | "gguf_load_embed_f16_into"
+            | "gguf_load_mat_f16_into"
+            | "gguf_copy_raw_into"
+                if args.len() == 4 =>
+            {
                 let vec_ptr = if let HirExprKind::Var(n) = &args[0].1.kind {
                     self.locals[n].ptr.clone()
                 } else {
@@ -5821,6 +5885,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let rt = match callee {
                     "gguf_load_1d_f32_into" => "@zelo_gguf_load_1d_f32_into",
                     "gguf_load_embed_f16_into" => "@zelo_gguf_load_embed_f16_into",
+                    "gguf_copy_raw_into" => "@zelo_gguf_copy_raw_into",
                     _ => "@zelo_gguf_load_mat_f16_into",
                 };
                 let r = self.fresh_tmp();
@@ -6420,6 +6485,48 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 self.gpu_dirty = true;
                 return "0".to_string();
             }
+            "gpu_matmul_gguf_off" if args.len() == 10 => {
+                let extract_vec = |this: &mut Self, e: &HirExpr| -> (String, String) {
+                    if let HirExprKind::Var(n) = &e.kind {
+                        let slot = this.locals[n].ptr.clone();
+                        let lp = this.fresh_tmp();
+                        let lv = this.fresh_tmp();
+                        let _ = writeln!(this.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 0", lp, slot);
+                        let _ = writeln!(this.body, "  {} = load i64, ptr {}", lv, lp);
+                        (this.load_vec_data_ptr(n), lv)
+                    } else {
+                        let vv = this.emit_expr(e);
+                        let sl = this.alloca_entry("gguf_mm_vec", &e.ty);
+                        let _ = writeln!(this.body, "  store %ZeloVec {}, ptr {}", vv, sl);
+                        let lp = this.fresh_tmp();
+                        let lv = this.fresh_tmp();
+                        let dp = this.fresh_tmp();
+                        let dv = this.fresh_tmp();
+                        let _ = writeln!(this.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 0", lp, sl);
+                        let _ = writeln!(this.body, "  {} = load i64, ptr {}", lv, lp);
+                        let _ = writeln!(this.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 2", dp, sl);
+                        let _ = writeln!(this.body, "  {} = load ptr, ptr {}", dv, dp);
+                        (dv, lv)
+                    }
+                };
+                let (c_ptr, c_len) = extract_vec(self, &args[0].1);
+                let c_off = self.emit_expr(&args[1].1);
+                let (a_ptr, a_len) = extract_vec(self, &args[2].1);
+                let a_off = self.emit_expr(&args[3].1);
+                let (w_ptr, w_len) = extract_vec(self, &args[4].1);
+                let w_byte_off = self.emit_expr(&args[5].1);
+                let ggml_type = self.emit_expr(&args[6].1);
+                let m = self.emit_expr(&args[7].1);
+                let n = self.emit_expr(&args[8].1);
+                let k = self.emit_expr(&args[9].1);
+                let _ = writeln!(
+                    self.body,
+                    "  call void @zelo_gpu_matmul_gguf_off(ptr {}, i64 {}, i64 {}, ptr {}, i64 {}, i64 {}, ptr {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {})",
+                    c_ptr, c_len, c_off, a_ptr, a_len, a_off, w_ptr, w_len, w_byte_off, ggml_type, m, n, k
+                );
+                self.gpu_dirty = true;
+                return "0".to_string();
+            }
             "sha256_bench" => {
                 let a = self.emit_expr(&args[0].1);
                 let b = self.emit_expr(&args[1].1);
@@ -6904,6 +7011,298 @@ fn compute_gpu_write_mask(body: &HirBlock, bindings: &[GpuPtrBinding]) -> u64 {
         }
     }
     mask
+}
+
+fn compute_cpu_only_vecs(blk: &HirBlock) -> HashSet<String> {
+    let mut candidates = HashSet::new();
+    let mut escaped = HashSet::new();
+    fn visit_lvalue(lv: &HirLValue, escaped: &mut HashSet<String>) {
+        match lv {
+            HirLValue::Var { name, .. } => {
+                escaped.insert(name.clone());
+            }
+            HirLValue::VecIndex { base, index, .. } => {
+                // Direct `v[i] = x` does NOT escape `v` (only nested lvalue or index might).
+                if !matches!(base.as_ref(), HirLValue::Var { .. }) {
+                    visit_lvalue(base, escaped);
+                }
+                visit_expr(index, escaped);
+            }
+            HirLValue::TableColIndex { index, .. } => {
+                visit_expr(index, escaped);
+            }
+            HirLValue::Field { base, .. } => visit_lvalue(base, escaped),
+            HirLValue::SharedIndex { row, col, .. } => {
+                visit_expr(row, escaped);
+                if let Some(c) = col {
+                    visit_expr(c, escaped);
+                }
+            }
+        }
+    }
+    fn visit_expr(e: &HirExpr, escaped: &mut HashSet<String>) {
+        match &e.kind {
+            HirExprKind::Var(n) => {
+                escaped.insert(n.clone());
+            }
+            HirExprKind::VecIndex { vec, index } => {
+                if !matches!(&vec.kind, HirExprKind::Var(_)) {
+                    visit_expr(vec, escaped);
+                }
+                visit_expr(index, escaped);
+            }
+            HirExprKind::VecLen { vec } => {
+                if !matches!(&vec.kind, HirExprKind::Var(_)) {
+                    visit_expr(vec, escaped);
+                }
+            }
+            HirExprKind::VecPush { vec, value } => {
+                if !matches!(&vec.kind, HirExprKind::Var(_)) {
+                    visit_expr(vec, escaped);
+                }
+                visit_expr(value, escaped);
+            }
+            HirExprKind::VecSlice { base, start, end, .. } => {
+                visit_expr(base, escaped);
+                visit_expr(start, escaped);
+                visit_expr(end, escaped);
+            }
+            HirExprKind::Binary { lhs, rhs, .. } => {
+                visit_expr(lhs, escaped);
+                visit_expr(rhs, escaped);
+            }
+            HirExprKind::Unary { operand, .. }
+            | HirExprKind::Cast { expr: operand, .. }
+            | HirExprKind::Field { base: operand, .. }
+            | HirExprKind::TableLen { table: operand, .. } => visit_expr(operand, escaped),
+            HirExprKind::TableColIndex { table, index, .. } => {
+                visit_expr(table, escaped);
+                visit_expr(index, escaped);
+            }
+            HirExprKind::TablePush { table, values, .. } => {
+                visit_expr(table, escaped);
+                for v in values {
+                    visit_expr(v, escaped);
+                }
+            }
+            HirExprKind::Call { args, .. } => {
+                for (_, a) in args {
+                    visit_expr(a, escaped);
+                }
+            }
+            HirExprKind::StructLit { fields, .. } => {
+                for (_, v) in fields {
+                    visit_expr(v, escaped);
+                }
+            }
+            HirExprKind::EnumLit { payload, .. } => {
+                for v in payload {
+                    visit_expr(v, escaped);
+                }
+            }
+            HirExprKind::IfExpr { cond, then_block, else_block } => {
+                visit_expr(cond, escaped);
+                visit_block_escape(then_block, escaped);
+                visit_block_escape(else_block, escaped);
+            }
+            HirExprKind::Match { scrutinee, arms } => {
+                visit_expr(scrutinee, escaped);
+                for a in arms {
+                    visit_block_escape(&a.body, escaped);
+                }
+            }
+            HirExprKind::ParReduce { init, start, end, body, .. } => {
+                visit_expr(init, escaped);
+                visit_expr(start, escaped);
+                visit_expr(end, escaped);
+                visit_block_escape(body, escaped);
+            }
+            _ => {}
+        }
+    }
+    fn visit_block_escape(b: &HirBlock, escaped: &mut HashSet<String>) {
+        for s in &b.stmts {
+            match s {
+                HirStmt::Let { value, .. }
+                | HirStmt::Expr(value)
+                | HirStmt::Assert { cond: value, .. } => visit_expr(value, escaped),
+                HirStmt::Assign { target, value, .. } => {
+                    visit_lvalue(target, escaped);
+                    visit_expr(value, escaped);
+                }
+                HirStmt::If { cond, then_block, else_block, .. } => {
+                    visit_expr(cond, escaped);
+                    visit_block_escape(then_block, escaped);
+                    if let Some(eb) = else_block {
+                        visit_block_escape(eb, escaped);
+                    }
+                }
+                HirStmt::While { cond, body, .. } => {
+                    visit_expr(cond, escaped);
+                    visit_block_escape(body, escaped);
+                }
+                HirStmt::ForRange { start, end, exec, body, .. } => {
+                    visit_expr(start, escaped);
+                    visit_expr(end, escaped);
+                    if matches!(exec, ExecSpace::Gpu) {
+                        // Any var touched inside a GPU loop escapes unconditionally.
+                        let mut gvars = HashSet::new();
+                        collect_all_vars_block(body, &mut gvars);
+                        escaped.extend(gvars);
+                    } else {
+                        visit_block_escape(body, escaped);
+                    }
+                }
+                HirStmt::Return { value: Some(v), .. } => visit_expr(v, escaped),
+                HirStmt::Become { args, .. } => {
+                    for (_, a) in args {
+                        visit_expr(a, escaped);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(tail) = &b.tail_expr {
+            visit_expr(tail, escaped);
+        }
+    }
+    fn collect_candidates(b: &HirBlock, out: &mut HashSet<String>) {
+        for s in &b.stmts {
+            match s {
+                HirStmt::Let { name, value, .. } => {
+                    if matches!(value.kind, HirExprKind::VecNew { .. }) {
+                        out.insert(name.clone());
+                    }
+                }
+                HirStmt::If { then_block, else_block, .. } => {
+                    collect_candidates(then_block, out);
+                    if let Some(eb) = else_block {
+                        collect_candidates(eb, out);
+                    }
+                }
+                HirStmt::While { body, .. }
+                | HirStmt::ForRange { body, .. } => collect_candidates(body, out),
+                _ => {}
+            }
+        }
+    }
+    fn collect_all_vars_expr(e: &HirExpr, out: &mut HashSet<String>) {
+        match &e.kind {
+            HirExprKind::Var(n) => {
+                out.insert(n.clone());
+            }
+            HirExprKind::VecIndex { vec, index } => {
+                collect_all_vars_expr(vec, out);
+                collect_all_vars_expr(index, out);
+            }
+            HirExprKind::VecLen { vec } => collect_all_vars_expr(vec, out),
+            HirExprKind::VecPush { vec, value } => {
+                collect_all_vars_expr(vec, out);
+                collect_all_vars_expr(value, out);
+            }
+            HirExprKind::VecSlice { base, start, end, .. } => {
+                collect_all_vars_expr(base, out);
+                collect_all_vars_expr(start, out);
+                collect_all_vars_expr(end, out);
+            }
+            HirExprKind::Binary { lhs, rhs, .. } => {
+                collect_all_vars_expr(lhs, out);
+                collect_all_vars_expr(rhs, out);
+            }
+            HirExprKind::Unary { operand, .. }
+            | HirExprKind::Cast { expr: operand, .. }
+            | HirExprKind::Field { base: operand, .. }
+            | HirExprKind::TableLen { table: operand, .. } => collect_all_vars_expr(operand, out),
+            HirExprKind::TableColIndex { table, index, .. } => {
+                collect_all_vars_expr(table, out);
+                collect_all_vars_expr(index, out);
+            }
+            HirExprKind::Call { args, .. } => {
+                for (_, a) in args {
+                    collect_all_vars_expr(a, out);
+                }
+            }
+            HirExprKind::IfExpr { cond, then_block, else_block } => {
+                collect_all_vars_expr(cond, out);
+                collect_all_vars_block(then_block, out);
+                collect_all_vars_block(else_block, out);
+            }
+            HirExprKind::Match { scrutinee, arms } => {
+                collect_all_vars_expr(scrutinee, out);
+                for a in arms {
+                    collect_all_vars_block(&a.body, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    fn collect_all_vars_block(b: &HirBlock, out: &mut HashSet<String>) {
+        for s in &b.stmts {
+            match s {
+                HirStmt::Let { value, .. }
+                | HirStmt::Expr(value)
+                | HirStmt::Assert { cond: value, .. } => collect_all_vars_expr(value, out),
+                HirStmt::Assign { target, value, .. } => {
+                    let mut cur = target;
+                    loop {
+                        match cur {
+                            HirLValue::Var { name, .. } => {
+                                out.insert(name.clone());
+                                break;
+                            }
+                            HirLValue::VecIndex { base, index, .. } => {
+                                collect_all_vars_expr(index, out);
+                                cur = base;
+                            }
+                            HirLValue::TableColIndex { index, .. } => {
+                                collect_all_vars_expr(index, out);
+                                break;
+                            }
+                            HirLValue::Field { base, .. } => cur = base,
+                            HirLValue::SharedIndex { row, col, .. } => {
+                                collect_all_vars_expr(row, out);
+                                if let Some(c) = col {
+                                    collect_all_vars_expr(c, out);
+                                }
+                                break;
+                            }
+                        }
+                    }
+                    collect_all_vars_expr(value, out);
+                }
+                HirStmt::If { cond, then_block, else_block, .. } => {
+                    collect_all_vars_expr(cond, out);
+                    collect_all_vars_block(then_block, out);
+                    if let Some(eb) = else_block {
+                        collect_all_vars_block(eb, out);
+                    }
+                }
+                HirStmt::While { cond, body, .. } => {
+                    collect_all_vars_expr(cond, out);
+                    collect_all_vars_block(body, out);
+                }
+                HirStmt::ForRange { start, end, body, .. } => {
+                    collect_all_vars_expr(start, out);
+                    collect_all_vars_expr(end, out);
+                    collect_all_vars_block(body, out);
+                }
+                HirStmt::Return { value: Some(v), .. } => collect_all_vars_expr(v, out),
+                HirStmt::Become { args, .. } => {
+                    for (_, a) in args {
+                        collect_all_vars_expr(a, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(tail) = &b.tail_expr {
+            collect_all_vars_expr(tail, out);
+        }
+    }
+    collect_candidates(blk, &mut candidates);
+    visit_block_escape(blk, &mut escaped);
+    candidates.retain(|name| !escaped.contains(name));
+    candidates
 }
 
 fn block_touches_containers(blk: &HirBlock) -> bool {

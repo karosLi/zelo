@@ -10,3 +10,48 @@ fn is_gguf_file(path: str) -> bool with fs.Read {
     let magic = fs.read_u64_le(path, 0) & 4294967295
     magic == 1179993927
 }
+
+fn align16(x: i64) -> i64 {
+    let rem = x % 16
+    if rem == 0 {
+        x
+    } else {
+        x + (16 - rem)
+    }
+}
+
+fn gguf_type_name(t: i64) -> str {
+    if t == 1 {
+        "f16"
+    } else if t == 2 {
+        "q4_0"
+    } else if t == 3 {
+        "q4_1"
+    } else if t == 6 {
+        "q5_0"
+    } else if t == 7 {
+        "q5_1"
+    } else if t == 8 {
+        "q8_0"
+    } else if t == 12 {
+        "q4_k"
+    } else if t == 13 {
+        "q5_k"
+    } else if t == 14 {
+        "q6_k"
+    } else if t == 30 {
+        "bf16"
+    } else if t == 0 {
+        "f32"
+    } else {
+        "unknown"
+    }
+}
+
+fn gguf_type_bit(t: i64) -> i64 {
+    if t >= 0 && t < 62 {
+        1 << t
+    } else {
+        0
+    }
+}

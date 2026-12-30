@@ -5240,6 +5240,7 @@ impl<'a> FnCodegen<'a> {
             "crc32c_bench" | "sha256_bench" | "base64_bench" | "sort_bench" | "map_bench"
             | "heap_bench" | "json_bench" | "churn_bench" | "gpu_matmul_f32"
             | "gpu_matmul_f16" | "gpu_matmul_f16_off" | "gpu_matmul_q8_off" | "gpu_matmul_q4_off"
+            | "gpu_matmul_gguf_off"
             | "gpu_flash_attn_f16kv" | "gpu_flash_attn_f32kv" | "gpu_sync" | "gpu_barrier"
             | "__map_new_generic" | "__map_clear" | "__map_next_slot"
             | "__map_slot_key" | "__map_slot_val" | "__map_insert_generic"
@@ -5247,7 +5248,8 @@ impl<'a> FnCodegen<'a> {
             | "__map_contains_generic" | "__map_remove_generic"
             | "__rt_json_tape_stringify"
             | "gguf_open" | "gguf_close" | "gguf_meta_i64" | "gguf_meta_f64" | "gguf_meta_str"
-            | "gguf_has_tensor" | "gguf_tensor_dim" | "gguf_quant_mode" | "gguf_export_bpe_text"
+            | "gguf_has_tensor" | "gguf_tensor_dim" | "gguf_tensor_type" | "gguf_tensor_bytes"
+            | "gguf_copy_raw_into" | "gguf_quant_mode" | "gguf_export_bpe_text"
             | "gguf_load_1d_f32_into" | "gguf_load_embed_f16_into"
             | "gguf_load_mat_f16_into" | "gguf_load_mat_q8_into" | "gguf_load_mat_q4_into" => {
                 return Err(format!("builtin `{}` requires Metal/generic-map runtime (LLVM backend)", callee));

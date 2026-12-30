@@ -440,16 +440,20 @@ void *zelo_realloc_aligned(void *old_ptr, size_t old_bytes, size_t new_bytes) {
     return p;
 }
 
-// Fast 16B-aligned pure-CPU heap allocator + 1-slot TLS large-buffer reuse bin (1 MiB..32 MiB).
-#define ZELO_LARGE_BIN_MIN ((size_t)1u << 20)
-#define ZELO_LARGE_BIN_MAX ((size_t)32u << 20)
+// Fast 16B-aligned pure-CPU heap allocator + 4-slot LRU TLS large-buffer cache (64 KiB..64 MiB).
+#define ZELO_LARGE_BIN_MIN ((size_t)64u << 10)
+#define ZELO_LARGE_BIN_MAX ((size_t)64u << 20)
+#define ZELO_LARGE_CACHE_SLOTS 4
 
 typedef struct {
-    void *ptr;
-    size_t cap;
-} ZeloTlsLargeBin;
+    struct {
+        void *ptr;
+        size_t cap;
+    } slots[ZELO_LARGE_CACHE_SLOTS];
+    int count;
+} ZeloTlsLargeCache;
 
-static _Thread_local ZeloTlsLargeBin tls_cpu_large_bin = { NULL, 0 };
+static _Thread_local ZeloTlsLargeCache tls_cpu_large_cache = { { { NULL, 0 } }, 0 };
 static pthread_once_t g_large_bin_key_once = PTHREAD_ONCE_INIT;
 static pthread_key_t g_large_bin_key;
 
@@ -464,13 +468,47 @@ static inline size_t zelo_usable_alloc_size(const void *ptr) {
 #endif
 }
 
+static void zelo_large_cache_free_all(void) {
+    for (int i = 0; i < tls_cpu_large_cache.count; i++) {
+        if (tls_cpu_large_cache.slots[i].ptr) {
+            free(tls_cpu_large_cache.slots[i].ptr);
+            tls_cpu_large_cache.slots[i].ptr = NULL;
+            tls_cpu_large_cache.slots[i].cap = 0;
+        }
+    }
+    tls_cpu_large_cache.count = 0;
+}
+
+static inline void *zelo_large_cache_pop(size_t bytes) {
+    if (bytes < ZELO_LARGE_BIN_MIN || bytes > ZELO_LARGE_BIN_MAX || tls_cpu_large_cache.count <= 0) {
+        return NULL;
+    }
+    int best = -1;
+    size_t best_cap = 0;
+    size_t max_cap = bytes * 2;
+    for (int i = 0; i < tls_cpu_large_cache.count; i++) {
+        size_t cap = tls_cpu_large_cache.slots[i].cap;
+        if (cap >= bytes && cap <= max_cap) {
+            if (best < 0 || cap < best_cap) {
+                best = i;
+                best_cap = cap;
+            }
+        }
+    }
+    if (best < 0) return NULL;
+    void *p = tls_cpu_large_cache.slots[best].ptr;
+    for (int i = best; i < tls_cpu_large_cache.count - 1; i++) {
+        tls_cpu_large_cache.slots[i] = tls_cpu_large_cache.slots[i + 1];
+    }
+    tls_cpu_large_cache.count--;
+    tls_cpu_large_cache.slots[tls_cpu_large_cache.count].ptr = NULL;
+    tls_cpu_large_cache.slots[tls_cpu_large_cache.count].cap = 0;
+    return p;
+}
+
 static void zelo_large_bin_tls_dtor(void *p) {
     (void)p;
-    if (tls_cpu_large_bin.ptr) {
-        free(tls_cpu_large_bin.ptr);
-        tls_cpu_large_bin.ptr = NULL;
-        tls_cpu_large_bin.cap = 0;
-    }
+    zelo_large_cache_free_all();
 }
 
 static void zelo_large_bin_init_key(void) {
@@ -479,11 +517,7 @@ static void zelo_large_bin_init_key(void) {
 
 __attribute__((destructor))
 static void zelo_large_bin_proc_dtor(void) {
-    if (tls_cpu_large_bin.ptr) {
-        free(tls_cpu_large_bin.ptr);
-        tls_cpu_large_bin.ptr = NULL;
-        tls_cpu_large_bin.cap = 0;
-    }
+    zelo_large_cache_free_all();
     if (g_recycle_ptr) {
         free(g_recycle_ptr);
         g_recycle_ptr = NULL;
@@ -493,19 +527,12 @@ static void zelo_large_bin_proc_dtor(void) {
 
 void *zelo_alloc_cpu(size_t bytes) {
     if (bytes < 16) bytes = 16;
-    if (__builtin_expect(tls_cpu_large_bin.ptr != NULL, 0)) {
-        if (bytes >= ZELO_LARGE_BIN_MIN && tls_cpu_large_bin.cap >= bytes && tls_cpu_large_bin.cap <= bytes * 2) {
-            void *p = tls_cpu_large_bin.ptr;
-            tls_cpu_large_bin.ptr = NULL;
-            tls_cpu_large_bin.cap = 0;
+    if (__builtin_expect(tls_cpu_large_cache.count > 0 && bytes >= ZELO_LARGE_BIN_MIN && bytes <= ZELO_LARGE_BIN_MAX, 0)) {
+        void *p = zelo_large_cache_pop(bytes);
+        if (p) {
             atomic_fetch_add_explicit(&g_zelo_live_allocs, 1, memory_order_relaxed);
             zelo_trap_track_add(p, 0);
             return p;
-        }
-        if (bytes >= ZELO_LARGE_BIN_MIN) {
-            free(tls_cpu_large_bin.ptr);
-            tls_cpu_large_bin.ptr = NULL;
-            tls_cpu_large_bin.cap = 0;
         }
     }
     void *p = malloc(bytes);
@@ -517,6 +544,15 @@ void *zelo_alloc_cpu(size_t bytes) {
 
 void *zelo_alloc_cpu_zeroed(size_t bytes) {
     if (bytes < 16) bytes = 16;
+    if (__builtin_expect(tls_cpu_large_cache.count > 0 && bytes >= ZELO_LARGE_BIN_MIN && bytes <= ZELO_LARGE_BIN_MAX, 0)) {
+        void *p = zelo_large_cache_pop(bytes);
+        if (p) {
+            memset(p, 0, bytes);
+            atomic_fetch_add_explicit(&g_zelo_live_allocs, 1, memory_order_relaxed);
+            zelo_trap_track_add(p, 0);
+            return p;
+        }
+    }
     void *p = calloc(1, bytes);
     if (!p) abort();
     atomic_fetch_add_explicit(&g_zelo_live_allocs, 1, memory_order_relaxed);
@@ -588,11 +624,27 @@ void zelo_free_aligned(void *ptr) {
         if (pthread_getspecific(g_large_bin_key) == NULL) {
             pthread_setspecific(g_large_bin_key, (const void *)1);
         }
-        if (tls_cpu_large_bin.ptr) {
-            free(tls_cpu_large_bin.ptr);
+        if (tls_cpu_large_cache.count == ZELO_LARGE_CACHE_SLOTS) {
+            void *evicted_ptr = tls_cpu_large_cache.slots[ZELO_LARGE_CACHE_SLOTS - 1].ptr;
+            size_t evicted_cap = tls_cpu_large_cache.slots[ZELO_LARGE_CACHE_SLOTS - 1].cap;
+#ifdef MADV_FREE
+            if (evicted_cap >= (1u << 20)) {
+                free(evicted_ptr);
+            } else {
+                free(evicted_ptr);
+            }
+#else
+            (void)evicted_cap;
+            free(evicted_ptr);
+#endif
+            tls_cpu_large_cache.count = ZELO_LARGE_CACHE_SLOTS - 1;
         }
-        tls_cpu_large_bin.ptr = ptr;
-        tls_cpu_large_bin.cap = usz;
+        for (int i = tls_cpu_large_cache.count; i > 0; i--) {
+            tls_cpu_large_cache.slots[i] = tls_cpu_large_cache.slots[i - 1];
+        }
+        tls_cpu_large_cache.slots[0].ptr = ptr;
+        tls_cpu_large_cache.slots[0].cap = usz;
+        tls_cpu_large_cache.count++;
         return;
     }
     free(ptr);
@@ -7580,7 +7632,9 @@ static size_t gguf_row_bytes(uint32_t ttype, uint64_t ne0) {
         case 7: return (size_t)(ne0 / 32) * 24;
         case 8: return (size_t)(ne0 / 32) * 34;
         case 12: return (size_t)(ne0 / 256) * 144;
+        case 13: return (ne0 % 256 == 0) ? (size_t)(ne0 / 256) * 176 : 0;
         case 14: return (size_t)(ne0 / 256) * 210;
+        case 30: return (size_t)ne0 * 2;
         default: return 0;
     }
 }
@@ -7708,6 +7762,40 @@ static void gguf_dequant_row(const uint8_t *src, uint32_t ttype, uint64_t ne0, f
             }
             return;
         }
+        case 13: { /* Q5_K: 176 B / 256 elems */
+            uint64_t nb = ne0 / 256;
+            for (uint64_t b = 0; b < nb; b++) {
+                const uint8_t *blk = src + b * 176;
+                float d = gguf_f16_to_f32(gguf_rd_u16(blk));
+                float dmin = gguf_f16_to_f32(gguf_rd_u16(blk + 2));
+                const uint8_t *scales = blk + 4;
+                const uint8_t *qh = blk + 16;
+                const uint8_t *ql = blk + 48;
+                float *y = dst + b * 256;
+                uint8_t u1 = 1, u2 = 2;
+                int is = 0;
+                for (int j = 0; j < 256; j += 64) {
+                    uint8_t sc, m;
+                    gguf_get_scale_min_k4(is + 0, scales, &sc, &m);
+                    float d1 = d * (float)sc;
+                    float m1 = dmin * (float)m;
+                    gguf_get_scale_min_k4(is + 1, scales, &sc, &m);
+                    float d2 = d * (float)sc;
+                    float m2 = dmin * (float)m;
+                    for (int l = 0; l < 32; l++) {
+                        *y++ = d1 * (float)((ql[l] & 0x0F) + ((qh[l] & u1) ? 16 : 0)) - m1;
+                    }
+                    for (int l = 0; l < 32; l++) {
+                        *y++ = d2 * (float)((ql[l] >> 4) + ((qh[l] & u2) ? 16 : 0)) - m2;
+                    }
+                    ql += 32;
+                    is += 2;
+                    u1 = (uint8_t)(u1 << 2);
+                    u2 = (uint8_t)(u2 << 2);
+                }
+            }
+            return;
+        }
         case 14: { /* Q6_K: 210 B / 256 elems */
             uint64_t nb = ne0 / 256;
             for (uint64_t b = 0; b < nb; b++) {
@@ -7737,6 +7825,12 @@ static void gguf_dequant_row(const uint8_t *src, uint32_t ttype, uint64_t ne0, f
             }
             return;
         }
+        case 30: /* BF16: 2 B / 1 elem */
+            for (uint64_t i = 0; i < ne0; i++) {
+                uint32_t bits = ((uint32_t)gguf_rd_u16(src + i * 2)) << 16;
+                memcpy(&dst[i], &bits, 4);
+            }
+            return;
         default:
             memset(dst, 0, (size_t)ne0 * sizeof(float));
             return;
@@ -8192,6 +8286,15 @@ typedef struct {
 
 static void gguf_embed_f16_worker(int64_t start, int64_t end, void *arg) {
     const GgufLoadCtx *c = (const GgufLoadCtx *)arg;
+    if (c->ttype == 1) {
+        size_t nbytes = (size_t)c->ne0 * 2;
+        for (int64_t r = start; r < end; r++) {
+            const uint8_t *src_row = c->src_base + (size_t)r * c->row_bytes;
+            uint16_t *o = c->dst_f16 + (size_t)r * c->ne0;
+            memcpy(o, src_row, nbytes);
+        }
+        return;
+    }
     float *row_buf = (float *)malloc((size_t)c->ne0 * sizeof(float));
     if (!row_buf) return;
     for (int64_t r = start; r < end; r++) {
@@ -8392,4 +8495,79 @@ int64_t zelo_gguf_load_mat_q4_into(ZeloVecRT *dst_q, int64_t q_off, ZeloVecRT *d
     ctx.dst_sc = ((uint16_t *)dst_sc->data) + sc_off;
     zelo_par_for_tiles((int64_t)(ne1 / 32), 1, gguf_mat_q4_worker, &ctx);
     return (int64_t)(ne0 * ne1);
+}
+
+static size_t gguf_tensor_total_bytes(const ZeloGguf *g, const ZeloGgufTensor *t) {
+    if (!g || !t || t->n_dims == 0) return 0;
+    uint64_t ne0 = t->dims[0];
+    size_t rb = gguf_row_bytes(t->ttype, ne0);
+    if (rb == 0) return 0;
+    uint64_t rows = 1;
+    for (uint32_t d = 1; d < t->n_dims; d++) {
+        uint64_t dim = t->dims[d];
+        if (dim == 0) return 0;
+        if (rows > UINT64_MAX / dim) return 0;
+        rows *= dim;
+    }
+    if (rows > (uint64_t)SIZE_MAX / rb) return 0;
+    size_t total = (size_t)rows * rb;
+    if (total == 0) return 0;
+    if ((uint64_t)t->offset > (uint64_t)g->file_size) return 0;
+    if ((uint64_t)g->data_base > (uint64_t)g->file_size - (uint64_t)t->offset) return 0;
+    size_t start = g->data_base + (size_t)t->offset;
+    if (total > g->file_size - start) return 0;
+    return total;
+}
+
+typedef struct {
+    const uint8_t *src;
+    uint8_t *dst;
+    size_t total_bytes;
+} GgufRawCopyCtx;
+
+static void gguf_raw_copy_worker(int64_t start, int64_t end, void *arg) {
+    const GgufRawCopyCtx *c = (const GgufRawCopyCtx *)arg;
+    const size_t chunk = (size_t)1u << 20; /* 1 MiB */
+    size_t off = (size_t)start * chunk;
+    size_t lim = (size_t)end * chunk;
+    if (lim > c->total_bytes) lim = c->total_bytes;
+    if (off < lim) {
+        memcpy(c->dst + off, c->src + off, lim - off);
+    }
+}
+
+int64_t zelo_gguf_tensor_type(int64_t h, const char *name) {
+    const ZeloGgufTensor *t = gguf_find_tensor(gguf_get(h), name);
+    if (!t) return -1;
+    return (int64_t)t->ttype;
+}
+
+int64_t zelo_gguf_tensor_bytes(int64_t h, const char *name) {
+    const ZeloGguf *g = gguf_get(h);
+    const ZeloGgufTensor *t = gguf_find_tensor(g, name);
+    if (!g || !t) return 0;
+    size_t total = gguf_tensor_total_bytes(g, t);
+    if (total > (size_t)INT64_MAX) return 0;
+    return (int64_t)total;
+}
+
+int64_t zelo_gguf_copy_raw_into(ZeloVecRT *dst_u8, int64_t byte_off, int64_t h, const char *name) {
+    const ZeloGguf *g = gguf_get(h);
+    const ZeloGgufTensor *t = gguf_find_tensor(g, name);
+    if (!g || !t || !dst_u8 || !dst_u8->data || byte_off < 0) return 0;
+    size_t total = gguf_tensor_total_bytes(g, t);
+    if (total == 0 || total > (size_t)INT64_MAX) return 0;
+    if ((uint64_t)byte_off > (uint64_t)dst_u8->len) return 0;
+    if ((uint64_t)total > (uint64_t)dst_u8->len - (uint64_t)byte_off) return 0;
+    const uint8_t *src = g->base + g->data_base + (size_t)t->offset;
+    uint8_t *dst = ((uint8_t *)dst_u8->data) + (size_t)byte_off;
+    if (total < ((size_t)4u << 20)) {
+        memcpy(dst, src, total);
+    } else {
+        const size_t chunk = (size_t)1u << 20; /* 1 MiB */
+        int64_t n_chunks = (int64_t)((total + chunk - 1) / chunk);
+        GgufRawCopyCtx ctx = { src, dst, total };
+        zelo_par_for_tiles(n_chunks, 1, gguf_raw_copy_worker, &ctx);
+    }
+    return (int64_t)total;
 }

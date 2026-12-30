@@ -89,8 +89,8 @@ Usage:\n  \
   zelo check <file.zl> [--diag-format json] [--incremental]\n  \
   zelo fix <file.zl> [--dry-run] [--json]\n  \
   zelo proofs <file.zl> [--json]\n  \
-  zelo build <file.zl> [--dev | --release | --supercompile | --lib] [--header <out.h>] [--emit-python <out.py>] [--emit-swift <dir|out.swift>] [--no-cache] [--target macos-arm64|linux-x64|wasm32] [-o <out>]\n  \
-  zelo run <file.zl> [--jit | --dev | --release] [-- <args...>]\n  \
+  zelo build <file.zl> [--dev | --release | --supercompile | --lib] [--no-proof-elision] [--no-alg-opt] [--header <out.h>] [--emit-python <out.py>] [--emit-swift <dir|out.swift>] [--no-cache] [--target macos-arm64|linux-x64|wasm32] [-o <out>]\n  \
+  zelo run <file.zl> [--jit | --dev | --release] [--no-proof-elision] [--no-alg-opt] [-- <args...>]\n  \
   zelo test [path] [--filter <substr>] [--release] [--json]\n  \
   zelo bench [path...] [--filter <substr>] [--iters N] [--samples S] [--dev] [--json]\n  \
   zelo doc [path...] [-o <dir>] [--std] [--format md|html|both]\n  \
@@ -614,6 +614,7 @@ fn cmd_build(args: &[String]) -> i32 {
     let mut quiet = false;
     let mut no_cache = false;
     let mut no_proof_elision = false;
+    let mut no_alg_opt = false;
     let mut elf_compact = false;
     let mut build_lib = false;
 
@@ -647,6 +648,10 @@ fn cmd_build(args: &[String]) -> i32 {
             }
             "--no-proof-elision" => {
                 no_proof_elision = true;
+                i += 1;
+            }
+            "--no-alg-opt" => {
+                no_alg_opt = true;
                 i += 1;
             }
             "--supercompile" => {
@@ -729,8 +734,15 @@ fn cmd_build(args: &[String]) -> i32 {
 
     // Persistent content-addressed artifact cache (SHA-256 over transitive sources + mode + target + runtime)
     let rt_path = find_runtime_c();
-    let artifact_cache_path =
-        compute_artifact_cache_path(&loaded_files, mode, target, &rt_path, no_proof_elision, elf_compact);
+    let artifact_cache_path = compute_artifact_cache_path(
+        &loaded_files,
+        mode,
+        target,
+        &rt_path,
+        no_proof_elision,
+        no_alg_opt,
+        elf_compact,
+    );
     if !build_lib && !no_cache && artifact_cache_path.exists() {
         if let Ok(sz) = restore_cached_artifact(&artifact_cache_path, &out, target != TargetKind::Wasm32) {
             if !quiet {
@@ -765,10 +777,8 @@ fn cmd_build(args: &[String]) -> i32 {
     };
     let opt = if no_proof_elision {
         zelo_opt::OptStats::default()
-    } else if mode == BuildMode::DevDirect {
-        zelo_opt::optimize_program_no_closed_form(&mut hir)
     } else {
-        optimize_program(&mut hir)
+        zelo_opt::optimize_program_with_flags(&mut hir, mode != BuildMode::DevDirect, !no_alg_opt)
     };
 
     if build_lib {
@@ -1009,6 +1019,7 @@ fn cmd_run(args: &[String]) -> i32 {
     let mut use_jit = false;
     let mut release = false;
     let mut no_proof_elision = false;
+    let mut no_alg_opt = false;
     let mut prog_args: Vec<String> = Vec::new();
     let mut after_sep = false;
 
@@ -1023,6 +1034,7 @@ fn cmd_run(args: &[String]) -> i32 {
             "--release" | "-O3" => release = true,
             "--dev" => use_jit = false,
             "--no-proof-elision" => no_proof_elision = true,
+            "--no-alg-opt" => no_alg_opt = true,
             s if !s.starts_with('-') && file.is_none() => file = Some(s.to_string()),
             other => prog_args.push(other.to_string()),
         }
@@ -1059,7 +1071,7 @@ fn cmd_run(args: &[String]) -> i32 {
         verified_proofs
     };
     if !no_proof_elision {
-        let _ = optimize_program(&mut hir);
+        let _ = zelo_opt::optimize_program_with_flags(&mut hir, release, !no_alg_opt);
     }
 
     // Fast path: in-process Apple Silicon ARM64 `MAP_JIT`!
@@ -1139,12 +1151,13 @@ fn compute_artifact_cache_path(
     target: TargetKind,
     rt_path: &Path,
     no_proof_elision: bool,
+    no_alg_opt: bool,
     elf_compact: bool,
 ) -> PathBuf {
     let mut material = Vec::with_capacity(4096);
     material.extend_from_slice(VERSION.as_bytes());
     material.extend_from_slice(
-        format!("|{:?}|{:?}|{}|{}|", mode, target, no_proof_elision, elf_compact).as_bytes(),
+        format!("|{:?}|{:?}|{}|{}|{}|", mode, target, no_proof_elision, no_alg_opt, elf_compact).as_bytes(),
     );
     let mut sorted: Vec<&PathBuf> = loaded_files.iter().collect();
     sorted.sort();

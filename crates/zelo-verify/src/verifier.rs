@@ -44,6 +44,7 @@ pub struct ProofReport {
     pub unproved: Vec<UnprovedSite>,
     pub proved_bounds_spans: HashSet<ProofKey>,
     pub proved_div0_spans: HashSet<ProofKey>,
+    pub proved_push_spans: HashSet<ProofKey>,
     pub proved_ensures_spans: HashSet<ProofKey>,
     pub total_bounds_sites: usize,
     pub total_div_sites: usize,
@@ -57,6 +58,10 @@ impl ProofReport {
 
     pub fn proved_div0_count(&self) -> usize {
         self.proved_div0_spans.len()
+    }
+
+    pub fn proved_push_count(&self) -> usize {
+        self.proved_push_spans.len()
     }
 
     pub fn to_json(&self) -> String {
@@ -160,6 +165,7 @@ pub fn verify_program(prog: &HirProgram) -> Result<ProofReport, Vec<Diagnostic>>
             unproved_ensures_spans: HashSet::new(),
             unproved_bounds_spans: HashSet::new(),
             unproved_div0_spans: HashSet::new(),
+            unproved_push_spans: HashSet::new(),
             in_requires_assumption: false,
             loop_break_stack: Vec::new(),
             report: &mut report,
@@ -174,6 +180,9 @@ pub fn verify_program(prog: &HirProgram) -> Result<ProofReport, Vec<Diagnostic>>
         }
         for sp in &verifier.unproved_div0_spans {
             verifier.report.proved_div0_spans.remove(sp);
+        }
+        for sp in &verifier.unproved_push_spans {
+            verifier.report.proved_push_spans.remove(sp);
         }
     }
 
@@ -196,6 +205,7 @@ struct FnVerifier<'a> {
     unproved_ensures_spans: HashSet<ProofKey>,
     unproved_bounds_spans: HashSet<ProofKey>,
     unproved_div0_spans: HashSet<ProofKey>,
+    unproved_push_spans: HashSet<ProofKey>,
     in_requires_assumption: bool,
     loop_break_stack: Vec<Vec<Octagon>>,
     report: &'a mut ProofReport,
@@ -425,6 +435,56 @@ impl<'a> FnVerifier<'a> {
                     self.constrain_var_le_expr(var, end, -1, &mut loop_oct);
                 }
                 loop_oct.close();
+
+                // Sound Octagon-proved single-push capacity-check elision (`Vec::with_capacity` + `for i in S0..end { v.push(x) }`)
+                let mut post_loop_len_update: Option<String> = None;
+                if !*inclusive {
+                    if let Some((vname, push_span, push_val)) = find_clean_single_push_loop(body) {
+                        let v_mutated = mutated.contains(&vname) || mutated.contains(&cap_var(&vname));
+                        let val_mutates_v = {
+                            let mut vm = HashSet::new();
+                            collect_mutated_vars_expr(push_val, self.fn_param_modes, &mut vm);
+                            vm.contains(&vname) || vm.contains(&len_var(&vname)) || vm.contains(&cap_var(&vname))
+                        };
+                        let bounds_stable = !expr_references_any(start, &mutated)
+                            && !expr_references_any(end, &mutated);
+                        if !v_mutated
+                            && !val_mutates_v
+                            && bounds_stable
+                            && !block_has_early_exit(body)
+                            && count_vec_pushes_in_block(body, &vname) == 1
+                        {
+                            let lv = len_var(&vname);
+                            let cv = cap_var(&vname);
+                            let l0_opt = match (oct.lower_bound(&lv), oct.upper_bound(&lv)) {
+                                (Some(lo), Some(hi)) if lo == hi => Some(lo),
+                                _ => None,
+                            };
+                            let s0_opt = eval_const_i64(start, self.const_vals);
+                            if let (Some(l0), Some(s0)) = (l0_opt, s0_opt) {
+                                let delta = l0.saturating_sub(s0);
+                                let push_key = (self.fn_name.clone(), push_span.start, push_span.end);
+                                let cap_ge_1 = loop_oct.lower_bound(&cv).is_some_and(|c| c >= 1);
+                                let within_cap = loop_oct
+                                    .diff_upper(var, &cv)
+                                    .is_some_and(|d| d <= (-1i64).saturating_sub(delta));
+                                if cap_ge_1 && within_cap {
+                                    self.report.proved_push_spans.insert(push_key);
+                                } else {
+                                    self.unproved_push_spans.insert(push_key);
+                                }
+                                if l0 == 0 && s0 == 0 {
+                                    if eval_expr_lower_bound(end, oct, self.const_vals)
+                                        .is_some_and(|lo| lo >= 0)
+                                    {
+                                        post_loop_len_update = Some(lv);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 self.loop_break_stack.push(Vec::new());
                 self.verify_block(body, &mut loop_oct);
                 let _ = self.loop_break_stack.pop();
@@ -434,6 +494,9 @@ impl<'a> FnVerifier<'a> {
                     oct.forget(m);
                 }
                 oct.forget(var);
+                if let Some(lv) = post_loop_len_update {
+                    self.assign_var_from_expr(&lv, end, oct);
+                }
                 oct.close();
             }
             HirStmt::GpuFor2D { row_var, col_var, r_start, r_end, c_start, c_end, body, .. } => {
@@ -524,6 +587,7 @@ impl<'a> FnVerifier<'a> {
                     self.abstract_forget_lvalue_mutations(target, oct);
                     if let HirLValue::Var { name, .. } = target {
                         oct.forget(&len_var(name));
+                        oct.forget(&cap_var(name));
                         match op {
                             AssignOp::Assign => self.assign_var_from_expr(name, value, oct),
                             AssignOp::AddAssign => {
@@ -728,6 +792,7 @@ impl<'a> FnVerifier<'a> {
                         if let Some(root) = expr_root_var_name(arg_expr) {
                             oct.forget(root);
                             oct.forget(&len_var(root));
+                            oct.forget(&cap_var(root));
                             invalidated = true;
                         }
                     }
@@ -905,14 +970,29 @@ impl<'a> FnVerifier<'a> {
         match &expr.kind {
             HirExprKind::VecNew { capacity, zeroed, .. } => {
                 let lv = len_var(name);
+                let cv = cap_var(name);
+                let snap = oct.clone();
                 oct.forget(&lv);
+                oct.forget(&cv);
                 if *zeroed {
                     if let Some(cap) = capacity {
                         self.assign_var_from_expr(&lv, cap, oct);
+                        if eval_expr_lower_bound(cap, &snap, self.const_vals).is_some_and(|lo| lo >= 0) {
+                            self.constrain_var_ge_expr(&cv, cap, oct);
+                            oct.close();
+                        }
                         return;
                     }
                 }
                 oct.add_eq_const(&lv, 0);
+                if let Some(cap) = capacity {
+                    oct.add_lower(&cv, 1);
+                    if eval_expr_lower_bound(cap, &snap, self.const_vals).is_some_and(|lo| lo >= 0) {
+                        self.constrain_var_ge_expr(&cv, cap, oct);
+                    }
+                } else {
+                    oct.add_lower(&cv, 8);
+                }
                 oct.close();
                 return;
             }
@@ -1030,9 +1110,11 @@ impl<'a> FnVerifier<'a> {
         }
         let snap = oct.clone();
         oct.forget(name);
-        if !name.starts_with("$len(") {
+        if !name.starts_with("$len(") && !name.starts_with("$cap(") {
             let lv = len_var(name);
+            let cv = cap_var(name);
             oct.forget(&lv);
+            oct.forget(&cv);
             if matches!(expr.ty, Ty::Vec(_) | Ty::Slice(_) | Ty::Table(_)) {
                 if let Some(src_name) = expr_var_path(expr) {
                     let slv = len_var(&src_name);
@@ -2050,6 +2132,176 @@ fn len_var(container: &str) -> String {
     format!("$len({})", container)
 }
 
+fn cap_var(container: &str) -> String {
+    format!("$cap({})", container)
+}
+
+fn eval_expr_lower_bound(expr: &HirExpr, oct: &Octagon, consts: &HashMap<String, i64>) -> Option<i64> {
+    if let Some(c) = eval_const_i64(expr, consts) {
+        return Some(c);
+    }
+    if let Some((v, off)) = as_linear_var_offset(expr, consts) {
+        return oct.lower_bound(&v).map(|lo| lo.saturating_add(off));
+    }
+    None
+}
+
+fn find_clean_single_push_loop(body: &HirBlock) -> Option<(String, Span, &HirExpr)> {
+    let mut found: Option<(String, Span, &HirExpr)> = None;
+    for stmt in &body.stmts {
+        if let HirStmt::Expr(e) = stmt {
+            if let HirExprKind::VecPush { vec, value } = &e.kind {
+                if let HirExprKind::Var(vname) = &vec.kind {
+                    if found.is_some() {
+                        return None;
+                    }
+                    found = Some((vname.clone(), e.span, value.as_ref()));
+                } else {
+                    return None;
+                }
+            }
+        }
+    }
+    if let Some(tail) = &body.tail_expr {
+        if let HirExprKind::VecPush { vec, value } = &tail.kind {
+            if let HirExprKind::Var(vname) = &vec.kind {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some((vname.clone(), tail.span, value.as_ref()));
+            } else {
+                return None;
+            }
+        }
+    }
+    found
+}
+
+fn count_vec_pushes_in_block(blk: &HirBlock, target: &str) -> usize {
+    let mut count = 0;
+    for s in &blk.stmts {
+        match s {
+            HirStmt::Let { value, .. } | HirStmt::Assign { value, .. } | HirStmt::Expr(value) => {
+                count += count_vec_pushes_in_expr(value, target);
+            }
+            HirStmt::If { then_block, else_block, cond, .. } => {
+                count += count_vec_pushes_in_expr(cond, target);
+                count += count_vec_pushes_in_block(then_block, target);
+                if let Some(eb) = else_block {
+                    count += count_vec_pushes_in_block(eb, target);
+                }
+            }
+            HirStmt::While { cond, body, .. } => {
+                count += count_vec_pushes_in_expr(cond, target);
+                count += count_vec_pushes_in_block(body, target);
+            }
+            HirStmt::ForRange { start, end, body, .. } => {
+                count += count_vec_pushes_in_expr(start, target);
+                count += count_vec_pushes_in_expr(end, target);
+                count += count_vec_pushes_in_block(body, target);
+            }
+            HirStmt::Return { value: Some(v), .. } => {
+                count += count_vec_pushes_in_expr(v, target);
+            }
+            _ => {}
+        }
+    }
+    if let Some(t) = &blk.tail_expr {
+        count += count_vec_pushes_in_expr(t, target);
+    }
+    count
+}
+
+fn count_vec_pushes_in_expr(expr: &HirExpr, target: &str) -> usize {
+    match &expr.kind {
+        HirExprKind::VecPush { vec, value } => {
+            let hit = matches!(&vec.kind, HirExprKind::Var(v) if v == target) as usize;
+            hit + count_vec_pushes_in_expr(vec, target) + count_vec_pushes_in_expr(value, target)
+        }
+        HirExprKind::Binary { lhs, rhs, .. } => {
+            count_vec_pushes_in_expr(lhs, target) + count_vec_pushes_in_expr(rhs, target)
+        }
+        HirExprKind::Unary { operand, .. } | HirExprKind::Cast { expr: operand, .. } => {
+            count_vec_pushes_in_expr(operand, target)
+        }
+        HirExprKind::Call { args, .. } => {
+            args.iter().map(|(_, a)| count_vec_pushes_in_expr(a, target)).sum()
+        }
+        HirExprKind::IfExpr { cond, then_block, else_block } => {
+            count_vec_pushes_in_expr(cond, target)
+                + count_vec_pushes_in_block(then_block, target)
+                + count_vec_pushes_in_block(else_block, target)
+        }
+        HirExprKind::Match { scrutinee, arms } => {
+            count_vec_pushes_in_expr(scrutinee, target)
+                + arms.iter().map(|a| count_vec_pushes_in_block(&a.body, target)).sum::<usize>()
+        }
+        _ => 0,
+    }
+}
+
+fn block_has_early_exit(blk: &HirBlock) -> bool {
+    for s in &blk.stmts {
+        match s {
+            HirStmt::Break(_) | HirStmt::Continue(_) | HirStmt::Return { .. } => return true,
+            HirStmt::If { then_block, else_block, .. } => {
+                if block_has_early_exit(then_block)
+                    || else_block.as_ref().is_some_and(block_has_early_exit)
+                {
+                    return true;
+                }
+            }
+            HirStmt::While { body, .. } | HirStmt::ForRange { body, .. } => {
+                if block_has_return(body) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn block_has_return(blk: &HirBlock) -> bool {
+    for s in &blk.stmts {
+        match s {
+            HirStmt::Return { .. } => return true,
+            HirStmt::If { then_block, else_block, .. } => {
+                if block_has_return(then_block)
+                    || else_block.as_ref().is_some_and(block_has_return)
+                {
+                    return true;
+                }
+            }
+            HirStmt::While { body, .. } | HirStmt::ForRange { body, .. } => {
+                if block_has_return(body) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn expr_references_any(expr: &HirExpr, vars: &HashSet<String>) -> bool {
+    match &expr.kind {
+        HirExprKind::Var(n) => vars.contains(n),
+        HirExprKind::VecLen { vec } => {
+            expr_var_path(vec).is_some_and(|p| vars.contains(&len_var(&p)) || vars.contains(&p))
+                || expr_references_any(vec, vars)
+        }
+        HirExprKind::Binary { lhs, rhs, .. } => {
+            expr_references_any(lhs, vars) || expr_references_any(rhs, vars)
+        }
+        HirExprKind::Unary { operand, .. }
+        | HirExprKind::Cast { expr: operand, .. }
+        | HirExprKind::Field { base: operand, .. } => expr_references_any(operand, vars),
+        HirExprKind::Call { args, .. } => args.iter().any(|(_, a)| expr_references_any(a, vars)),
+        _ => false,
+    }
+}
+
 fn eval_const_i64(expr: &HirExpr, consts: &HashMap<String, i64>) -> Option<i64> {
     match &expr.kind {
         HirExprKind::IntLit(v) => Some(*v),
@@ -2353,11 +2605,13 @@ fn collect_mutated_vars_lvalue(
         HirLValue::Var { name, .. } => {
             out.insert(name.clone());
             out.insert(len_var(name));
+            out.insert(cap_var(name));
         }
         HirLValue::Field { .. } => {
             if let Some(fpath) = lvalue_var_path(lv) {
                 out.insert(fpath.clone());
                 out.insert(len_var(&fpath));
+                out.insert(cap_var(&fpath));
             } else {
                 collect_lvalue_index_expr_mutations(lv, fn_param_modes, out);
             }
@@ -2481,6 +2735,7 @@ fn collect_mutated_vars_expr(
                     if let Some(root) = expr_root_var_name(a) {
                         out.insert(root.to_string());
                         out.insert(len_var(root));
+                        out.insert(cap_var(root));
                     }
                 }
             }

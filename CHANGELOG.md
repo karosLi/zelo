@@ -4,6 +4,35 @@ All notable changes to **Zelo** (`kiln-sh/Zelo`) are documented in this file.
 
 ---
 
+## [1.9.0] - 2026-12-30
+
+### Zero-Requant Native GGUF K-Quant Metal 4 MPP NT & GEMV Kernels, 4-Slot LRU Large-Buffer Allocator, `--no-alg-opt`, Octagon `Vec::push` Capacity Elision & `cpu_only_vecs` GPU-Sync Pruning
+
+- **Zero-Requant Native GGUF K-Quant Metal 4 Kernels (`runtime/zelo_metal.m`, `examples/llm/{gguf,qwen_metal4,openai_server}.zl`)**:
+  - Replaced GGUF requant-on-load with a single 16B-aligned `gguf_w_arena` (`gguf_tensor_type`, `gguf_tensor_bytes`, `gguf_copy_raw_into`) supporting **all 10 ggml types natively** (`F16`, `BF16`, `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q8_0`, `Q4_K`, `Q5_K`, `Q6_K`) with contiguous QKV & Gate+Up fusion when types match (mixed-type fallback via separate offsets + GPU pack/unpack).
+  - Added Metal 4 `NT` (`transpose_right=true`) MPP kernels (`zl_mpp_gemm_f16_nt_{128,64x128,64}` + `zl_gemm_f16_nt_general`), 2D zero-division dequant kernels (`zl_dequant_gguf_*_to_f16`, scratchpad raised to `64M` elems / `128 MiB`), and zero-TG-SRAM coalesced vectorized GEMV kernels (`packed_half4`/`packed_uchar4`/`packed_char4`, 4 lanes/block for 32-elem quants, 8 lanes/super-block for `Q4_K`/`Q5_K`, `230–290 GB/s` standalone on M5 Pro).
+  - Fixed `examples/llm/{qwen_metal4,openai_server}.zl` `E0205` on `st.st_load_*_into` inside `if !is_gguf { ... }`.
+  - Measured on Apple M5 Pro (`pp=122`, `tg=64`, 5-run median vs `/Users/karosli/.local/bin/llama-bench -ngl 99`, raw JSON in `v19_bench_results.json`):
+    - **SmolLM2-135M-Instruct F16 (direct `.gguf`)**: Prefill **9,287.5 tok/s** (0.58× `llama.cpp`), Decode **248.6 tok/s** (0.86×).
+    - **SmolLM2-135M-Instruct Q8_0 (direct `.gguf`)**: Prefill **8,482.2 tok/s** (0.50×), Decode **352.4 tok/s** (**0.93×**).
+    - **SmolLM2-135M-Instruct Q4_0 (direct `.gguf`)**: Prefill **8,805.5 tok/s** (0.48×), Decode **381.7 tok/s** (**0.91×**; `526 tok/s` cold single run).
+    - **SmolLM2-135M-Instruct Q4_K_M (native `Q4_K`/`Q6_K`, zero requant)**: Prefill **8,020.5 tok/s** (0.49×), Decode **337.3 tok/s** (0.86×).
+    - **Qwen2.5-1.5B-Instruct Q4_0 (1.54B, direct `.gguf`)**: Prefill **2,815.7 tok/s** (**0.72×**, +46% vs v1.8.0 `1,929.9`), Decode **160.2 tok/s** (**0.98×**, vs v1.8.0 `0.81×`).
+    - **Qwen2.5-1.5B-Instruct Q4_K_M (1.54B, native `Q4_K`/`Q6_K`, zero requant)**: Prefill **2,063.9 tok/s** (0.57×), Decode **111.5 tok/s** (0.88×).
+- **4-Slot LRU Large-Buffer Allocator & Raw GGUF Loader APIs (`runtime/zelo_rt.c`)**:
+  - Upgraded the 1-slot TLS large-buffer bin to a 4-slot LRU `ZeloTlsLargeCache` (`64 KiB..64 MiB`) with best-fit reuse in `zelo_alloc_cpu` / `zelo_alloc_cpu_zeroed` and full TLS/process destructor cleanup.
+  - Added `Q5_K (13)` and `BF16 (30)` to `gguf_row_bytes`/`gguf_dequant_row`, direct F16 `memcpy` fast path in `gguf_embed_f16_worker`, and exported `zelo_gguf_tensor_type`, `zelo_gguf_tensor_bytes`, `zelo_gguf_copy_raw_into` (`memcpy` `<4 MiB`, parallel 1 MiB tiles `>=4 MiB`).
+- **`--no-alg-opt`, Octagon `proved_push_spans` Capacity Elision & `cpu_only_vecs` GPU-Sync Pruning (`crates/zelo-opt`, `crates/zelo-verify`, `crates/zelo-codegen-llvm`, `crates/zelo-cli`)**:
+  - Added `optimize_program_with_flags` (skipping `vec_fusion` and `loop_closed_form` when `allow_alg_opt=false`), wired `--no-alg-opt` into `zelo build`/`zelo run` and the artifact cache hash key (keeping proof elision enabled), and added `release-no-alg-opt` to `differential_fuzz.rs`.
+  - Added `proved_push_spans` on `ProofReport` with `$cap(v)` tracking, `body.tail_expr` recognition in `find_clean_single_push_loop`, post-loop `$len(v) == end`, and branchless fast-path `VecPush` emission in `ir_gen.rs` (zero `vpush_grow` / `@zelo_vec_realloc_cpu` calls on proved `Vec::with_capacity(n)` loops).
+  - Added sound `compute_cpu_only_vecs` analysis in `crates/zelo-codegen-llvm/src/ir_gen.rs` so non-escaping local CPU `Vec` reads (e.g., per-layer GGUF offset/type tables) skip spurious `call void @zelo_gpu_sync()` stalls inside GPU loops (**36 → 526 tok/s**, **+14.6×** on `SmolLM2-135M-Instruct-Q4_0.gguf`).
+  - Measured `churn` dual-track on Apple M5 Pro (7 interleaved rounds, exact checksum `248999187750`):
+    - `zelo --release`: **2.73 ms | 1.39 MiB**
+    - `zelo --release --no-alg-opt`: **209.86 ms | 9.05 MiB** (vs `--no-proof-elision` **235.01 ms | 9.05 MiB**)
+  - Added [`crates/zelo-cli/tests/v19_no_alg_opt_and_native_gguf_kquant_tests.rs`](crates/zelo-cli/tests/v19_no_alg_opt_and_native_gguf_kquant_tests.rs).
+
+---
+
 ## [1.8.0] - 2026-12-30
 
 ### Direct ARM64 Dynamic GOT Runtime & `sret`, Compile-Time Static Regex DFAs, Octagon Counterexamples + `zelo fix`, and Zero-Conversion Direct `.gguf` v2/v3 Loader

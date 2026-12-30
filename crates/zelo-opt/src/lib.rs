@@ -18,6 +18,28 @@ pub struct OptStats {
     pub static_regex_dfas: usize,
 }
 
+/// Runs the Zelo mid-end optimizer with configurable algebraic/closed-form passes.
+/// - Always runs `partial_eval`, `static_regex`, and `egraph`.
+/// - Runs `vec_fusion` only when `allow_alg_opt` is true.
+/// - Runs `loop_closed_form` only when `allow_closed_form && allow_alg_opt` is true.
+pub fn optimize_program_with_flags(
+    prog: &mut HirProgram,
+    allow_closed_form: bool,
+    allow_alg_opt: bool,
+) -> OptStats {
+    let mut stats = OptStats::default();
+    partial_eval::run_partial_evaluation(prog, &mut stats);
+    static_regex::run_static_regex_dfa(prog, &mut stats);
+    if allow_alg_opt {
+        vec_fusion::run_vec_fusion(prog, &mut stats);
+    }
+    if allow_closed_form && allow_alg_opt {
+        loop_closed_form::run_loop_closed_form(prog, &mut stats);
+    }
+    egraph::run_egraph_pass(prog, &mut stats);
+    stats
+}
+
 /// Runs the full Zelo mid-end optimizer:
 /// 1. Open-program partial evaluation (`@specialize` specialization + static loop unrolling + dead-branch elimination)
 /// 2. Compile-time static regex DFA codegen (`static_regex`)
@@ -25,22 +47,11 @@ pub struct OptStats {
 /// 4. Tail-call loop normalization & O(1)/O(log N)/O(log M) affine/modular closed-form rewriting (`loop_closed_form`)
 /// 5. E-Graph equality saturation & cost-guided extraction across all functions
 pub fn optimize_program(prog: &mut HirProgram) -> OptStats {
-    let mut stats = OptStats::default();
-    partial_eval::run_partial_evaluation(prog, &mut stats);
-    static_regex::run_static_regex_dfa(prog, &mut stats);
-    vec_fusion::run_vec_fusion(prog, &mut stats);
-    loop_closed_form::run_loop_closed_form(prog, &mut stats);
-    egraph::run_egraph_pass(prog, &mut stats);
-    stats
+    optimize_program_with_flags(prog, true, true)
 }
 
 /// Same as `optimize_program`, except skips C-runtime closed-form intrinsics so Direct ARM64
 /// `--dev` builds remain 100% self-contained with zero LLVM/C fallback.
 pub fn optimize_program_no_closed_form(prog: &mut HirProgram) -> OptStats {
-    let mut stats = OptStats::default();
-    partial_eval::run_partial_evaluation(prog, &mut stats);
-    static_regex::run_static_regex_dfa(prog, &mut stats);
-    vec_fusion::run_vec_fusion(prog, &mut stats);
-    egraph::run_egraph_pass(prog, &mut stats);
-    stats
+    optimize_program_with_flags(prog, false, true)
 }

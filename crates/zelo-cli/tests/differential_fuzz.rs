@@ -88,11 +88,17 @@ fn run_differential_case(
 
     let bin_dev = tmp.join(format!("{}_dev", name));
     let bin_rel = tmp.join(format!("{}_rel", name));
+    let bin_no_alg = tmp.join(format!("{}_no_alg", name));
     let bin_oracle = tmp.join(format!("{}_oracle", name));
 
-    let modes: [(&str, &[&str], &Path); 3] = [
+    let modes: [(&str, &[&str], &Path); 4] = [
         ("dev", &["build", "--dev", "--no-cache"], &bin_dev),
         ("release", &["build", "--release", "--no-cache"], &bin_rel),
+        (
+            "release-no-alg-opt",
+            &["build", "--release", "--no-alg-opt", "--no-cache"],
+            &bin_no_alg,
+        ),
         (
             "release-no-proof-elision",
             &["build", "--release", "--no-proof-elision", "--no-cache"],
@@ -140,12 +146,16 @@ fn run_differential_case(
     let r_rel = Command::new(&bin_rel)
         .output()
         .expect("failed to execute release binary");
+    let r_no_alg = Command::new(&bin_no_alg)
+        .output()
+        .expect("failed to execute release-no-alg-opt binary");
     let r_oracle = Command::new(&bin_oracle)
         .output()
         .expect("failed to execute oracle binary");
 
     let _ = fs::remove_file(&bin_dev);
     let _ = fs::remove_file(&bin_rel);
+    let _ = fs::remove_file(&bin_no_alg);
     let _ = fs::remove_file(&bin_oracle);
 
     if expect_trap {
@@ -155,6 +165,14 @@ fn run_differential_case(
             name,
             dev_backend_tag,
             String::from_utf8_lossy(&r_oracle.stdout),
+            src
+        );
+        assert!(
+            !r_no_alg.status.success(),
+            "SOUNDNESS BUG: trap case `{}` ({}) SUCCEEDED in --release --no-alg-opt while oracle trapped!\nstdout={}\n--- source ---\n{}",
+            name,
+            dev_backend_tag,
+            String::from_utf8_lossy(&r_no_alg.stdout),
             src
         );
         assert!(
@@ -176,14 +194,19 @@ fn run_differential_case(
         stats.trap_programs += 1;
     } else {
         assert!(
-            r_dev.status.success() && r_rel.status.success() && r_oracle.status.success(),
-            "valid case `{}` ({}) trapped unexpectedly!\n  dev={:?} stderr={}\n  rel={:?} stderr={}\n  oracle={:?} stderr={}\n--- source ---\n{}",
+            r_dev.status.success()
+                && r_rel.status.success()
+                && r_no_alg.status.success()
+                && r_oracle.status.success(),
+            "valid case `{}` ({}) trapped unexpectedly!\n  dev={:?} stderr={}\n  rel={:?} stderr={}\n  no_alg={:?} stderr={}\n  oracle={:?} stderr={}\n--- source ---\n{}",
             name,
             dev_backend_tag,
             r_dev.status,
             String::from_utf8_lossy(&r_dev.stderr),
             r_rel.status,
             String::from_utf8_lossy(&r_rel.stderr),
+            r_no_alg.status,
+            String::from_utf8_lossy(&r_no_alg.stderr),
             r_oracle.status,
             String::from_utf8_lossy(&r_oracle.stderr),
             src
@@ -192,6 +215,13 @@ fn run_differential_case(
             r_dev.status.code(),
             r_rel.status.code(),
             "exit code mismatch (dev vs release) on `{}` ({})",
+            name,
+            dev_backend_tag
+        );
+        assert_eq!(
+            r_rel.status.code(),
+            r_no_alg.status.code(),
+            "exit code mismatch (release vs release-no-alg-opt) on `{}` ({})",
             name,
             dev_backend_tag
         );
@@ -215,6 +245,15 @@ fn run_differential_case(
             name,
             String::from_utf8_lossy(&r_dev.stdout),
             String::from_utf8_lossy(&r_rel.stdout),
+            src
+        );
+        assert_eq!(
+            r_rel.stdout,
+            r_no_alg.stdout,
+            "ALG-OPT MISMATCH (release vs --no-alg-opt) on `{}`!\n--- release stdout ---\n{}\n--- no-alg-opt stdout ---\n{}\n--- source ---\n{}",
+            name,
+            String::from_utf8_lossy(&r_rel.stdout),
+            String::from_utf8_lossy(&r_no_alg.stdout),
             src
         );
         assert_eq!(

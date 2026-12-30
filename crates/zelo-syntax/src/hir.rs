@@ -6673,6 +6673,7 @@ fn builtin_return_type(name: &str, _args: &[(ParamMode, HirExpr)]) -> Option<Ty>
         "print" | "println" | "print_i64" | "println_i64" | "print_f64" | "println_f64"
         | "print_str" | "println_str" | "gpu_matmul_f32" | "gpu_matmul_f16"
         | "gpu_matmul_f16_off" | "gpu_matmul_q8_off" | "gpu_matmul_q4_off"
+        | "gpu_matmul_gguf_off"
         | "gpu_flash_attn_f16kv" | "gpu_flash_attn_f32kv" | "gpu_sync"
         | "gpu_barrier" | "__rt_sort_i64_slice" | "__rt_sort_u32_slice"
         | "__rt_par_sort_i64_slice" | "__rt_par_sort_u32_slice" | "__rt_prefetch_vec" => Ty::Void,
@@ -6686,7 +6687,8 @@ fn builtin_return_type(name: &str, _args: &[(ParamMode, HirExpr)]) -> Option<Ty>
         | "http_sse_begin" | "http_sse_send" | "http_sse_end" | "http_close"
         | "gpu_local_r" | "gpu_local_c" | "gpu_group_r" | "gpu_group_c"
         | "__rt_sha256_into"
-        | "gguf_open" | "gguf_meta_i64" | "gguf_tensor_dim" | "gguf_quant_mode"
+        | "gguf_open" | "gguf_meta_i64" | "gguf_tensor_dim" | "gguf_tensor_type"
+        | "gguf_tensor_bytes" | "gguf_copy_raw_into" | "gguf_quant_mode"
         | "gguf_load_1d_f32_into" | "gguf_load_embed_f16_into"
         | "gguf_load_mat_f16_into" | "gguf_load_mat_q8_into" | "gguf_load_mat_q4_into" => Ty::I64,
         "gguf_close" => Ty::Void,
