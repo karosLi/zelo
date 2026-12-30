@@ -30,7 +30,7 @@ use zelo_syntax::{
 };
 use zelo_verify::verify_program;
 
-const VERSION: &str = "zelo 2.3.0 (simd-json-pmull-lazy, 4ary-heap, wasm32-binary-dom-ui, stage2-octagon-wasm32, metal4-qkv-swiglu-embed, direct-arm64-rt-ffi, static-regex-dfa, zelo-fix-counterexamples, gguf-direct-loader, stream-fusion, simd-regex-json, algebraic-effects, metal4-dequant-gemm, par-sort, direct-arm64-cpu100, f16-kv-quant-lm-head, flash-attn-m4, json-dom, generic-map-iter, vec-fusion-closed-form, arm64-micro-elf, extern-c-ffi, raii-drop-dwarf, llvm-22-inproc, octagon-dbm)";
+const VERSION: &str = "zelo 2.4.0 (stage2-zero-rust-zero-c-bootstrap, stage2-generics-raii, stage2-zero-objc-metal4, simd-json-pmull-lazy, 4ary-heap, wasm32-binary-dom-ui, stage2-octagon-wasm32, metal4-qkv-swiglu-embed, direct-arm64-rt-ffi, static-regex-dfa, zelo-fix-counterexamples, gguf-direct-loader, stream-fusion, simd-regex-json, algebraic-effects, metal4-dequant-gemm, par-sort, direct-arm64-cpu100, f16-kv-quant-lm-head, flash-attn-m4, json-dom, generic-map-iter, vec-fusion-closed-form, arm64-micro-elf, extern-c-ffi, raii-drop-dwarf, llvm-22-inproc, octagon-dbm)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BuildMode {

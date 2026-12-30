@@ -1,0 +1,45 @@
+// Pure-Zelo Encoding Standard Library (externalized from zelo-syntax/src/stdlib.rs).
+// Dispatches Base64 encoding/decoding to the ARM64 NEON runtime helpers.
+
+fn std_enc__base64_encode(data: Slice<u8>) -> Vec<u8> {
+    __rt_base64_encode_slice(data)
+}
+
+fn std_enc__base64_decode(data: Slice<u8>) -> Vec<u8> {
+    __rt_base64_decode_slice(data)
+}
+
+fn std_enc__hex_nibble(ch: i64) -> i64 {
+    if ch >= 48 && ch <= 57 { return ch - 48 }
+    if ch >= 97 && ch <= 102 { return ch - 87 }
+    if ch >= 65 && ch <= 70 { return ch - 55 }
+    -1
+}
+
+fn std_enc__hex_encode(data: Slice<u8>) -> str {
+    var out = ""
+    let n = data.len()
+    for i in 0..n {
+        let bv = data[i] as i64
+        let hi = (bv >> 4) & 15
+        let lo = bv & 15
+        let chi = if hi < 10 { 48 + hi } else { 87 + hi }
+        let clo = if lo < 10 { 48 + lo } else { 87 + lo }
+        out = out + str_from_byte(chi) + str_from_byte(clo)
+    }
+    out
+}
+
+fn std_enc__hex_decode(s: str) -> Vec<u8> {
+    let n = str_len(s)
+    if (n & 1) != 0 { return Vec<u8>::new() }
+    let out_len = n / 2
+    var out = Vec<u8>::zeroed(out_len)
+    for i in 0..out_len {
+        let hi = std_enc__hex_nibble(str_byte_at(s, i * 2))
+        let lo = std_enc__hex_nibble(str_byte_at(s, i * 2 + 1))
+        if hi < 0 || lo < 0 { return Vec<u8>::new() }
+        out[i] = ((hi << 4) | lo) as u8
+    }
+    out
+}

@@ -1,0 +1,31 @@
+// Pure-Zelo Time Standard Library (zero C runtime).
+// Uses POSIX clock_gettime(CLOCK_MONOTONIC) directly on ARM64 Darwin.
+
+@link_name("clock_gettime")
+extern "C" fn __zl_time_clock_gettime(clk_id: i32, tp: MutPtr<i64>) -> i32
+
+@link_name("malloc")
+extern "C" fn __zl_time_malloc(size: u64) -> MutPtr<u8>
+
+@link_name("free")
+extern "C" fn __zl_time_free(p: MutPtr<u8>)
+
+@trusted_rt
+fn std_time__now_ns() -> i64 {
+    // CLOCK_MONOTONIC = 6 on macOS/Darwin; struct timespec = { i64 tv_sec, i64 tv_nsec }.
+    let raw = __zl_time_malloc(16 as u64)
+    if raw.is_null() {
+        return 0
+    }
+    let tp = MutPtr<i64>::cast(raw)
+    tp.write(0, 0)
+    tp.write(1, 0)
+    let rc = __zl_time_clock_gettime(6 as i32, tp)
+    let sec = tp.read(0)
+    let nsec = tp.read(1)
+    __zl_time_free(raw)
+    if rc != (0 as i32) {
+        return 0
+    }
+    sec * 1000000000 + nsec
+}

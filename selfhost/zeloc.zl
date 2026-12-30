@@ -2,11 +2,13 @@ use std.rt as rt
 use ./tok as tok
 use ./ast as ast
 use ./parser as parser
+use ./mono as mono
 use ./sema as sema
 use ./verify as verify
 use ./ir_emit as ir_emit
 use ./wasm_emit as wasm_emit
 use ./llvm_c as llvm_c
+use ./tools as tools
 
 // Stage 2 Pure-Zelo Self-Hosting Compiler CLI (`zeloc`).
 // Zero `zelo_rt.c` dependencies — links deterministically via `/usr/bin/ld -dead_strip -S`.
@@ -61,7 +63,7 @@ fn link_object_file(a: ast.Ast, obj_path: Ptr<u8>, out_path: Ptr<u8>) -> i64 wit
     argv_push(mut argv_buf, out_path)
     argv_push(mut argv_buf, obj_path)
 
-    // Append @link(...) libraries or dylib paths
+    // Append @link(...) libraries, frameworks, or dylib paths
     var i: i64 = 0
     while i < a.link_libs.len {
         let lib_sid = rt.ibuf_get(a.link_libs, i)
@@ -69,7 +71,19 @@ fn link_object_file(a: ast.Ast, obj_path: Ptr<u8>, out_path: Ptr<u8>) -> i64 wit
         let lib_len = tok.str_len(a.pool, lib_sid)
         if lib_len > 0 {
             let first = (lib_ptr.read(0) as i64) & 255
-            if first == 47 {
+            if lib_len > 10 && first == 102
+                && ((lib_ptr.read(1) as i64) & 255) == 114
+                && ((lib_ptr.read(2) as i64) & 255) == 97
+                && ((lib_ptr.read(3) as i64) & 255) == 109
+                && ((lib_ptr.read(4) as i64) & 255) == 101
+                && ((lib_ptr.read(5) as i64) & 255) == 119
+                && ((lib_ptr.read(6) as i64) & 255) == 111
+                && ((lib_ptr.read(7) as i64) & 255) == 114
+                && ((lib_ptr.read(8) as i64) & 255) == 107
+                && ((lib_ptr.read(9) as i64) & 255) == 58 {
+                argv_push(mut argv_buf, "-framework".as_ptr())
+                argv_push(mut argv_buf, lib_ptr.offset(10))
+            } else if first == 47 {
                 argv_push(mut argv_buf, lib_ptr)
             } else {
                 var flag = rt.buf_new(lib_len + 4)
@@ -109,7 +123,28 @@ fn print_usage() with ffi {
 }
 
 fn compile_frontend(input_path: Ptr<u8>, mut a: ast.Ast) -> i64 with ffi {
+    a.exe_path = tok.str_intern_cstr(mut a.pool, rt.argv_cstr(0))
     parser.parse_program_entry(mut a, input_path)
+    if a.err_count > 0 {
+        return 1
+    }
+    if a.needs_std_runtime != 0 {
+        let path_sid = tok.str_intern_cstr(mut a.pool, input_path)
+        let entry_dir = parser.dirname_sid(mut a, path_sid)
+        let rt_sid = tok.str_intern_cstr(mut a.pool, "runtime".as_ptr())
+        let rt_path = parser.locate_std_file(mut a, entry_dir, rt_sid)
+        if rt_path >= 0 {
+            parser.parse_file_recursive(mut a, rt_path, entry_dir, 0)
+        }
+        if a.needs_metal != 0 {
+            let mtl_sid = tok.str_intern_cstr(mut a.pool, "metal".as_ptr())
+            let mtl_path = parser.locate_std_file(mut a, entry_dir, mtl_sid)
+            if mtl_path >= 0 {
+                parser.parse_file_recursive(mut a, mtl_path, entry_dir, 0)
+            }
+        }
+    }
+    mono.monomorphize(mut a)
     if a.err_count > 0 {
         return 1
     }
@@ -145,8 +180,40 @@ fn main() -> i64 with ffi {
     }
     let cmd = rt.argv_cstr(1)
     if cstr_eq(cmd, "--version".as_ptr()) || cstr_eq(cmd, "-V".as_ptr()) {
-        rt.println_s("zeloc 2.3.0 (stage2 pure-zelo self-hosted, octagon-dbm, llvm-22, wasm32)")
+        rt.println_s("zeloc 2.4.0 (stage2 pure-zelo self-hosted, generics-raii, zero-c-simd-stdlib, metal4-msl, octagon-dbm, llvm-22, wasm32)")
         return 0
+    }
+
+    if cstr_eq(cmd, "fmt".as_ptr()) {
+        if argc < 3 {
+            print_usage()
+            return 1
+        }
+        var check_only = false
+        var fpath = Ptr<u8>::null()
+        var fi: i64 = 2
+        while fi < argc {
+            let arg = rt.argv_cstr(fi)
+            if cstr_eq(arg, "--check".as_ptr()) {
+                check_only = true
+            } else if fpath.is_null() {
+                fpath = arg
+            }
+            fi = fi + 1
+        }
+        if fpath.is_null() {
+            print_usage()
+            return 1
+        }
+        return tools.tool_fmt(fpath, check_only)
+    }
+
+    if cstr_eq(cmd, "test".as_ptr()) {
+        if argc < 3 {
+            print_usage()
+            return 1
+        }
+        return tools.tool_test(rt.argv_cstr(2))
     }
 
     if cstr_eq(cmd, "check".as_ptr()) {

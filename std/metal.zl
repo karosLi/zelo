@@ -1,0 +1,421 @@
+// Pure-Zelo Metal 4 Unified Memory Driver (Zero Objective-C `.m` files).
+// Uses direct Objective-C runtime ABI (`sel_registerName`, `objc_getClass`, typed `objc_msgSend`).
+// Do NOT use `@"objc_msgSend$<sel>"` stubs. On ARM64 AAPCS64, `MTLSize` (24B > 16B) is passed by pointer.
+
+@link("framework:Metal")
+@link("framework:Foundation")
+@link("objc")
+@link_name("sel_registerName")
+extern "C" fn __zl_sel(name: Ptr<u8>) -> Ptr<u8>
+
+@link_name("objc_getClass")
+extern "C" fn __zl_objc_class(name: Ptr<u8>) -> Ptr<u8>
+
+@link_name("MTLCreateSystemDefaultDevice")
+extern "C" fn __zl_mtl_create_device() -> MutPtr<u8>
+
+@link_name("objc_autoreleasePoolPush")
+extern "C" fn __zl_autorelease_push() -> MutPtr<u8>
+
+@link_name("objc_autoreleasePoolPop")
+extern "C" fn __zl_autorelease_pop(pool: MutPtr<u8>)
+
+@link_name("objc_msgSend")
+extern "C" fn __zl_msg_0(obj: Ptr<u8>, sel: Ptr<u8>) -> MutPtr<u8>
+
+@link_name("objc_msgSend")
+extern "C" fn __zl_msg_v0(obj: Ptr<u8>, sel: Ptr<u8>)
+
+@link_name("objc_msgSend")
+extern "C" fn __zl_msg_1p(obj: Ptr<u8>, sel: Ptr<u8>, a: Ptr<u8>) -> MutPtr<u8>
+
+@link_name("objc_msgSend")
+extern "C" fn __zl_msg_v1p(obj: Ptr<u8>, sel: Ptr<u8>, a: Ptr<u8>)
+
+@link_name("objc_msgSend")
+extern "C" fn __zl_msg_v2pi(obj: Ptr<u8>, sel: Ptr<u8>, a: Ptr<u8>, b: u64, c: u64)
+
+@link_name("objc_msgSend")
+extern "C" fn __zl_msg_vpi(obj: Ptr<u8>, sel: Ptr<u8>, a: Ptr<u8>, b: u64, c: u64)
+
+@link_name("objc_msgSend")
+extern "C" fn __zl_msg_buf_copy(obj: Ptr<u8>, sel: Ptr<u8>, bytes: Ptr<u8>, len: u64, opts: u64) -> MutPtr<u8>
+
+@link_name("objc_msgSend")
+extern "C" fn __zl_msg_buf_nocopy(obj: Ptr<u8>, sel: Ptr<u8>, bytes: Ptr<u8>, len: u64, opts: u64, dealloc: Ptr<u8>) -> MutPtr<u8>
+
+@link_name("objc_msgSend")
+extern "C" fn __zl_msg_new_lib_src(obj: Ptr<u8>, sel: Ptr<u8>, src: Ptr<u8>, opts: Ptr<u8>, err_out: MutPtr<Ptr<u8>>) -> MutPtr<u8>
+
+@link_name("objc_msgSend")
+extern "C" fn __zl_msg_new_pso(obj: Ptr<u8>, sel: Ptr<u8>, fn_obj: Ptr<u8>, err_out: MutPtr<Ptr<u8>>) -> MutPtr<u8>
+
+@link_name("objc_msgSend")
+extern "C" fn __zl_msg_dispatch(obj: Ptr<u8>, sel: Ptr<u8>, grid: Ptr<MtlSize>, tg: Ptr<MtlSize>)
+
+@link_name("objc_msgSend")
+extern "C" fn __zl_msg_max_threads(obj: Ptr<u8>, sel: Ptr<u8>) -> u64
+
+@link_name("malloc")
+extern "C" fn __zl_mtl_malloc(sz: u64) -> MutPtr<u8>
+
+@link_name("free")
+extern "C" fn __zl_mtl_free(p: MutPtr<u8>)
+
+@link_name("strlen")
+extern "C" fn __zl_mtl_strlen(s: Ptr<u8>) -> u64
+
+struct MtlSize {
+    w: i64,
+    h: i64,
+    d: i64,
+}
+
+// Persistent runtime state for device, command queue, default library, and 64-entry PSO cache.
+// Stored in a single heap-allocated state struct pointer (lazy-initialized).
+struct MtlState {
+    device: MutPtr<u8>,
+    queue: MutPtr<u8>,
+    lib: MutPtr<u8>,
+    pso_keys: MutPtr<i64>, // 64 entries: FNV-1a hash of kernel name
+    pso_vals: MutPtr<MutPtr<u8>>, // 64 entries: id<MTLComputePipelineState>
+}
+
+@trusted_rt
+fn __zl_mtl_fnv1a(s: Ptr<u8>) -> i64 {
+    var h: i64 = 0xcbf29ce484222325
+    let n = __zl_mtl_strlen(s) as i64
+    var i: i64 = 0
+    while i < n {
+        let b = (s.read(i) as i64) & 255
+        h = (h ^ b) * 0x100000001b3
+        i = i + 1
+    }
+    if h == 0 { 1 } else { h }
+}
+
+@trusted_rt
+fn __zl_mtl_nsstring(cstr: Ptr<u8>) -> MutPtr<u8> {
+    let cls = __zl_objc_class("NSString".as_ptr())
+    let sel = __zl_sel("stringWithUTF8String:".as_ptr())
+    __zl_msg_1p(cls, sel, cstr)
+}
+
+@trusted_rt
+fn std_metal__create_state() -> MutPtr<MtlState> {
+    let dev = __zl_mtl_create_device()
+    if dev.is_null() {
+        return MutPtr<MtlState>::null()
+    }
+    let q_sel = __zl_sel("newCommandQueue".as_ptr())
+    let queue = __zl_msg_0(dev.as_const(), q_sel)
+    let lib_sel = __zl_sel("newDefaultLibrary".as_ptr())
+    let lib = __zl_msg_0(dev.as_const(), lib_sel)
+
+    let keys_raw = __zl_mtl_malloc(512 as u64)
+    let vals_raw = __zl_mtl_malloc(512 as u64)
+    let keys = MutPtr<i64>::cast(keys_raw)
+    let vals = MutPtr<MutPtr<u8>>::cast(vals_raw)
+    var i: i64 = 0
+    while i < 64 {
+        keys.write(i, 0)
+        vals.write(i, MutPtr<u8>::null())
+        i = i + 1
+    }
+
+    let st_raw = __zl_mtl_malloc(40 as u64)
+    let st = MutPtr<MtlState>::cast(st_raw)
+    let p_dev = MutPtr<MutPtr<u8>>::cast(st_raw)
+    p_dev.write(0, dev)
+    p_dev.write(1, queue)
+    p_dev.write(2, lib)
+    p_dev.write(3, keys_raw)
+    p_dev.write(4, vals_raw)
+    st
+}
+
+@trusted_rt
+fn std_metal__wrap_buffer(st: Ptr<MtlState>, data: Ptr<u8>, byte_len: i64) -> MutPtr<u8> {
+    if st.is_null() || data.is_null() || byte_len <= 0 {
+        return MutPtr<u8>::null()
+    }
+    let dev_p = Ptr<MutPtr<u8>>::cast(Ptr<u8>::cast(st))
+    let dev = dev_p.read(0)
+    // MTLResourceStorageModeShared = 0
+    if (data.addr() & 16383) == 0 && (byte_len & 16383) == 0 {
+        let sel_nc = __zl_sel("newBufferWithBytesNoCopy:length:options:deallocator:".as_ptr())
+        let buf = __zl_msg_buf_nocopy(dev.as_const(), sel_nc, data, byte_len as u64, 0 as u64, Ptr<u8>::null())
+        if !buf.is_null() {
+            return buf
+        }
+    }
+    let sel_cp = __zl_sel("newBufferWithBytes:length:options:".as_ptr())
+    __zl_msg_buf_copy(dev.as_const(), sel_cp, data, byte_len as u64, 0 as u64)
+}
+
+@trusted_rt
+fn std_metal__get_pso(st: Ptr<MtlState>, kernel_name: Ptr<u8>) -> MutPtr<u8> {
+    if st.is_null() || kernel_name.is_null() {
+        return MutPtr<u8>::null()
+    }
+    let st_p = Ptr<MutPtr<u8>>::cast(Ptr<u8>::cast(st))
+    let dev = st_p.read(0)
+    let lib = st_p.read(2)
+    let keys = MutPtr<i64>::cast(st_p.read(3))
+    let vals = MutPtr<MutPtr<u8>>::cast(st_p.read(4))
+
+    let h = __zl_mtl_fnv1a(kernel_name)
+    let slot = h & 63
+    if keys.read(slot) == h {
+        return vals.read(slot)
+    }
+
+    if lib.is_null() {
+        return MutPtr<u8>::null()
+    }
+    let ns_name = __zl_mtl_nsstring(kernel_name)
+    let fn_sel = __zl_sel("newFunctionWithName:".as_ptr())
+    let fn_obj = __zl_msg_1p(lib.as_const(), fn_sel, ns_name.as_const())
+    if fn_obj.is_null() {
+        return MutPtr<u8>::null()
+    }
+    let err_raw = __zl_mtl_malloc(8 as u64)
+    let err_p = MutPtr<Ptr<u8>>::cast(err_raw)
+    err_p.write(0, Ptr<u8>::null())
+    let pso_sel = __zl_sel("newComputePipelineStateWithFunction:error:".as_ptr())
+    let pso = __zl_msg_new_pso(dev.as_const(), pso_sel, fn_obj.as_const(), err_p)
+    __zl_mtl_free(err_raw)
+    if !pso.is_null() {
+        keys.write(slot, h)
+        vals.write(slot, pso)
+    }
+    pso
+}
+
+@trusted_rt
+fn std_metal__compile_msl_pso(st: Ptr<MtlState>, msl_src: Ptr<u8>, kernel_name: Ptr<u8>) -> MutPtr<u8> {
+    if st.is_null() || msl_src.is_null() || kernel_name.is_null() {
+        return MutPtr<u8>::null()
+    }
+    let st_p = Ptr<MutPtr<u8>>::cast(Ptr<u8>::cast(st))
+    let dev = st_p.read(0)
+    let keys = MutPtr<i64>::cast(st_p.read(3))
+    let vals = MutPtr<MutPtr<u8>>::cast(st_p.read(4))
+
+    let h = __zl_mtl_fnv1a(kernel_name)
+    let slot = h & 63
+    if keys.read(slot) == h {
+        return vals.read(slot)
+    }
+
+    let pool = __zl_autorelease_push()
+    let ns_src = __zl_mtl_nsstring(msl_src)
+    let err_raw = __zl_mtl_malloc(8 as u64)
+    let err_p = MutPtr<Ptr<u8>>::cast(err_raw)
+    err_p.write(0, Ptr<u8>::null())
+    let lib_sel = __zl_sel("newLibraryWithSource:options:error:".as_ptr())
+    let lib = __zl_msg_new_lib_src(dev.as_const(), lib_sel, ns_src.as_const(), Ptr<u8>::null(), err_p)
+    if lib.is_null() {
+        __zl_mtl_free(err_raw)
+        __zl_autorelease_pop(pool)
+        return MutPtr<u8>::null()
+    }
+    let ns_name = __zl_mtl_nsstring(kernel_name)
+    let fn_sel = __zl_sel("newFunctionWithName:".as_ptr())
+    let fn_obj = __zl_msg_1p(lib.as_const(), fn_sel, ns_name.as_const())
+    if fn_obj.is_null() {
+        __zl_mtl_free(err_raw)
+        __zl_autorelease_pop(pool)
+        return MutPtr<u8>::null()
+    }
+    err_p.write(0, Ptr<u8>::null())
+    let pso_sel = __zl_sel("newComputePipelineStateWithFunction:error:".as_ptr())
+    let pso = __zl_msg_new_pso(dev.as_const(), pso_sel, fn_obj.as_const(), err_p)
+    __zl_mtl_free(err_raw)
+    __zl_autorelease_pop(pool)
+    if !pso.is_null() {
+        keys.write(slot, h)
+        vals.write(slot, pso)
+    }
+    pso
+}
+
+@trusted_rt
+fn std_metal__dispatch_1d(
+    st: Ptr<MtlState>,
+    pso: Ptr<u8>,
+    bufs: Ptr<Ptr<u8>>,
+    nbufs: i64,
+    n: i64,
+) -> i64 {
+    if st.is_null() || pso.is_null() || n <= 0 {
+        return -1
+    }
+    let pool = __zl_autorelease_push()
+    let st_p = Ptr<MutPtr<u8>>::cast(Ptr<u8>::cast(st))
+    let queue = st_p.read(1)
+
+    let cb_sel = __zl_sel("commandBuffer".as_ptr())
+    let cb = __zl_msg_0(queue.as_const(), cb_sel)
+    let enc_sel = __zl_sel("computeCommandEncoder".as_ptr())
+    let enc = __zl_msg_0(cb.as_const(), enc_sel)
+    let set_pso_sel = __zl_sel("setComputePipelineState:".as_ptr())
+    __zl_msg_v1p(enc.as_const(), set_pso_sel, pso)
+
+    let set_buf_sel = __zl_sel("setBuffer:offset:atIndex:".as_ptr())
+    var i: i64 = 0
+    while i < nbufs {
+        __zl_msg_v2pi(enc.as_const(), set_buf_sel, bufs.read(i), 0 as u64, i as u64)
+        i = i + 1
+    }
+
+    let max_t_sel = __zl_sel("maxTotalThreadsPerThreadgroup".as_ptr())
+    let max_t = __zl_msg_max_threads(pso, max_t_sel) as i64
+    let tg_w = if max_t >= 256 { 256 } else if max_t > 0 { max_t } else { 64 }
+
+    let gs_raw = __zl_mtl_malloc(48 as u64)
+    let gs = MutPtr<i64>::cast(gs_raw)
+    gs.write(0, n); gs.write(1, 1); gs.write(2, 1)
+    gs.write(3, if n < tg_w { n } else { tg_w }); gs.write(4, 1); gs.write(5, 1)
+    let grid_p = Ptr<MtlSize>::cast(gs_raw)
+    let tg_p = Ptr<MtlSize>::cast(gs_raw.offset(24))
+
+    let disp_sel = __zl_sel("dispatchThreads:threadsPerThreadgroup:".as_ptr())
+    __zl_msg_dispatch(enc.as_const(), disp_sel, grid_p, tg_p)
+    __zl_mtl_free(gs_raw)
+
+    let end_sel = __zl_sel("endEncoding".as_ptr())
+    __zl_msg_v0(enc.as_const(), end_sel)
+    let commit_sel = __zl_sel("commit".as_ptr())
+    __zl_msg_v0(cb.as_const(), commit_sel)
+    let wait_sel = __zl_sel("waitUntilCompleted".as_ptr())
+    __zl_msg_v0(cb.as_const(), wait_sel)
+    __zl_autorelease_pop(pool)
+    0
+}
+
+@trusted_rt
+fn std_metal__dispatch_2d(
+    st: Ptr<MtlState>,
+    pso: Ptr<u8>,
+    bufs: Ptr<Ptr<u8>>,
+    nbufs: i64,
+    w: i64,
+    h: i64,
+) -> i64 {
+    if st.is_null() || pso.is_null() || w <= 0 || h <= 0 {
+        return -1
+    }
+    let pool = __zl_autorelease_push()
+    let st_p = Ptr<MutPtr<u8>>::cast(Ptr<u8>::cast(st))
+    let queue = st_p.read(1)
+
+    let cb = __zl_msg_0(queue.as_const(), __zl_sel("commandBuffer".as_ptr()))
+    let enc = __zl_msg_0(cb.as_const(), __zl_sel("computeCommandEncoder".as_ptr()))
+    __zl_msg_v1p(enc.as_const(), __zl_sel("setComputePipelineState:".as_ptr()), pso)
+
+    let set_buf_sel = __zl_sel("setBuffer:offset:atIndex:".as_ptr())
+    var i: i64 = 0
+    while i < nbufs {
+        __zl_msg_v2pi(enc.as_const(), set_buf_sel, bufs.read(i), 0 as u64, i as u64)
+        i = i + 1
+    }
+
+    let gs_raw = __zl_mtl_malloc(48 as u64)
+    let gs = MutPtr<i64>::cast(gs_raw)
+    gs.write(0, w); gs.write(1, h); gs.write(2, 1)
+    let tx = if w < 16 { w } else { 16 }
+    let ty = if h < 16 { h } else { 16 }
+    gs.write(3, tx); gs.write(4, ty); gs.write(5, 1)
+    let grid_p = Ptr<MtlSize>::cast(gs_raw)
+    let tg_p = Ptr<MtlSize>::cast(gs_raw.offset(24))
+
+    __zl_msg_dispatch(enc.as_const(), __zl_sel("dispatchThreads:threadsPerThreadgroup:".as_ptr()), grid_p, tg_p)
+    __zl_mtl_free(gs_raw)
+
+    __zl_msg_v0(enc.as_const(), __zl_sel("endEncoding".as_ptr()))
+    __zl_msg_v0(cb.as_const(), __zl_sel("commit".as_ptr()))
+    __zl_msg_v0(cb.as_const(), __zl_sel("waitUntilCompleted".as_ptr()))
+    __zl_autorelease_pop(pool)
+    0
+}
+
+@trusted_rt
+fn std_metal__sync(st: Ptr<MtlState>) {
+    if st.is_null() { return }
+    let pool = __zl_autorelease_push()
+    let st_p = Ptr<MutPtr<u8>>::cast(Ptr<u8>::cast(st))
+    let queue = st_p.read(1)
+    let cb = __zl_msg_0(queue.as_const(), __zl_sel("commandBuffer".as_ptr()))
+    __zl_msg_v0(cb.as_const(), __zl_sel("commit".as_ptr()))
+    __zl_msg_v0(cb.as_const(), __zl_sel("waitUntilCompleted".as_ptr()))
+    __zl_autorelease_pop(pool)
+}
+
+@trusted_rt
+fn std_metal__matmul_f16_f32(
+    st: Ptr<MtlState>,
+    a_ptr: Ptr<u8>,
+    b_ptr: Ptr<u8>,
+    c_ptr: MutPtr<u8>,
+    m: i64,
+    n: i64,
+    k: i64,
+) -> i64 {
+    let msl = "#include <metal_stdlib>\nusing namespace metal;\nkernel void zl_mm_f16_f32(device const half* A [[buffer(0)]], device const half* B [[buffer(1)]], device float* C [[buffer(2)]], constant uint3& D [[buffer(3)]], uint2 gid [[thread_position_in_grid]]) { if (gid.x >= D.y || gid.y >= D.x) return; float s = 0.0f; for (uint i = 0; i < D.z; ++i) s += float(A[gid.y * D.z + i]) * float(B[i * D.y + gid.x]); C[gid.y * D.y + gid.x] = s; }\n"
+    let pso = std_metal__compile_msl_pso(st, msl.as_ptr(), "zl_mm_f16_f32".as_ptr())
+    if pso.is_null() { return -1 }
+
+    let ba = std_metal__wrap_buffer(st, a_ptr, m * k * 2)
+    let bb = std_metal__wrap_buffer(st, b_ptr, k * n * 2)
+    let bc = std_metal__wrap_buffer(st, c_ptr.as_const(), m * n * 4)
+    let dims_raw = __zl_mtl_malloc(16 as u64)
+    let dims = MutPtr<u32>::cast(dims_raw)
+    dims.write(0, m as u32)
+    dims.write(1, n as u32)
+    dims.write(2, k as u32)
+    dims.write(3, 0 as u32)
+    let bd = std_metal__wrap_buffer(st, dims_raw.as_const(), 16)
+
+    let arr_raw = __zl_mtl_malloc(32 as u64)
+    let arr = MutPtr<Ptr<u8>>::cast(arr_raw)
+    arr.write(0, ba.as_const())
+    arr.write(1, bb.as_const())
+    arr.write(2, bc.as_const())
+    arr.write(3, bd.as_const())
+    let rc = std_metal__dispatch_2d(st, pso.as_const(), arr.as_const(), 4, n, m)
+    __zl_mtl_free(arr_raw)
+    __zl_mtl_free(dims_raw)
+    rc
+}
+
+@trusted_rt
+fn std_metal__swiglu_f16(
+    st: Ptr<MtlState>,
+    gate_ptr: Ptr<u8>,
+    up_ptr: Ptr<u8>,
+    out_ptr: MutPtr<u8>,
+    n: i64,
+) -> i64 {
+    let msl = "#include <metal_stdlib>\nusing namespace metal;\nkernel void zl_swiglu_f16(device const half* G [[buffer(0)]], device const half* U [[buffer(1)]], device half* O [[buffer(2)]], constant uint& N [[buffer(3)]], uint i [[thread_position_in_grid]]) { if (i >= N) return; float g = float(G[i]); float u = float(U[i]); O[i] = half((g / (1.0f + exp(-g))) * u); }\n"
+    let pso = std_metal__compile_msl_pso(st, msl.as_ptr(), "zl_swiglu_f16".as_ptr())
+    if pso.is_null() { return -1 }
+
+    let bg = std_metal__wrap_buffer(st, gate_ptr, n * 2)
+    let bu = std_metal__wrap_buffer(st, up_ptr, n * 2)
+    let bo = std_metal__wrap_buffer(st, out_ptr.as_const(), n * 2)
+    let nr = __zl_mtl_malloc(8 as u64)
+    MutPtr<u32>::cast(nr).write(0, n as u32)
+    let bn = std_metal__wrap_buffer(st, nr.as_const(), 4)
+
+    let arr_raw = __zl_mtl_malloc(32 as u64)
+    let arr = MutPtr<Ptr<u8>>::cast(arr_raw)
+    arr.write(0, bg.as_const())
+    arr.write(1, bu.as_const())
+    arr.write(2, bo.as_const())
+    arr.write(3, bn.as_const())
+    let rc = std_metal__dispatch_1d(st, pso.as_const(), arr.as_const(), 4, n)
+    __zl_mtl_free(arr_raw)
+    __zl_mtl_free(nr)
+    rc
+}

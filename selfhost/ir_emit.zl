@@ -1,6 +1,7 @@
 use std.rt as rt
 use ./tok as tok
 use ./ast as ast
+use ./simd_ir as simd_ir
 
 // Stage 2 Self-Hosting LLVM 22 IR Emitter.
 // Emits clean opaque-ptr LLVM 22 IR with entry-block allocas, `noalias` mut params,
@@ -89,9 +90,12 @@ fn push_ty(mut dst: RtByteBuf, a: ast.Ast, ty: i64) with ffi {
     if ty == ast.ty_u8() { rt.buf_push_str(mut dst, "i8"); return }
     if ty == ast.ty_i32() || ty == ast.ty_u32() { rt.buf_push_str(mut dst, "i32"); return }
     if ty == ast.ty_i64() || ty == ast.ty_u64() { rt.buf_push_str(mut dst, "i64"); return }
+    if ty == ast.ty_f16() { rt.buf_push_str(mut dst, "half"); return }
     if ty == ast.ty_f32() { rt.buf_push_str(mut dst, "float"); return }
     if ty == ast.ty_f64() { rt.buf_push_str(mut dst, "double"); return }
-    if ty == ast.ty_str() || ast.ty_is_ptr(a, ty) { rt.buf_push_str(mut dst, "ptr"); return }
+    if ty == ast.ty_str() || ast.ty_is_ptr(a, ty) || ast.ty_is_map(a, ty) { rt.buf_push_str(mut dst, "ptr"); return }
+    if ast.ty_is_vec(a, ty) { rt.buf_push_str(mut dst, "{ ptr, i64, i64 }"); return }
+    if ast.ty_is_slice(a, ty) { rt.buf_push_str(mut dst, "{ ptr, i64 }"); return }
     if ast.ty_is_struct(a, ty) {
         let st_id = rt.ibuf_get(a.ty_elem, ty)
         if st_id >= 0 && st_id < a.st_name.len {
@@ -103,7 +107,15 @@ fn push_ty(mut dst: RtByteBuf, a: ast.Ast, ty: i64) with ffi {
     if ast.ty_is_enum(a, ty) {
         let en_id = rt.ibuf_get(a.ty_elem, ty)
         if ast.ast_enum_has_payload(a, en_id) {
-            rt.buf_push_str(mut dst, "{ i64, i64 }")
+            let mp = ast.ast_enum_max_payload_bytes(a, en_id)
+            if mp <= 8 {
+                rt.buf_push_str(mut dst, "{ i64, i64 }")
+            } else {
+                let slots = (mp + 7) / 8
+                rt.buf_push_str(mut dst, "{ i64, [")
+                rt.buf_push_i64_dec(mut dst, slots)
+                rt.buf_push_str(mut dst, " x i64] }")
+            }
         } else {
             rt.buf_push_str(mut dst, "i64")
         }
@@ -119,9 +131,9 @@ fn push_abi_ty(mut dst: RtByteBuf, a: ast.Ast, ty: i64) with ffi {
 }
 
 fn push_zero_lit(mut dst: RtByteBuf, a: ast.Ast, ty: i64) with ffi {
-    if ty == ast.ty_f32() || ty == ast.ty_f64() { rt.buf_push_str(mut dst, "0.0"); return }
-    if ty == ast.ty_str() || ast.ty_is_ptr(a, ty) { rt.buf_push_str(mut dst, "null"); return }
-    if ast.ty_is_struct(a, ty) { rt.buf_push_str(mut dst, "zeroinitializer"); return }
+    if ty == ast.ty_f16() || ty == ast.ty_f32() || ty == ast.ty_f64() { rt.buf_push_str(mut dst, "0.0"); return }
+    if ty == ast.ty_str() || ast.ty_is_ptr(a, ty) || ast.ty_is_map(a, ty) { rt.buf_push_str(mut dst, "null"); return }
+    if ast.ty_is_struct(a, ty) || ast.ty_is_vec(a, ty) || ast.ty_is_slice(a, ty) { rt.buf_push_str(mut dst, "zeroinitializer"); return }
     if ast.ty_is_enum(a, ty) {
         let en_id = rt.ibuf_get(a.ty_elem, ty)
         if ast.ast_enum_has_payload(a, en_id) {
@@ -153,7 +165,11 @@ fn intern_str_lit(mut e: Emitter, a: ast.Ast, sid: i64) -> i64 with ffi {
     let n = tok.str_len(a.pool, sid)
     rt.buf_push_str(mut e.globals, "@.str.")
     rt.buf_push_i64_dec(mut e.globals, idx)
-    rt.buf_push_str(mut e.globals, " = private unnamed_addr constant [")
+    rt.buf_push_str(mut e.globals, " = private unnamed_addr constant { i64, i64, [")
+    rt.buf_push_i64_dec(mut e.globals, n + 1)
+    rt.buf_push_str(mut e.globals, " x i8] } { i64 6505509120415863329, i64 ")
+    rt.buf_push_i64_dec(mut e.globals, n)
+    rt.buf_push_str(mut e.globals, ", [")
     rt.buf_push_i64_dec(mut e.globals, n + 1)
     rt.buf_push_str(mut e.globals, " x i8] c\"")
     var j: i64 = 0
@@ -168,7 +184,7 @@ fn intern_str_lit(mut e: Emitter, a: ast.Ast, sid: i64) -> i64 with ffi {
         }
         j = j + 1
     }
-    rt.buf_push_str(mut e.globals, "\\00\", align 1\n")
+    rt.buf_push_str(mut e.globals, "\\00\" }, align 8\n")
     idx
 }
 
@@ -251,6 +267,146 @@ fn em_pop_scope(mut e: Emitter) with ffi {
     e.depth = e.depth - 1
 }
 
+fn ty_needs_drop(a: ast.Ast, ty: i64) -> bool with ffi {
+    if ast.ty_is_vec(a, ty) || ast.ty_is_map(a, ty) {
+        return true
+    }
+    if ast.ty_is_struct(a, ty) {
+        let st_id = rt.ibuf_get(a.ty_elem, ty)
+        if st_id >= 0 && st_id < a.st_name.len {
+            let flen = rt.ibuf_get(a.st_flen, st_id)
+            var i: i64 = 0
+            while i < flen {
+                if ty_needs_drop(a, ast.ast_struct_field_ty(a, st_id, i)) {
+                    return true
+                }
+                i = i + 1
+            }
+        }
+    }
+    false
+}
+
+fn maybe_move_zero_var(mut e: Emitter, a: ast.Ast, expr_nid: i64) with ffi {
+    if e.terminated || expr_nid < 0 { return }
+    if rt.ibuf_get(a.nk, expr_nid) != ast.nk_var() { return }
+    if rt.ibuf_get(a.nb, expr_nid) != 1 { return }
+    let name_sid = rt.ibuf_get(a.na, expr_nid)
+    let li = em_find_local(e, name_sid)
+    if li < 0 { return }
+    if rt.ibuf_get(e.loc_ismutp, li) != 0 { return }
+    let lty = rt.ibuf_get(e.loc_ty, li)
+    if !ty_needs_drop(a, lty) { return }
+    let slot = rt.ibuf_get(e.loc_slot, li)
+    rt.buf_push_str(mut e.body, "  store ")
+    push_ty(mut e.body, a, lty)
+    rt.buf_push_str(mut e.body, " zeroinitializer, ptr ")
+    push_tval(mut e.body, slot)
+    rt.buf_push_str(mut e.body, "\n")
+}
+
+fn emit_drop_slot(mut e: Emitter, a: ast.Ast, ty: i64, slot: i64) with ffi {
+    if e.terminated { return }
+    if ast.ty_is_vec(a, ty) {
+        let elem_ty = rt.ibuf_get(a.ty_elem, ty)
+        let esz = ast.ty_byte_size(a, elem_ty)
+        let vv = emit_load_val(mut e, a, ty, slot)
+        let dp = fresh_tmp(mut e)
+        rt.buf_push_str(mut e.body, "  ")
+        push_tval(mut e.body, dp)
+        rt.buf_push_str(mut e.body, " = extractvalue { ptr, i64, i64 } ")
+        push_tval(mut e.body, vv)
+        rt.buf_push_str(mut e.body, ", 0\n")
+        let cap = fresh_tmp(mut e)
+        rt.buf_push_str(mut e.body, "  ")
+        push_tval(mut e.body, cap)
+        rt.buf_push_str(mut e.body, " = extractvalue { ptr, i64, i64 } ")
+        push_tval(mut e.body, vv)
+        rt.buf_push_str(mut e.body, ", 2\n")
+        let bcap = fresh_tmp(mut e)
+        rt.buf_push_str(mut e.body, "  ")
+        push_tval(mut e.body, bcap)
+        rt.buf_push_str(mut e.body, " = mul i64 ")
+        push_tval(mut e.body, cap)
+        rt.buf_push_str(mut e.body, ", ")
+        rt.buf_push_i64_dec(mut e.body, esz)
+        rt.buf_push_str(mut e.body, "\n  call void @zl___zl_vec_drop_cap(ptr ")
+        push_tval(mut e.body, dp)
+        rt.buf_push_str(mut e.body, ", i64 ")
+        push_tval(mut e.body, bcap)
+        rt.buf_push_str(mut e.body, ")\n  store { ptr, i64, i64 } zeroinitializer, ptr ")
+        push_tval(mut e.body, slot)
+        rt.buf_push_str(mut e.body, "\n")
+        return
+    }
+    if ast.ty_is_map(a, ty) {
+        let mv = emit_load_val(mut e, a, ty, slot)
+        rt.buf_push_str(mut e.body, "  call void @zl___zl_map_drop(ptr ")
+        push_tval(mut e.body, mv)
+        rt.buf_push_str(mut e.body, ")\n  store ptr null, ptr ")
+        push_tval(mut e.body, slot)
+        rt.buf_push_str(mut e.body, "\n")
+        return
+    }
+    if ast.ty_is_struct(a, ty) {
+        let st_id = rt.ibuf_get(a.ty_elem, ty)
+        if st_id >= 0 && st_id < a.st_name.len {
+            let flen = rt.ibuf_get(a.st_flen, st_id)
+            var i: i64 = 0
+            while i < flen {
+                let fty = ast.ast_struct_field_ty(a, st_id, i)
+                if ty_needs_drop(a, fty) {
+                    let fp = fresh_tmp(mut e)
+                    rt.buf_push_str(mut e.body, "  ")
+                    push_tval(mut e.body, fp)
+                    rt.buf_push_str(mut e.body, " = getelementptr inbounds ")
+                    push_ty(mut e.body, a, ty)
+                    rt.buf_push_str(mut e.body, ", ptr ")
+                    push_tval(mut e.body, slot)
+                    rt.buf_push_str(mut e.body, ", i32 0, i32 ")
+                    rt.buf_push_i64_dec(mut e.body, i)
+                    rt.buf_push_str(mut e.body, "\n")
+                    emit_drop_slot(mut e, a, fty, fp)
+                }
+                i = i + 1
+            }
+        }
+    }
+}
+
+fn emit_drop_all_locals(mut e: Emitter, a: ast.Ast) with ffi {
+    var idx = e.loc_depth.len - 1
+    while idx >= 0 {
+        if rt.ibuf_get(e.loc_ismutp, idx) == 0 {
+            let lty = rt.ibuf_get(e.loc_ty, idx)
+            if ty_needs_drop(a, lty) {
+                emit_drop_slot(mut e, a, lty, rt.ibuf_get(e.loc_slot, idx))
+            }
+        }
+        idx = idx - 1
+    }
+}
+
+fn em_pop_scope_with_drop(mut e: Emitter, a: ast.Ast) with ffi {
+    while e.loc_depth.len > 0 && rt.ibuf_get(e.loc_depth, e.loc_depth.len - 1) == e.depth {
+        let idx = e.loc_depth.len - 1
+        let is_mutp = rt.ibuf_get(e.loc_ismutp, idx)
+        if is_mutp == 0 {
+            let lty = rt.ibuf_get(e.loc_ty, idx)
+            let slot = rt.ibuf_get(e.loc_slot, idx)
+            if ty_needs_drop(a, lty) {
+                emit_drop_slot(mut e, a, lty, slot)
+            }
+        }
+        e.loc_name.len = idx
+        e.loc_slot.len = idx
+        e.loc_ty.len = idx
+        e.loc_ismutp.len = idx
+        e.loc_depth.len = idx
+    }
+    e.depth = e.depth - 1
+}
+
 fn int_bit_width(ty: i64) -> i64 {
     if ty == ast.ty_bool() { return 1 }
     if ty == ast.ty_u8() { return 8 }
@@ -258,17 +414,27 @@ fn int_bit_width(ty: i64) -> i64 {
     64
 }
 
+fn flt_bit_width(ty: i64) -> i64 {
+    if ty == ast.ty_f16() { return 16 }
+    if ty == ast.ty_f32() { return 32 }
+    64
+}
+
 fn emit_coerce(mut e: Emitter, a: ast.Ast, val_t: i64, from_ty: i64, to_ty: i64) -> i64 with ffi {
     if from_ty == to_ty || to_ty == ast.ty_unknown() || from_ty == ast.ty_unknown() {
         return val_t
     }
-    if (from_ty == ast.ty_str() || ast.ty_is_ptr(a, from_ty)) && (to_ty == ast.ty_str() || ast.ty_is_ptr(a, to_ty)) {
+    if (from_ty == ast.ty_str() || ast.ty_is_ptr(a, from_ty) || ast.ty_is_map(a, from_ty))
+        && (to_ty == ast.ty_str() || ast.ty_is_ptr(a, to_ty) || ast.ty_is_map(a, to_ty)) {
         return val_t
     }
     if ast.ty_is_struct(a, from_ty) || ast.ty_is_struct(a, to_ty) {
         return val_t
     }
     if ast.ty_is_enum(a, from_ty) || ast.ty_is_enum(a, to_ty) {
+        return val_t
+    }
+    if ast.ty_is_vec(a, from_ty) || ast.ty_is_vec(a, to_ty) || ast.ty_is_slice(a, from_ty) || ast.ty_is_slice(a, to_ty) {
         return val_t
     }
     let r = fresh_tmp(mut e)
@@ -332,7 +498,15 @@ fn emit_coerce(mut e: Emitter, a: ast.Ast, val_t: i64, from_ty: i64, to_ty: i64)
         return r
     }
     if f_flt && t_flt {
-        if from_ty == ast.ty_f32() { rt.buf_push_str(mut e.body, "fpext float ") } else { rt.buf_push_str(mut e.body, "fptrunc double ") }
+        let fw = flt_bit_width(from_ty)
+        let tw = flt_bit_width(to_ty)
+        if fw < tw {
+            rt.buf_push_str(mut e.body, "fpext ")
+        } else {
+            rt.buf_push_str(mut e.body, "fptrunc ")
+        }
+        push_ty(mut e.body, a, from_ty)
+        rt.buf_push_str(mut e.body, " ")
         push_tval(mut e.body, val_t)
         rt.buf_push_str(mut e.body, " to ")
         push_ty(mut e.body, a, to_ty)
@@ -382,6 +556,47 @@ fn emit_lval_addr(mut e: Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
         push_tval(mut e.body, base_ptr)
         rt.buf_push_str(mut e.body, ", i32 0, i32 ")
         rt.buf_push_i64_dec(mut e.body, fidx)
+        rt.buf_push_str(mut e.body, "\n")
+        return gp
+    }
+    if k == ast.nk_index() {
+        let obj = rt.ibuf_get(a.na, nid)
+        let idx = rt.ibuf_get(a.nb, nid)
+        let obj_ty = rt.ibuf_get(a.ntype, obj)
+        let elem_ty = rt.ibuf_get(a.ntype, nid)
+        let iv0 = emit_expr(mut e, a, idx)
+        let iv = emit_coerce(mut e, a, iv0, rt.ibuf_get(a.ntype, idx), ast.ty_i64())
+        var data_ptr: i64 = 0
+        if ast.ty_is_vec(a, obj_ty) {
+            let vaddr = emit_lval_addr(mut e, a, obj)
+            let dp = fresh_tmp(mut e)
+            rt.buf_push_str(mut e.body, "  ")
+            push_tval(mut e.body, dp)
+            rt.buf_push_str(mut e.body, " = getelementptr inbounds { ptr, i64, i64 }, ptr ")
+            push_tval(mut e.body, vaddr)
+            rt.buf_push_str(mut e.body, ", i32 0, i32 0\n")
+            data_ptr = emit_load_val(mut e, a, ast.ty_str(), dp)
+        } else if ast.ty_is_slice(a, obj_ty) {
+            let saddr = emit_lval_addr(mut e, a, obj)
+            let dp = fresh_tmp(mut e)
+            rt.buf_push_str(mut e.body, "  ")
+            push_tval(mut e.body, dp)
+            rt.buf_push_str(mut e.body, " = getelementptr inbounds { ptr, i64 }, ptr ")
+            push_tval(mut e.body, saddr)
+            rt.buf_push_str(mut e.body, ", i32 0, i32 0\n")
+            data_ptr = emit_load_val(mut e, a, ast.ty_str(), dp)
+        } else {
+            data_ptr = emit_expr(mut e, a, obj)
+        }
+        let gp = fresh_tmp(mut e)
+        rt.buf_push_str(mut e.body, "  ")
+        push_tval(mut e.body, gp)
+        rt.buf_push_str(mut e.body, " = getelementptr inbounds ")
+        push_ty(mut e.body, a, elem_ty)
+        rt.buf_push_str(mut e.body, ", ptr ")
+        push_tval(mut e.body, data_ptr)
+        rt.buf_push_str(mut e.body, ", i64 ")
+        push_tval(mut e.body, iv)
         rt.buf_push_str(mut e.body, "\n")
         return gp
     }
@@ -440,11 +655,11 @@ fn emit_expr(mut e: Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
         let r = fresh_tmp(mut e)
         rt.buf_push_str(mut e.body, "  ")
         push_tval(mut e.body, r)
-        rt.buf_push_str(mut e.body, " = getelementptr inbounds [")
+        rt.buf_push_str(mut e.body, " = getelementptr inbounds { i64, i64, [")
         rt.buf_push_i64_dec(mut e.body, tok.str_len(a.pool, ssid) + 1)
-        rt.buf_push_str(mut e.body, " x i8], ptr @.str.")
+        rt.buf_push_str(mut e.body, " x i8] }, ptr @.str.")
         rt.buf_push_i64_dec(mut e.body, sidx)
-        rt.buf_push_str(mut e.body, ", i64 0, i64 0\n")
+        rt.buf_push_str(mut e.body, ", i32 0, i32 2\n")
         return r
     }
     if k == ast.nk_var() {
@@ -542,6 +757,37 @@ fn emit_expr(mut e: Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
         let rt_ = rt.ibuf_get(a.ntype, rhs)
         let lv0 = emit_expr(mut e, a, lhs)
         let rv0 = emit_expr(mut e, a, rhs)
+        if (lt == ast.ty_str() || ast.ty_is_ptr(a, lt)) && (rt_ == ast.ty_str() || ast.ty_is_ptr(a, rt_)) && op == ast.bop_add() {
+            let r = fresh_tmp(mut e)
+            rt.buf_push_str(mut e.body, "  ")
+            push_tval(mut e.body, r)
+            rt.buf_push_str(mut e.body, " = call ptr @zl_str_concat(ptr ")
+            push_tval(mut e.body, lv0)
+            rt.buf_push_str(mut e.body, ", ptr ")
+            push_tval(mut e.body, rv0)
+            rt.buf_push_str(mut e.body, ")\n")
+            return r
+        }
+        if lt == ast.ty_str() && rt_ == ast.ty_str() {
+            if op == ast.bop_eq() || op == ast.bop_ne() {
+                let eq = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, eq)
+                rt.buf_push_str(mut e.body, " = call i1 @zl_str_eq(ptr ")
+                push_tval(mut e.body, lv0)
+                rt.buf_push_str(mut e.body, ", ptr ")
+                push_tval(mut e.body, rv0)
+                rt.buf_push_str(mut e.body, ")\n")
+                if op == ast.bop_eq() { return eq }
+                let ne = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, ne)
+                rt.buf_push_str(mut e.body, " = xor i1 ")
+                push_tval(mut e.body, eq)
+                rt.buf_push_str(mut e.body, ", true\n")
+                return ne
+            }
+        }
         let rv = emit_coerce(mut e, a, rv0, rt_, lt)
         let is_flt = ast.ty_is_float(lt)
         let is_uns = ast.ty_is_unsigned(lt)
@@ -650,6 +896,55 @@ fn emit_expr(mut e: Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
             rt.buf_push_str(mut e.body, ", 0\n")
             return r
         }
+        if op == ast.pso_vec_new() {
+            let slot = emit_alloca(mut e, a, ptr_ty)
+            rt.buf_push_str(mut e.body, "  store { ptr, i64, i64 } zeroinitializer, ptr ")
+            push_tval(mut e.body, slot)
+            rt.buf_push_str(mut e.body, "\n")
+            return emit_load_val(mut e, a, ptr_ty, slot)
+        }
+        if op == ast.pso_vec_with_cap() || op == ast.pso_vec_zeroed() {
+            let n0 = if arg >= 0 { emit_expr(mut e, a, arg) } else { 0 }
+            let nv = if arg >= 0 { emit_coerce(mut e, a, n0, rt.ibuf_get(a.ntype, arg), ast.ty_i64()) } else { 0 }
+            let esz = ast.ty_byte_size(a, elem_ty)
+            let slot = emit_alloca(mut e, a, ptr_ty)
+            if op == ast.pso_vec_zeroed() {
+                rt.buf_push_str(mut e.body, "  call void @__zl_vec_zeroed(ptr ")
+            } else {
+                rt.buf_push_str(mut e.body, "  call void @__zl_vec_with_capacity(ptr ")
+            }
+            push_tval(mut e.body, slot)
+            rt.buf_push_str(mut e.body, ", i64 ")
+            push_tval(mut e.body, nv)
+            rt.buf_push_str(mut e.body, ", i64 ")
+            rt.buf_push_i64_dec(mut e.body, esz)
+            rt.buf_push_str(mut e.body, ")\n")
+            return emit_load_val(mut e, a, ptr_ty, slot)
+        }
+        if op == ast.pso_map_new() || op == ast.pso_map_with_cap() {
+            let cap_t = if arg >= 0 {
+                let c0 = emit_expr(mut e, a, arg)
+                emit_coerce(mut e, a, c0, rt.ibuf_get(a.ntype, arg), ast.ty_i64())
+            } else {
+                let z = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, z)
+                rt.buf_push_str(mut e.body, " = add i64 16, 0\n")
+                z
+            }
+            let r = fresh_tmp(mut e)
+            rt.buf_push_str(mut e.body, "  ")
+            push_tval(mut e.body, r)
+            if rt.ibuf_get(a.ty_elem, ptr_ty) == ast.ty_str() {
+                rt.buf_push_str(mut e.body, " = call ptr @zl___zl_smap_new()\n")
+                let _ = cap_t
+            } else {
+                rt.buf_push_str(mut e.body, " = call ptr @zl___zl_map_with_cap_i64(i64 ")
+                push_tval(mut e.body, cap_t)
+                rt.buf_push_str(mut e.body, ")\n")
+            }
+            return r
+        }
         let r = fresh_tmp(mut e)
         rt.buf_push_str(mut e.body, "  ")
         push_tval(mut e.body, r)
@@ -662,8 +957,557 @@ fn emit_expr(mut e: Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
         let recv = rt.ibuf_get(a.na, nid)
         let msid = rt.ibuf_get(a.nb, nid)
         let astart = rt.ibuf_get(a.nc, nid)
+        let alen = rt.ibuf_get(a.nd, nid)
         let recv_ty = rt.ibuf_get(a.ntype, recv)
+        if ast.ty_is_vec(a, recv_ty) {
+            let elem_ty = rt.ibuf_get(a.ty_elem, recv_ty)
+            let esz = ast.ty_byte_size(a, elem_ty)
+            let vaddr = emit_lval_addr(mut e, a, recv)
+            if tok.str_eq_cstr(a.pool, msid, "len".as_ptr()) {
+                let lp = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, lp)
+                rt.buf_push_str(mut e.body, " = getelementptr inbounds { ptr, i64, i64 }, ptr ")
+                push_tval(mut e.body, vaddr)
+                rt.buf_push_str(mut e.body, ", i32 0, i32 1\n")
+                return emit_load_val(mut e, a, ast.ty_i64(), lp)
+            }
+            if tok.str_eq_cstr(a.pool, msid, "cap".as_ptr()) {
+                let cp = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, cp)
+                rt.buf_push_str(mut e.body, " = getelementptr inbounds { ptr, i64, i64 }, ptr ")
+                push_tval(mut e.body, vaddr)
+                rt.buf_push_str(mut e.body, ", i32 0, i32 2\n")
+                return emit_load_val(mut e, a, ast.ty_i64(), cp)
+            }
+            if tok.str_eq_cstr(a.pool, msid, "is_empty".as_ptr()) {
+                let lp = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, lp)
+                rt.buf_push_str(mut e.body, " = getelementptr inbounds { ptr, i64, i64 }, ptr ")
+                push_tval(mut e.body, vaddr)
+                rt.buf_push_str(mut e.body, ", i32 0, i32 1\n")
+                let lv = emit_load_val(mut e, a, ast.ty_i64(), lp)
+                let r = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, r)
+                rt.buf_push_str(mut e.body, " = icmp eq i64 ")
+                push_tval(mut e.body, lv)
+                rt.buf_push_str(mut e.body, ", 0\n")
+                return r
+            }
+            if tok.str_eq_cstr(a.pool, msid, "clear".as_ptr()) {
+                let lp = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, lp)
+                rt.buf_push_str(mut e.body, " = getelementptr inbounds { ptr, i64, i64 }, ptr ")
+                push_tval(mut e.body, vaddr)
+                rt.buf_push_str(mut e.body, ", i32 0, i32 1\n  store i64 0, ptr ")
+                push_tval(mut e.body, lp)
+                rt.buf_push_str(mut e.body, "\n")
+                return 0
+            }
+            if tok.str_eq_cstr(a.pool, msid, "as_ptr".as_ptr()) || tok.str_eq_cstr(a.pool, msid, "as_mut_ptr".as_ptr()) {
+                let dp = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, dp)
+                rt.buf_push_str(mut e.body, " = getelementptr inbounds { ptr, i64, i64 }, ptr ")
+                push_tval(mut e.body, vaddr)
+                rt.buf_push_str(mut e.body, ", i32 0, i32 0\n")
+                return emit_load_val(mut e, a, ast.ty_str(), dp)
+            }
+            if tok.str_eq_cstr(a.pool, msid, "as_slice".as_ptr()) {
+                let dp_a = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, dp_a)
+                rt.buf_push_str(mut e.body, " = getelementptr inbounds { ptr, i64, i64 }, ptr ")
+                push_tval(mut e.body, vaddr)
+                rt.buf_push_str(mut e.body, ", i32 0, i32 0\n")
+                let dp = emit_load_val(mut e, a, ast.ty_str(), dp_a)
+                let lp_a = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, lp_a)
+                rt.buf_push_str(mut e.body, " = getelementptr inbounds { ptr, i64, i64 }, ptr ")
+                push_tval(mut e.body, vaddr)
+                rt.buf_push_str(mut e.body, ", i32 0, i32 1\n")
+                let lv = emit_load_val(mut e, a, ast.ty_i64(), lp_a)
+                let s0 = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, s0)
+                rt.buf_push_str(mut e.body, " = insertvalue { ptr, i64 } zeroinitializer, ptr ")
+                push_tval(mut e.body, dp)
+                rt.buf_push_str(mut e.body, ", 0\n")
+                let s1 = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, s1)
+                rt.buf_push_str(mut e.body, " = insertvalue { ptr, i64 } ")
+                push_tval(mut e.body, s0)
+                rt.buf_push_str(mut e.body, ", i64 ")
+                push_tval(mut e.body, lv)
+                rt.buf_push_str(mut e.body, ", 1\n")
+                return s1
+            }
+            if tok.str_eq_cstr(a.pool, msid, "get".as_ptr()) {
+                let dp_a = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, dp_a)
+                rt.buf_push_str(mut e.body, " = getelementptr inbounds { ptr, i64, i64 }, ptr ")
+                push_tval(mut e.body, vaddr)
+                rt.buf_push_str(mut e.body, ", i32 0, i32 0\n")
+                let dp = emit_load_val(mut e, a, ast.ty_str(), dp_a)
+                let ie = rt.ibuf_get(a.list_items, astart + 1)
+                let iv0 = emit_expr(mut e, a, ie)
+                let iv = emit_coerce(mut e, a, iv0, rt.ibuf_get(a.ntype, ie), ast.ty_i64())
+                let gp = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, gp)
+                rt.buf_push_str(mut e.body, " = getelementptr inbounds ")
+                push_ty(mut e.body, a, elem_ty)
+                rt.buf_push_str(mut e.body, ", ptr ")
+                push_tval(mut e.body, dp)
+                rt.buf_push_str(mut e.body, ", i64 ")
+                push_tval(mut e.body, iv)
+                rt.buf_push_str(mut e.body, "\n")
+                return emit_load_val(mut e, a, elem_ty, gp)
+            }
+            if tok.str_eq_cstr(a.pool, msid, "set".as_ptr()) {
+                let dp_a = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, dp_a)
+                rt.buf_push_str(mut e.body, " = getelementptr inbounds { ptr, i64, i64 }, ptr ")
+                push_tval(mut e.body, vaddr)
+                rt.buf_push_str(mut e.body, ", i32 0, i32 0\n")
+                let dp = emit_load_val(mut e, a, ast.ty_str(), dp_a)
+                let ie = rt.ibuf_get(a.list_items, astart + 1)
+                let iv0 = emit_expr(mut e, a, ie)
+                let iv = emit_coerce(mut e, a, iv0, rt.ibuf_get(a.ntype, ie), ast.ty_i64())
+                let ve = rt.ibuf_get(a.list_items, astart + 3)
+                let vv0 = emit_expr(mut e, a, ve)
+                let vv = emit_coerce(mut e, a, vv0, rt.ibuf_get(a.ntype, ve), elem_ty)
+                let gp = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, gp)
+                rt.buf_push_str(mut e.body, " = getelementptr inbounds ")
+                push_ty(mut e.body, a, elem_ty)
+                rt.buf_push_str(mut e.body, ", ptr ")
+                push_tval(mut e.body, dp)
+                rt.buf_push_str(mut e.body, ", i64 ")
+                push_tval(mut e.body, iv)
+                rt.buf_push_str(mut e.body, "\n")
+                emit_store_val(mut e, a, elem_ty, vv, gp)
+                return 0
+            }
+            if tok.str_eq_cstr(a.pool, msid, "push".as_ptr()) {
+                let ve = rt.ibuf_get(a.list_items, astart + 1)
+                let vv0 = emit_expr(mut e, a, ve)
+                let vv = emit_coerce(mut e, a, vv0, rt.ibuf_get(a.ntype, ve), elem_ty)
+                let dp_a = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, dp_a)
+                rt.buf_push_str(mut e.body, " = getelementptr inbounds { ptr, i64, i64 }, ptr ")
+                push_tval(mut e.body, vaddr)
+                rt.buf_push_str(mut e.body, ", i32 0, i32 0\n")
+                let lp_a = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, lp_a)
+                rt.buf_push_str(mut e.body, " = getelementptr inbounds { ptr, i64, i64 }, ptr ")
+                push_tval(mut e.body, vaddr)
+                rt.buf_push_str(mut e.body, ", i32 0, i32 1\n")
+                let cp_a = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, cp_a)
+                rt.buf_push_str(mut e.body, " = getelementptr inbounds { ptr, i64, i64 }, ptr ")
+                push_tval(mut e.body, vaddr)
+                rt.buf_push_str(mut e.body, ", i32 0, i32 2\n")
+                let lv = emit_load_val(mut e, a, ast.ty_i64(), lp_a)
+                let cv = emit_load_val(mut e, a, ast.ty_i64(), cp_a)
+                let need = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, need)
+                rt.buf_push_str(mut e.body, " = icmp eq i64 ")
+                push_tval(mut e.body, lv)
+                rt.buf_push_str(mut e.body, ", ")
+                push_tval(mut e.body, cv)
+                rt.buf_push_str(mut e.body, "\n")
+                let grow_bb = fresh_bb(mut e)
+                let push_bb = fresh_bb(mut e)
+                rt.buf_push_str(mut e.body, "  br i1 ")
+                push_tval(mut e.body, need)
+                rt.buf_push_str(mut e.body, ", label %")
+                push_bb_label(mut e.body, grow_bb)
+                rt.buf_push_str(mut e.body, ", label %")
+                push_bb_label(mut e.body, push_bb)
+                rt.buf_push_str(mut e.body, "\n")
+                emit_bb(mut e, grow_bb)
+                let old_dp = emit_load_val(mut e, a, ast.ty_str(), dp_a)
+                let is_small = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, is_small)
+                rt.buf_push_str(mut e.body, " = icmp slt i64 ")
+                push_tval(mut e.body, cv)
+                rt.buf_push_str(mut e.body, ", 8\n")
+                let dbl = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, dbl)
+                rt.buf_push_str(mut e.body, " = mul i64 ")
+                push_tval(mut e.body, cv)
+                rt.buf_push_str(mut e.body, ", 2\n")
+                let ncap = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, ncap)
+                rt.buf_push_str(mut e.body, " = select i1 ")
+                push_tval(mut e.body, is_small)
+                rt.buf_push_str(mut e.body, ", i64 8, i64 ")
+                push_tval(mut e.body, dbl)
+                rt.buf_push_str(mut e.body, "\n")
+                let old_b = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, old_b)
+                rt.buf_push_str(mut e.body, " = mul i64 ")
+                push_tval(mut e.body, cv)
+                rt.buf_push_str(mut e.body, ", ")
+                rt.buf_push_i64_dec(mut e.body, esz)
+                rt.buf_push_str(mut e.body, "\n")
+                let new_b = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, new_b)
+                rt.buf_push_str(mut e.body, " = mul i64 ")
+                push_tval(mut e.body, ncap)
+                rt.buf_push_str(mut e.body, ", ")
+                rt.buf_push_i64_dec(mut e.body, esz)
+                rt.buf_push_str(mut e.body, "\n")
+                let ndp = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, ndp)
+                rt.buf_push_str(mut e.body, " = call ptr @zl___zl_vec_grow(ptr ")
+                push_tval(mut e.body, old_dp)
+                rt.buf_push_str(mut e.body, ", i64 ")
+                push_tval(mut e.body, old_b)
+                rt.buf_push_str(mut e.body, ", i64 ")
+                push_tval(mut e.body, new_b)
+                rt.buf_push_str(mut e.body, ")\n  store ptr ")
+                push_tval(mut e.body, ndp)
+                rt.buf_push_str(mut e.body, ", ptr ")
+                push_tval(mut e.body, dp_a)
+                rt.buf_push_str(mut e.body, "\n  store i64 ")
+                push_tval(mut e.body, ncap)
+                rt.buf_push_str(mut e.body, ", ptr ")
+                push_tval(mut e.body, cp_a)
+                rt.buf_push_str(mut e.body, "\n  br label %")
+                push_bb_label(mut e.body, push_bb)
+                rt.buf_push_str(mut e.body, "\n")
+                emit_bb(mut e, push_bb)
+                let dp2 = emit_load_val(mut e, a, ast.ty_str(), dp_a)
+                let gp = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, gp)
+                rt.buf_push_str(mut e.body, " = getelementptr inbounds ")
+                push_ty(mut e.body, a, elem_ty)
+                rt.buf_push_str(mut e.body, ", ptr ")
+                push_tval(mut e.body, dp2)
+                rt.buf_push_str(mut e.body, ", i64 ")
+                push_tval(mut e.body, lv)
+                rt.buf_push_str(mut e.body, "\n")
+                emit_store_val(mut e, a, elem_ty, vv, gp)
+                let nlen = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, nlen)
+                rt.buf_push_str(mut e.body, " = add i64 ")
+                push_tval(mut e.body, lv)
+                rt.buf_push_str(mut e.body, ", 1\n  store i64 ")
+                push_tval(mut e.body, nlen)
+                rt.buf_push_str(mut e.body, ", ptr ")
+                push_tval(mut e.body, lp_a)
+                rt.buf_push_str(mut e.body, "\n")
+                return 0
+            }
+            if tok.str_eq_cstr(a.pool, msid, "pop".as_ptr()) {
+                let dp_a = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, dp_a)
+                rt.buf_push_str(mut e.body, " = getelementptr inbounds { ptr, i64, i64 }, ptr ")
+                push_tval(mut e.body, vaddr)
+                rt.buf_push_str(mut e.body, ", i32 0, i32 0\n")
+                let lp_a = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, lp_a)
+                rt.buf_push_str(mut e.body, " = getelementptr inbounds { ptr, i64, i64 }, ptr ")
+                push_tval(mut e.body, vaddr)
+                rt.buf_push_str(mut e.body, ", i32 0, i32 1\n")
+                let lv = emit_load_val(mut e, a, ast.ty_i64(), lp_a)
+                let nlen = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, nlen)
+                rt.buf_push_str(mut e.body, " = sub i64 ")
+                push_tval(mut e.body, lv)
+                rt.buf_push_str(mut e.body, ", 1\n  store i64 ")
+                push_tval(mut e.body, nlen)
+                rt.buf_push_str(mut e.body, ", ptr ")
+                push_tval(mut e.body, lp_a)
+                rt.buf_push_str(mut e.body, "\n")
+                let dp = emit_load_val(mut e, a, ast.ty_str(), dp_a)
+                let gp = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, gp)
+                rt.buf_push_str(mut e.body, " = getelementptr inbounds ")
+                push_ty(mut e.body, a, elem_ty)
+                rt.buf_push_str(mut e.body, ", ptr ")
+                push_tval(mut e.body, dp)
+                rt.buf_push_str(mut e.body, ", i64 ")
+                push_tval(mut e.body, nlen)
+                rt.buf_push_str(mut e.body, "\n")
+                return emit_load_val(mut e, a, elem_ty, gp)
+            }
+            if tok.str_eq_cstr(a.pool, msid, "drop".as_ptr()) {
+                emit_drop_slot(mut e, a, recv_ty, vaddr)
+                return 0
+            }
+            return 0
+        }
+        if ast.ty_is_map(a, recv_ty) {
+            let mv = emit_expr(mut e, a, recv)
+            let is_str_k = rt.ibuf_get(a.ty_elem, recv_ty) == ast.ty_str()
+            let vt = rt.ibuf_get(a.ty_aux, recv_ty)
+            if tok.str_eq_cstr(a.pool, msid, "len".as_ptr()) {
+                let r = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, r)
+                rt.buf_push_str(mut e.body, " = call i64 @zl___zl_map_len(ptr ")
+                push_tval(mut e.body, mv)
+                rt.buf_push_str(mut e.body, ")\n")
+                return r
+            }
+            if tok.str_eq_cstr(a.pool, msid, "is_empty".as_ptr()) {
+                let ln = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, ln)
+                rt.buf_push_str(mut e.body, " = call i64 @zl___zl_map_len(ptr ")
+                push_tval(mut e.body, mv)
+                rt.buf_push_str(mut e.body, ")\n")
+                let r = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, r)
+                rt.buf_push_str(mut e.body, " = icmp eq i64 ")
+                push_tval(mut e.body, ln)
+                rt.buf_push_str(mut e.body, ", 0\n")
+                return r
+            }
+            if tok.str_eq_cstr(a.pool, msid, "clear".as_ptr()) {
+                rt.buf_push_str(mut e.body, "  call void @zl___zl_map_clear(ptr ")
+                push_tval(mut e.body, mv)
+                rt.buf_push_str(mut e.body, ")\n")
+                return 0
+            }
+            if tok.str_eq_cstr(a.pool, msid, "drop".as_ptr()) {
+                rt.buf_push_str(mut e.body, "  call void @zl___zl_map_drop(ptr ")
+                push_tval(mut e.body, mv)
+                rt.buf_push_str(mut e.body, ")\n")
+                return 0
+            }
+            let ke = rt.ibuf_get(a.list_items, astart + 1)
+            let kv0 = emit_expr(mut e, a, ke)
+            if tok.str_eq_cstr(a.pool, msid, "insert".as_ptr()) {
+                let ve = rt.ibuf_get(a.list_items, astart + 3)
+                let vv0 = emit_expr(mut e, a, ve)
+                let vv = if vt == ast.ty_str() {
+                    let pt = fresh_tmp(mut e)
+                    rt.buf_push_str(mut e.body, "  ")
+                    push_tval(mut e.body, pt)
+                    rt.buf_push_str(mut e.body, " = ptrtoint ptr ")
+                    push_tval(mut e.body, vv0)
+                    rt.buf_push_str(mut e.body, " to i64\n")
+                    pt
+                } else {
+                    emit_coerce(mut e, a, vv0, rt.ibuf_get(a.ntype, ve), ast.ty_i64())
+                }
+                if is_str_k {
+                    rt.buf_push_str(mut e.body, "  call void @zl___zl_smap_insert(ptr ")
+                    push_tval(mut e.body, mv)
+                    rt.buf_push_str(mut e.body, ", ptr ")
+                    push_tval(mut e.body, kv0)
+                } else {
+                    let kv = emit_coerce(mut e, a, kv0, rt.ibuf_get(a.ntype, ke), ast.ty_i64())
+                    rt.buf_push_str(mut e.body, "  call void @zl___zl_map_insert_i64(ptr ")
+                    push_tval(mut e.body, mv)
+                    rt.buf_push_str(mut e.body, ", i64 ")
+                    push_tval(mut e.body, kv)
+                }
+                rt.buf_push_str(mut e.body, ", i64 ")
+                push_tval(mut e.body, vv)
+                rt.buf_push_str(mut e.body, ")\n")
+                return 0
+            }
+            if tok.str_eq_cstr(a.pool, msid, "contains".as_ptr()) {
+                let r = fresh_tmp(mut e)
+                if is_str_k {
+                    rt.buf_push_str(mut e.body, "  ")
+                    push_tval(mut e.body, r)
+                    rt.buf_push_str(mut e.body, " = call i1 @zl___zl_smap_contains(ptr ")
+                    push_tval(mut e.body, mv)
+                    rt.buf_push_str(mut e.body, ", ptr ")
+                    push_tval(mut e.body, kv0)
+                } else {
+                    let kv = emit_coerce(mut e, a, kv0, rt.ibuf_get(a.ntype, ke), ast.ty_i64())
+                    rt.buf_push_str(mut e.body, "  ")
+                    push_tval(mut e.body, r)
+                    rt.buf_push_str(mut e.body, " = call i1 @zl___zl_map_contains_i64(ptr ")
+                    push_tval(mut e.body, mv)
+                    rt.buf_push_str(mut e.body, ", i64 ")
+                    push_tval(mut e.body, kv)
+                }
+                rt.buf_push_str(mut e.body, ")\n")
+                return r
+            }
+            if tok.str_eq_cstr(a.pool, msid, "remove".as_ptr()) {
+                let r = fresh_tmp(mut e)
+                if is_str_k {
+                    rt.buf_push_str(mut e.body, "  ")
+                    push_tval(mut e.body, r)
+                    rt.buf_push_str(mut e.body, " = call i1 @zl___zl_smap_remove(ptr ")
+                    push_tval(mut e.body, mv)
+                    rt.buf_push_str(mut e.body, ", ptr ")
+                    push_tval(mut e.body, kv0)
+                } else {
+                    let kv = emit_coerce(mut e, a, kv0, rt.ibuf_get(a.ntype, ke), ast.ty_i64())
+                    rt.buf_push_str(mut e.body, "  ")
+                    push_tval(mut e.body, r)
+                    rt.buf_push_str(mut e.body, " = call i1 @zl___zl_map_remove_i64(ptr ")
+                    push_tval(mut e.body, mv)
+                    rt.buf_push_str(mut e.body, ", i64 ")
+                    push_tval(mut e.body, kv)
+                }
+                rt.buf_push_str(mut e.body, ")\n")
+                return 0
+            }
+            // get(k) / get_or(k, def)
+            var dv = 0
+            if alen >= 2 {
+                let de = rt.ibuf_get(a.list_items, astart + 3)
+                let dv0 = emit_expr(mut e, a, de)
+                dv = if vt == ast.ty_str() {
+                    let pt = fresh_tmp(mut e)
+                    rt.buf_push_str(mut e.body, "  ")
+                    push_tval(mut e.body, pt)
+                    rt.buf_push_str(mut e.body, " = ptrtoint ptr ")
+                    push_tval(mut e.body, dv0)
+                    rt.buf_push_str(mut e.body, " to i64\n")
+                    pt
+                } else {
+                    emit_coerce(mut e, a, dv0, rt.ibuf_get(a.ntype, de), ast.ty_i64())
+                }
+            } else {
+                dv = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, dv)
+                rt.buf_push_str(mut e.body, " = add i64 0, 0\n")
+            }
+            let r = fresh_tmp(mut e)
+            if is_str_k {
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, r)
+                rt.buf_push_str(mut e.body, " = call i64 @zl___zl_smap_get_or(ptr ")
+                push_tval(mut e.body, mv)
+                rt.buf_push_str(mut e.body, ", ptr ")
+                push_tval(mut e.body, kv0)
+            } else {
+                let kv = emit_coerce(mut e, a, kv0, rt.ibuf_get(a.ntype, ke), ast.ty_i64())
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, r)
+                rt.buf_push_str(mut e.body, " = call i64 @zl___zl_map_get_or_i64(ptr ")
+                push_tval(mut e.body, mv)
+                rt.buf_push_str(mut e.body, ", i64 ")
+                push_tval(mut e.body, kv)
+            }
+            rt.buf_push_str(mut e.body, ", i64 ")
+            push_tval(mut e.body, dv)
+            rt.buf_push_str(mut e.body, ")\n")
+            if vt == ast.ty_str() {
+                let rp = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, rp)
+                rt.buf_push_str(mut e.body, " = inttoptr i64 ")
+                push_tval(mut e.body, r)
+                rt.buf_push_str(mut e.body, " to ptr\n")
+                return rp
+            }
+            return emit_coerce(mut e, a, r, ast.ty_i64(), vt)
+        }
         let rv = emit_expr(mut e, a, recv)
+        if recv_ty == ast.ty_str() {
+            if tok.str_eq_cstr(a.pool, msid, "len".as_ptr()) {
+                let r = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, r)
+                rt.buf_push_str(mut e.body, " = call i64 @zl_str_len(ptr ")
+                push_tval(mut e.body, rv)
+                rt.buf_push_str(mut e.body, ")\n")
+                return r
+            }
+            if tok.str_eq_cstr(a.pool, msid, "is_empty".as_ptr()) {
+                let ln = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, ln)
+                rt.buf_push_str(mut e.body, " = call i64 @zl_str_len(ptr ")
+                push_tval(mut e.body, rv)
+                rt.buf_push_str(mut e.body, ")\n")
+                let r = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, r)
+                rt.buf_push_str(mut e.body, " = icmp eq i64 ")
+                push_tval(mut e.body, ln)
+                rt.buf_push_str(mut e.body, ", 0\n")
+                return r
+            }
+            if tok.str_eq_cstr(a.pool, msid, "eq".as_ptr()) {
+                let oe = rt.ibuf_get(a.list_items, astart + 1)
+                let ov = emit_expr(mut e, a, oe)
+                let r = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, r)
+                rt.buf_push_str(mut e.body, " = call i1 @zl_str_eq(ptr ")
+                push_tval(mut e.body, rv)
+                rt.buf_push_str(mut e.body, ", ptr ")
+                push_tval(mut e.body, ov)
+                rt.buf_push_str(mut e.body, ")\n")
+                return r
+            }
+        }
+        if ast.ty_is_slice(a, recv_ty) {
+            if tok.str_eq_cstr(a.pool, msid, "len".as_ptr()) {
+                let r = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, r)
+                rt.buf_push_str(mut e.body, " = extractvalue { ptr, i64 } ")
+                push_tval(mut e.body, rv)
+                rt.buf_push_str(mut e.body, ", 1\n")
+                return r
+            }
+            if tok.str_eq_cstr(a.pool, msid, "is_empty".as_ptr()) {
+                let l = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, l)
+                rt.buf_push_str(mut e.body, " = extractvalue { ptr, i64 } ")
+                push_tval(mut e.body, rv)
+                rt.buf_push_str(mut e.body, ", 1\n")
+                let r = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, r)
+                rt.buf_push_str(mut e.body, " = icmp eq i64 ")
+                push_tval(mut e.body, l)
+                rt.buf_push_str(mut e.body, ", 0\n")
+                return r
+            }
+            if tok.str_eq_cstr(a.pool, msid, "as_ptr".as_ptr()) || tok.str_eq_cstr(a.pool, msid, "as_mut_ptr".as_ptr()) {
+                let r = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, r)
+                rt.buf_push_str(mut e.body, " = extractvalue { ptr, i64 } ")
+                push_tval(mut e.body, rv)
+                rt.buf_push_str(mut e.body, ", 0\n")
+                return r
+            }
+        }
         if tok.str_eq_cstr(a.pool, msid, "as_ptr".as_ptr()) || tok.str_eq_cstr(a.pool, msid, "as_const".as_ptr()) {
             return rv
         }
@@ -717,6 +1561,109 @@ fn emit_expr(mut e: Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
         let astart = rt.ibuf_get(a.nb, nid)
         let alen = rt.ibuf_get(a.nc, nid)
         let ckind = rt.ibuf_get(a.nd, nid)
+        if ckind == ast.ck_prefetch_vec() {
+            if alen >= 2 {
+                let ve = rt.ibuf_get(a.list_items, astart + 1)
+                let ie = rt.ibuf_get(a.list_items, astart + 3)
+                let vty = rt.ibuf_get(a.ntype, ve)
+                let ety = if ast.ty_is_vec(a, vty) || ast.ty_is_slice(a, vty) { rt.ibuf_get(a.ty_elem, vty) } else { ast.ty_i64() }
+                let vaddr = emit_lval_addr(mut e, a, ve)
+                let dp_a = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, dp_a)
+                rt.buf_push_str(mut e.body, " = getelementptr inbounds ")
+                push_ty(mut e.body, a, vty)
+                rt.buf_push_str(mut e.body, ", ptr ")
+                push_tval(mut e.body, vaddr)
+                rt.buf_push_str(mut e.body, ", i32 0, i32 0\n")
+                let dp = emit_load_val(mut e, a, ast.ty_str(), dp_a)
+                let iv0 = emit_expr(mut e, a, ie)
+                let iv = emit_coerce(mut e, a, iv0, rt.ibuf_get(a.ntype, ie), ast.ty_i64())
+                let gp = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, gp)
+                rt.buf_push_str(mut e.body, " = getelementptr inbounds ")
+                push_ty(mut e.body, a, ety)
+                rt.buf_push_str(mut e.body, ", ptr ")
+                push_tval(mut e.body, dp)
+                rt.buf_push_str(mut e.body, ", i64 ")
+                push_tval(mut e.body, iv)
+                rt.buf_push_str(mut e.body, "\n  call void @__zl_hw_prefetch(ptr ")
+                push_tval(mut e.body, gp)
+                rt.buf_push_str(mut e.body, ")\n")
+            }
+            return 0
+        }
+        if ckind == ast.ck_ord_cmp() {
+            let e0 = rt.ibuf_get(a.list_items, astart + 1)
+            let e1 = rt.ibuf_get(a.list_items, astart + 3)
+            let ety = rt.ibuf_get(a.ntype, e0)
+            let v0 = emit_expr(mut e, a, e0)
+            let v1 = emit_expr(mut e, a, e1)
+            if ety == ast.ty_str() {
+                let r = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, r)
+                rt.buf_push_str(mut e.body, " = call i64 @zl_str_cmp(ptr ")
+                push_tval(mut e.body, v0)
+                rt.buf_push_str(mut e.body, ", ptr ")
+                push_tval(mut e.body, v1)
+                rt.buf_push_str(mut e.body, ")\n")
+                return r
+            }
+            let gt = fresh_tmp(mut e)
+            let lt = fresh_tmp(mut e)
+            if ast.ty_is_float(ety) {
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, gt)
+                rt.buf_push_str(mut e.body, " = fcmp ogt ")
+                push_ty(mut e.body, a, ety)
+                rt.buf_push_str(mut e.body, " ")
+                push_tval(mut e.body, v0)
+                rt.buf_push_str(mut e.body, ", ")
+                push_tval(mut e.body, v1)
+                rt.buf_push_str(mut e.body, "\n  ")
+                push_tval(mut e.body, lt)
+                rt.buf_push_str(mut e.body, " = fcmp olt ")
+            } else {
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, gt)
+                rt.buf_push_str(mut e.body, if ast.ty_is_unsigned(ety) { " = icmp ugt " } else { " = icmp sgt " })
+                push_ty(mut e.body, a, ety)
+                rt.buf_push_str(mut e.body, " ")
+                push_tval(mut e.body, v0)
+                rt.buf_push_str(mut e.body, ", ")
+                push_tval(mut e.body, v1)
+                rt.buf_push_str(mut e.body, "\n  ")
+                push_tval(mut e.body, lt)
+                rt.buf_push_str(mut e.body, if ast.ty_is_unsigned(ety) { " = icmp ult " } else { " = icmp slt " })
+            }
+            push_ty(mut e.body, a, ety)
+            rt.buf_push_str(mut e.body, " ")
+            push_tval(mut e.body, v0)
+            rt.buf_push_str(mut e.body, ", ")
+            push_tval(mut e.body, v1)
+            rt.buf_push_str(mut e.body, "\n")
+            let gz = fresh_tmp(mut e)
+            let lz = fresh_tmp(mut e)
+            let diff = fresh_tmp(mut e)
+            rt.buf_push_str(mut e.body, "  ")
+            push_tval(mut e.body, gz)
+            rt.buf_push_str(mut e.body, " = zext i1 ")
+            push_tval(mut e.body, gt)
+            rt.buf_push_str(mut e.body, " to i64\n  ")
+            push_tval(mut e.body, lz)
+            rt.buf_push_str(mut e.body, " = zext i1 ")
+            push_tval(mut e.body, lt)
+            rt.buf_push_str(mut e.body, " to i64\n  ")
+            push_tval(mut e.body, diff)
+            rt.buf_push_str(mut e.body, " = sub i64 ")
+            push_tval(mut e.body, gz)
+            rt.buf_push_str(mut e.body, ", ")
+            push_tval(mut e.body, lz)
+            rt.buf_push_str(mut e.body, "\n")
+            return diff
+        }
         let pstart = if ckind == ast.ck_extern() { rt.ibuf_get(a.ex_pstart, rid) } else { rt.ibuf_get(a.fn_pstart, rid) }
         let ret_ty = if ckind == ast.ck_extern() { rt.ibuf_get(a.ex_ret, rid) } else { rt.ibuf_get(a.fn_ret, rid) }
 
@@ -744,7 +1691,24 @@ fn emit_expr(mut e: Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
             rt.buf_push_str(mut e.body, " = ")
         }
         rt.buf_push_str(mut e.body, "call ")
-        if ckind == ast.ck_extern() {
+        let is_objc_msgsend = ckind == ast.ck_extern()
+            && tok.str_eq_cstr(a.pool, rt.ibuf_get(a.ex_csym, rid), "objc_msgSend".as_ptr())
+        if is_objc_msgsend {
+            if ret_ty == ast.ty_bool() { rt.buf_push_str(mut e.body, "zeroext i1") }
+            else if ret_ty == ast.ty_u8() { rt.buf_push_str(mut e.body, "zeroext i8") }
+            else { push_ty(mut e.body, a, ret_ty) }
+            rt.buf_push_str(mut e.body, " (")
+            var pj: i64 = 0
+            while pj < alen {
+                if pj > 0 { rt.buf_push_str(mut e.body, ", ") }
+                let p_ty = rt.ibuf_get(a.param_items, pstart + pj * 3 + 1)
+                if p_ty == ast.ty_bool() { rt.buf_push_str(mut e.body, "zeroext i1") }
+                else if p_ty == ast.ty_u8() { rt.buf_push_str(mut e.body, "zeroext i8") }
+                else { push_ty(mut e.body, a, p_ty) }
+                pj = pj + 1
+            }
+            rt.buf_push_str(mut e.body, ") @objc_msgSend")
+        } else if ckind == ast.ck_extern() {
             if ret_ty == ast.ty_bool() { rt.buf_push_str(mut e.body, "zeroext i1") }
             else if ret_ty == ast.ty_u8() { rt.buf_push_str(mut e.body, "zeroext i8") }
             else { push_ty(mut e.body, a, ret_ty) }
@@ -832,6 +1796,151 @@ fn emit_expr(mut e: Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
     }
     if k == ast.nk_if() {
         return emit_if(mut e, a, nid, ty != ast.ty_void())
+    }
+    if k == ast.nk_index() {
+        let addr = emit_lval_addr(mut e, a, nid)
+        return emit_load_val(mut e, a, ty, addr)
+    }
+    if k == ast.nk_slice() {
+        let obj = rt.ibuf_get(a.na, nid)
+        let lo = rt.ibuf_get(a.nb, nid)
+        let hi = rt.ibuf_get(a.nc, nid)
+        let obj_ty = rt.ibuf_get(a.ntype, obj)
+        let elem_ty = rt.ibuf_get(a.ty_elem, ty)
+        let lv0 = emit_expr(mut e, a, lo)
+        let lv = emit_coerce(mut e, a, lv0, rt.ibuf_get(a.ntype, lo), ast.ty_i64())
+        let hv0 = emit_expr(mut e, a, hi)
+        let hv = emit_coerce(mut e, a, hv0, rt.ibuf_get(a.ntype, hi), ast.ty_i64())
+        var base_ptr: i64 = 0
+        if ast.ty_is_vec(a, obj_ty) {
+            let vaddr = emit_lval_addr(mut e, a, obj)
+            let dp = fresh_tmp(mut e)
+            rt.buf_push_str(mut e.body, "  ")
+            push_tval(mut e.body, dp)
+            rt.buf_push_str(mut e.body, " = getelementptr inbounds { ptr, i64, i64 }, ptr ")
+            push_tval(mut e.body, vaddr)
+            rt.buf_push_str(mut e.body, ", i32 0, i32 0\n")
+            base_ptr = emit_load_val(mut e, a, ast.ty_str(), dp)
+        } else if ast.ty_is_slice(a, obj_ty) {
+            let saddr = emit_lval_addr(mut e, a, obj)
+            let dp = fresh_tmp(mut e)
+            rt.buf_push_str(mut e.body, "  ")
+            push_tval(mut e.body, dp)
+            rt.buf_push_str(mut e.body, " = getelementptr inbounds { ptr, i64 }, ptr ")
+            push_tval(mut e.body, saddr)
+            rt.buf_push_str(mut e.body, ", i32 0, i32 0\n")
+            base_ptr = emit_load_val(mut e, a, ast.ty_str(), dp)
+        } else {
+            base_ptr = emit_expr(mut e, a, obj)
+        }
+        let sp = fresh_tmp(mut e)
+        rt.buf_push_str(mut e.body, "  ")
+        push_tval(mut e.body, sp)
+        rt.buf_push_str(mut e.body, " = getelementptr inbounds ")
+        push_ty(mut e.body, a, elem_ty)
+        rt.buf_push_str(mut e.body, ", ptr ")
+        push_tval(mut e.body, base_ptr)
+        rt.buf_push_str(mut e.body, ", i64 ")
+        push_tval(mut e.body, lv)
+        rt.buf_push_str(mut e.body, "\n")
+        let slen = fresh_tmp(mut e)
+        rt.buf_push_str(mut e.body, "  ")
+        push_tval(mut e.body, slen)
+        rt.buf_push_str(mut e.body, " = sub i64 ")
+        push_tval(mut e.body, hv)
+        rt.buf_push_str(mut e.body, ", ")
+        push_tval(mut e.body, lv)
+        rt.buf_push_str(mut e.body, "\n")
+        let slot = emit_alloca(mut e, a, ty)
+        let p0 = fresh_tmp(mut e)
+        rt.buf_push_str(mut e.body, "  ")
+        push_tval(mut e.body, p0)
+        rt.buf_push_str(mut e.body, " = getelementptr inbounds { ptr, i64 }, ptr ")
+        push_tval(mut e.body, slot)
+        rt.buf_push_str(mut e.body, ", i32 0, i32 0\n  store ptr ")
+        push_tval(mut e.body, sp)
+        rt.buf_push_str(mut e.body, ", ptr ")
+        push_tval(mut e.body, p0)
+        rt.buf_push_str(mut e.body, "\n")
+        let p1 = fresh_tmp(mut e)
+        rt.buf_push_str(mut e.body, "  ")
+        push_tval(mut e.body, p1)
+        rt.buf_push_str(mut e.body, " = getelementptr inbounds { ptr, i64 }, ptr ")
+        push_tval(mut e.body, slot)
+        rt.buf_push_str(mut e.body, ", i32 0, i32 1\n  store i64 ")
+        push_tval(mut e.body, slen)
+        rt.buf_push_str(mut e.body, ", ptr ")
+        push_tval(mut e.body, p1)
+        rt.buf_push_str(mut e.body, "\n")
+        return emit_load_val(mut e, a, ty, slot)
+    }
+    if k == ast.nk_fstr() {
+        let pstart = rt.ibuf_get(a.na, nid)
+        let plen = rt.ibuf_get(a.nb, nid)
+        var acc: i64 = 0
+        var has_acc = false
+        var i: i64 = 0
+        while i < plen {
+            let pk = rt.ibuf_get(a.list_items, pstart + i * 2)
+            let pv = rt.ibuf_get(a.list_items, pstart + i * 2 + 1)
+            var part_t: i64 = 0
+            if pk == 0 {
+                let sidx = intern_str_lit(mut e, a, pv)
+                part_t = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, part_t)
+                rt.buf_push_str(mut e.body, " = getelementptr inbounds { i64, i64, [")
+                rt.buf_push_i64_dec(mut e.body, tok.str_len(a.pool, pv) + 1)
+                rt.buf_push_str(mut e.body, " x i8] }, ptr @.str.")
+                rt.buf_push_i64_dec(mut e.body, sidx)
+                rt.buf_push_str(mut e.body, ", i32 0, i32 2\n")
+            } else {
+                let ety = rt.ibuf_get(a.ntype, pv)
+                let ev = emit_expr(mut e, a, pv)
+                if ety == ast.ty_str() {
+                    part_t = ev
+                } else if ast.ty_is_float(ety) {
+                    let dv = emit_coerce(mut e, a, ev, ety, ast.ty_f64())
+                    part_t = fresh_tmp(mut e)
+                    rt.buf_push_str(mut e.body, "  ")
+                    push_tval(mut e.body, part_t)
+                    rt.buf_push_str(mut e.body, " = call ptr @zl___zl_fmt_f64(double ")
+                    push_tval(mut e.body, dv)
+                    rt.buf_push_str(mut e.body, ")\n")
+                } else if ety == ast.ty_bool() {
+                    part_t = fresh_tmp(mut e)
+                    rt.buf_push_str(mut e.body, "  ")
+                    push_tval(mut e.body, part_t)
+                    rt.buf_push_str(mut e.body, " = call ptr @zl___zl_fmt_bool(i1 ")
+                    push_tval(mut e.body, ev)
+                    rt.buf_push_str(mut e.body, ")\n")
+                } else {
+                    let iv = emit_coerce(mut e, a, ev, ety, ast.ty_i64())
+                    part_t = fresh_tmp(mut e)
+                    rt.buf_push_str(mut e.body, "  ")
+                    push_tval(mut e.body, part_t)
+                    rt.buf_push_str(mut e.body, " = call ptr @zl___zl_fmt_i64(i64 ")
+                    push_tval(mut e.body, iv)
+                    rt.buf_push_str(mut e.body, ")\n")
+                }
+            }
+            if !has_acc {
+                acc = part_t
+                has_acc = true
+            } else {
+                let next_acc = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, next_acc)
+                rt.buf_push_str(mut e.body, " = call ptr @zl_str_concat(ptr ")
+                push_tval(mut e.body, acc)
+                rt.buf_push_str(mut e.body, ", ptr ")
+                push_tval(mut e.body, part_t)
+                rt.buf_push_str(mut e.body, ")\n")
+                acc = next_acc
+            }
+            i = i + 1
+        }
+        return acc
     }
     0
 }
@@ -1022,6 +2131,7 @@ fn emit_stmt(mut e: Emitter, a: ast.Ast, nid: i64) with ffi {
         let ty = rt.ibuf_get(a.nb, nid)
         let init = rt.ibuf_get(a.nc, nid)
         let v0 = emit_expr(mut e, a, init)
+        maybe_move_zero_var(mut e, a, init)
         let v = emit_coerce(mut e, a, v0, rt.ibuf_get(a.ntype, init), ty)
         let slot = emit_alloca(mut e, a, ty)
         emit_store_val(mut e, a, ty, v, slot)
@@ -1037,6 +2147,10 @@ fn emit_stmt(mut e: Emitter, a: ast.Ast, nid: i64) with ffi {
         let rv0 = emit_expr(mut e, a, rhs)
         let rv = emit_coerce(mut e, a, rv0, rt.ibuf_get(a.ntype, rhs), tty)
         if op == ast.aop_eq() {
+            if ty_needs_drop(a, tty) {
+                maybe_move_zero_var(mut e, a, rhs)
+                emit_drop_slot(mut e, a, tty, addr)
+            }
             emit_store_val(mut e, a, tty, rv, addr)
         } else {
             let cur = emit_load_val(mut e, a, tty, addr)
@@ -1045,8 +2159,12 @@ fn emit_stmt(mut e: Emitter, a: ast.Ast, nid: i64) with ffi {
             push_tval(mut e.body, next)
             if op == ast.aop_add_eq() {
                 rt.buf_push_str(mut e.body, if ast.ty_is_float(tty) { " = fadd " } else { " = add " })
-            } else {
+            } else if op == ast.aop_sub_eq() {
                 rt.buf_push_str(mut e.body, if ast.ty_is_float(tty) { " = fsub " } else { " = sub " })
+            } else if op == ast.aop_mul_eq() {
+                rt.buf_push_str(mut e.body, if ast.ty_is_float(tty) { " = fmul " } else { " = mul " })
+            } else {
+                rt.buf_push_str(mut e.body, if ast.ty_is_float(tty) { " = fdiv " } else if ast.ty_is_unsigned(tty) { " = udiv " } else { " = sdiv " })
             }
             push_ty(mut e.body, a, tty)
             rt.buf_push_str(mut e.body, " ")
@@ -1062,14 +2180,17 @@ fn emit_stmt(mut e: Emitter, a: ast.Ast, nid: i64) with ffi {
         let val = rt.ibuf_get(a.na, nid)
         if val >= 0 && e.cur_ret != ast.ty_void() {
             let v0 = emit_expr(mut e, a, val)
+            maybe_move_zero_var(mut e, a, val)
             let cr = e.cur_ret
             let v = emit_coerce(mut e, a, v0, rt.ibuf_get(a.ntype, val), cr)
+            emit_drop_all_locals(mut e, a)
             rt.buf_push_str(mut e.body, "  ret ")
             push_ty(mut e.body, a, e.cur_ret)
             rt.buf_push_str(mut e.body, " ")
             push_tval(mut e.body, v)
             rt.buf_push_str(mut e.body, "\n")
         } else {
+            emit_drop_all_locals(mut e, a)
             rt.buf_push_str(mut e.body, "  ret void\n")
         }
         e.terminated = true
@@ -1273,6 +2394,87 @@ fn emit_stmt(mut e: Emitter, a: ast.Ast, nid: i64) with ffi {
         let _ = emit_expr(mut e, a, rt.ibuf_get(a.na, nid))
         return
     }
+    if k == ast.nk_assert() {
+        let cond = rt.ibuf_get(a.na, nid)
+        let cv0 = emit_expr(mut e, a, cond)
+        let cv = emit_coerce(mut e, a, cv0, rt.ibuf_get(a.ntype, cond), ast.ty_bool())
+        let ok_bb = fresh_bb(mut e)
+        let fail_bb = fresh_bb(mut e)
+        rt.buf_push_str(mut e.body, "  br i1 ")
+        push_tval(mut e.body, cv)
+        rt.buf_push_str(mut e.body, ", label %")
+        push_bb_label(mut e.body, ok_bb)
+        rt.buf_push_str(mut e.body, ", label %")
+        push_bb_label(mut e.body, fail_bb)
+        rt.buf_push_str(mut e.body, "\n")
+        emit_bb(mut e, fail_bb)
+        rt.buf_push_str(mut e.body, "  call void @exit(i32 1)\n  unreachable\n")
+        emit_bb(mut e, ok_bb)
+        return
+    }
+    if k == ast.nk_gpu_for() {
+        // Fallback scalar loop when msl_emit is not yet wired.
+        // Integration hook: call msl_emit.emit_msl_gpu_for_1d / emit_msl_gpu_for_2d.
+        let is_2d = rt.ibuf_get(a.na, nid)
+        let mstart = rt.ibuf_get(a.nb, nid)
+        let body = rt.ibuf_get(a.nc, nid)
+        if is_2d == 0 {
+            let vname = rt.ibuf_get(a.list_items, mstart)
+            let lo = rt.ibuf_get(a.list_items, mstart + 1)
+            let hi = rt.ibuf_get(a.list_items, mstart + 2)
+            let sv = emit_expr(mut e, a, lo)
+            let ev = emit_expr(mut e, a, hi)
+            let iv_slot = emit_alloca(mut e, a, ast.ty_i64())
+            emit_store_val(mut e, a, ast.ty_i64(), sv, iv_slot)
+            let cond_bb = fresh_bb(mut e)
+            let body_bb = fresh_bb(mut e)
+            let step_bb = fresh_bb(mut e)
+            let end_bb = fresh_bb(mut e)
+            rt.buf_push_str(mut e.body, "  br label %")
+            push_bb_label(mut e.body, cond_bb)
+            rt.buf_push_str(mut e.body, "\n")
+            emit_bb(mut e, cond_bb)
+            let cur = emit_load_val(mut e, a, ast.ty_i64(), iv_slot)
+            let cmp = fresh_tmp(mut e)
+            rt.buf_push_str(mut e.body, "  ")
+            push_tval(mut e.body, cmp)
+            rt.buf_push_str(mut e.body, " = icmp slt i64 ")
+            push_tval(mut e.body, cur)
+            rt.buf_push_str(mut e.body, ", ")
+            push_tval(mut e.body, ev)
+            rt.buf_push_str(mut e.body, "\n  br i1 ")
+            push_tval(mut e.body, cmp)
+            rt.buf_push_str(mut e.body, ", label %")
+            push_bb_label(mut e.body, body_bb)
+            rt.buf_push_str(mut e.body, ", label %")
+            push_bb_label(mut e.body, end_bb)
+            rt.buf_push_str(mut e.body, "\n")
+            e.depth = e.depth + 1
+            em_add_local(mut e, vname, iv_slot, ast.ty_i64(), 0)
+            emit_bb(mut e, body_bb)
+            let _ = emit_block(mut e, a, body)
+            if !e.terminated {
+                rt.buf_push_str(mut e.body, "  br label %")
+                push_bb_label(mut e.body, step_bb)
+                rt.buf_push_str(mut e.body, "\n")
+            }
+            em_pop_scope(mut e)
+            emit_bb(mut e, step_bb)
+            let cur2 = emit_load_val(mut e, a, ast.ty_i64(), iv_slot)
+            let inc = fresh_tmp(mut e)
+            rt.buf_push_str(mut e.body, "  ")
+            push_tval(mut e.body, inc)
+            rt.buf_push_str(mut e.body, " = add i64 ")
+            push_tval(mut e.body, cur2)
+            rt.buf_push_str(mut e.body, ", 1\n")
+            emit_store_val(mut e, a, ast.ty_i64(), inc, iv_slot)
+            rt.buf_push_str(mut e.body, "  br label %")
+            push_bb_label(mut e.body, cond_bb)
+            rt.buf_push_str(mut e.body, "\n")
+            emit_bb(mut e, end_bb)
+        }
+        return
+    }
     let _ = emit_expr(mut e, a, nid)
 }
 
@@ -1289,8 +2491,9 @@ fn emit_block(mut e: Emitter, a: ast.Ast, blk: i64) -> i64 with ffi {
     var res: i64 = 0
     if tail >= 0 && !e.terminated {
         res = emit_expr(mut e, a, tail)
+        maybe_move_zero_var(mut e, a, tail)
     }
-    em_pop_scope(mut e)
+    em_pop_scope_with_drop(mut e, a)
     res
 }
 
@@ -1302,9 +2505,13 @@ fn emit_module_ir(a: ast.Ast, mut out: RtByteBuf) with ffi {
     rt.buf_push_str(mut e.globals, "@__zelo_argc = global i32 0, align 4\n")
     rt.buf_push_str(mut e.globals, "@__zelo_argv = global ptr null, align 8\n\n")
 
-    // Struct definitions
+    // Struct definitions (skip uninstantiated generic templates)
     var si: i64 = 0
     while si < a.st_name.len {
+        if rt.ibuf_get(a.st_tparam_len, si) > 0 {
+            si = si + 1
+            continue
+        }
         rt.buf_push_str(mut e.globals, "%struct.")
         tok.buf_push_sid(mut e.globals, a.pool, rt.ibuf_get(a.st_name, si))
         rt.buf_push_str(mut e.globals, " = type { ")
@@ -1334,35 +2541,53 @@ fn emit_module_ir(a: ast.Ast, mut out: RtByteBuf) with ffi {
         }
         if !dup {
             rt.ibuf_push(mut seen_csym, csym)
-            let ret = rt.ibuf_get(a.ex_ret, ei)
-            let pstart = rt.ibuf_get(a.ex_pstart, ei)
-            let plen = rt.ibuf_get(a.ex_plen, ei)
-            rt.buf_push_str(mut e.globals, "declare ")
-            if ret == ast.ty_bool() { rt.buf_push_str(mut e.globals, "zeroext i1") }
-            else if ret == ast.ty_u8() { rt.buf_push_str(mut e.globals, "zeroext i8") }
-            else { push_ty(mut e.globals, a, ret) }
-            rt.buf_push_str(mut e.globals, " @")
-            tok.buf_push_sid(mut e.globals, a.pool, csym)
-            rt.buf_push_str(mut e.globals, "(")
-            var pj: i64 = 0
-            while pj < plen {
-                if pj > 0 { rt.buf_push_str(mut e.globals, ", ") }
-                let pty = rt.ibuf_get(a.param_items, pstart + pj * 3 + 1)
-                if pty == ast.ty_bool() { rt.buf_push_str(mut e.globals, "zeroext i1") }
-                else if pty == ast.ty_u8() { rt.buf_push_str(mut e.globals, "zeroext i8") }
-                else { push_abi_ty(mut e.globals, a, pty) }
-                pj = pj + 1
+            if tok.str_eq_cstr(a.pool, csym, "objc_msgSend".as_ptr()) {
+                rt.buf_push_str(mut e.globals, "declare void @objc_msgSend()\n")
+            } else if tok.str_len(a.pool, csym) >= 8
+                && ((tok.str_ptr(a.pool, csym).read(0) as i64) & 255) == 95
+                && ((tok.str_ptr(a.pool, csym).read(1) as i64) & 255) == 95
+                && ((tok.str_ptr(a.pool, csym).read(2) as i64) & 255) == 122
+                && ((tok.str_ptr(a.pool, csym).read(3) as i64) & 255) == 108
+                && ((tok.str_ptr(a.pool, csym).read(4) as i64) & 255) == 95
+                && ((tok.str_ptr(a.pool, csym).read(5) as i64) & 255) == 104
+                && ((tok.str_ptr(a.pool, csym).read(6) as i64) & 255) == 119
+                && ((tok.str_ptr(a.pool, csym).read(7) as i64) & 255) == 95 {
+                let _ = csym
+            } else {
+                let ret = rt.ibuf_get(a.ex_ret, ei)
+                let pstart = rt.ibuf_get(a.ex_pstart, ei)
+                let plen = rt.ibuf_get(a.ex_plen, ei)
+                rt.buf_push_str(mut e.globals, "declare ")
+                if ret == ast.ty_bool() { rt.buf_push_str(mut e.globals, "zeroext i1") }
+                else if ret == ast.ty_u8() { rt.buf_push_str(mut e.globals, "zeroext i8") }
+                else { push_ty(mut e.globals, a, ret) }
+                rt.buf_push_str(mut e.globals, " @")
+                tok.buf_push_sid(mut e.globals, a.pool, csym)
+                rt.buf_push_str(mut e.globals, "(")
+                var pj: i64 = 0
+                while pj < plen {
+                    if pj > 0 { rt.buf_push_str(mut e.globals, ", ") }
+                    let pty = rt.ibuf_get(a.param_items, pstart + pj * 3 + 1)
+                    if pty == ast.ty_bool() { rt.buf_push_str(mut e.globals, "zeroext i1") }
+                    else if pty == ast.ty_u8() { rt.buf_push_str(mut e.globals, "zeroext i8") }
+                    else { push_abi_ty(mut e.globals, a, pty) }
+                    pj = pj + 1
+                }
+                rt.buf_push_str(mut e.globals, ")\n")
             }
-            rt.buf_push_str(mut e.globals, ")\n")
         }
         ei = ei + 1
     }
     rt.ibuf_free(mut seen_csym)
     rt.buf_push_str(mut e.globals, "\n")
 
-    // Functions
+    // Functions (skip uninstantiated generic templates)
     var fi: i64 = 0
     while fi < a.fn_name.len {
+        if rt.ibuf_get(a.fn_tparam_len, fi) > 0 {
+            fi = fi + 1
+            continue
+        }
         rt.buf_clear(mut e.entry)
         rt.buf_clear(mut e.body)
         e.next_tmp = 1
@@ -1412,7 +2637,7 @@ fn emit_module_ir(a: ast.Ast, mut out: RtByteBuf) with ffi {
                 rt.buf_push_str(mut e.entry, ", ptr ")
                 push_tval(mut e.entry, slot)
                 rt.buf_push_str(mut e.entry, "\n")
-                em_add_local(mut e, pname, slot, pty, 0)
+                em_add_local(mut e, pname, slot, pty, 2)
             }
             pi = pi + 1
         }
@@ -1451,6 +2676,13 @@ fn emit_module_ir(a: ast.Ast, mut out: RtByteBuf) with ffi {
         fi = fi + 1
     }
 
+    // Emit SIMD runtime IR helpers only when std/runtime.zl is needed
+    if a.needs_std_runtime != 0 {
+        simd_ir.emit_simd_runtime_ir(mut e.fns)
+        rt.buf_push_str(mut e.fns, "define internal void @__zl_vec_with_capacity(ptr %slot, i64 %cap, i64 %esz) #0 {\nentry:\n  %c = icmp sgt i64 %cap, 0\n  %n = select i1 %c, i64 %cap, i64 0\n  %bytes = mul i64 %n, %esz\n  %p = call ptr @zl___zl_vec_alloc(i64 %bytes)\n  %p0 = insertvalue { ptr, i64, i64 } zeroinitializer, ptr %p, 0\n  %p1 = insertvalue { ptr, i64, i64 } %p0, i64 %n, 2\n  store { ptr, i64, i64 } %p1, ptr %slot\n  ret void\n}\n\n")
+        rt.buf_push_str(mut e.fns, "define internal void @__zl_vec_zeroed(ptr %slot, i64 %len, i64 %esz) #0 {\nentry:\n  %c = icmp sgt i64 %len, 0\n  %n = select i1 %c, i64 %len, i64 0\n  %bytes = mul i64 %n, %esz\n  %p = call ptr @zl___zl_vec_alloc(i64 %bytes)\n  %nz = icmp sgt i64 %bytes, 0\n  br i1 %nz, label %doz, label %done\ndoz:\n  %zm = call ptr @memset(ptr %p, i32 0, i64 %bytes)\n  br label %done\ndone:\n  %p0 = insertvalue { ptr, i64, i64 } zeroinitializer, ptr %p, 0\n  %p1 = insertvalue { ptr, i64, i64 } %p0, i64 %n, 1\n  %p2 = insertvalue { ptr, i64, i64 } %p1, i64 %n, 2\n  store { ptr, i64, i64 } %p2, ptr %slot\n  ret void\n}\n\n")
+    }
+
     // Entry point @main
     rt.buf_push_str(mut e.fns, "define i32 @main(i32 %argc, ptr %argv) #0 {\nentry:\n")
     rt.buf_push_str(mut e.fns, "  store i32 %argc, ptr @__zelo_argc, align 4\n")
@@ -1458,7 +2690,7 @@ fn emit_module_ir(a: ast.Ast, mut out: RtByteBuf) with ffi {
     rt.buf_push_str(mut e.fns, "  %r = call i64 @zl_main()\n")
     rt.buf_push_str(mut e.fns, "  %rc = trunc i64 %r to i32\n")
     rt.buf_push_str(mut e.fns, "  ret i32 %rc\n}\n\n")
-    rt.buf_push_str(mut e.fns, "attributes #0 = { nounwind \"target-cpu\"=\"apple-m4\" }\n")
+    rt.buf_push_str(mut e.fns, "attributes #0 = { nounwind \"target-cpu\"=\"apple-m4\" \"target-features\"=\"+neon,+crc,+sha2,+aes,+lse,+fullfp16,+dotprod\" }\n")
 
     // Concatenate globals + fns into out
     rt.buf_reserve(mut out, e.globals.len + e.fns.len)

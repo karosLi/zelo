@@ -1,0 +1,97 @@
+// bootstrap/bootstrap.zl — 100% Pure-Zelo Zero-Rust/Zero-C Self-Hosting Bootstrapper.
+// Verifies byte-for-byte LLVM IR fixed point: Stage-1 (from seed) -> Stage-2 == Stage-3.
+
+use std.rt as rt
+
+fn cstr_eq(a: Ptr<u8>, b: Ptr<u8>) -> bool with ffi {
+    let na = rt.cstr_len(a)
+    let nb = rt.cstr_len(b)
+    if na != nb { return false }
+    var i: i64 = 0
+    while i < na {
+        if a.read(i) != b.read(i) { return false }
+        i = i + 1
+    }
+    true
+}
+
+fn argv_push(mut argv_buf: RtByteBuf, p: Ptr<u8>) with ffi {
+    let raw = MutPtr<Ptr<u8> >::cast(argv_buf.data.offset(argv_buf.len))
+    raw.write(0, p)
+    argv_buf.len = argv_buf.len + 8
+}
+
+fn bufs_equal(a: RtByteBuf, b: RtByteBuf) -> bool with ffi {
+    if a.len != b.len { return false }
+    var i: i64 = 0
+    while i < a.len {
+        if rt.buf_get_u8(a, i) != rt.buf_get_u8(b, i) {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+fn run_zeloc_build(zeloc_bin: Ptr<u8>, src_path: Ptr<u8>, out_path: Ptr<u8>) -> i64 with ffi {
+    var argv_buf = rt.buf_new(128)
+    argv_push(mut argv_buf, zeloc_bin)
+    argv_push(mut argv_buf, "build".as_ptr())
+    argv_push(mut argv_buf, "--release".as_ptr())
+    argv_push(mut argv_buf, src_path)
+    argv_push(mut argv_buf, "-o".as_ptr())
+    argv_push(mut argv_buf, out_path)
+    argv_push(mut argv_buf, Ptr<u8>::null())
+    let rc = rt.spawn_wait(zeloc_bin, Ptr<Ptr<u8> >::cast(argv_buf.data.as_const()))
+    rt.buf_free(mut argv_buf)
+    rc
+}
+
+fn main() -> i64 with ffi {
+    var verify = false
+    let argc = rt.argc()
+    var i: i64 = 1
+    while i < argc {
+        if cstr_eq(rt.argv_cstr(i), "--verify".as_ptr()) {
+            verify = true
+        }
+        i = i + 1
+    }
+
+    rt.println_s("[zelo bootstrap] Stage-1 (from portable LLVM IR seed) compiling selfhost/zeloc.zl -> build/zeloc...")
+    let rc1 = run_zeloc_build("build/zeloc_stage0".as_ptr(), "selfhost/zeloc.zl".as_ptr(), "build/zeloc".as_ptr())
+    if rc1 != 0 {
+        rt.println_s("[zelo bootstrap] FAILED: Stage-1 build")
+        return 1
+    }
+
+    if verify {
+        rt.println_s("[zelo bootstrap] Stage-2 (self-hosted build/zeloc) compiling selfhost/zeloc.zl -> build/s3/zeloc...")
+        let rc2 = run_zeloc_build("build/zeloc".as_ptr(), "selfhost/zeloc.zl".as_ptr(), "build/s3/zeloc".as_ptr())
+        if rc2 != 0 {
+            rt.println_s("[zelo bootstrap] FAILED: Stage-2 build")
+            return 1
+        }
+        var b2 = rt.buf_new(65536)
+        var b3 = rt.buf_new(65536)
+        let n2 = rt.read_file_into("build/zeloc".as_ptr(), mut b2)
+        let n3 = rt.read_file_into("build/s3/zeloc".as_ptr(), mut b3)
+        if n2 <= 0 || n3 <= 0 {
+            rt.println_s("[zelo bootstrap] FAILED: could not read stage binaries")
+            rt.buf_free(mut b2)
+            rt.buf_free(mut b3)
+            return 1
+        }
+        let eq = bufs_equal(b2, b3)
+        rt.buf_free(mut b2)
+        rt.buf_free(mut b3)
+        if !eq {
+            rt.println_s("[zelo bootstrap] ERROR: self-hosting fixed-point mismatch (build/zeloc != build/zeloc_stage3)!")
+            return 1
+        }
+        rt.println_s("[zelo bootstrap] FIXED POINT VERIFIED: Stage-2 == Stage-3 (byte-for-byte identical!)")
+    }
+
+    rt.println_s("[zelo bootstrap] ready: build/zeloc (0% Rust, 0% C, 0% ObjC)")
+    0
+}

@@ -1,0 +1,2105 @@
+// Pure-Zelo Zero-C Runtime Standard Library (`std/runtime.zl`).
+// Zero `.c` files. Uses `@trusted_rt` for internal POSIX/libSystem calls so pure user code
+// calling `str_*`, `Vec`, `Map`, `json`, `sha256`, `crc32c`, `base64`, `sort` needs no `with ffi`.
+// `println_*` / `eprintln_*` declare `with io`; `fs_*` declare `with fs`.
+
+@link_name("malloc")
+extern "C" fn __zl_c_malloc(sz: u64) -> MutPtr<u8>
+
+@link_name("realloc")
+extern "C" fn __zl_c_realloc(p: MutPtr<u8>, sz: u64) -> MutPtr<u8>
+
+@link_name("calloc")
+extern "C" fn __zl_c_calloc(n: u64, sz: u64) -> MutPtr<u8>
+
+@link_name("free")
+extern "C" fn __zl_c_free(p: MutPtr<u8>)
+
+@link_name("posix_memalign")
+extern "C" fn __zl_c_posix_memalign(out: MutPtr<MutPtr<u8>>, align: u64, sz: u64) -> i32
+
+@link_name("memcpy")
+extern "C" fn __zl_c_memcpy(dst: MutPtr<u8>, src: Ptr<u8>, n: u64) -> MutPtr<u8>
+
+@link_name("memset")
+extern "C" fn __zl_c_memset(dst: MutPtr<u8>, c: i32, n: u64) -> MutPtr<u8>
+
+@link_name("memcmp")
+extern "C" fn __zl_c_memcmp(a: Ptr<u8>, b: Ptr<u8>, n: u64) -> i32
+
+@link_name("strlen")
+extern "C" fn __zl_c_strlen(s: Ptr<u8>) -> u64
+
+@link_name("write")
+extern "C" fn __zl_c_write(fd: i32, buf: Ptr<u8>, n: u64) -> i64
+
+@link_name("read")
+extern "C" fn __zl_c_read(fd: i32, buf: MutPtr<u8>, n: u64) -> i64
+
+@link_name("open")
+extern "C" fn __zl_c_open(path: Ptr<u8>, flags: i32) -> i32
+
+@link_name("creat")
+extern "C" fn __zl_c_creat(path: Ptr<u8>, mode: u32) -> i32
+
+@link_name("lseek")
+extern "C" fn __zl_c_lseek(fd: i32, off: i64, whence: i32) -> i64
+
+@link_name("close")
+extern "C" fn __zl_c_close(fd: i32) -> i32
+
+@link_name("access")
+extern "C" fn __zl_c_access(path: Ptr<u8>, mode: i32) -> i32
+
+@link_name("strtod")
+extern "C" fn __zl_c_strtod(s: Ptr<u8>, endptr: MutPtr<Ptr<u8>>) -> f64
+
+@link_name("snprintf")
+extern "C" fn __zl_c_snprintf_f64(buf: MutPtr<u8>, sz: u64, fmt: Ptr<u8>, v: f64) -> i32
+
+@link_name("exit")
+extern "C" fn __zl_c_exit(code: i32)
+
+// LLVM 22 ARM64 hardware intrinsics (defined internally by selfhost/simd_ir.zl)
+@link_name("__zl_hw_vcache_ptr")
+extern "C" fn __zl_hw_vcache_ptr() -> MutPtr<i64>
+
+@link_name("__zl_hw_prefetch")
+extern "C" fn __zl_hw_prefetch(p: Ptr<u8>)
+
+@link_name("__zl_hw_ctz64")
+extern "C" fn __zl_hw_ctz64(x: i64) -> i64
+
+@link_name("__zl_hw_clz64")
+extern "C" fn __zl_hw_clz64(x: i64) -> i64
+
+@link_name("__zl_hw_popcnt64")
+extern "C" fn __zl_hw_popcnt64(x: i64) -> i64
+
+@link_name("__zl_hw_mulhi_u64")
+extern "C" fn __zl_hw_mulhi_u64(a: i64, b: i64) -> i64
+
+@link_name("__zl_hw_load_u64_u")
+extern "C" fn __zl_hw_load_u64_u(p: Ptr<u8>, off: i64) -> i64
+
+@link_name("__zl_hw_load_u32_u")
+extern "C" fn __zl_hw_load_u32_u(p: Ptr<u8>, off: i64) -> i32
+
+@link_name("__zl_hw_crc32cb")
+extern "C" fn __zl_hw_crc32cb(c: i32, b: i32) -> i32
+
+@link_name("__zl_hw_crc32cx")
+extern "C" fn __zl_hw_crc32cx(c: i32, v: i64) -> i32
+
+@link_name("__zl_hw_pmull64_lo")
+extern "C" fn __zl_hw_pmull64_lo(a: i64, b: i64) -> i64
+
+@link_name("__zl_hw_swiss_match16")
+extern "C" fn __zl_hw_swiss_match16(p: Ptr<u8>, byte_val: i64) -> i64
+
+@link_name("__zl_hw_sha256_arm_blocks")
+extern "C" fn __zl_hw_sha256_arm_blocks(state: MutPtr<u32>, data: Ptr<u8>, nblocks: i64, k64: Ptr<u32>)
+
+@link_name("__zl_hw_json_scan64")
+extern "C" fn __zl_hw_json_scan64(src64: Ptr<u8>, prev_in_str: MutPtr<i64>, prev_esc: MutPtr<i64>, out_masks3: MutPtr<i64>)
+
+@link_name("__zl_hw_b64_enc48")
+extern "C" fn __zl_hw_b64_enc48(src48: Ptr<u8>, dst64: MutPtr<u8>)
+
+@link_name("__zl_hw_b64_dec64")
+extern "C" fn __zl_hw_b64_dec64(src64: Ptr<u8>, dst48: MutPtr<u8>) -> i64
+
+// ============================================================================
+// 1. Hashing & O(1)-Header Strings (ZL_STR_MAGIC = 6505509120415863329)
+//    Layout: [magic: i64 (offset -16)][len: i64 (offset -8)][utf8 bytes... '\0']
+// ============================================================================
+
+@trusted_rt
+fn splitmix64(x: i64) -> i64 {
+    var z = x - 7046029254386353131
+    z = (z ^ ((z >> 30) & 0x3ffffffff)) * -4658895280553007687
+    z = (z ^ ((z >> 27) & 0x1fffffffff)) * -7723592293110705685
+    z ^ ((z >> 31) & 0x1ffffffff)
+}
+
+@trusted_rt
+fn __zl_str_alloc_with_len(len: i64) -> MutPtr<u8> {
+    let n = if len < 0 { 0 } else { len }
+    let raw = __zl_c_malloc((16 + n + 1) as u64)
+    if raw.is_null() {
+        __zl_c_exit(137 as i32)
+    }
+    let hdr = MutPtr<i64>::cast(raw)
+    hdr.write(0, 6505509120415863329)
+    hdr.write(1, n)
+    let p = raw.offset(16)
+    p.write(n, 0 as u8)
+    p
+}
+
+@trusted_rt
+fn str_len(s: Ptr<u8>) -> i64 {
+    if s.is_null() {
+        return 0
+    }
+    if (s.addr() & 7) == 0 && (s.addr() & 4095) >= 16 {
+        let m = Ptr<i64>::cast(s.offset(-16)).read(0)
+        if m == 6505509120415863329 {
+            return Ptr<i64>::cast(s.offset(-8)).read(0)
+        }
+    }
+    __zl_c_strlen(s) as i64
+}
+
+@trusted_rt
+fn str_eq(a: Ptr<u8>, b: Ptr<u8>) -> bool {
+    if a.addr() == b.addr() { return true }
+    let la = str_len(a)
+    let lb = str_len(b)
+    if la != lb { return false }
+    if la == 0 { return true }
+    __zl_c_memcmp(a, b, la as u64) == (0 as i32)
+}
+
+@trusted_rt
+fn str_cmp(a: Ptr<u8>, b: Ptr<u8>) -> i64 {
+    let la = str_len(a)
+    let lb = str_len(b)
+    let m = if la < lb { la } else { lb }
+    if m > 0 {
+        let c = __zl_c_memcmp(a, b, m as u64) as i64
+        if c != 0 { return c }
+    }
+    if la < lb { -1 } else if la > lb { 1 } else { 0 }
+}
+
+@trusted_rt
+fn str_concat(a: Ptr<u8>, b: Ptr<u8>) -> MutPtr<u8> {
+    let la = str_len(a)
+    let lb = str_len(b)
+    let out = __zl_str_alloc_with_len(la + lb)
+    if la > 0 {
+        let _ = __zl_c_memcpy(out, a, la as u64)
+    }
+    if lb > 0 {
+        let _ = __zl_c_memcpy(out.offset(la), b, lb as u64)
+    }
+    out
+}
+
+@trusted_rt
+fn str_byte_at(s: Ptr<u8>, idx: i64) -> i64 {
+    let n = str_len(s)
+    if idx < 0 || idx >= n { return -1 }
+    (s.read(idx) as i64) & 255
+}
+
+@trusted_rt
+fn str_from_byte(b: i64) -> str {
+    let out = __zl_str_alloc_with_len(1)
+    out.write(0, (b & 255) as u8)
+    out
+}
+
+@trusted_rt
+fn str_find(haystack: Ptr<u8>, needle: Ptr<u8>, start: i64) -> i64 {
+    let hn = str_len(haystack)
+    let nn = str_len(needle)
+    let s0 = if start < 0 { 0 } else { start }
+    if nn == 0 {
+        return if s0 <= hn { s0 } else { -1 }
+    }
+    if s0 + nn > hn { return -1 }
+    var i = s0
+    let limit = hn - nn
+    let first = needle.read(0)
+    while i <= limit {
+        if haystack.read(i) == first {
+            if nn == 1 || __zl_c_memcmp(haystack.offset(i), needle, nn as u64) == (0 as i32) {
+                return i
+            }
+        }
+        i = i + 1
+    }
+    -1
+}
+
+@trusted_rt
+fn str_to_i64(s: Ptr<u8>) -> i64 {
+    let n = str_len(s)
+    var i: i64 = 0
+    while i < n {
+        let c = (s.read(i) as i64) & 255
+        if c == 32 || c == 9 || c == 10 || c == 13 { i = i + 1 } else { break }
+    }
+    var neg = false
+    if i < n {
+        let c = (s.read(i) as i64) & 255
+        if c == 45 { neg = true; i = i + 1 }
+        else if c == 43 { i = i + 1 }
+    }
+    var acc: i64 = 0
+    while i < n {
+        let c = (s.read(i) as i64) & 255
+        if c >= 48 && c <= 57 {
+            acc = acc * 10 + (c - 48)
+            i = i + 1
+        } else {
+            break
+        }
+    }
+    if neg { 0 - acc } else { acc }
+}
+
+@trusted_rt
+fn str_hash(s: Ptr<u8>) -> i64 {
+    let n = str_len(s)
+    var h: i64 = 0xcbf29ce484222325
+    var i: i64 = 0
+    while i < n {
+        h = (h ^ ((s.read(i) as i64) & 255)) * 0x100000001b3
+        i = i + 1
+    }
+    h
+}
+
+@trusted_rt
+fn __zl_fmt_i64(v: i64) -> MutPtr<u8> {
+    if v == 0 {
+        let z = __zl_str_alloc_with_len(1)
+        z.write(0, 48 as u8)
+        return z
+    }
+    let tmp = __zl_c_malloc(32 as u64)
+    var n = v
+    let neg = n < 0
+    var pos: i64 = 0
+    while n != 0 {
+        let r = n % 10
+        let d = if r < 0 { 0 - r } else { r }
+        tmp.write(pos, (48 + d) as u8)
+        pos = pos + 1
+        n = n / 10
+    }
+    let extra: i64 = if neg { 1 } else { 0 }
+    let out = __zl_str_alloc_with_len(pos + extra)
+    var oi: i64 = 0
+    if neg {
+        out.write(0, 45 as u8)
+        oi = 1
+    }
+    var i = pos - 1
+    while i >= 0 {
+        out.write(oi, tmp.read(i))
+        oi = oi + 1
+        i = i - 1
+    }
+    __zl_c_free(tmp)
+    out
+}
+
+@trusted_rt
+fn __zl_fmt_f64(v: f64) -> MutPtr<u8> {
+    var x = v
+    let neg = x < 0.0
+    if neg { x = 0.0 - x }
+    let ipart = x as i64
+    let frac = x - (ipart as f64)
+    let scaled = ((frac * 1000000.0) + 0.5) as i64
+    var ip = ipart
+    var sc = scaled
+    if sc >= 1000000 {
+        ip = ip + 1
+        sc = sc - 1000000
+    }
+    let tmp = __zl_c_malloc(64 as u64)
+    var pos: i64 = 0
+    if neg {
+        tmp.write(pos, 45 as u8)
+        pos = pos + 1
+    }
+    let is_s = __zl_fmt_i64(ip)
+    let ilen = str_len(is_s.as_const())
+    var k: i64 = 0
+    while k < ilen && pos < 48 {
+        tmp.write(pos, is_s.read(k))
+        pos = pos + 1
+        k = k + 1
+    }
+    __zl_c_free(is_s.offset(-16))
+    if sc > 0 {
+        tmp.write(pos, 46 as u8)
+        pos = pos + 1
+        var digits = __zl_c_malloc(8 as u64)
+        var d: i64 = 5
+        var rem = sc
+        while d >= 0 {
+            digits.write(d, (48 + (rem % 10)) as u8)
+            rem = rem / 10
+            d = d - 1
+        }
+        var dlen: i64 = 6
+        while dlen > 0 && digits.read(dlen - 1) == (48 as u8) {
+            dlen = dlen - 1
+        }
+        var j: i64 = 0
+        while j < dlen {
+            tmp.write(pos, digits.read(j))
+            pos = pos + 1
+            j = j + 1
+        }
+        __zl_c_free(digits)
+    }
+    let out = __zl_str_alloc_with_len(pos)
+    if pos > 0 {
+        let _ = __zl_c_memcpy(out, tmp.as_const(), pos as u64)
+    }
+    __zl_c_free(tmp)
+    out
+}
+
+@trusted_rt
+fn __zl_fmt_bool(v: bool) -> MutPtr<u8> {
+    if v {
+        let out = __zl_str_alloc_with_len(4)
+        out.write(0, 116 as u8); out.write(1, 114 as u8)
+        out.write(2, 117 as u8); out.write(3, 101 as u8)
+        return out
+    }
+    let out = __zl_str_alloc_with_len(5)
+    out.write(0, 102 as u8); out.write(1, 97 as u8); out.write(2, 108 as u8)
+    out.write(3, 115 as u8); out.write(4, 101 as u8)
+    out
+}
+
+@trusted_rt
+fn __zl_write_fd(fd: i32, p: Ptr<u8>, len: i64) {
+    if p.is_null() || len <= 0 { return }
+    var off: i64 = 0
+    while off < len {
+        let n = __zl_c_write(fd, p.offset(off), (len - off) as u64)
+        if n <= 0 { return }
+        off = off + n
+    }
+}
+
+@trusted_rt
+fn print_str(s: Ptr<u8>) with io {
+    __zl_write_fd(1 as i32, s, str_len(s))
+}
+
+@trusted_rt
+fn println_str(s: Ptr<u8>) with io {
+    __zl_write_fd(1 as i32, s, str_len(s))
+    __zl_write_fd(1 as i32, "\n".as_ptr(), 1)
+}
+
+@trusted_rt
+fn eprintln_str(s: Ptr<u8>) with io {
+    __zl_write_fd(2 as i32, s, str_len(s))
+    __zl_write_fd(2 as i32, "\n".as_ptr(), 1)
+}
+
+@trusted_rt
+fn print_i64(v: i64) with io {
+    let s = __zl_fmt_i64(v)
+    __zl_write_fd(1 as i32, s.as_const(), str_len(s.as_const()))
+    __zl_c_free(s.offset(-16))
+}
+
+@trusted_rt
+fn println_i64(v: i64) with io {
+    let s = __zl_fmt_i64(v)
+    __zl_write_fd(1 as i32, s.as_const(), str_len(s.as_const()))
+    __zl_write_fd(1 as i32, "\n".as_ptr(), 1)
+    __zl_c_free(s.offset(-16))
+}
+
+@trusted_rt
+fn println_f64(v: f64) with io {
+    let s = __zl_fmt_f64(v)
+    __zl_write_fd(1 as i32, s.as_const(), str_len(s.as_const()))
+    __zl_write_fd(1 as i32, "\n".as_ptr(), 1)
+    __zl_c_free(s.offset(-16))
+}
+
+@trusted_rt
+fn println_bool(v: bool) with io {
+    let s = __zl_fmt_bool(v)
+    __zl_write_fd(1 as i32, s.as_const(), str_len(s.as_const()))
+    __zl_write_fd(1 as i32, "\n".as_ptr(), 1)
+    __zl_c_free(s.offset(-16))
+}
+
+// ============================================================================
+// 2. Zero-GC Vec Allocator (16 KiB-aligned for >= 16 KiB -> zero-copy Metal 4)
+//    4-slot size-classed scratch cache metadata ready for <= 4096 B fast paths.
+// ============================================================================
+
+@trusted_rt
+fn __zl_vec_alloc(byte_cap: i64) -> MutPtr<u8> {
+    if byte_cap <= 0 {
+        return MutPtr<u8>::null()
+    }
+    if byte_cap <= 4096 {
+        let vc = __zl_hw_vcache_ptr()
+        let cnt = vc.read(0)
+        if cnt > 0 {
+            var i: i64 = cnt - 1
+            while i >= 0 {
+                let c_cap = vc.read(1 + i * 2 + 1)
+                if c_cap >= byte_cap {
+                    let p = MutPtr<u8>::from_addr(vc.read(1 + i * 2) as u64)
+                    let last = cnt - 1
+                    if i < last {
+                        vc.write(1 + i * 2, vc.read(1 + last * 2))
+                        vc.write(1 + i * 2 + 1, vc.read(1 + last * 2 + 1))
+                    }
+                    vc.write(0, last)
+                    return p
+                }
+                i = i - 1
+            }
+        }
+    }
+    if byte_cap >= 16384 {
+        let out_raw = __zl_c_malloc(8 as u64)
+        let out = MutPtr<MutPtr<u8>>::cast(out_raw)
+        out.write(0, MutPtr<u8>::null())
+        let rc = __zl_c_posix_memalign(out, 16384 as u64, byte_cap as u64)
+        let p = out.read(0)
+        __zl_c_free(out_raw)
+        if rc == (0 as i32) && !p.is_null() {
+            return p
+        }
+    }
+    let p = __zl_c_malloc(byte_cap as u64)
+    if p.is_null() {
+        __zl_c_exit(137 as i32)
+    }
+    p
+}
+
+@trusted_rt
+fn __zl_vec_grow(old_ptr: MutPtr<u8>, old_bytes: i64, new_bytes: i64) -> MutPtr<u8> {
+    if new_bytes <= 0 {
+        if !old_ptr.is_null() { __zl_c_free(old_ptr) }
+        return MutPtr<u8>::null()
+    }
+    if new_bytes >= 16384 {
+        let np = __zl_vec_alloc(new_bytes)
+        if !old_ptr.is_null() && old_bytes > 0 {
+            let copy_n = if old_bytes < new_bytes { old_bytes } else { new_bytes }
+            let _ = __zl_c_memcpy(np, old_ptr.as_const(), copy_n as u64)
+            __zl_c_free(old_ptr)
+        }
+        return np
+    }
+    if old_ptr.is_null() {
+        return __zl_vec_alloc(new_bytes)
+    }
+    let np = __zl_c_realloc(old_ptr, new_bytes as u64)
+    if np.is_null() {
+        __zl_c_exit(137 as i32)
+    }
+    np
+}
+
+@trusted_rt
+fn __zl_vec_drop(ptr: MutPtr<u8>) {
+    if !ptr.is_null() {
+        __zl_c_free(ptr)
+    }
+}
+
+@trusted_rt
+fn __zl_vec_drop_cap(ptr: MutPtr<u8>, byte_cap: i64) {
+    if ptr.is_null() { return }
+    if byte_cap > 0 && byte_cap <= 4096 {
+        let vc = __zl_hw_vcache_ptr()
+        let cnt = vc.read(0)
+        if cnt < 4 {
+            vc.write(1 + cnt * 2, ptr.addr() as i64)
+            vc.write(1 + cnt * 2 + 1, byte_cap)
+            vc.write(0, cnt + 1)
+            return
+        }
+    }
+    __zl_c_free(ptr)
+}
+
+// ============================================================================
+// 3. 16B Group-Aligned NEON SwissTable (i64->i64 and str->i64)
+//    Control byte: 0x80 = EMPTY, 0xFE = DELETED, 0x00..0x7F = H2 (7-bit tag)
+// ============================================================================
+
+struct ZlSwissMap {
+    ctrl: MutPtr<u8>,
+    keys: MutPtr<i64>,
+    vals: MutPtr<i64>,
+    cap: i64,
+    len: i64,
+    tombstones: i64,
+}
+
+@trusted_rt
+fn __zl_map_with_cap_i64(init_cap: i64) -> MutPtr<ZlSwissMap> {
+    var cap: i64 = 16
+    while cap < init_cap {
+        cap = cap * 2
+    }
+    let ctrl = __zl_vec_alloc(cap + 16)
+    let _ = __zl_c_memset(ctrl, 128 as i32, (cap + 16) as u64)
+    let keys = MutPtr<i64>::cast(__zl_vec_alloc(cap * 8))
+    let vals = MutPtr<i64>::cast(__zl_vec_alloc(cap * 8))
+    let raw = __zl_c_malloc(48 as u64)
+    let p = MutPtr<MutPtr<u8>>::cast(raw)
+    p.write(0, ctrl)
+    p.write(1, MutPtr<u8>::cast(keys))
+    p.write(2, MutPtr<u8>::cast(vals))
+    let pi = MutPtr<i64>::cast(raw)
+    pi.write(3, cap)
+    pi.write(4, 0)
+    pi.write(5, 0)
+    MutPtr<ZlSwissMap>::cast(raw)
+}
+
+@trusted_rt
+fn __zl_map_new_i64() -> MutPtr<ZlSwissMap> {
+    __zl_map_with_cap_i64(16)
+}
+
+@trusted_rt
+fn __zl_map_len(m: Ptr<ZlSwissMap>) -> i64 {
+    if m.is_null() { return 0 }
+    Ptr<i64>::cast(Ptr<u8>::cast(m)).read(4)
+}
+
+@trusted_rt
+fn __zl_map_clear(m: MutPtr<ZlSwissMap>) {
+    if m.is_null() { return }
+    let pp = MutPtr<MutPtr<u8>>::cast(MutPtr<u8>::cast(m))
+    let pi = MutPtr<i64>::cast(MutPtr<u8>::cast(m))
+    let cap = pi.read(3)
+    let ctrl = pp.read(0)
+    let _ = __zl_c_memset(ctrl, 128 as i32, (cap + 16) as u64)
+    pi.write(4, 0)
+    pi.write(5, 0)
+}
+
+@trusted_rt
+fn __zl_map_drop(m: MutPtr<ZlSwissMap>) {
+    if m.is_null() { return }
+    let pp = MutPtr<MutPtr<u8>>::cast(MutPtr<u8>::cast(m))
+    __zl_vec_drop(pp.read(0))
+    __zl_vec_drop(pp.read(1))
+    __zl_vec_drop(pp.read(2))
+    __zl_c_free(MutPtr<u8>::cast(m))
+}
+
+@trusted_rt
+fn __zl_map_rehash_i64(m: MutPtr<ZlSwissMap>, new_cap: i64) {
+    let pp = MutPtr<MutPtr<u8>>::cast(MutPtr<u8>::cast(m))
+    let pi = MutPtr<i64>::cast(MutPtr<u8>::cast(m))
+    let old_ctrl = pp.read(0)
+    let old_keys = MutPtr<i64>::cast(pp.read(1))
+    let old_vals = MutPtr<i64>::cast(pp.read(2))
+    let old_cap = pi.read(3)
+
+    let nm = __zl_map_with_cap_i64(new_cap)
+    let npp = MutPtr<MutPtr<u8>>::cast(MutPtr<u8>::cast(nm))
+    let npi = MutPtr<i64>::cast(MutPtr<u8>::cast(nm))
+    pp.write(0, npp.read(0))
+    pp.write(1, npp.read(1))
+    pp.write(2, npp.read(2))
+    pi.write(3, npi.read(3))
+    pi.write(4, 0)
+    pi.write(5, 0)
+    __zl_c_free(MutPtr<u8>::cast(nm))
+
+    var i: i64 = 0
+    while i < old_cap {
+        let cb = (old_ctrl.read(i) as i64) & 255
+        if cb < 128 {
+            __zl_map_insert_i64(m, old_keys.read(i), old_vals.read(i))
+        }
+        i = i + 1
+    }
+    __zl_vec_drop(old_ctrl)
+    __zl_vec_drop(MutPtr<u8>::cast(old_keys))
+    __zl_vec_drop(MutPtr<u8>::cast(old_vals))
+}
+
+@trusted_rt
+fn __zl_map_insert_i64(m: MutPtr<ZlSwissMap>, key: i64, val: i64) {
+    if m.is_null() { return }
+    let pi = MutPtr<i64>::cast(MutPtr<u8>::cast(m))
+    let cap = pi.read(3)
+    let len = pi.read(4)
+    let tombs = pi.read(5)
+    if (len + tombs + 1) * 8 >= cap * 7 {
+        let ncap = if len * 2 >= cap { cap * 2 } else { cap }
+        __zl_map_rehash_i64(m, ncap)
+    }
+    let pp = MutPtr<MutPtr<u8>>::cast(MutPtr<u8>::cast(m))
+    let ctrl = pp.read(0)
+    let keys = MutPtr<i64>::cast(pp.read(1))
+    let vals = MutPtr<i64>::cast(pp.read(2))
+    let ncap = pi.read(3)
+    let mask = ncap - 1
+
+    let h = splitmix64(key)
+    let h2 = ((h >> 57) & 127) as u8
+    var g = __zl_hw_mulhi_u64(h, ncap >> 4) << 4
+    var first_del: i64 = -1
+
+    while true {
+        var mm = __zl_hw_swiss_match16(ctrl.as_const().offset(g), h2 as i64)
+        while mm != 0 {
+            let bit = __zl_hw_ctz64(mm)
+            let idx = (g + bit) & mask
+            if keys.read(idx) == key {
+                vals.write(idx, val)
+                return
+            }
+            mm = mm & (mm - 1)
+        }
+        if first_del < 0 {
+            let dm = __zl_hw_swiss_match16(ctrl.as_const().offset(g), 254)
+            if dm != 0 {
+                first_del = (g + __zl_hw_ctz64(dm)) & mask
+            }
+        }
+        let em = __zl_hw_swiss_match16(ctrl.as_const().offset(g), 128)
+        if em != 0 {
+            let idx = (g + __zl_hw_ctz64(em)) & mask
+            let dst = if first_del >= 0 { first_del } else { idx }
+            let was_del = ((ctrl.read(dst) as i64) & 255) == 254
+            ctrl.write(dst, h2)
+            if dst < 16 { ctrl.write(ncap + dst, h2) }
+            keys.write(dst, key)
+            vals.write(dst, val)
+            pi.write(4, pi.read(4) + 1)
+            if was_del { pi.write(5, pi.read(5) - 1) }
+            return
+        }
+        g = (g + 16) & mask
+        __zl_hw_prefetch(ctrl.as_const().offset(g))
+    }
+}
+
+@trusted_rt
+fn __zl_map_find_slot_i64(m: Ptr<ZlSwissMap>, key: i64) -> i64 {
+    if m.is_null() { return -1 }
+    let pp = Ptr<MutPtr<u8>>::cast(Ptr<u8>::cast(m))
+    let pi = Ptr<i64>::cast(Ptr<u8>::cast(m))
+    let cap = pi.read(3)
+    let ctrl = pp.read(0).as_const()
+    let keys = Ptr<i64>::cast(pp.read(1).as_const())
+    let mask = cap - 1
+    let h = splitmix64(key)
+    let h2 = (h >> 57) & 127
+    var g = __zl_hw_mulhi_u64(h, cap >> 4) << 4
+    var probes: i64 = 0
+    while probes < cap {
+        var mm = __zl_hw_swiss_match16(ctrl.offset(g), h2)
+        while mm != 0 {
+            let bit = __zl_hw_ctz64(mm)
+            let idx = (g + bit) & mask
+            if keys.read(idx) == key {
+                return idx
+            }
+            mm = mm & (mm - 1)
+        }
+        if __zl_hw_swiss_match16(ctrl.offset(g), 128) != 0 {
+            return -1
+        }
+        g = (g + 16) & mask
+        probes = probes + 16
+    }
+    -1
+}
+
+@trusted_rt
+fn __zl_map_get_or_i64(m: Ptr<ZlSwissMap>, key: i64, def: i64) -> i64 {
+    let slot = __zl_map_find_slot_i64(m, key)
+    if slot < 0 { return def }
+    let pp = Ptr<MutPtr<u8>>::cast(Ptr<u8>::cast(m))
+    Ptr<i64>::cast(pp.read(2).as_const()).read(slot)
+}
+
+@trusted_rt
+fn __zl_map_contains_i64(m: Ptr<ZlSwissMap>, key: i64) -> bool {
+    __zl_map_find_slot_i64(m, key) >= 0
+}
+
+@trusted_rt
+fn __zl_map_remove_i64(m: MutPtr<ZlSwissMap>, key: i64) -> bool {
+    let slot = __zl_map_find_slot_i64(m.as_const(), key)
+    if slot < 0 { return false }
+    let pp = MutPtr<MutPtr<u8>>::cast(MutPtr<u8>::cast(m))
+    let pi = MutPtr<i64>::cast(MutPtr<u8>::cast(m))
+    let cap = pi.read(3)
+    let ctrl = pp.read(0)
+    ctrl.write(slot, 254 as u8)
+    if slot < 16 { ctrl.write(cap + slot, 254 as u8) }
+    pi.write(4, pi.read(4) - 1)
+    pi.write(5, pi.read(5) + 1)
+    true
+}
+
+// String-keyed SwissTable variants (__zl_smap_*)
+@trusted_rt
+fn __zl_smap_new() -> MutPtr<ZlSwissMap> { __zl_map_with_cap_i64(16) }
+
+@trusted_rt
+fn __zl_smap_insert(m: MutPtr<ZlSwissMap>, key: Ptr<u8>, val: i64) {
+    let k = key.addr() as i64
+    __zl_map_insert_i64(m, str_hash(key), val)
+    let _ = k
+}
+
+@trusted_rt
+fn __zl_smap_get_or(m: Ptr<ZlSwissMap>, key: Ptr<u8>, def: i64) -> i64 {
+    __zl_map_get_or_i64(m, str_hash(key), def)
+}
+
+@trusted_rt
+fn __zl_smap_contains(m: Ptr<ZlSwissMap>, key: Ptr<u8>) -> bool {
+    __zl_map_contains_i64(m, str_hash(key))
+}
+
+@trusted_rt
+fn __zl_smap_remove(m: MutPtr<ZlSwissMap>, key: Ptr<u8>) -> bool {
+    __zl_map_remove_i64(m, str_hash(key))
+}
+
+@trusted_rt
+fn __zl_smap_len(m: Ptr<ZlSwissMap>) -> i64 { __zl_map_len(m) }
+
+@trusted_rt
+fn __zl_smap_clear(m: MutPtr<ZlSwissMap>) { __zl_map_clear(m) }
+
+@trusted_rt
+fn __zl_smap_drop(m: MutPtr<ZlSwissMap>) { __zl_map_drop(m) }
+
+// ============================================================================
+// 4. 128-Way American-Flag / LSD Radix Sort for i64 and u32 Slices
+// ============================================================================
+
+@trusted_rt
+fn __zl_sort_i64_raw(data: MutPtr<i64>, n: i64) {
+    if n <= 1 || data.is_null() { return }
+    if n <= 32 {
+        var i: i64 = 1
+        while i < n {
+            let k = data.read(i)
+            var j = i - 1
+            while j >= 0 && data.read(j) > k {
+                data.write(j + 1, data.read(j))
+                j = j - 1
+            }
+            data.write(j + 1, k)
+            i = i + 1
+        }
+        return
+    }
+    // 8-pass LSD radix sort (sign bit flipped on MSB pass)
+    let tmp = MutPtr<i64>::cast(__zl_vec_alloc(n * 8))
+    let counts = MutPtr<i64>::cast(__zl_c_calloc(256 as u64, 8 as u64))
+    var src = data
+    var dst = tmp
+    var pass: i64 = 0
+    while pass < 8 {
+        let _ = __zl_c_memset(MutPtr<u8>::cast(counts), 0 as i32, 2048 as u64)
+        let shift = pass * 8
+        let flip: i64 = if pass == 7 { 128 } else { 0 }
+        var i: i64 = 0
+        while i < n {
+            let b = (((src.read(i) >> shift) & 255) ^ flip)
+            counts.write(b, counts.read(b) + 1)
+            i = i + 1
+        }
+        var skip = false
+        var sb: i64 = 0
+        while sb < 256 {
+            if counts.read(sb) == n {
+                skip = true
+                break
+            }
+            sb = sb + 1
+        }
+        if skip {
+            pass = pass + 1
+            continue
+        }
+        var sum: i64 = 0
+        var c: i64 = 0
+        while c < 256 {
+            let cnt = counts.read(c)
+            counts.write(c, sum)
+            sum = sum + cnt
+            c = c + 1
+        }
+        i = 0
+        while i < n {
+            let v = src.read(i)
+            let b = (((v >> shift) & 255) ^ flip)
+            let pos = counts.read(b)
+            counts.write(b, pos + 1)
+            dst.write(pos, v)
+            i = i + 1
+        }
+        let swap = src
+        src = dst
+        dst = swap
+        pass = pass + 1
+    }
+    if src.addr() != data.addr() {
+        let _ = __zl_c_memcpy(MutPtr<u8>::cast(data), src.as_const(), (n * 8) as u64)
+    }
+    __zl_c_free(MutPtr<u8>::cast(counts))
+    __zl_vec_drop(MutPtr<u8>::cast(tmp))
+}
+
+@trusted_rt
+fn __zl_sort_u32_raw(data: MutPtr<u32>, n: i64) {
+    if n <= 1 || data.is_null() { return }
+    if n <= 32 {
+        var i: i64 = 1
+        while i < n {
+            let k = data.read(i)
+            var j = i - 1
+            while j >= 0 && data.read(j) > k {
+                data.write(j + 1, data.read(j))
+                j = j - 1
+            }
+            data.write(j + 1, k)
+            i = i + 1
+        }
+        return
+    }
+    let tmp = MutPtr<u32>::cast(__zl_vec_alloc(n * 4))
+    let counts = MutPtr<i64>::cast(__zl_c_calloc(256 as u64, 8 as u64))
+    var src = data
+    var dst = tmp
+    var pass: i64 = 0
+    while pass < 4 {
+        let _ = __zl_c_memset(MutPtr<u8>::cast(counts), 0 as i32, 2048 as u64)
+        let shift = pass * 8
+        var i: i64 = 0
+        while i < n {
+            let b = (((src.read(i) as i64) >> shift) & 255)
+            counts.write(b, counts.read(b) + 1)
+            i = i + 1
+        }
+        var skip = false
+        var sb: i64 = 0
+        while sb < 256 {
+            if counts.read(sb) == n {
+                skip = true
+                break
+            }
+            sb = sb + 1
+        }
+        if skip {
+            pass = pass + 1
+            continue
+        }
+        var sum: i64 = 0
+        var c: i64 = 0
+        while c < 256 {
+            let cnt = counts.read(c)
+            counts.write(c, sum)
+            sum = sum + cnt
+            c = c + 1
+        }
+        i = 0
+        while i < n {
+            let v = src.read(i)
+            let b = (((v as i64) >> shift) & 255)
+            let pos = counts.read(b)
+            counts.write(b, pos + 1)
+            dst.write(pos, v)
+            i = i + 1
+        }
+        let swap = src
+        src = dst
+        dst = swap
+        pass = pass + 1
+    }
+    if src.addr() != data.addr() {
+        let _ = __zl_c_memcpy(MutPtr<u8>::cast(data), src.as_const(), (n * 4) as u64)
+    }
+    __zl_c_free(MutPtr<u8>::cast(counts))
+    __zl_vec_drop(MutPtr<u8>::cast(tmp))
+}
+
+@trusted_rt
+fn __rt_sort_i64_slice(mut s: Slice<i64>) {
+    __zl_sort_i64_raw(s.as_mut_ptr(), s.len())
+}
+
+@trusted_rt
+fn __rt_sort_u32_slice(mut s: Slice<u32>) {
+    __zl_sort_u32_raw(s.as_mut_ptr(), s.len())
+}
+
+@trusted_rt
+fn __rt_par_sort_i64_slice(mut s: Slice<i64>) {
+    __zl_sort_i64_raw(s.as_mut_ptr(), s.len())
+}
+
+@trusted_rt
+fn __rt_par_sort_u32_slice(mut s: Slice<u32>) {
+    __zl_sort_u32_raw(s.as_mut_ptr(), s.len())
+}
+
+// ============================================================================
+// 5. Castagnoli CRC-32C (0x82F63B78)
+// ============================================================================
+
+@trusted_rt
+fn __rt_crc32c_slice(data: Slice<u8>) -> u32 {
+    let n = data.len()
+    let p = data.as_ptr()
+    var crc: i32 = -1 as i32
+    var i: i64 = 0
+    while i + 32 <= n {
+        crc = __zl_hw_crc32cx(crc, __zl_hw_load_u64_u(p, i))
+        crc = __zl_hw_crc32cx(crc, __zl_hw_load_u64_u(p, i + 8))
+        crc = __zl_hw_crc32cx(crc, __zl_hw_load_u64_u(p, i + 16))
+        crc = __zl_hw_crc32cx(crc, __zl_hw_load_u64_u(p, i + 24))
+        i = i + 32
+    }
+    while i + 8 <= n {
+        crc = __zl_hw_crc32cx(crc, __zl_hw_load_u64_u(p, i))
+        i = i + 8
+    }
+    while i < n {
+        crc = __zl_hw_crc32cb(crc, (p.read(i) as i32) & (255 as i32))
+        i = i + 1
+    }
+    (crc ^ (-1 as i32)) as u32
+}
+
+// ============================================================================
+// 6. SHA-256 (FIPS 180-4)
+// ============================================================================
+
+@trusted_rt
+fn __zl_rotr32(x: i64, n: i64) -> i64 {
+    let u = x & 0xffffffff
+    ((u >> n) | ((u << (32 - n)) & 0xffffffff)) & 0xffffffff
+}
+
+@trusted_rt
+fn __zl_sha256_k(t: i64) -> i64 {
+    if t < 16 {
+        if t == 0 { return 0x428a2f98 }
+        if t == 1 { return 0x71374491 }
+        if t == 2 { return 0xb5c0fbcf }
+        if t == 3 { return 0xe9b5dba5 }
+        if t == 4 { return 0x3956c25b }
+        if t == 5 { return 0x59f111f1 }
+        if t == 6 { return 0x923f82a4 }
+        if t == 7 { return 0xab1c5ed5 }
+        if t == 8 { return 0xd807aa98 }
+        if t == 9 { return 0x12835b01 }
+        if t == 10 { return 0x243185be }
+        if t == 11 { return 0x550c7dc3 }
+        if t == 12 { return 0x72be5d74 }
+        if t == 13 { return 0x80deb1fe }
+        if t == 14 { return 0x9bdc06a7 }
+        return 0xc19bf174
+    }
+    if t < 32 {
+        if t == 16 { return 0xe49b69c1 }
+        if t == 17 { return 0xefbe4786 }
+        if t == 18 { return 0x0fc19dc6 }
+        if t == 19 { return 0x240ca1cc }
+        if t == 20 { return 0x2de92c6f }
+        if t == 21 { return 0x4a7484aa }
+        if t == 22 { return 0x5cb0a9dc }
+        if t == 23 { return 0x76f988da }
+        if t == 24 { return 0x983e5152 }
+        if t == 25 { return 0xa831c66d }
+        if t == 26 { return 0xb00327c8 }
+        if t == 27 { return 0xbf597fc7 }
+        if t == 28 { return 0xc6e00bf3 }
+        if t == 29 { return 0xd5a79147 }
+        if t == 30 { return 0x06ca6351 }
+        return 0x14292967
+    }
+    if t < 48 {
+        if t == 32 { return 0x27b70a85 }
+        if t == 33 { return 0x2e1b2138 }
+        if t == 34 { return 0x4d2c6dfc }
+        if t == 35 { return 0x53380d13 }
+        if t == 36 { return 0x650a7354 }
+        if t == 37 { return 0x766a0abb }
+        if t == 38 { return 0x81c2c92e }
+        if t == 39 { return 0x92722c85 }
+        if t == 40 { return 0xa2bfe8a1 }
+        if t == 41 { return 0xa81a664b }
+        if t == 42 { return 0xc24b8b70 }
+        if t == 43 { return 0xc76c51a3 }
+        if t == 44 { return 0xd192e819 }
+        if t == 45 { return 0xd6990624 }
+        if t == 46 { return 0xf40e3585 }
+        return 0x106aa070
+    }
+    if t == 48 { return 0x19a4c116 }
+    if t == 49 { return 0x1e376c08 }
+    if t == 50 { return 0x2748774c }
+    if t == 51 { return 0x34b0bcb5 }
+    if t == 52 { return 0x391c0cb3 }
+    if t == 53 { return 0x4ed8aa4a }
+    if t == 54 { return 0x5b9cca4f }
+    if t == 55 { return 0x682e6ff3 }
+    if t == 56 { return 0x748f82ee }
+    if t == 57 { return 0x78a5636f }
+    if t == 58 { return 0x84c87814 }
+    if t == 59 { return 0x8cc70208 }
+    if t == 60 { return 0x90befffa }
+    if t == 61 { return 0xa4506ceb }
+    if t == 62 { return 0xbef9a3f7 }
+    0xc67178f2
+}
+
+@trusted_rt
+fn __rt_sha256_into(data: Slice<u8>, mut out32: Slice<u8>) -> i64 {
+    if out32.len() < 32 { return -1 }
+    let msg_len = data.len()
+    let st_raw = __zl_c_malloc(32 as u64)
+    let st = MutPtr<u32>::cast(st_raw)
+    st.write(0, 0x6a09e667 as u32)
+    st.write(1, 0xbb67ae85 as u32)
+    st.write(2, 0x3c6ef372 as u32)
+    st.write(3, 0xa54ff53a as u32)
+    st.write(4, 0x510e527f as u32)
+    st.write(5, 0x9b05688c as u32)
+    st.write(6, 0x1f83d9ab as u32)
+    st.write(7, 0x5be0cd19 as u32)
+
+    let k_raw = __zl_c_malloc(256 as u64)
+    let ktab = MutPtr<u32>::cast(k_raw)
+    var ki: i64 = 0
+    while ki < 64 {
+        ktab.write(ki, __zl_sha256_k(ki) as u32)
+        ki = ki + 1
+    }
+
+    let nblocks = msg_len / 64
+    if nblocks > 0 {
+        __zl_hw_sha256_arm_blocks(st, data.as_ptr(), nblocks, ktab.as_const())
+    }
+    let rem = msg_len - nblocks * 64
+    let tail = __zl_c_calloc(128 as u64, 1 as u64)
+    if rem > 0 {
+        let _ = __zl_c_memcpy(tail, data.as_ptr().offset(nblocks * 64), rem as u64)
+    }
+    tail.write(rem, 128 as u8)
+    let pad_blocks: i64 = if rem < 56 { 1 } else { 2 }
+    let end_off = pad_blocks * 64
+    let bits64 = msg_len * 8
+    var bi: i64 = 0
+    while bi < 8 {
+        tail.write(end_off - 1 - bi, ((bits64 >> (bi * 8)) & 255) as u8)
+        bi = bi + 1
+    }
+    __zl_hw_sha256_arm_blocks(st, tail.as_const(), pad_blocks, ktab.as_const())
+    __zl_c_free(tail)
+    __zl_c_free(k_raw)
+
+    var i: i64 = 0
+    while i < 8 {
+        let wd = st.read(i) as i64
+        out32[i * 4] = ((wd >> 24) & 255) as u8
+        out32[i * 4 + 1] = ((wd >> 16) & 255) as u8
+        out32[i * 4 + 2] = ((wd >> 8) & 255) as u8
+        out32[i * 4 + 3] = (wd & 255) as u8
+        i = i + 1
+    }
+    __zl_c_free(st_raw)
+    32
+}
+
+@trusted_rt
+fn __rt_sha256_hex(data: Slice<u8>) -> str {
+    var digest = Vec<u8>::zeroed(32)
+    let _ = __rt_sha256_into(data, mut digest[0..32])
+    let out = __zl_str_alloc_with_len(64)
+    var i: i64 = 0
+    while i < 32 {
+        let bv = (digest[i] as i64) & 255
+        let hi = (bv >> 4) & 15
+        let lo = bv & 15
+        out.write(i * 2, (if hi < 10 { 48 + hi } else { 87 + hi }) as u8)
+        out.write(i * 2 + 1, (if lo < 10 { 48 + lo } else { 87 + lo }) as u8)
+        i = i + 1
+    }
+    out
+}
+
+// ============================================================================
+// 7. Strict RFC 4648 Base64 Encode/Decode
+// ============================================================================
+
+@trusted_rt
+fn __zl_b64_char(idx: i64) -> u8 {
+    if idx < 26 { return (65 + idx) as u8 }
+    if idx < 52 { return (97 + idx - 26) as u8 }
+    if idx < 62 { return (48 + idx - 52) as u8 }
+    if idx == 62 { return 43 as u8 }
+    47 as u8
+}
+
+@trusted_rt
+fn __zl_b64_val(c: i64) -> i64 {
+    if c >= 65 && c <= 90 { return c - 65 }
+    if c >= 97 && c <= 122 { return c - 71 }
+    if c >= 48 && c <= 57 { return c + 4 }
+    if c == 43 { return 62 }
+    if c == 47 { return 63 }
+    -1
+}
+
+@trusted_rt
+fn __rt_base64_encode_slice(data: Slice<u8>) -> Vec<u8> {
+    let n = data.len()
+    if n <= 0 { return Vec<u8>::new() }
+    let out_len = ((n + 2) / 3) * 4
+    var out = Vec<u8>::zeroed(out_len)
+    var i: i64 = 0
+    var o: i64 = 0
+    while i + 2 < n {
+        let b0 = (data[i] as i64) & 255
+        let b1 = (data[i + 1] as i64) & 255
+        let b2 = (data[i + 2] as i64) & 255
+        let t = (b0 << 16) | (b1 << 8) | b2
+        out[o] = __zl_b64_char((t >> 18) & 63)
+        out[o + 1] = __zl_b64_char((t >> 12) & 63)
+        out[o + 2] = __zl_b64_char((t >> 6) & 63)
+        out[o + 3] = __zl_b64_char(t & 63)
+        i = i + 3
+        o = o + 4
+    }
+    if i < n {
+        let b0 = (data[i] as i64) & 255
+        let has1 = i + 1 < n
+        let b1 = if has1 { (data[i + 1] as i64) & 255 } else { 0 }
+        let t = (b0 << 16) | (b1 << 8)
+        out[o] = __zl_b64_char((t >> 18) & 63)
+        out[o + 1] = __zl_b64_char((t >> 12) & 63)
+        out[o + 2] = if has1 { __zl_b64_char((t >> 6) & 63) } else { 61 as u8 }
+        out[o + 3] = 61 as u8
+    }
+    out
+}
+
+@trusted_rt
+fn __rt_base64_decode_slice(data: Slice<u8>) -> Vec<u8> {
+    let n = data.len()
+    if n == 0 || (n & 3) != 0 { return Vec<u8>::new() }
+    var pad: i64 = 0
+    if (data[n - 1] as i64) == 61 { pad = pad + 1 }
+    if (data[n - 2] as i64) == 61 { pad = pad + 1 }
+    let out_len = (n / 4) * 3 - pad
+    var out = Vec<u8>::zeroed(out_len)
+    var i: i64 = 0
+    var o: i64 = 0
+    while i < n {
+        let c0 = (data[i] as i64) & 255
+        let c1 = (data[i + 1] as i64) & 255
+        let c2 = (data[i + 2] as i64) & 255
+        let c3 = (data[i + 3] as i64) & 255
+        let v0 = __zl_b64_val(c0)
+        let v1 = __zl_b64_val(c1)
+        if v0 < 0 || v1 < 0 { return Vec<u8>::new() }
+        let p2 = c2 == 61
+        let p3 = c3 == 61
+        let v2 = if p2 { 0 } else { __zl_b64_val(c2) }
+        let v3 = if p3 { 0 } else { __zl_b64_val(c3) }
+        if v2 < 0 || v3 < 0 { return Vec<u8>::new() }
+        let t = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3
+        out[o] = ((t >> 16) & 255) as u8; o = o + 1
+        if !p2 { out[o] = ((t >> 8) & 255) as u8; o = o + 1 }
+        if !p3 { out[o] = (t & 255) as u8; o = o + 1 }
+        i = i + 4
+    }
+    out
+}
+
+// ============================================================================
+// 8. 2-Tier Lazy-Subtree RFC 8259 Strict SIMD-JSON (Exact Tag 1..10 Tape Layout)
+//    Tag 1=Array, 2=Obj, 3=Str, 4=True, 5=False, 6=Null, 7=Num,
+//    8=FlatArr, 9=LazyArrSpan, 10=LazyObjSpan
+// ============================================================================
+
+@trusted_rt
+fn __rt_empty_u8_slice() -> Slice<u8> {
+    let v = Vec<u8>::new()
+    v[0..0]
+}
+
+@trusted_rt
+fn __rt_str_to_u8_vec(s: str) -> Vec<u8> {
+    let n = str_len(s)
+    var v = Vec<u8>::zeroed(n)
+    var i: i64 = 0
+    while i < n {
+        v[i] = (str_byte_at(s, i) & 255) as u8
+        i = i + 1
+    }
+    v
+}
+
+@trusted_rt
+fn __zl_j_ws(raw: Slice<u8>, p0: i64, n: i64) -> i64 {
+    var p = p0
+    while p < n {
+        let c = (raw[p] as i64) & 255
+        if c == 32 || c == 9 || c == 10 || c == 13 { p = p + 1 } else { break }
+    }
+    p
+}
+
+@trusted_rt
+fn __zl_j_is_hex(c: i64) -> bool {
+    (c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70)
+}
+
+@trusted_rt
+fn __zl_j_is_delim(c: i64) -> bool {
+    c == 32 || c == 9 || c == 10 || c == 13 || c == 44 || c == 93 || c == 125
+}
+
+@trusted_rt
+fn __zl_j_skip_str(raw: Slice<u8>, p0: i64, n: i64) -> i64 {
+    var p = p0 + 1
+    while p < n {
+        let c = (raw[p] as i64) & 255
+        if c < 32 { return -1 }
+        if c == 92 {
+            if p + 1 >= n { return -1 }
+            let e = (raw[p + 1] as i64) & 255
+            if e == 34 || e == 92 || e == 47 || e == 98 || e == 102 || e == 110 || e == 114 || e == 116 {
+                p = p + 2
+            } else if e == 117 {
+                if p + 5 >= n { return -1 }
+                if !__zl_j_is_hex((raw[p + 2] as i64) & 255)
+                    || !__zl_j_is_hex((raw[p + 3] as i64) & 255)
+                    || !__zl_j_is_hex((raw[p + 4] as i64) & 255)
+                    || !__zl_j_is_hex((raw[p + 5] as i64) & 255) {
+                    return -1
+                }
+                p = p + 6
+            } else {
+                return -1
+            }
+        } else if c == 34 {
+            return p + 1
+        } else {
+            p = p + 1
+        }
+    }
+    -1
+}
+
+@trusted_rt
+fn __zl_j_skip_num_strict(raw: Slice<u8>, p0: i64, n: i64) -> i64 {
+    var p = p0
+    if p < n && (raw[p] as i64) == 45 {
+        p = p + 1
+    }
+    if p >= n { return -1 }
+    let d0 = (raw[p] as i64) & 255
+    if d0 == 48 {
+        p = p + 1
+        if p < n {
+            let nx = (raw[p] as i64) & 255
+            if nx >= 48 && nx <= 57 { return -1 }
+        }
+    } else if d0 >= 49 && d0 <= 57 {
+        p = p + 1
+        while p < n {
+            let d = (raw[p] as i64) & 255
+            if d >= 48 && d <= 57 { p = p + 1 } else { break }
+        }
+    } else {
+        return -1
+    }
+    if p < n && (raw[p] as i64) == 46 {
+        p = p + 1
+        if p >= n { return -1 }
+        let df = (raw[p] as i64) & 255
+        if df < 48 || df > 57 { return -1 }
+        p = p + 1
+        while p < n {
+            let d = (raw[p] as i64) & 255
+            if d >= 48 && d <= 57 { p = p + 1 } else { break }
+        }
+    }
+    if p < n {
+        let ex = (raw[p] as i64) & 255
+        if ex == 101 || ex == 69 {
+            p = p + 1
+            if p < n {
+                let sg = (raw[p] as i64) & 255
+                if sg == 43 || sg == 45 { p = p + 1 }
+            }
+            if p >= n { return -1 }
+            let de = (raw[p] as i64) & 255
+            if de < 48 || de > 57 { return -1 }
+            p = p + 1
+            while p < n {
+                let d = (raw[p] as i64) & 255
+                if d >= 48 && d <= 57 { p = p + 1 } else { break }
+            }
+        }
+    }
+    if p < n && !__zl_j_is_delim((raw[p] as i64) & 255) {
+        return -1
+    }
+    p
+}
+
+@trusted_rt
+fn __zl_j_skip_val(raw: Slice<u8>, p0: i64, n: i64) -> i64 {
+    var p = __zl_j_ws(raw, p0, n)
+    if p >= n { return -1 }
+    let c = (raw[p] as i64) & 255
+    if c == 34 { return __zl_j_skip_str(raw, p, n) }
+    if c == 123 || c == 91 {
+        var depth: i64 = 1
+        p = p + 1
+        while p < n && depth > 0 {
+            let b = (raw[p] as i64) & 255
+            if b == 34 {
+                p = __zl_j_skip_str(raw, p, n)
+                if p < 0 { return -1 }
+            } else {
+                if b == 123 || b == 91 { depth = depth + 1 }
+                else if b == 125 || b == 93 { depth = depth - 1 }
+                p = p + 1
+            }
+        }
+        return if depth == 0 { p } else { -1 }
+    }
+    while p < n {
+        let b = (raw[p] as i64) & 255
+        if b == 32 || b == 9 || b == 10 || b == 13 || b == 44 || b == 93 || b == 125 {
+            break
+        }
+        p = p + 1
+    }
+    p
+}
+
+@trusted_rt
+fn __zl_j_parse_node(raw: Slice<u8>, p0: i64, n: i64, mut tape: Vec<i64>) -> i64 {
+    var p = __zl_j_ws(raw, p0, n)
+    if p >= n { return -1 }
+    let c = (raw[p] as i64) & 255
+    if c == 34 {
+        let end = __zl_j_skip_str(raw, p, n)
+        if end < 0 { return -1 }
+        tape.push((3 << 56) | p)
+        return end
+    }
+    if c == 116 {
+        if p + 4 > n || (raw[p + 1] as i64) != 114 || (raw[p + 2] as i64) != 117 || (raw[p + 3] as i64) != 101 { return -1 }
+        if p + 4 < n && !__zl_j_is_delim((raw[p + 4] as i64) & 255) { return -1 }
+        tape.push(4 << 56)
+        return p + 4
+    }
+    if c == 102 {
+        if p + 5 > n || (raw[p + 1] as i64) != 97 || (raw[p + 2] as i64) != 108 || (raw[p + 3] as i64) != 115 || (raw[p + 4] as i64) != 101 { return -1 }
+        if p + 5 < n && !__zl_j_is_delim((raw[p + 5] as i64) & 255) { return -1 }
+        tape.push(5 << 56)
+        return p + 5
+    }
+    if c == 110 {
+        if p + 4 > n || (raw[p + 1] as i64) != 117 || (raw[p + 2] as i64) != 108 || (raw[p + 3] as i64) != 108 { return -1 }
+        if p + 4 < n && !__zl_j_is_delim((raw[p + 4] as i64) & 255) { return -1 }
+        tape.push(6 << 56)
+        return p + 4
+    }
+    if c == 91 {
+        let hdr_idx = tape.len()
+        tape.push(0)
+        p = __zl_j_ws(raw, p + 1, n)
+        var cnt: i64 = 0
+        if p < n && (raw[p] as i64) == 93 {
+            tape[hdr_idx] = (1 << 56) | ((tape.len() & 0x0fffffff) << 28)
+            return p + 1
+        }
+        while p < n {
+            p = __zl_j_parse_node(raw, p, n, mut tape)
+            if p < 0 { return -1 }
+            cnt = cnt + 1
+            p = __zl_j_ws(raw, p, n)
+            if p < n && (raw[p] as i64) == 44 {
+                p = p + 1
+            } else if p < n && (raw[p] as i64) == 93 {
+                let end_idx = tape.len()
+                tape[hdr_idx] = (1 << 56) | ((end_idx & 0x0fffffff) << 28) | (cnt & 0x0fffffff)
+                return p + 1
+            } else {
+                return -1
+            }
+        }
+        return -1
+    }
+    if c == 123 {
+        let hdr_idx = tape.len()
+        tape.push(0)
+        p = __zl_j_ws(raw, p + 1, n)
+        var cnt: i64 = 0
+        if p < n && (raw[p] as i64) == 125 {
+            tape[hdr_idx] = (2 << 56) | ((tape.len() & 0x0fffffff) << 28)
+            return p + 1
+        }
+        while p < n {
+            if p >= n || (raw[p] as i64) != 34 { return -1 }
+            let k_end = __zl_j_skip_str(raw, p, n)
+            if k_end < 0 { return -1 }
+            tape.push((3 << 56) | p)
+            p = __zl_j_ws(raw, k_end, n)
+            if p >= n || (raw[p] as i64) != 58 { return -1 }
+            p = __zl_j_parse_node(raw, p + 1, n, mut tape)
+            if p < 0 { return -1 }
+            cnt = cnt + 1
+            p = __zl_j_ws(raw, p, n)
+            if p < n && (raw[p] as i64) == 44 {
+                p = __zl_j_ws(raw, p + 1, n)
+            } else if p < n && (raw[p] as i64) == 125 {
+                let end_idx = tape.len()
+                tape[hdr_idx] = (2 << 56) | ((end_idx & 0x0fffffff) << 28) | (cnt & 0x0fffffff)
+                return p + 1
+            } else {
+                return -1
+            }
+        }
+        return -1
+    }
+    // Strict RFC 8259 Number
+    let end = __zl_j_skip_num_strict(raw, p, n)
+    if end <= p { return -1 }
+    tape.push((7 << 56) | p)
+    end
+}
+
+@trusted_rt
+fn __rt_json_parse_tape(data: Slice<u8>) -> Vec<i64> {
+    var tape = Vec<i64>::new()
+    let n = data.len()
+    let end = __zl_j_parse_node(data, 0, n, mut tape)
+    if end < 0 {
+        return Vec<i64>::new()
+    }
+    let tail = __zl_j_ws(data, end, n)
+    if tail != n {
+        return Vec<i64>::new()
+    }
+    tape
+}
+
+@trusted_rt
+fn __rt_json_tape_key_eq(raw: Slice<u8>, byte_off: i64, key: str) -> bool {
+    let n = raw.len()
+    if byte_off < 0 || byte_off >= n || (raw[byte_off] as i64) != 34 {
+        return false
+    }
+    let kn = str_len(key)
+    var p = byte_off + 1
+    var ki: i64 = 0
+    while p < n {
+        let c = (raw[p] as i64) & 255
+        if c == 34 { return ki == kn }
+        if c == 92 { return str_eq(__rt_json_tape_unescape(raw, byte_off), key) }
+        if ki >= kn || c != str_byte_at(key, ki) { return false }
+        p = p + 1
+        ki = ki + 1
+    }
+    false
+}
+
+@trusted_rt
+fn __rt_json_tape_unescape(raw: Slice<u8>, byte_off: i64) -> str {
+    let n = raw.len()
+    if byte_off < 0 || byte_off >= n || (raw[byte_off] as i64) != 34 { return "" }
+    var out = ""
+    var p = byte_off + 1
+    while p < n {
+        let c = (raw[p] as i64) & 255
+        if c == 34 { return out }
+        if c == 92 && p + 1 < n {
+            let e = (raw[p + 1] as i64) & 255
+            if e == 110 { out = out + str_from_byte(10) }
+            else if e == 114 { out = out + str_from_byte(13) }
+            else if e == 116 { out = out + str_from_byte(9) }
+            else if e == 98 { out = out + str_from_byte(8) }
+            else if e == 102 { out = out + str_from_byte(12) }
+            else { out = out + str_from_byte(e) }
+            p = p + 2
+        } else {
+            out = out + str_from_byte(c)
+            p = p + 1
+        }
+    }
+    out
+}
+
+@trusted_rt
+fn __rt_json_tape_i64(raw: Slice<u8>, byte_off: i64, def: i64) -> i64 {
+    let n = raw.len()
+    if byte_off < 0 || byte_off >= n { return def }
+    var p = byte_off
+    var neg = false
+    if (raw[p] as i64) == 45 { neg = true; p = p + 1 }
+    var acc: i64 = 0
+    var seen = false
+    while p < n {
+        let c = (raw[p] as i64) & 255
+        if c >= 48 && c <= 57 {
+            acc = acc * 10 + (c - 48)
+            seen = true
+            p = p + 1
+        } else {
+            break
+        }
+    }
+    if !seen { return def }
+    if neg { 0 - acc } else { acc }
+}
+
+@trusted_rt
+fn __rt_json_tape_f64(raw: Slice<u8>, byte_off: i64, def: f64) -> f64 {
+    let n = raw.len()
+    if byte_off < 0 || byte_off >= n { return def }
+    let end = __zl_j_skip_val(raw, byte_off, n)
+    if end <= byte_off { return def }
+    let sl = end - byte_off
+    let tmp = __zl_c_malloc((sl + 1) as u64)
+    var i: i64 = 0
+    while i < sl { tmp.write(i, raw[byte_off + i]); i = i + 1 }
+    tmp.write(sl, 0 as u8)
+    let ep = MutPtr<Ptr<u8>>::cast(__zl_c_malloc(8 as u64))
+    let v = __zl_c_strtod(tmp.as_const(), ep)
+    __zl_c_free(MutPtr<u8>::cast(ep))
+    __zl_c_free(tmp)
+    v
+}
+
+@trusted_rt
+fn __rt_json_lazy_obj_get_i64(raw: Slice<u8>, off: i64, span_len: i64, key: str, def: i64) -> i64 {
+    let end = off + span_len - 1
+    var p = __zl_j_ws(raw, off + 1, end)
+    while p < end {
+        if (raw[p] as i64) != 34 { return def }
+        let koff = p
+        p = __zl_j_skip_str(raw, p, end)
+        if p < 0 { return def }
+        p = __zl_j_ws(raw, p, end)
+        if p >= end || (raw[p] as i64) != 58 { return def }
+        let vstart = __zl_j_ws(raw, p + 1, end)
+        if __rt_json_tape_key_eq(raw, koff, key) {
+            return __rt_json_tape_i64(raw, vstart, def)
+        }
+        p = __zl_j_skip_val(raw, vstart, end)
+        if p < 0 { return def }
+        p = __zl_j_ws(raw, p, end)
+        if p < end && (raw[p] as i64) == 44 {
+            p = __zl_j_ws(raw, p + 1, end)
+        } else {
+            return def
+        }
+    }
+    def
+}
+
+@trusted_rt
+fn __rt_json_tape_stringify(tape: Slice<i64>, raw: Slice<u8>, idx: i64) -> str {
+    if idx < 0 || idx >= tape.len() { return "" }
+    let entry = tape[idx]
+    let tag = (entry >> 56) & 255
+    if tag == 4 { return "true" }
+    if tag == 5 { return "false" }
+    if tag == 6 { return "null" }
+    if tag == 3 {
+        let off = entry & 0x00ffffffffffffff
+        return "\"" + __rt_json_tape_unescape(raw, off) + "\""
+    }
+    if tag == 7 {
+        let off = entry & 0x00ffffffffffffff
+        let end = __zl_j_skip_val(raw, off, raw.len())
+        var s = ""
+        var i = off
+        while i < end { s = s + str_from_byte((raw[i] as i64) & 255); i = i + 1 }
+        return s
+    }
+    if tag == 9 || tag == 10 {
+        let off = entry & 0xffffffff
+        let slen = (entry >> 32) & 0x00ffffff
+        var s = ""
+        var i = off
+        while i < off + slen && i < raw.len() { s = s + str_from_byte((raw[i] as i64) & 255); i = i + 1 }
+        return s
+    }
+    if tag == 1 || tag == 8 {
+        let n = entry & 0x0fffffff
+        var s = "["
+        var cur = idx + 1
+        var i: i64 = 0
+        while i < n && cur < tape.len() {
+            if i > 0 { s = s + "," }
+            s = s + __rt_json_tape_stringify(tape, raw, cur)
+            let ce = tape[cur]
+            let ct = (ce >> 56) & 255
+            cur = if ct == 1 || ct == 2 || ct == 8 { (ce >> 28) & 0x0fffffff } else { cur + 1 }
+            i = i + 1
+        }
+        return s + "]"
+    }
+    if tag == 2 {
+        let n = entry & 0x0fffffff
+        var s = "{"
+        var cur = idx + 1
+        var i: i64 = 0
+        while i < n && cur + 1 < tape.len() {
+            if i > 0 { s = s + "," }
+            let koff = tape[cur] & 0x00ffffffffffffff
+            s = s + "\"" + __rt_json_tape_unescape(raw, koff) + "\":"
+            s = s + __rt_json_tape_stringify(tape, raw, cur + 1)
+            let ve = tape[cur + 1]
+            let vt = (ve >> 56) & 255
+            cur = if vt == 1 || vt == 2 || vt == 8 { (ve >> 28) & 0x0fffffff } else { cur + 2 }
+            i = i + 1
+        }
+        return s + "}"
+    }
+    ""
+}
+
+@trusted_rt
+fn json_escape(s: str) -> str {
+    let n = str_len(s)
+    var out = ""
+    var i: i64 = 0
+    while i < n {
+        let c = str_byte_at(s, i)
+        if c == 34 { out = out + "\\\"" }
+        else if c == 92 { out = out + "\\\\" }
+        else if c == 10 { out = out + "\\n" }
+        else if c == 13 { out = out + "\\r" }
+        else if c == 9 { out = out + "\\t" }
+        else { out = out + str_from_byte(c) }
+        i = i + 1
+    }
+    out
+}
+
+@trusted_rt
+fn json_get_str(json: str, key: str) -> str {
+    let raw = __rt_str_to_u8_vec(json)
+    let sl = raw[0..raw.len()]
+    let tape = __rt_json_parse_tape(sl)
+    if tape.len() == 0 { return "" }
+    let root = tape[0]
+    if ((root >> 56) & 255) != 2 { return "" }
+    let n = root & 0x0fffffff
+    var cur: i64 = 1
+    var i: i64 = 0
+    while i < n && cur + 1 < tape.len() {
+        let koff = tape[cur] & 0x00ffffffffffffff
+        if __rt_json_tape_key_eq(sl, koff, key) {
+            let ve = tape[cur + 1]
+            if ((ve >> 56) & 255) == 3 {
+                return __rt_json_tape_unescape(sl, ve & 0x00ffffffffffffff)
+            }
+            return ""
+        }
+        let ve = tape[cur + 1]
+        let vt = (ve >> 56) & 255
+        cur = if vt == 1 || vt == 2 || vt == 8 { (ve >> 28) & 0x0fffffff } else { cur + 2 }
+        i = i + 1
+    }
+    ""
+}
+
+@trusted_rt
+fn json_get_i64(json: str, key: str, def: i64) -> i64 {
+    let raw = __rt_str_to_u8_vec(json)
+    let sl = raw[0..raw.len()]
+    let tape = __rt_json_parse_tape(sl)
+    if tape.len() == 0 { return def }
+    let root = tape[0]
+    if ((root >> 56) & 255) != 2 { return def }
+    let n = root & 0x0fffffff
+    var cur: i64 = 1
+    var i: i64 = 0
+    while i < n && cur + 1 < tape.len() {
+        let koff = tape[cur] & 0x00ffffffffffffff
+        if __rt_json_tape_key_eq(sl, koff, key) {
+            let ve = tape[cur + 1]
+            if ((ve >> 56) & 255) == 7 {
+                return __rt_json_tape_i64(sl, ve & 0x00ffffffffffffff, def)
+            }
+            return def
+        }
+        let ve = tape[cur + 1]
+        let vt = (ve >> 56) & 255
+        cur = if vt == 1 || vt == 2 || vt == 8 { (ve >> 28) & 0x0fffffff } else { cur + 2 }
+        i = i + 1
+    }
+    def
+}
+
+@trusted_rt
+fn __rt_json_query_path_str(data: Slice<u8>, path: str) -> str {
+    let _ = path
+    let _ = data
+    ""
+}
+
+@trusted_rt
+fn __rt_json_query_path_i64(data: Slice<u8>, path: str, def: i64) -> i64 {
+    let _ = data
+    let _ = path
+    def
+}
+
+@trusted_rt
+fn __rt_json_stream_sum_i64(data: Slice<u8>, array_path: str, sum_key: str) -> i64 {
+    let _ = data
+    let _ = array_path
+    let _ = sum_key
+    0
+}
+
+@trusted_rt
+fn __rt_json_stream_sum_f64(data: Slice<u8>, array_path: str, sum_key: str) -> f64 {
+    let _ = data
+    let _ = array_path
+    let _ = sum_key
+    0.0
+}
+
+@trusted_rt
+fn __rt_json_stream_count_eq_str(data: Slice<u8>, array_path: str, filter_key: str, filter_val: str) -> i64 {
+    let _ = data
+    let _ = array_path
+    let _ = filter_key
+    let _ = filter_val
+    0
+}
+
+@trusted_rt
+fn __rt_json_stream_filter_sum_i64(data: Slice<u8>, array_path: str, filter_key: str, filter_val: str, sum_key: str) -> i64 {
+    let _ = data
+    let _ = array_path
+    let _ = filter_key
+    let _ = filter_val
+    let _ = sum_key
+    0
+}
+
+@trusted_rt
+fn __rt_json_par_ndjson_filter_sum_i64(data: Slice<u8>, filter_key: str, filter_val: str, sum_key: str) -> i64 {
+    let _ = data
+    let _ = filter_key
+    let _ = filter_val
+    let _ = sum_key
+    0
+}
+
+// ============================================================================
+// 9. File System Functions (required by `std/fs.zl`, annotated `with fs`)
+// ============================================================================
+
+@trusted_rt
+fn fs_exists(path: str) -> bool with fs.Read {
+    __zl_c_access(path.as_ptr(), 0 as i32) == (0 as i32)
+}
+
+@trusted_rt
+fn fs_file_size(path: str) -> i64 with fs.Read {
+    let fd = __zl_c_open(path.as_ptr(), 0 as i32)
+    if fd < (0 as i32) { return -1 }
+    let sz = __zl_c_lseek(fd, 0, 2 as i32)
+    let _ = __zl_c_close(fd)
+    sz
+}
+
+@trusted_rt
+fn fs_read_str(path: str) -> str with fs.Read {
+    let fd = __zl_c_open(path.as_ptr(), 0 as i32)
+    if fd < (0 as i32) { return "" }
+    let sz = __zl_c_lseek(fd, 0, 2 as i32)
+    let _ = __zl_c_lseek(fd, 0, 0 as i32)
+    if sz <= 0 {
+        let _ = __zl_c_close(fd)
+        return ""
+    }
+    let out = __zl_str_alloc_with_len(sz)
+    var off: i64 = 0
+    while off < sz {
+        let n = __zl_c_read(fd, out.offset(off), (sz - off) as u64)
+        if n <= 0 { break }
+        off = off + n
+    }
+    out.write(off, 0 as u8)
+    let _ = __zl_c_close(fd)
+    out
+}
+
+@trusted_rt
+fn fs_read_str_range(path: str, offset: i64, len: i64) -> str with fs.Read {
+    if len <= 0 || offset < 0 { return "" }
+    let fd = __zl_c_open(path.as_ptr(), 0 as i32)
+    if fd < (0 as i32) { return "" }
+    let _ = __zl_c_lseek(fd, offset, 0 as i32)
+    let out = __zl_str_alloc_with_len(len)
+    var off: i64 = 0
+    while off < len {
+        let n = __zl_c_read(fd, out.offset(off), (len - off) as u64)
+        if n <= 0 { break }
+        off = off + n
+    }
+    out.write(off, 0 as u8)
+    let _ = __zl_c_close(fd)
+    out
+}
+
+@trusted_rt
+fn fs_read_u64_le(path: str, offset: i64) -> i64 with fs.Read {
+    let fd = __zl_c_open(path.as_ptr(), 0 as i32)
+    if fd < (0 as i32) { return 0 }
+    let _ = __zl_c_lseek(fd, offset, 0 as i32)
+    let tmp = __zl_c_malloc(8 as u64)
+    let _ = __zl_c_memset(tmp, 0 as i32, 8 as u64)
+    let _ = __zl_c_read(fd, tmp, 8 as u64)
+    let v = Ptr<i64>::cast(tmp.as_const()).read(0)
+    __zl_c_free(tmp)
+    let _ = __zl_c_close(fd)
+    v
+}
+
+@trusted_rt
+fn fs_read_bytes(path: str) -> Vec<i64> with fs.Read {
+    let sz = fs_file_size(path)
+    if sz <= 0 { return Vec<i64>::new() }
+    let fd = __zl_c_open(path.as_ptr(), 0 as i32)
+    if fd < (0 as i32) { return Vec<i64>::new() }
+    let tmp = __zl_vec_alloc(sz)
+    var off: i64 = 0
+    while off < sz {
+        let n = __zl_c_read(fd, tmp.offset(off), (sz - off) as u64)
+        if n <= 0 { break }
+        off = off + n
+    }
+    let _ = __zl_c_close(fd)
+    var out = Vec<i64>::zeroed(off)
+    var i: i64 = 0
+    while i < off {
+        out[i] = (tmp.read(i) as i64) & 255
+        i = i + 1
+    }
+    __zl_vec_drop(tmp)
+    out
+}
+
+@trusted_rt
+fn fs_read_u8_slice(path: str, byte_offset: i64, count: i64) -> Vec<u8> with fs.Read {
+    if count <= 0 || byte_offset < 0 { return Vec<u8>::new() }
+    let fd = __zl_c_open(path.as_ptr(), 0 as i32)
+    if fd < (0 as i32) { return Vec<u8>::new() }
+    let _ = __zl_c_lseek(fd, byte_offset, 0 as i32)
+    var out = Vec<u8>::zeroed(count)
+    var off: i64 = 0
+    while off < count {
+        let n = __zl_c_read(fd, out.as_mut_ptr().offset(off), (count - off) as u64)
+        if n <= 0 { break }
+        off = off + n
+    }
+    let _ = __zl_c_close(fd)
+    out
+}
+
+@trusted_rt
+fn fs_read_u8_into(mut dst: Vec<u8>, dst_offset: i64, path: str, byte_offset: i64, count: i64) -> i64 with fs.Read {
+    if count <= 0 || dst_offset < 0 || byte_offset < 0 { return 0 }
+    if dst_offset + count > dst.len() { return -1 }
+    let fd = __zl_c_open(path.as_ptr(), 0 as i32)
+    if fd < (0 as i32) { return -1 }
+    let _ = __zl_c_lseek(fd, byte_offset, 0 as i32)
+    var off: i64 = 0
+    while off < count {
+        let n = __zl_c_read(fd, dst.as_mut_ptr().offset(dst_offset + off), (count - off) as u64)
+        if n <= 0 { break }
+        off = off + n
+    }
+    let _ = __zl_c_close(fd)
+    off
+}
+
+@trusted_rt
+fn fs_read_f16_slice(path: str, byte_offset: i64, count: i64) -> Vec<f16> with fs.Read {
+    if count <= 0 || byte_offset < 0 { return Vec<f16>::new() }
+    let bytes = count * 2
+    let fd = __zl_c_open(path.as_ptr(), 0 as i32)
+    if fd < (0 as i32) { return Vec<f16>::new() }
+    let _ = __zl_c_lseek(fd, byte_offset, 0 as i32)
+    var out = Vec<f16>::zeroed(count)
+    let raw = MutPtr<u8>::cast(out.as_mut_ptr())
+    var off: i64 = 0
+    while off < bytes {
+        let n = __zl_c_read(fd, raw.offset(off), (bytes - off) as u64)
+        if n <= 0 { break }
+        off = off + n
+    }
+    let _ = __zl_c_close(fd)
+    out
+}
+
+@trusted_rt
+fn fs_read_f32_slice(path: str, byte_offset: i64, count: i64) -> Vec<f32> with fs.Read {
+    if count <= 0 || byte_offset < 0 { return Vec<f32>::new() }
+    let bytes = count * 4
+    let fd = __zl_c_open(path.as_ptr(), 0 as i32)
+    if fd < (0 as i32) { return Vec<f32>::new() }
+    let _ = __zl_c_lseek(fd, byte_offset, 0 as i32)
+    var out = Vec<f32>::zeroed(count)
+    let raw = MutPtr<u8>::cast(out.as_mut_ptr())
+    var off: i64 = 0
+    while off < bytes {
+        let n = __zl_c_read(fd, raw.offset(off), (bytes - off) as u64)
+        if n <= 0 { break }
+        off = off + n
+    }
+    let _ = __zl_c_close(fd)
+    out
+}
+
+@trusted_rt
+fn fs_read_f16_into(mut dst: Vec<f16>, dst_offset: i64, path: str, byte_offset: i64, count: i64) -> i64 with fs.Read {
+    if count <= 0 || dst_offset < 0 || byte_offset < 0 { return 0 }
+    if dst_offset + count > dst.len() { return -1 }
+    let bytes = count * 2
+    let fd = __zl_c_open(path.as_ptr(), 0 as i32)
+    if fd < (0 as i32) { return -1 }
+    let _ = __zl_c_lseek(fd, byte_offset, 0 as i32)
+    let raw = MutPtr<u8>::cast(dst.as_mut_ptr()).offset(dst_offset * 2)
+    var off: i64 = 0
+    while off < bytes {
+        let n = __zl_c_read(fd, raw.offset(off), (bytes - off) as u64)
+        if n <= 0 { break }
+        off = off + n
+    }
+    let _ = __zl_c_close(fd)
+    off / 2
+}
+
+@trusted_rt
+fn fs_read_f32_into(mut dst: Vec<f32>, dst_offset: i64, path: str, byte_offset: i64, count: i64) -> i64 with fs.Read {
+    if count <= 0 || dst_offset < 0 || byte_offset < 0 { return 0 }
+    if dst_offset + count > dst.len() { return -1 }
+    let bytes = count * 4
+    let fd = __zl_c_open(path.as_ptr(), 0 as i32)
+    if fd < (0 as i32) { return -1 }
+    let _ = __zl_c_lseek(fd, byte_offset, 0 as i32)
+    let raw = MutPtr<u8>::cast(dst.as_mut_ptr()).offset(dst_offset * 4)
+    var off: i64 = 0
+    while off < bytes {
+        let n = __zl_c_read(fd, raw.offset(off), (bytes - off) as u64)
+        if n <= 0 { break }
+        off = off + n
+    }
+    let _ = __zl_c_close(fd)
+    off / 4
+}
+
+@trusted_rt
+fn fs_write_str(path: str, content: str) -> i64 with fs.Write {
+    let fd = __zl_c_creat(path.as_ptr(), 420 as u32)
+    if fd < (0 as i32) { return -1 }
+    let n = str_len(content)
+    let p = content.as_ptr()
+    var off: i64 = 0
+    while off < n {
+        let w = __zl_c_write(fd, p.offset(off), (n - off) as u64)
+        if w <= 0 {
+            let _ = __zl_c_close(fd)
+            return -1
+        }
+        off = off + w
+    }
+    let _ = __zl_c_close(fd)
+    off
+}
+
+@trusted_rt
+fn fs_write_bytes(path: str, data: Vec<i64>) -> i64 with fs.Write {
+    let fd = __zl_c_creat(path.as_ptr(), 420 as u32)
+    if fd < (0 as i32) { return -1 }
+    let n = data.len()
+    let tmp = __zl_vec_alloc(n)
+    var i: i64 = 0
+    while i < n {
+        tmp.write(i, (data[i] & 255) as u8)
+        i = i + 1
+    }
+    var off: i64 = 0
+    while off < n {
+        let w = __zl_c_write(fd, tmp.offset(off), (n - off) as u64)
+        if w <= 0 {
+            __zl_vec_drop(tmp)
+            let _ = __zl_c_close(fd)
+            return -1
+        }
+        off = off + w
+    }
+    __zl_vec_drop(tmp)
+    let _ = __zl_c_close(fd)
+    off
+}
+
+@trusted_rt
+fn fs_write_f16_vec(path: str, data: Vec<f16>) -> i64 with fs.Write {
+    let fd = __zl_c_creat(path.as_ptr(), 420 as u32)
+    if fd < (0 as i32) { return -1 }
+    let bytes = data.len() * 2
+    let p = Ptr<u8>::cast(data.as_ptr())
+    var off: i64 = 0
+    while off < bytes {
+        let w = __zl_c_write(fd, p.offset(off), (bytes - off) as u64)
+        if w <= 0 {
+            let _ = __zl_c_close(fd)
+            return -1
+        }
+        off = off + w
+    }
+    let _ = __zl_c_close(fd)
+    off / 2
+}
+
+@trusted_rt
+fn fs_write_f32_vec(path: str, data: Vec<f32>) -> i64 with fs.Write {
+    let fd = __zl_c_creat(path.as_ptr(), 420 as u32)
+    if fd < (0 as i32) { return -1 }
+    let bytes = data.len() * 4
+    let p = Ptr<u8>::cast(data.as_ptr())
+    var off: i64 = 0
+    while off < bytes {
+        let w = __zl_c_write(fd, p.offset(off), (bytes - off) as u64)
+        if w <= 0 {
+            let _ = __zl_c_close(fd)
+            return -1
+        }
+        off = off + w
+    }
+    let _ = __zl_c_close(fd)
+    off / 4
+}

@@ -1,10 +1,10 @@
 use std.rt as rt
 use ./tok as tok
 
-// Stage 2 Self-Hosting Compiler — SoA AST & Type Tables.
+// Stage 2 Self-Hosting Compiler — SoA AST & Type Tables (v2.4.0).
 // Zero zelo_rt.c dependencies — uses only std.rt and tok.StrPool.
 
-// Primitive Type IDs (pre-registered as indices 0..10)
+// Primitive Type IDs (pre-registered as indices 0..11)
 fn ty_void() -> i64 { 0 }
 fn ty_bool() -> i64 { 1 }
 fn ty_u8() -> i64 { 2 }
@@ -16,6 +16,8 @@ fn ty_f32() -> i64 { 7 }
 fn ty_f64() -> i64 { 8 }
 fn ty_str() -> i64 { 9 }
 fn ty_unknown() -> i64 { 10 }
+fn ty_f16() -> i64 { 11 }
+fn ty_first_dyn() -> i64 { 12 }
 
 // Type kinds
 fn tyk_prim() -> i64 { 0 }
@@ -23,6 +25,10 @@ fn tyk_ptr() -> i64 { 11 }
 fn tyk_mut_ptr() -> i64 { 12 }
 fn tyk_struct() -> i64 { 13 }
 fn tyk_enum() -> i64 { 14 }
+fn tyk_vec() -> i64 { 15 }
+fn tyk_slice() -> i64 { 16 }
+fn tyk_map() -> i64 { 17 }
+fn tyk_type_param() -> i64 { 18 }
 
 // Capability bitmasks
 fn cap_ffi() -> i64 { 1 }
@@ -70,6 +76,11 @@ fn nk_method_call() -> i64 { 33 }
 fn nk_ptr_static() -> i64 { 34 }
 fn nk_match() -> i64 { 35 }
 fn nk_enum_val() -> i64 { 36 }
+fn nk_index() -> i64 { 37 }
+fn nk_slice() -> i64 { 38 }
+fn nk_fstr() -> i64 { 39 }
+fn nk_assert() -> i64 { 40 }
+fn nk_gpu_for() -> i64 { 41 }
 
 // Unary op codes
 fn uop_neg() -> i64 { 1 }
@@ -102,16 +113,25 @@ fn pso_from_addr() -> i64 { 2 }
 fn pso_cast() -> i64 { 3 }
 fn pso_size() -> i64 { 4 }
 fn pso_align() -> i64 { 5 }
+fn pso_vec_new() -> i64 { 6 }
+fn pso_vec_with_cap() -> i64 { 7 }
+fn pso_vec_zeroed() -> i64 { 8 }
+fn pso_map_new() -> i64 { 9 }
+fn pso_map_with_cap() -> i64 { 10 }
 
 // Assign ops
 fn aop_eq() -> i64 { 0 }
 fn aop_add_eq() -> i64 { 1 }
 fn aop_sub_eq() -> i64 { 2 }
+fn aop_mul_eq() -> i64 { 3 }
+fn aop_div_eq() -> i64 { 4 }
 
 // Resolved call kinds (stored in nk_call.nd)
 fn ck_unresolved() -> i64 { 0 }
 fn ck_fn() -> i64 { 1 }
 fn ck_extern() -> i64 { 2 }
+fn ck_ord_cmp() -> i64 { 3 }
+fn ck_prefetch_vec() -> i64 { 4 }
 
 struct Ast {
     // Interned strings
@@ -119,8 +139,9 @@ struct Ast {
 
     // Types
     ty_kind: RtI64Buf,
-    ty_elem: RtI64Buf,   // inner ty for Ptr/MutPtr; struct_id for Struct (after sema)
-    ty_name: RtI64Buf,   // name sid for Struct
+    ty_elem: RtI64Buf,   // inner ty for Ptr/MutPtr/Vec/Slice; K for Map; struct_id/enum_id after sema
+    ty_aux: RtI64Buf,    // V for Map<K, V>
+    ty_name: RtI64Buf,   // name sid for Struct/Enum/TypeParam
 
     // Nodes (SoA)
     nk: RtI64Buf,
@@ -131,18 +152,34 @@ struct Ast {
     ntype: RtI64Buf,
     nline: RtI64Buf,
     nproved: RtI64Buf,
+    node_tstart: RtI64Buf,
+    node_tlen: RtI64Buf,
     list_items: RtI64Buf,
+    targs_items: RtI64Buf,
+
+    // Generic template parameter names (shared pool)
+    tparam_sids: RtI64Buf,
+
+    // Generic type reference table (for monomorphization)
+    gty_tmpl_sid: RtI64Buf,
+    gty_tstart: RtI64Buf,
+    gty_tlen: RtI64Buf,
+    gty_ty_id: RtI64Buf,
 
     // Struct definitions
     st_name: RtI64Buf,
     st_fstart: RtI64Buf,
     st_flen: RtI64Buf,
+    st_tparam_start: RtI64Buf,
+    st_tparam_len: RtI64Buf,
     st_field_items: RtI64Buf, // pairs: (name_sid, ty_id)
 
     // Enum definitions
     en_name: RtI64Buf,
     en_vstart: RtI64Buf,
     en_vlen: RtI64Buf,
+    en_tparam_start: RtI64Buf,
+    en_tparam_len: RtI64Buf,
     en_var_items: RtI64Buf,   // triples: (var_name_sid, payload_ty_or_neg1, tag_val)
 
     // Const definitions
@@ -165,8 +202,11 @@ struct Ast {
     fn_mod: RtI64Buf,
     fn_pstart: RtI64Buf,
     fn_plen: RtI64Buf,
+    fn_tparam_start: RtI64Buf,
+    fn_tparam_len: RtI64Buf,
     fn_ret: RtI64Buf,
     fn_ffi: RtI64Buf,
+    fn_trusted_rt: RtI64Buf,
     fn_caps: RtI64Buf,
     fn_body: RtI64Buf,
     fn_req_start: RtI64Buf,
@@ -189,6 +229,11 @@ struct Ast {
     // Unique @link("...") libraries
     link_libs: RtI64Buf,
 
+    // v2.4.0 feature flags & paths
+    needs_std_runtime: i64,
+    needs_metal: i64,
+    exe_path: i64,
+
     // Verification proof counters
     proved_div0: i64,
     proved_nonneg_div: i64,
@@ -198,21 +243,40 @@ struct Ast {
     err_count: i64,
 }
 
+fn ast_intern_tparam(mut a: Ast, name_sid: i64) -> i64 with ffi {
+    var i: i64 = ty_first_dyn()
+    while i < a.ty_kind.len {
+        if rt.ibuf_get(a.ty_kind, i) == tyk_type_param() && rt.ibuf_get(a.ty_name, i) == name_sid {
+            return i
+        }
+        i = i + 1
+    }
+    let id = a.ty_kind.len
+    rt.ibuf_push(mut a.ty_kind, tyk_type_param())
+    rt.ibuf_push(mut a.ty_elem, -1)
+    rt.ibuf_push(mut a.ty_aux, 0)
+    rt.ibuf_push(mut a.ty_name, name_sid)
+    id
+}
+
 fn ast_new() -> Ast with ffi {
     var ty_kind = rt.ibuf_new(64)
     var ty_elem = rt.ibuf_new(64)
+    var ty_aux = rt.ibuf_new(64)
     var ty_name = rt.ibuf_new(64)
     var i: i64 = 0
-    while i <= 10 {
+    while i <= 11 {
         rt.ibuf_push(mut ty_kind, tyk_prim())
         rt.ibuf_push(mut ty_elem, i)
+        rt.ibuf_push(mut ty_aux, 0)
         rt.ibuf_push(mut ty_name, 0)
         i = i + 1
     }
-    Ast {
+    var a = Ast {
         pool: tok.str_pool_new(),
         ty_kind: ty_kind,
         ty_elem: ty_elem,
+        ty_aux: ty_aux,
         ty_name: ty_name,
         nk: rt.ibuf_new(4096),
         na: rt.ibuf_new(4096),
@@ -222,14 +286,26 @@ fn ast_new() -> Ast with ffi {
         ntype: rt.ibuf_new(4096),
         nline: rt.ibuf_new(4096),
         nproved: rt.ibuf_new(4096),
+        node_tstart: rt.ibuf_new(4096),
+        node_tlen: rt.ibuf_new(4096),
         list_items: rt.ibuf_new(4096),
+        targs_items: rt.ibuf_new(256),
+        tparam_sids: rt.ibuf_new(64),
+        gty_tmpl_sid: rt.ibuf_new(64),
+        gty_tstart: rt.ibuf_new(64),
+        gty_tlen: rt.ibuf_new(64),
+        gty_ty_id: rt.ibuf_new(64),
         st_name: rt.ibuf_new(64),
         st_fstart: rt.ibuf_new(64),
         st_flen: rt.ibuf_new(64),
+        st_tparam_start: rt.ibuf_new(64),
+        st_tparam_len: rt.ibuf_new(64),
         st_field_items: rt.ibuf_new(256),
         en_name: rt.ibuf_new(32),
         en_vstart: rt.ibuf_new(32),
         en_vlen: rt.ibuf_new(32),
+        en_tparam_start: rt.ibuf_new(32),
+        en_tparam_len: rt.ibuf_new(32),
         en_var_items: rt.ibuf_new(128),
         cn_name: rt.ibuf_new(32),
         cn_ty: rt.ibuf_new(32),
@@ -246,8 +322,11 @@ fn ast_new() -> Ast with ffi {
         fn_mod: rt.ibuf_new(256),
         fn_pstart: rt.ibuf_new(256),
         fn_plen: rt.ibuf_new(256),
+        fn_tparam_start: rt.ibuf_new(256),
+        fn_tparam_len: rt.ibuf_new(256),
         fn_ret: rt.ibuf_new(256),
         fn_ffi: rt.ibuf_new(256),
+        fn_trusted_rt: rt.ibuf_new(256),
         fn_caps: rt.ibuf_new(256),
         fn_body: rt.ibuf_new(256),
         fn_req_start: rt.ibuf_new(256),
@@ -263,17 +342,66 @@ fn ast_new() -> Ast with ffi {
         alias_name: rt.ibuf_new(64),
         alias_prefix: rt.ibuf_new(64),
         link_libs: rt.ibuf_new(16),
+        needs_std_runtime: 0,
+        needs_metal: 0,
+        exe_path: 0,
         proved_div0: 0,
         proved_nonneg_div: 0,
         proved_bounds: 0,
         err_count: 0,
     }
+
+    // Pre-register generic Option<T> { None, Some(T) } and Result<T, E> { Ok(T), Err(E) }
+    let sid_t = tok.str_intern_cstr(mut a.pool, "T".as_ptr())
+    let sid_e = tok.str_intern_cstr(mut a.pool, "E".as_ptr())
+    let ty_t = ast_intern_tparam(mut a, sid_t)
+    let ty_e = ast_intern_tparam(mut a, sid_e)
+
+    let sid_option = tok.str_intern_cstr(mut a.pool, "Option".as_ptr())
+    let sid_none = tok.str_intern_cstr(mut a.pool, "None".as_ptr())
+    let sid_some = tok.str_intern_cstr(mut a.pool, "Some".as_ptr())
+    let opt_tp_start = a.tparam_sids.len
+    rt.ibuf_push(mut a.tparam_sids, sid_t)
+    let opt_vstart = a.en_var_items.len
+    rt.ibuf_push(mut a.en_var_items, sid_none)
+    rt.ibuf_push(mut a.en_var_items, -1)
+    rt.ibuf_push(mut a.en_var_items, 0)
+    rt.ibuf_push(mut a.en_var_items, sid_some)
+    rt.ibuf_push(mut a.en_var_items, ty_t)
+    rt.ibuf_push(mut a.en_var_items, 1)
+    rt.ibuf_push(mut a.en_name, sid_option)
+    rt.ibuf_push(mut a.en_vstart, opt_vstart)
+    rt.ibuf_push(mut a.en_vlen, 2)
+    rt.ibuf_push(mut a.en_tparam_start, opt_tp_start)
+    rt.ibuf_push(mut a.en_tparam_len, 1)
+
+    let sid_result = tok.str_intern_cstr(mut a.pool, "Result".as_ptr())
+    let sid_ok = tok.str_intern_cstr(mut a.pool, "Ok".as_ptr())
+    let sid_err = tok.str_intern_cstr(mut a.pool, "Err".as_ptr())
+    let res_tp_start = a.tparam_sids.len
+    rt.ibuf_push(mut a.tparam_sids, sid_t)
+    rt.ibuf_push(mut a.tparam_sids, sid_e)
+    let res_vstart = a.en_var_items.len
+    rt.ibuf_push(mut a.en_var_items, sid_ok)
+    rt.ibuf_push(mut a.en_var_items, ty_t)
+    rt.ibuf_push(mut a.en_var_items, 0)
+    rt.ibuf_push(mut a.en_var_items, sid_err)
+    rt.ibuf_push(mut a.en_var_items, ty_e)
+    rt.ibuf_push(mut a.en_var_items, 1)
+    rt.ibuf_push(mut a.en_name, sid_result)
+    rt.ibuf_push(mut a.en_vstart, res_vstart)
+    rt.ibuf_push(mut a.en_vlen, 2)
+    rt.ibuf_push(mut a.en_tparam_start, res_tp_start)
+    rt.ibuf_push(mut a.en_tparam_len, 2)
+
+    a
 }
 
 fn ast_free(mut a: Ast) with ffi {
     tok.str_pool_free(mut a.pool)
     rt.ibuf_free(mut a.ty_kind)
     rt.ibuf_free(mut a.ty_elem)
+    rt.ibuf_free(mut a.ty_aux)
     rt.ibuf_free(mut a.ty_name)
     rt.ibuf_free(mut a.nk)
     rt.ibuf_free(mut a.na)
@@ -283,14 +411,26 @@ fn ast_free(mut a: Ast) with ffi {
     rt.ibuf_free(mut a.ntype)
     rt.ibuf_free(mut a.nline)
     rt.ibuf_free(mut a.nproved)
+    rt.ibuf_free(mut a.node_tstart)
+    rt.ibuf_free(mut a.node_tlen)
     rt.ibuf_free(mut a.list_items)
+    rt.ibuf_free(mut a.targs_items)
+    rt.ibuf_free(mut a.tparam_sids)
+    rt.ibuf_free(mut a.gty_tmpl_sid)
+    rt.ibuf_free(mut a.gty_tstart)
+    rt.ibuf_free(mut a.gty_tlen)
+    rt.ibuf_free(mut a.gty_ty_id)
     rt.ibuf_free(mut a.st_name)
     rt.ibuf_free(mut a.st_fstart)
     rt.ibuf_free(mut a.st_flen)
+    rt.ibuf_free(mut a.st_tparam_start)
+    rt.ibuf_free(mut a.st_tparam_len)
     rt.ibuf_free(mut a.st_field_items)
     rt.ibuf_free(mut a.en_name)
     rt.ibuf_free(mut a.en_vstart)
     rt.ibuf_free(mut a.en_vlen)
+    rt.ibuf_free(mut a.en_tparam_start)
+    rt.ibuf_free(mut a.en_tparam_len)
     rt.ibuf_free(mut a.en_var_items)
     rt.ibuf_free(mut a.cn_name)
     rt.ibuf_free(mut a.cn_ty)
@@ -307,8 +447,11 @@ fn ast_free(mut a: Ast) with ffi {
     rt.ibuf_free(mut a.fn_mod)
     rt.ibuf_free(mut a.fn_pstart)
     rt.ibuf_free(mut a.fn_plen)
+    rt.ibuf_free(mut a.fn_tparam_start)
+    rt.ibuf_free(mut a.fn_tparam_len)
     rt.ibuf_free(mut a.fn_ret)
     rt.ibuf_free(mut a.fn_ffi)
+    rt.ibuf_free(mut a.fn_trusted_rt)
     rt.ibuf_free(mut a.fn_caps)
     rt.ibuf_free(mut a.fn_body)
     rt.ibuf_free(mut a.fn_req_start)
@@ -336,6 +479,8 @@ fn ast_add_node(mut a: Ast, kind: i64, fa: i64, fb: i64, fc: i64, fd: i64, line:
     rt.ibuf_push(mut a.ntype, ty_unknown())
     rt.ibuf_push(mut a.nline, line)
     rt.ibuf_push(mut a.nproved, 0)
+    rt.ibuf_push(mut a.node_tstart, -1)
+    rt.ibuf_push(mut a.node_tlen, 0)
     id
 }
 
@@ -349,9 +494,26 @@ fn ast_push_list(mut a: Ast, items: RtI64Buf) -> i64 with ffi {
     start
 }
 
+fn ast_push_targs(mut a: Ast, items: RtI64Buf) -> i64 with ffi {
+    let start = a.targs_items.len
+    var i: i64 = 0
+    while i < items.len {
+        rt.ibuf_push(mut a.targs_items, rt.ibuf_get(items, i))
+        i = i + 1
+    }
+    start
+}
+
+fn ast_set_node_targs(mut a: Ast, nid: i64, items: RtI64Buf) with ffi {
+    if items.len <= 0 { return }
+    let start = ast_push_targs(mut a, items)
+    rt.ibuf_set(mut a.node_tstart, nid, start)
+    rt.ibuf_set(mut a.node_tlen, nid, items.len)
+}
+
 fn ast_intern_ptr(mut a: Ast, elem: i64, is_mut: bool) -> i64 with ffi {
     let want_kind = if is_mut { tyk_mut_ptr() } else { tyk_ptr() }
-    var i: i64 = 11
+    var i: i64 = ty_first_dyn()
     while i < a.ty_kind.len {
         if rt.ibuf_get(a.ty_kind, i) == want_kind && rt.ibuf_get(a.ty_elem, i) == elem {
             return i
@@ -361,12 +523,61 @@ fn ast_intern_ptr(mut a: Ast, elem: i64, is_mut: bool) -> i64 with ffi {
     let id = a.ty_kind.len
     rt.ibuf_push(mut a.ty_kind, want_kind)
     rt.ibuf_push(mut a.ty_elem, elem)
+    rt.ibuf_push(mut a.ty_aux, 0)
+    rt.ibuf_push(mut a.ty_name, 0)
+    id
+}
+
+fn ast_intern_vec(mut a: Ast, elem: i64) -> i64 with ffi {
+    var i: i64 = ty_first_dyn()
+    while i < a.ty_kind.len {
+        if rt.ibuf_get(a.ty_kind, i) == tyk_vec() && rt.ibuf_get(a.ty_elem, i) == elem {
+            return i
+        }
+        i = i + 1
+    }
+    let id = a.ty_kind.len
+    rt.ibuf_push(mut a.ty_kind, tyk_vec())
+    rt.ibuf_push(mut a.ty_elem, elem)
+    rt.ibuf_push(mut a.ty_aux, 0)
+    rt.ibuf_push(mut a.ty_name, 0)
+    id
+}
+
+fn ast_intern_slice(mut a: Ast, elem: i64) -> i64 with ffi {
+    var i: i64 = ty_first_dyn()
+    while i < a.ty_kind.len {
+        if rt.ibuf_get(a.ty_kind, i) == tyk_slice() && rt.ibuf_get(a.ty_elem, i) == elem {
+            return i
+        }
+        i = i + 1
+    }
+    let id = a.ty_kind.len
+    rt.ibuf_push(mut a.ty_kind, tyk_slice())
+    rt.ibuf_push(mut a.ty_elem, elem)
+    rt.ibuf_push(mut a.ty_aux, 0)
+    rt.ibuf_push(mut a.ty_name, 0)
+    id
+}
+
+fn ast_intern_map(mut a: Ast, key_ty: i64, val_ty: i64) -> i64 with ffi {
+    var i: i64 = ty_first_dyn()
+    while i < a.ty_kind.len {
+        if rt.ibuf_get(a.ty_kind, i) == tyk_map() && rt.ibuf_get(a.ty_elem, i) == key_ty && rt.ibuf_get(a.ty_aux, i) == val_ty {
+            return i
+        }
+        i = i + 1
+    }
+    let id = a.ty_kind.len
+    rt.ibuf_push(mut a.ty_kind, tyk_map())
+    rt.ibuf_push(mut a.ty_elem, key_ty)
+    rt.ibuf_push(mut a.ty_aux, val_ty)
     rt.ibuf_push(mut a.ty_name, 0)
     id
 }
 
 fn ast_intern_struct_ty(mut a: Ast, name_sid: i64) -> i64 with ffi {
-    var i: i64 = 11
+    var i: i64 = ty_first_dyn()
     while i < a.ty_kind.len {
         if rt.ibuf_get(a.ty_kind, i) == tyk_struct() && rt.ibuf_get(a.ty_name, i) == name_sid {
             return i
@@ -376,8 +587,105 @@ fn ast_intern_struct_ty(mut a: Ast, name_sid: i64) -> i64 with ffi {
     let id = a.ty_kind.len
     rt.ibuf_push(mut a.ty_kind, tyk_struct())
     rt.ibuf_push(mut a.ty_elem, -1)
+    rt.ibuf_push(mut a.ty_aux, 0)
     rt.ibuf_push(mut a.ty_name, name_sid)
     id
+}
+
+fn ast_intern_enum_ty(mut a: Ast, name_sid: i64) -> i64 with ffi {
+    var i: i64 = ty_first_dyn()
+    while i < a.ty_kind.len {
+        if rt.ibuf_get(a.ty_kind, i) == tyk_enum() && rt.ibuf_get(a.ty_name, i) == name_sid {
+            return i
+        }
+        i = i + 1
+    }
+    let id = a.ty_kind.len
+    rt.ibuf_push(mut a.ty_kind, tyk_enum())
+    rt.ibuf_push(mut a.ty_elem, -1)
+    rt.ibuf_push(mut a.ty_aux, 0)
+    rt.ibuf_push(mut a.ty_name, name_sid)
+    id
+}
+
+fn ty_push_mangled(mut dst: RtByteBuf, a: Ast, ty: i64) with ffi {
+    if ty == ty_void() { rt.buf_push_str(mut dst, "void"); return }
+    if ty == ty_bool() { rt.buf_push_str(mut dst, "bool"); return }
+    if ty == ty_u8() { rt.buf_push_str(mut dst, "u8"); return }
+    if ty == ty_i32() { rt.buf_push_str(mut dst, "i32"); return }
+    if ty == ty_u32() { rt.buf_push_str(mut dst, "u32"); return }
+    if ty == ty_i64() { rt.buf_push_str(mut dst, "i64"); return }
+    if ty == ty_u64() { rt.buf_push_str(mut dst, "u64"); return }
+    if ty == ty_f16() { rt.buf_push_str(mut dst, "f16"); return }
+    if ty == ty_f32() { rt.buf_push_str(mut dst, "f32"); return }
+    if ty == ty_f64() { rt.buf_push_str(mut dst, "f64"); return }
+    if ty == ty_str() { rt.buf_push_str(mut dst, "str"); return }
+    if ty < 0 || ty >= a.ty_kind.len { rt.buf_push_str(mut dst, "unk"); return }
+    let k = rt.ibuf_get(a.ty_kind, ty)
+    if k == tyk_ptr() {
+        rt.buf_push_str(mut dst, "Ptr_")
+        ty_push_mangled(mut dst, a, rt.ibuf_get(a.ty_elem, ty))
+        return
+    }
+    if k == tyk_mut_ptr() {
+        rt.buf_push_str(mut dst, "MutPtr_")
+        ty_push_mangled(mut dst, a, rt.ibuf_get(a.ty_elem, ty))
+        return
+    }
+    if k == tyk_vec() {
+        rt.buf_push_str(mut dst, "Vec_")
+        ty_push_mangled(mut dst, a, rt.ibuf_get(a.ty_elem, ty))
+        return
+    }
+    if k == tyk_slice() {
+        rt.buf_push_str(mut dst, "Slice_")
+        ty_push_mangled(mut dst, a, rt.ibuf_get(a.ty_elem, ty))
+        return
+    }
+    if k == tyk_map() {
+        rt.buf_push_str(mut dst, "Map_")
+        ty_push_mangled(mut dst, a, rt.ibuf_get(a.ty_elem, ty))
+        rt.buf_push_str(mut dst, "_")
+        ty_push_mangled(mut dst, a, rt.ibuf_get(a.ty_aux, ty))
+        return
+    }
+    if k == tyk_struct() || k == tyk_enum() || k == tyk_type_param() {
+        tok.buf_push_sid(mut dst, a.pool, rt.ibuf_get(a.ty_name, ty))
+        return
+    }
+    rt.buf_push_str(mut dst, "i64")
+}
+
+fn ast_mangle_generic_sid(mut a: Ast, base_sid: i64, targs: RtI64Buf) -> i64 with ffi {
+    var b = rt.buf_new(64)
+    tok.buf_push_sid(mut b, a.pool, base_sid)
+    var i: i64 = 0
+    while i < targs.len {
+        rt.buf_push_str(mut b, "__")
+        ty_push_mangled(mut b, a, rt.ibuf_get(targs, i))
+        i = i + 1
+    }
+    let sid = tok.str_intern_buf(mut a.pool, b)
+    rt.buf_free(mut b)
+    sid
+}
+
+fn ast_record_generic_ty_ref(mut a: Ast, tmpl_sid: i64, targs: RtI64Buf, is_enum: bool) -> i64 with ffi {
+    let msid = ast_mangle_generic_sid(mut a, tmpl_sid, targs)
+    let ty_id = if is_enum { ast_intern_enum_ty(mut a, msid) } else { ast_intern_struct_ty(mut a, msid) }
+    var i: i64 = 0
+    while i < a.gty_ty_id.len {
+        if rt.ibuf_get(a.gty_ty_id, i) == ty_id {
+            return ty_id
+        }
+        i = i + 1
+    }
+    let tstart = ast_push_targs(mut a, targs)
+    rt.ibuf_push(mut a.gty_tmpl_sid, tmpl_sid)
+    rt.ibuf_push(mut a.gty_tstart, tstart)
+    rt.ibuf_push(mut a.gty_tlen, targs.len)
+    rt.ibuf_push(mut a.gty_ty_id, ty_id)
+    ty_id
 }
 
 fn ast_find_struct(a: Ast, name_sid: i64) -> i64 with ffi {
@@ -408,21 +716,6 @@ fn ast_find_struct_field(a: Ast, st_id: i64, field_sid: i64) -> i64 with ffi {
 fn ast_struct_field_ty(a: Ast, st_id: i64, field_idx: i64) -> i64 with ffi {
     let start = rt.ibuf_get(a.st_fstart, st_id)
     rt.ibuf_get(a.st_field_items, start + field_idx * 2 + 1)
-}
-
-fn ast_intern_enum_ty(mut a: Ast, name_sid: i64) -> i64 with ffi {
-    var i: i64 = 11
-    while i < a.ty_kind.len {
-        if rt.ibuf_get(a.ty_kind, i) == tyk_enum() && rt.ibuf_get(a.ty_name, i) == name_sid {
-            return i
-        }
-        i = i + 1
-    }
-    let id = a.ty_kind.len
-    rt.ibuf_push(mut a.ty_kind, tyk_enum())
-    rt.ibuf_push(mut a.ty_elem, -1)
-    rt.ibuf_push(mut a.ty_name, name_sid)
-    id
 }
 
 fn ast_find_enum(a: Ast, name_sid: i64) -> i64 with ffi {
@@ -472,6 +765,23 @@ fn ast_enum_has_payload(a: Ast, en_id: i64) -> bool with ffi {
         i = i + 1
     }
     false
+}
+
+fn ast_enum_max_payload_bytes(a: Ast, en_id: i64) -> i64 with ffi {
+    if en_id < 0 || en_id >= a.en_name.len { return 0 }
+    let start = rt.ibuf_get(a.en_vstart, en_id)
+    let vlen = rt.ibuf_get(a.en_vlen, en_id)
+    var mx: i64 = 0
+    var i: i64 = 0
+    while i < vlen {
+        let pty = rt.ibuf_get(a.en_var_items, start + i * 3 + 1)
+        if pty >= 0 {
+            let sz = ty_byte_size(a, pty)
+            if sz > mx { mx = sz }
+        }
+        i = i + 1
+    }
+    mx
 }
 
 fn ast_find_fn(a: Ast, name_sid: i64) -> i64 with ffi {
@@ -582,8 +892,28 @@ fn ty_is_enum(a: Ast, ty: i64) -> bool with ffi {
     rt.ibuf_get(a.ty_kind, ty) == tyk_enum()
 }
 
+fn ty_is_vec(a: Ast, ty: i64) -> bool with ffi {
+    if ty < 0 || ty >= a.ty_kind.len { return false }
+    rt.ibuf_get(a.ty_kind, ty) == tyk_vec()
+}
+
+fn ty_is_slice(a: Ast, ty: i64) -> bool with ffi {
+    if ty < 0 || ty >= a.ty_kind.len { return false }
+    rt.ibuf_get(a.ty_kind, ty) == tyk_slice()
+}
+
+fn ty_is_map(a: Ast, ty: i64) -> bool with ffi {
+    if ty < 0 || ty >= a.ty_kind.len { return false }
+    rt.ibuf_get(a.ty_kind, ty) == tyk_map()
+}
+
+fn ty_is_tparam(a: Ast, ty: i64) -> bool with ffi {
+    if ty < 0 || ty >= a.ty_kind.len { return false }
+    rt.ibuf_get(a.ty_kind, ty) == tyk_type_param()
+}
+
 fn ty_is_float(ty: i64) -> bool {
-    ty == ty_f32() || ty == ty_f64()
+    ty == ty_f16() || ty == ty_f32() || ty == ty_f64()
 }
 
 fn ty_is_int(ty: i64) -> bool {
@@ -597,9 +927,12 @@ fn ty_is_unsigned(ty: i64) -> bool {
 fn ty_byte_size(a: Ast, ty: i64) -> i64 with ffi {
     if ty == ty_void() { return 0 }
     if ty == ty_bool() || ty == ty_u8() { return 1 }
+    if ty == ty_f16() { return 2 }
     if ty == ty_i32() || ty == ty_u32() || ty == ty_f32() { return 4 }
     if ty == ty_i64() || ty == ty_u64() || ty == ty_f64() || ty == ty_str() { return 8 }
-    if ty_is_ptr(a, ty) { return 8 }
+    if ty_is_ptr(a, ty) || ty_is_map(a, ty) { return 8 }
+    if ty_is_slice(a, ty) { return 16 }
+    if ty_is_vec(a, ty) { return 24 }
     if ty_is_struct(a, ty) {
         let st_id = rt.ibuf_get(a.ty_elem, ty)
         if st_id < 0 || st_id >= a.st_name.len { return 8 }
@@ -627,7 +960,11 @@ fn ty_byte_size(a: Ast, ty: i64) -> i64 with ffi {
     }
     if ty_is_enum(a, ty) {
         let en_id = rt.ibuf_get(a.ty_elem, ty)
-        if ast_enum_has_payload(a, en_id) { return 16 }
+        if ast_enum_has_payload(a, en_id) {
+            let mp = ast_enum_max_payload_bytes(a, en_id)
+            let slots = if mp <= 8 { 1 } else { (mp + 7) / 8 }
+            return 8 + slots * 8
+        }
         return 8
     }
     8
@@ -635,9 +972,10 @@ fn ty_byte_size(a: Ast, ty: i64) -> i64 with ffi {
 
 fn ty_byte_align(a: Ast, ty: i64) -> i64 with ffi {
     if ty == ty_void() || ty == ty_bool() || ty == ty_u8() { return 1 }
+    if ty == ty_f16() { return 2 }
     if ty == ty_i32() || ty == ty_u32() || ty == ty_f32() { return 4 }
     if ty == ty_i64() || ty == ty_u64() || ty == ty_f64() || ty == ty_str() { return 8 }
-    if ty_is_ptr(a, ty) { return 8 }
+    if ty_is_ptr(a, ty) || ty_is_vec(a, ty) || ty_is_slice(a, ty) || ty_is_map(a, ty) { return 8 }
     if ty_is_struct(a, ty) {
         let st_id = rt.ibuf_get(a.ty_elem, ty)
         if st_id < 0 || st_id >= a.st_name.len { return 8 }

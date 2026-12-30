@@ -1,6 +1,6 @@
-# Zelo v2.3 (Experimental)
+# Zelo v2.4 (Experimental)
 
-**An experimental, zero-GC, data-oriented compute & GPU kernel language for Apple Silicon — featuring Stage 2 pure-Zelo fixed-point self-hosting (`zeloc` with Octagon DBM + `enum`/`match` + `become musttail` + direct Wasm32), zero-HTML-string binary-DOM `std.ui`, NEON `PMULL` SIMD-JSON, embeddable C / Rust / Python / Swift zero-copy libraries, capability-gated outbound C FFI, recursive RAII Drop + DWARF v4 debuggability, and a dual-tier Direct ARM64 + LLVM 22 / Metal 4 backend.**
+**An experimental, zero-GC, data-oriented compute & GPU kernel language for Apple Silicon — featuring a clean-room `0% Rust / 0% C / 0% ObjC` Stage 2 self-hosted compiler (`bootstrap/zeloc_stage2.ll.gz` 258 KiB seed -> `Stage 2 == Stage 3` fixed point, generics/monomorphization, move-zeroing RAII Drop, zero-C hardware-SIMD `std/runtime.zl`, zero-`.m` Metal 4 GPU `std/metal.zl`, Octagon DBM, `enum`/`match`, `become musttail`, direct Wasm32, and `zeloc fmt`/`test`).**
 
 Repository: [`https://github.com/karosLi/zelo`](https://github.com/karosLi/zelo) · [15-Minute Tour](docs/TOUR.md) · [Architecture](docs/ARCHITECTURE.md) · [Security Model](SECURITY.md) · [Changelog](CHANGELOG.md)
 

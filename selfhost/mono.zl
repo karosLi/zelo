@@ -1,0 +1,586 @@
+use std.rt as rt
+use ./tok as tok
+use ./ast as ast
+
+// Stage 2 Self-Hosting Iterative Worklist AST Monomorphizer (v2.4.0).
+// Runs between parser and sema. O(1) early-return when no generics are used.
+
+fn has_any_generic_activity(a: ast.Ast) -> bool with ffi {
+    if a.gty_ty_id.len > 0 { return true }
+    var si: i64 = 0
+    while si < a.st_tparam_len.len {
+        if rt.ibuf_get(a.st_tparam_len, si) > 0 { return true }
+        si = si + 1
+    }
+    var fi: i64 = 0
+    while fi < a.fn_tparam_len.len {
+        if rt.ibuf_get(a.fn_tparam_len, fi) > 0 { return true }
+        fi = fi + 1
+    }
+    var ni: i64 = 0
+    while ni < a.node_tlen.len {
+        if rt.ibuf_get(a.node_tlen, ni) > 0 { return true }
+        ni = ni + 1
+    }
+    false
+}
+
+fn find_tparam_idx(a: ast.Ast, tp_start: i64, tp_len: i64, name_sid: i64) -> i64 with ffi {
+    var i: i64 = 0
+    while i < tp_len {
+        if rt.ibuf_get(a.tparam_sids, tp_start + i) == name_sid {
+            return i
+        }
+        i = i + 1
+    }
+    -1
+}
+
+fn subst_ty(mut a: ast.Ast, ty: i64, tp_start: i64, tp_len: i64, targs: RtI64Buf) -> i64 with ffi {
+    if tp_len <= 0 || ty < ast.ty_first_dyn() || ty >= a.ty_kind.len {
+        return ty
+    }
+    let k = rt.ibuf_get(a.ty_kind, ty)
+    if k == ast.tyk_type_param() {
+        let idx = find_tparam_idx(a, tp_start, tp_len, rt.ibuf_get(a.ty_name, ty))
+        if idx >= 0 && idx < targs.len {
+            return rt.ibuf_get(targs, idx)
+        }
+        return ty
+    }
+    if k == ast.tyk_ptr() {
+        let elem = rt.ibuf_get(a.ty_elem, ty)
+        let ne = subst_ty(mut a, elem, tp_start, tp_len, targs)
+        if ne == elem { return ty }
+        return ast.ast_intern_ptr(mut a, ne, false)
+    }
+    if k == ast.tyk_mut_ptr() {
+        let elem = rt.ibuf_get(a.ty_elem, ty)
+        let ne = subst_ty(mut a, elem, tp_start, tp_len, targs)
+        if ne == elem { return ty }
+        return ast.ast_intern_ptr(mut a, ne, true)
+    }
+    if k == ast.tyk_vec() {
+        let elem = rt.ibuf_get(a.ty_elem, ty)
+        let ne = subst_ty(mut a, elem, tp_start, tp_len, targs)
+        if ne == elem { return ty }
+        return ast.ast_intern_vec(mut a, ne)
+    }
+    if k == ast.tyk_slice() {
+        let elem = rt.ibuf_get(a.ty_elem, ty)
+        let ne = subst_ty(mut a, elem, tp_start, tp_len, targs)
+        if ne == elem { return ty }
+        return ast.ast_intern_slice(mut a, ne)
+    }
+    if k == ast.tyk_map() {
+        let kt = rt.ibuf_get(a.ty_elem, ty)
+        let vt = rt.ibuf_get(a.ty_aux, ty)
+        let nkt = subst_ty(mut a, kt, tp_start, tp_len, targs)
+        let nvt = subst_ty(mut a, vt, tp_start, tp_len, targs)
+        if nkt == kt && nvt == vt { return ty }
+        return ast.ast_intern_map(mut a, nkt, nvt)
+    }
+    if k == ast.tyk_struct() || k == ast.tyk_enum() {
+        // Check if this is a generic type ref whose type args contain a type param
+        var gi: i64 = 0
+        while gi < a.gty_ty_id.len {
+            if rt.ibuf_get(a.gty_ty_id, gi) == ty {
+                let tmpl_sid = rt.ibuf_get(a.gty_tmpl_sid, gi)
+                let gs = rt.ibuf_get(a.gty_tstart, gi)
+                let gl = rt.ibuf_get(a.gty_tlen, gi)
+                var new_args = rt.ibuf_new(gl + 1)
+                var changed = false
+                var j: i64 = 0
+                while j < gl {
+                    let old_a = rt.ibuf_get(a.targs_items, gs + j)
+                    let new_a = subst_ty(mut a, old_a, tp_start, tp_len, targs)
+                    if new_a != old_a { changed = true }
+                    rt.ibuf_push(mut new_args, new_a)
+                    j = j + 1
+                }
+                if changed {
+                    let res = ast.ast_record_generic_ty_ref(mut a, tmpl_sid, new_args, k == ast.tyk_enum())
+                    rt.ibuf_free(mut new_args)
+                    return res
+                }
+                rt.ibuf_free(mut new_args)
+                return ty
+            }
+            gi = gi + 1
+        }
+    }
+    ty
+}
+
+fn starts_with_prefix_dunder(a: ast.Ast, full_sid: i64, prefix_sid: i64) -> i64 with ffi {
+    let fp = tok.str_ptr(a.pool, full_sid)
+    let fn_len = tok.str_len(a.pool, full_sid)
+    let pp = tok.str_ptr(a.pool, prefix_sid)
+    let pn = tok.str_len(a.pool, prefix_sid)
+    if fn_len <= pn + 2 { return -1 }
+    var i: i64 = 0
+    while i < pn {
+        if fp.read(i) != pp.read(i) { return -1 }
+        i = i + 1
+    }
+    if ((fp.read(pn) as i64) & 255) != 95 || ((fp.read(pn + 1) as i64) & 255) != 95 {
+        return -1
+    }
+    pn + 2
+}
+
+fn concat_mangled_method(mut a: ast.Ast, msid: i64, full_sid: i64, suffix_off: i64) -> i64 with ffi {
+    var b = rt.buf_new(64)
+    tok.buf_push_sid(mut b, a.pool, msid)
+    rt.buf_push_str(mut b, "__")
+    let fp = tok.str_ptr(a.pool, full_sid)
+    let fn_len = tok.str_len(a.pool, full_sid)
+    var i = suffix_off
+    while i < fn_len {
+        rt.buf_push_u8(mut b, fp.read(i))
+        i = i + 1
+    }
+    let sid = tok.str_intern_buf(mut a.pool, b)
+    rt.buf_free(mut b)
+    sid
+}
+
+fn instantiate_struct(mut a: ast.Ast, tmpl_st_id: i64, msid: i64, targs: RtI64Buf) -> i64 with ffi {
+    let existing = ast.ast_find_struct(a, msid)
+    if existing >= 0 { return existing }
+    let tmpl_name_sid = rt.ibuf_get(a.st_name, tmpl_st_id)
+    let tp_start = rt.ibuf_get(a.st_tparam_start, tmpl_st_id)
+    let tp_len = rt.ibuf_get(a.st_tparam_len, tmpl_st_id)
+    let old_fstart = rt.ibuf_get(a.st_fstart, tmpl_st_id)
+    let flen = rt.ibuf_get(a.st_flen, tmpl_st_id)
+    let new_fstart = a.st_field_items.len
+    var i: i64 = 0
+    while i < flen {
+        let fname = rt.ibuf_get(a.st_field_items, old_fstart + i * 2)
+        let fty = rt.ibuf_get(a.st_field_items, old_fstart + i * 2 + 1)
+        let sub_ty = subst_ty(mut a, fty, tp_start, tp_len, targs)
+        rt.ibuf_push(mut a.st_field_items, fname)
+        rt.ibuf_push(mut a.st_field_items, sub_ty)
+        i = i + 1
+    }
+    let st_id = a.st_name.len
+    rt.ibuf_push(mut a.st_name, msid)
+    rt.ibuf_push(mut a.st_fstart, new_fstart)
+    rt.ibuf_push(mut a.st_flen, flen)
+    rt.ibuf_push(mut a.st_tparam_start, 0)
+    rt.ibuf_push(mut a.st_tparam_len, 0)
+
+    // Instantiate any generic impl methods `<TmplName>__<method>` for this concrete struct
+    let n_fns = a.fn_name.len
+    var fi: i64 = 0
+    while fi < n_fns {
+        if rt.ibuf_get(a.fn_tparam_len, fi) > 0 {
+            let f_sid = rt.ibuf_get(a.fn_name, fi)
+            let soff = starts_with_prefix_dunder(a, f_sid, tmpl_name_sid)
+            if soff >= 0 {
+                let spec_mfn_sid = concat_mangled_method(mut a, msid, f_sid, soff)
+                let _ = instantiate_fn(mut a, fi, spec_mfn_sid, targs)
+            }
+        }
+        fi = fi + 1
+    }
+    st_id
+}
+
+fn instantiate_enum(mut a: ast.Ast, tmpl_en_id: i64, msid: i64, targs: RtI64Buf) -> i64 with ffi {
+    let existing = ast.ast_find_enum(a, msid)
+    if existing >= 0 { return existing }
+    let tp_start = rt.ibuf_get(a.en_tparam_start, tmpl_en_id)
+    let tp_len = rt.ibuf_get(a.en_tparam_len, tmpl_en_id)
+    let old_vstart = rt.ibuf_get(a.en_vstart, tmpl_en_id)
+    let vlen = rt.ibuf_get(a.en_vlen, tmpl_en_id)
+    let new_vstart = a.en_var_items.len
+    var i: i64 = 0
+    while i < vlen {
+        let vname = rt.ibuf_get(a.en_var_items, old_vstart + i * 3)
+        let pty = rt.ibuf_get(a.en_var_items, old_vstart + i * 3 + 1)
+        let tag = rt.ibuf_get(a.en_var_items, old_vstart + i * 3 + 2)
+        let sub_pty = if pty >= 0 { subst_ty(mut a, pty, tp_start, tp_len, targs) } else { -1 }
+        rt.ibuf_push(mut a.en_var_items, vname)
+        rt.ibuf_push(mut a.en_var_items, sub_pty)
+        rt.ibuf_push(mut a.en_var_items, tag)
+        i = i + 1
+    }
+    let en_id = a.en_name.len
+    rt.ibuf_push(mut a.en_name, msid)
+    rt.ibuf_push(mut a.en_vstart, new_vstart)
+    rt.ibuf_push(mut a.en_vlen, vlen)
+    rt.ibuf_push(mut a.en_tparam_start, 0)
+    rt.ibuf_push(mut a.en_tparam_len, 0)
+    en_id
+}
+
+fn clone_node(mut a: ast.Ast, nid: i64, tp_start: i64, tp_len: i64, targs: RtI64Buf) -> i64 with ffi {
+    if nid < 0 { return -1 }
+    let k = rt.ibuf_get(a.nk, nid)
+    var fa = rt.ibuf_get(a.na, nid)
+    var fb = rt.ibuf_get(a.nb, nid)
+    var fc = rt.ibuf_get(a.nc, nid)
+    var fd = rt.ibuf_get(a.nd, nid)
+    let line = rt.ibuf_get(a.nline, nid)
+    let ts = rt.ibuf_get(a.node_tstart, nid)
+    let tl = rt.ibuf_get(a.node_tlen, nid)
+
+    if k == ast.nk_int() || k == ast.nk_float() || k == ast.nk_bool() || k == ast.nk_str()
+        || k == ast.nk_var() || k == ast.nk_break() || k == ast.nk_continue() {
+        return ast.ast_add_node(mut a, k, fa, fb, fc, fd, line)
+    }
+    if k == ast.nk_let() {
+        fb = subst_ty(mut a, fb, tp_start, tp_len, targs)
+        fc = clone_node(mut a, fc, tp_start, tp_len, targs)
+        return ast.ast_add_node(mut a, k, fa, fb, fc, fd, line)
+    }
+    if k == ast.nk_assign() || k == ast.nk_while() || k == ast.nk_index() {
+        fa = clone_node(mut a, fa, tp_start, tp_len, targs)
+        fb = clone_node(mut a, fb, tp_start, tp_len, targs)
+        return ast.ast_add_node(mut a, k, fa, fb, fc, fd, line)
+    }
+    if k == ast.nk_return() || k == ast.nk_expr_stmt() || k == ast.nk_assert() || k == ast.nk_field() {
+        fa = clone_node(mut a, fa, tp_start, tp_len, targs)
+        return ast.ast_add_node(mut a, k, fa, fb, fc, fd, line)
+    }
+    if k == ast.nk_unary() {
+        fb = clone_node(mut a, fb, tp_start, tp_len, targs)
+        return ast.ast_add_node(mut a, k, fa, fb, fc, fd, line)
+    }
+    if k == ast.nk_binary() {
+        fb = clone_node(mut a, fb, tp_start, tp_len, targs)
+        fc = clone_node(mut a, fc, tp_start, tp_len, targs)
+        return ast.ast_add_node(mut a, k, fa, fb, fc, fd, line)
+    }
+    if k == ast.nk_cast() {
+        fa = clone_node(mut a, fa, tp_start, tp_len, targs)
+        fb = subst_ty(mut a, fb, tp_start, tp_len, targs)
+        return ast.ast_add_node(mut a, k, fa, fb, fc, fd, line)
+    }
+    if k == ast.nk_slice() || k == ast.nk_if() {
+        fa = clone_node(mut a, fa, tp_start, tp_len, targs)
+        fb = clone_node(mut a, fb, tp_start, tp_len, targs)
+        fc = clone_node(mut a, fc, tp_start, tp_len, targs)
+        return ast.ast_add_node(mut a, k, fa, fb, fc, fd, line)
+    }
+    if k == ast.nk_for() {
+        fb = clone_node(mut a, fb, tp_start, tp_len, targs)
+        fc = clone_node(mut a, fc, tp_start, tp_len, targs)
+        fd = clone_node(mut a, fd, tp_start, tp_len, targs)
+        return ast.ast_add_node(mut a, k, fa, fb, fc, fd, line)
+    }
+    if k == ast.nk_ptr_static() {
+        fa = subst_ty(mut a, fa, tp_start, tp_len, targs)
+        fc = clone_node(mut a, fc, tp_start, tp_len, targs)
+        return ast.ast_add_node(mut a, k, fa, fb, fc, fd, line)
+    }
+    if k == ast.nk_enum_val() {
+        if fc >= 0 { fc = clone_node(mut a, fc, tp_start, tp_len, targs) }
+        let nid2 = ast.ast_add_node(mut a, k, fa, fb, fc, fd, line)
+        if tl > 0 {
+            var nta = rt.ibuf_new(tl)
+            var i: i64 = 0
+            while i < tl {
+                rt.ibuf_push(mut nta, subst_ty(mut a, rt.ibuf_get(a.targs_items, ts + i), tp_start, tp_len, targs))
+                i = i + 1
+            }
+            ast.ast_set_node_targs(mut a, nid2, nta)
+            rt.ibuf_free(mut nta)
+        }
+        return nid2
+    }
+    if k == ast.nk_block() {
+        var stmts = rt.ibuf_new(fb + 1)
+        var i: i64 = 0
+        while i < fb {
+            rt.ibuf_push(mut stmts, clone_node(mut a, rt.ibuf_get(a.list_items, fa + i), tp_start, tp_len, targs))
+            i = i + 1
+        }
+        let nstart = ast.ast_push_list(mut a, stmts)
+        rt.ibuf_free(mut stmts)
+        fc = clone_node(mut a, fc, tp_start, tp_len, targs)
+        return ast.ast_add_node(mut a, k, nstart, fb, fc, fd, line)
+    }
+    if k == ast.nk_call() || k == ast.nk_become() {
+        var args = rt.ibuf_new(fc * 2 + 1)
+        var i: i64 = 0
+        while i < fc {
+            rt.ibuf_push(mut args, rt.ibuf_get(a.list_items, fb + i * 2))
+            rt.ibuf_push(mut args, clone_node(mut a, rt.ibuf_get(a.list_items, fb + i * 2 + 1), tp_start, tp_len, targs))
+            i = i + 1
+        }
+        let nstart = ast.ast_push_list(mut a, args)
+        rt.ibuf_free(mut args)
+        let nid2 = ast.ast_add_node(mut a, k, fa, nstart, fc, fd, line)
+        if tl > 0 {
+            var nta = rt.ibuf_new(tl)
+            var j: i64 = 0
+            while j < tl {
+                rt.ibuf_push(mut nta, subst_ty(mut a, rt.ibuf_get(a.targs_items, ts + j), tp_start, tp_len, targs))
+                j = j + 1
+            }
+            ast.ast_set_node_targs(mut a, nid2, nta)
+            rt.ibuf_free(mut nta)
+        }
+        return nid2
+    }
+    if k == ast.nk_method_call() {
+        fa = clone_node(mut a, fa, tp_start, tp_len, targs)
+        var args = rt.ibuf_new(fd * 2 + 1)
+        var i: i64 = 0
+        while i < fd {
+            rt.ibuf_push(mut args, rt.ibuf_get(a.list_items, fc + i * 2))
+            rt.ibuf_push(mut args, clone_node(mut a, rt.ibuf_get(a.list_items, fc + i * 2 + 1), tp_start, tp_len, targs))
+            i = i + 1
+        }
+        let nstart = ast.ast_push_list(mut a, args)
+        rt.ibuf_free(mut args)
+        let nid2 = ast.ast_add_node(mut a, k, fa, fb, nstart, fd, line)
+        if tl > 0 {
+            var nta = rt.ibuf_new(tl)
+            var j: i64 = 0
+            while j < tl {
+                rt.ibuf_push(mut nta, subst_ty(mut a, rt.ibuf_get(a.targs_items, ts + j), tp_start, tp_len, targs))
+                j = j + 1
+            }
+            ast.ast_set_node_targs(mut a, nid2, nta)
+            rt.ibuf_free(mut nta)
+        }
+        return nid2
+    }
+    if k == ast.nk_struct_lit() {
+        var flds = rt.ibuf_new(fc * 2 + 1)
+        var i: i64 = 0
+        while i < fc {
+            rt.ibuf_push(mut flds, rt.ibuf_get(a.list_items, fb + i * 2))
+            rt.ibuf_push(mut flds, clone_node(mut a, rt.ibuf_get(a.list_items, fb + i * 2 + 1), tp_start, tp_len, targs))
+            i = i + 1
+        }
+        let nstart = ast.ast_push_list(mut a, flds)
+        rt.ibuf_free(mut flds)
+        let nid2 = ast.ast_add_node(mut a, k, fa, nstart, fc, fd, line)
+        if tl > 0 {
+            var nta = rt.ibuf_new(tl)
+            var j: i64 = 0
+            while j < tl {
+                rt.ibuf_push(mut nta, subst_ty(mut a, rt.ibuf_get(a.targs_items, ts + j), tp_start, tp_len, targs))
+                j = j + 1
+            }
+            ast.ast_set_node_targs(mut a, nid2, nta)
+            rt.ibuf_free(mut nta)
+        }
+        return nid2
+    }
+    if k == ast.nk_match() {
+        fa = clone_node(mut a, fa, tp_start, tp_len, targs)
+        var arms = rt.ibuf_new(fc * 5 + 1)
+        var i: i64 = 0
+        while i < fc {
+            let base = fb + i * 5
+            rt.ibuf_push(mut arms, rt.ibuf_get(a.list_items, base))
+            rt.ibuf_push(mut arms, rt.ibuf_get(a.list_items, base + 1))
+            rt.ibuf_push(mut arms, rt.ibuf_get(a.list_items, base + 2))
+            rt.ibuf_push(mut arms, rt.ibuf_get(a.list_items, base + 3))
+            rt.ibuf_push(mut arms, clone_node(mut a, rt.ibuf_get(a.list_items, base + 4), tp_start, tp_len, targs))
+            i = i + 1
+        }
+        let nstart = ast.ast_push_list(mut a, arms)
+        rt.ibuf_free(mut arms)
+        return ast.ast_add_node(mut a, k, fa, nstart, fc, fd, line)
+    }
+    if k == ast.nk_fstr() {
+        var pts = rt.ibuf_new(fb * 2 + 1)
+        var i: i64 = 0
+        while i < fb {
+            let pk = rt.ibuf_get(a.list_items, fa + i * 2)
+            let pv = rt.ibuf_get(a.list_items, fa + i * 2 + 1)
+            rt.ibuf_push(mut pts, pk)
+            if pk == 1 {
+                rt.ibuf_push(mut pts, clone_node(mut a, pv, tp_start, tp_len, targs))
+            } else {
+                rt.ibuf_push(mut pts, pv)
+            }
+            i = i + 1
+        }
+        let nstart = ast.ast_push_list(mut a, pts)
+        rt.ibuf_free(mut pts)
+        return ast.ast_add_node(mut a, k, nstart, fb, fc, fd, line)
+    }
+    ast.ast_add_node(mut a, k, fa, fb, fc, fd, line)
+}
+
+fn instantiate_fn(mut a: ast.Ast, tmpl_fi: i64, msid: i64, targs: RtI64Buf) -> i64 with ffi {
+    let existing = ast.ast_find_fn(a, msid)
+    if existing >= 0 { return existing }
+    let tp_start = rt.ibuf_get(a.fn_tparam_start, tmpl_fi)
+    let tp_len = rt.ibuf_get(a.fn_tparam_len, tmpl_fi)
+    let old_pstart = rt.ibuf_get(a.fn_pstart, tmpl_fi)
+    let plen = rt.ibuf_get(a.fn_plen, tmpl_fi)
+    let new_pstart = a.param_items.len
+    var pi: i64 = 0
+    while pi < plen {
+        let pname = rt.ibuf_get(a.param_items, old_pstart + pi * 3)
+        let pty = rt.ibuf_get(a.param_items, old_pstart + pi * 3 + 1)
+        let pmut = rt.ibuf_get(a.param_items, old_pstart + pi * 3 + 2)
+        let sub_pty = subst_ty(mut a, pty, tp_start, tp_len, targs)
+        rt.ibuf_push(mut a.param_items, pname)
+        rt.ibuf_push(mut a.param_items, sub_pty)
+        rt.ibuf_push(mut a.param_items, pmut)
+        pi = pi + 1
+    }
+    let old_ret = rt.ibuf_get(a.fn_ret, tmpl_fi)
+    let new_ret = subst_ty(mut a, old_ret, tp_start, tp_len, targs)
+    let new_body = clone_node(mut a, rt.ibuf_get(a.fn_body, tmpl_fi), tp_start, tp_len, targs)
+
+    let fid = a.fn_name.len
+    rt.ibuf_push(mut a.fn_name, msid)
+    rt.ibuf_push(mut a.fn_orig, msid)
+    rt.ibuf_push(mut a.fn_mod, rt.ibuf_get(a.fn_mod, tmpl_fi))
+    rt.ibuf_push(mut a.fn_pstart, new_pstart)
+    rt.ibuf_push(mut a.fn_plen, plen)
+    rt.ibuf_push(mut a.fn_tparam_start, 0)
+    rt.ibuf_push(mut a.fn_tparam_len, 0)
+    rt.ibuf_push(mut a.fn_ret, new_ret)
+    rt.ibuf_push(mut a.fn_ffi, rt.ibuf_get(a.fn_ffi, tmpl_fi))
+    rt.ibuf_push(mut a.fn_trusted_rt, rt.ibuf_get(a.fn_trusted_rt, tmpl_fi))
+    rt.ibuf_push(mut a.fn_caps, rt.ibuf_get(a.fn_caps, tmpl_fi))
+    rt.ibuf_push(mut a.fn_body, new_body)
+    rt.ibuf_push(mut a.fn_req_start, 0)
+    rt.ibuf_push(mut a.fn_req_len, 0)
+    rt.ibuf_push(mut a.fn_ens_start, 0)
+    rt.ibuf_push(mut a.fn_ens_len, 0)
+    fid
+}
+
+fn monomorphize(mut a: ast.Ast) with ffi {
+    if !has_any_generic_activity(a) {
+        return
+    }
+    var round: i64 = 0
+    var changed = true
+    while changed && round < 16 {
+        changed = false
+        round = round + 1
+
+        // 1. Instantiate all generic type references (structs/enums)
+        let n_gty = a.gty_ty_id.len
+        var gi: i64 = 0
+        while gi < n_gty {
+            let tmpl_sid = rt.ibuf_get(a.gty_tmpl_sid, gi)
+            let gs = rt.ibuf_get(a.gty_tstart, gi)
+            let gl = rt.ibuf_get(a.gty_tlen, gi)
+            let ty_id = rt.ibuf_get(a.gty_ty_id, gi)
+            let msid = rt.ibuf_get(a.ty_name, ty_id)
+            var targs = rt.ibuf_new(gl + 1)
+            var has_tp = false
+            var j: i64 = 0
+            while j < gl {
+                let ta = rt.ibuf_get(a.targs_items, gs + j)
+                if ast.ty_is_tparam(a, ta) { has_tp = true }
+                rt.ibuf_push(mut targs, ta)
+                j = j + 1
+            }
+            if !has_tp {
+                let st_tmpl = ast.ast_find_struct(a, tmpl_sid)
+                if st_tmpl >= 0 && rt.ibuf_get(a.st_tparam_len, st_tmpl) > 0 {
+                    if ast.ast_find_struct(a, msid) < 0 {
+                        let st_id = instantiate_struct(mut a, st_tmpl, msid, targs)
+                        rt.ibuf_set(mut a.ty_kind, ty_id, ast.tyk_struct())
+                        rt.ibuf_set(mut a.ty_elem, ty_id, st_id)
+                        changed = true
+                    }
+                } else {
+                    let en_tmpl = ast.ast_find_enum(a, tmpl_sid)
+                    if en_tmpl >= 0 && rt.ibuf_get(a.en_tparam_len, en_tmpl) > 0 {
+                        if ast.ast_find_enum(a, msid) < 0 {
+                            let en_id = instantiate_enum(mut a, en_tmpl, msid, targs)
+                            rt.ibuf_set(mut a.ty_kind, ty_id, ast.tyk_enum())
+                            rt.ibuf_set(mut a.ty_elem, ty_id, en_id)
+                            changed = true
+                        }
+                    }
+                }
+            }
+            rt.ibuf_free(mut targs)
+            gi = gi + 1
+        }
+
+        // 2. Instantiate turbofish generic calls, struct literals, and enum vals
+        let n_nodes = a.nk.len
+        var ni: i64 = 0
+        while ni < n_nodes {
+            let tl = rt.ibuf_get(a.node_tlen, ni)
+            if tl > 0 {
+                let ts = rt.ibuf_get(a.node_tstart, ni)
+                let nk = rt.ibuf_get(a.nk, ni)
+                var targs = rt.ibuf_new(tl + 1)
+                var has_tp = false
+                var j: i64 = 0
+                while j < tl {
+                    let ta = rt.ibuf_get(a.targs_items, ts + j)
+                    if ast.ty_is_tparam(a, ta) { has_tp = true }
+                    rt.ibuf_push(mut targs, ta)
+                    j = j + 1
+                }
+                if !has_tp {
+                    if nk == ast.nk_call() {
+                        let base_sid = rt.ibuf_get(a.na, ni)
+                        let fi = ast.ast_find_fn(a, base_sid)
+                        if fi >= 0 && rt.ibuf_get(a.fn_tparam_len, fi) > 0 {
+                            let msid = ast.ast_mangle_generic_sid(mut a, base_sid, targs)
+                            let _ = instantiate_fn(mut a, fi, msid, targs)
+                            rt.ibuf_set(mut a.na, ni, msid)
+                            rt.ibuf_set(mut a.node_tlen, ni, 0)
+                            changed = true
+                        }
+                    } else if nk == ast.nk_method_call() {
+                        let recv = rt.ibuf_get(a.na, ni)
+                        let msid_m = rt.ibuf_get(a.nb, ni)
+                        let astart_m = rt.ibuf_get(a.nc, ni)
+                        let alen_m = rt.ibuf_get(a.nd, ni)
+                        if recv >= 0 && rt.ibuf_get(a.nk, recv) == ast.nk_var() {
+                            let rname = rt.ibuf_get(a.na, recv)
+                            var prefix_sid: i64 = -1
+                            var ai: i64 = 0
+                            while ai < a.alias_name.len {
+                                if rt.ibuf_get(a.alias_name, ai) == rname {
+                                    prefix_sid = rt.ibuf_get(a.alias_prefix, ai)
+                                    break
+                                }
+                                ai = ai + 1
+                            }
+                            if prefix_sid >= 0 {
+                                var pb = rt.buf_new(64)
+                                tok.buf_push_sid(mut pb, a.pool, prefix_sid)
+                                tok.buf_push_sid(mut pb, a.pool, msid_m)
+                                let base_sid = tok.str_intern_buf(mut a.pool, pb)
+                                rt.buf_free(mut pb)
+                                let fi = ast.ast_find_fn(a, base_sid)
+                                if fi >= 0 && rt.ibuf_get(a.fn_tparam_len, fi) > 0 {
+                                    let msid_fn = ast.ast_mangle_generic_sid(mut a, base_sid, targs)
+                                    let _ = instantiate_fn(mut a, fi, msid_fn, targs)
+                                    rt.ibuf_set(mut a.nk, ni, ast.nk_call())
+                                    rt.ibuf_set(mut a.na, ni, msid_fn)
+                                    rt.ibuf_set(mut a.nb, ni, astart_m)
+                                    rt.ibuf_set(mut a.nc, ni, alen_m)
+                                    rt.ibuf_set(mut a.nd, ni, ast.ck_unresolved())
+                                    rt.ibuf_set(mut a.node_tlen, ni, 0)
+                                    changed = true
+                                }
+                            }
+                        }
+                    } else if nk == ast.nk_struct_lit() || nk == ast.nk_enum_val() {
+                        let base_sid = rt.ibuf_get(a.na, ni)
+                        let msid = ast.ast_mangle_generic_sid(mut a, base_sid, targs)
+                        rt.ibuf_set(mut a.na, ni, msid)
+                        rt.ibuf_set(mut a.node_tlen, ni, 0)
+                        changed = true
+                    }
+                }
+                rt.ibuf_free(mut targs)
+            }
+            ni = ni + 1
+        }
+    }
+}

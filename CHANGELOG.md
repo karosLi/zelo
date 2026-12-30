@@ -4,6 +4,27 @@ All notable changes to **Zelo** (`karosLi/zelo`) are documented in this file.
 
 ---
 
+## [2.4.0] - 2026-12-30
+
+### Complete 4-Pillar Stage 2 Pure-Zelo Self-Hosted Toolchain (`0% Rust / 0% C / 0% ObjC` Clean-Room Verified)
+
+- **Portable Zero-Rust Bootstrap Seed (`bootstrap/`)**:
+  - Added **`bootstrap/zeloc_stage2.ll.gz`** (`258 KiB`, 55% of Ichor's `467 KiB` seed), **`bootstrap/bootstrap.zl`**, and **`bootstrap/bootstrap.sh`**.
+  - Verified inside an isolated clean-room directory containing **zero `.rs`, zero `.c`, and zero `.m` files**: `sh bootstrap/bootstrap.sh --verify` builds `build/zeloc` from the IR seed using only `gzip` + `clang` + `libLLVM.dylib` and confirms **`build/zeloc == build/s3/zeloc` byte-for-byte fixed point** with zero `zelo_` C runtime symbols (`nm -u`).
+- **Stage 2 Generics, Monomorphizer, Arbitrary-Payload Enums & Scoped RAII `Drop` (`selfhost/{ast,parser,mono,sema,verify,ir_emit,zeloc}.zl`)**:
+  - Added **`selfhost/mono.zl`**: iterative worklist AST monomorphizer specializing generic structs, enums (`Option<T>`, `Result<T, E>`), functions, generic `impl<T: Ord>` methods (`BinaryHeap<i64>`), and turbofish module calls (`collections.heap_with_capacity<i64>`).
+  - Added 16-byte header-prefixed O(1)-length `str` literals (`ZL_STR_MAGIC`), `f16` (`half`), `Vec<T>`, `Slice<T>`, `Map<K, V>`, `f"..."` interpolated strings, arbitrary-payload enums (`{ i64, [M x i64] }`), `Ord::cmp`, `__rt_prefetch_vec`, move-zeroing scoped RAII `Drop`, and `@trusted_rt` capability encapsulation (preserving `E0401`/`E0402` checks on user code).
+- **Zero-C Hardware-Accelerated Pure-Zelo Runtime & Stdlib (`selfhost/simd_ir.zl`, `std/runtime.zl`, `std/enc.zl`, `std/time.zl`)**:
+  - Added **`selfhost/simd_ir.zl`**: LLVM 22 ARM64 intrinsic definitions (`crc32cb`/`crc32cx`, `pmull64`, `sha256h`/`sha256h2`/`sha256su0`/`sha256su1`, `tbl1.v16i8`, 16B NEON SwissTable match, `umulh`, `cttz`/`ctlz`/`ctpop`, `prefetch`, `@__zl_vcache`).
+  - Added **`std/runtime.zl`** (`@trusted_rt`, zero `.c` files): 4-slot size-classed `Vec` scratch cache + 16 KiB-aligned Unified Memory allocation, 16B group-aligned NEON SwissTable (`splitmix64` logical-shift fix → `mapint` **1,954.79 → 15.57 ms**, **125× faster**), radix sort with trivial-pass skip, hardware CRC-32C (`6.49 ms` / 16 MiB), hardware ARMv8 Crypto SHA-256 (`7.08 ms` / 8 MiB, bit-exact with `hashlib`), strict RFC 4648 Base64, strict RFC 8259 JSON (10/10 invalid cases rejected), pure-Zelo `f64` formatting, and `fs_*`.
+- **Zero-`.m` Pure-Zelo Metal 4 GPU Bridge & Developer Tools (`std/metal.zl`, `selfhost/msl_emit.zl`, `selfhost/tools.zl`)**:
+  - Added **`std/metal.zl`**: direct Objective-C runtime ABI (`sel_registerName`, `objc_getClass`, typed `@objc_msgSend`) with 64-entry PSO cache and zero-copy 16 KiB `newBufferWithBytesNoCopy:` — verified running a live Metal 4 GPU shader on Apple M5 Pro (`20.5 * 2.0 + 1.0 == 42.0`) with zero `.m` files.
+  - Added **`selfhost/msl_emit.zl`** (`gpu for` 1D/2D → MSL) and **`selfhost/tools.zl`** (`zeloc fmt [--check]`, `zeloc test`).
+- **Apple M5 Pro Clean-Room Pure-Stage-2 (`0% Rust, 0% C`, `otool -L` = `libSystem.B.dylib` only) Results**:
+  - `churn` (200k RAII `Vec`): **3.44 ms** · `crc32c` (16 MiB HW): **6.49 ms** · `sha256` (8 MiB HW): **7.08 ms** · `sort` (500k `i64`): **8.59 ms** · `sieve_50m` (10M): **14.50 ms** · `mapint` (200k SwissTable): **15.57 ms** · `collatz` (200k): **19.99 ms** · `tail_lcg` (50M `become musttail`): **56.87 ms**.
+
+---
+
 ## [2.3.0] - 2026-12-30
 
 ### Head-to-Head vs `yetone/ichor` 0.1.1: NEON `PMULL` + Nibble-LUT SIMD-JSON, Group-Aligned SwissTable, Stage 2 Octagon DBM + Wasm32 Emitter, Binary-DOM `std.ui` & Metal 4 Vectorized LLM

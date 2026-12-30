@@ -1,0 +1,299 @@
+use std.rt as rt
+use ./tok as tok
+use ./ast as ast
+
+// Stage 2 Self-Hosting Pure-Zelo MSL Compute Kernel Emitter (`gpu for` 1D & 2D -> Metal Shading Language).
+// Strictly inside the closed Stage 0 `--no-c-runtime` subset.
+
+fn msl_emit_indent(mut dst: RtByteBuf, depth: i64) with ffi {
+    var i: i64 = 0
+    while i < depth {
+        rt.buf_push_str(mut dst, "    ")
+        i = i + 1
+    }
+}
+
+fn msl_emit_ty(mut dst: RtByteBuf, a: ast.Ast, ty: i64) with ffi {
+    if ty == ast.ty_void() { rt.buf_push_str(mut dst, "void"); return }
+    if ty == ast.ty_bool() { rt.buf_push_str(mut dst, "bool"); return }
+    if ty == ast.ty_u8() { rt.buf_push_str(mut dst, "uchar"); return }
+    if ty == ast.ty_i32() { rt.buf_push_str(mut dst, "int"); return }
+    if ty == ast.ty_u32() { rt.buf_push_str(mut dst, "uint"); return }
+    if ty == ast.ty_i64() { rt.buf_push_str(mut dst, "long"); return }
+    if ty == ast.ty_u64() { rt.buf_push_str(mut dst, "ulong"); return }
+    if ty == ast.ty_f32() { rt.buf_push_str(mut dst, "float"); return }
+    if ty == ast.ty_f64() { rt.buf_push_str(mut dst, "float"); return }
+    let _ = a
+    rt.buf_push_str(mut dst, "float")
+}
+
+fn msl_emit_bop(mut dst: RtByteBuf, op: i64) with ffi {
+    if op == ast.bop_add() { rt.buf_push_str(mut dst, " + "); return }
+    if op == ast.bop_sub() { rt.buf_push_str(mut dst, " - "); return }
+    if op == ast.bop_mul() { rt.buf_push_str(mut dst, " * "); return }
+    if op == ast.bop_div() { rt.buf_push_str(mut dst, " / "); return }
+    if op == ast.bop_mod() { rt.buf_push_str(mut dst, " % "); return }
+    if op == ast.bop_eq() { rt.buf_push_str(mut dst, " == "); return }
+    if op == ast.bop_ne() { rt.buf_push_str(mut dst, " != "); return }
+    if op == ast.bop_lt() { rt.buf_push_str(mut dst, " < "); return }
+    if op == ast.bop_le() { rt.buf_push_str(mut dst, " <= "); return }
+    if op == ast.bop_gt() { rt.buf_push_str(mut dst, " > "); return }
+    if op == ast.bop_ge() { rt.buf_push_str(mut dst, " >= "); return }
+    if op == ast.bop_and() { rt.buf_push_str(mut dst, " && "); return }
+    if op == ast.bop_or() { rt.buf_push_str(mut dst, " || "); return }
+    if op == ast.bop_bitand() { rt.buf_push_str(mut dst, " & "); return }
+    if op == ast.bop_bitor() { rt.buf_push_str(mut dst, " | "); return }
+    if op == ast.bop_bitxor() { rt.buf_push_str(mut dst, " ^ "); return }
+    if op == ast.bop_shl() { rt.buf_push_str(mut dst, " << "); return }
+    if op == ast.bop_shr() { rt.buf_push_str(mut dst, " >> "); return }
+    rt.buf_push_str(mut dst, " + ")
+}
+
+fn msl_emit_expr(mut dst: RtByteBuf, a: ast.Ast, id: i64) with ffi {
+    if id < 0 || id >= a.nk.len {
+        rt.buf_push_str(mut dst, "0")
+        return
+    }
+    let k = rt.ibuf_get(a.nk, id)
+    let fa = rt.ibuf_get(a.na, id)
+    let fb = rt.ibuf_get(a.nb, id)
+    let fc = rt.ibuf_get(a.nc, id)
+
+    if k == ast.nk_int() {
+        rt.buf_push_i64_dec(mut dst, fa)
+        return
+    }
+    if k == ast.nk_float() {
+        tok.buf_push_sid(mut dst, a.pool, fa)
+        return
+    }
+    if k == ast.nk_bool() {
+        if fa != 0 { rt.buf_push_str(mut dst, "true") } else { rt.buf_push_str(mut dst, "false") }
+        return
+    }
+    if k == ast.nk_var() {
+        tok.buf_push_sid(mut dst, a.pool, fa)
+        return
+    }
+    if k == ast.nk_unary() {
+        if fa == ast.uop_neg() { rt.buf_push_str(mut dst, "(-") }
+        else if fa == ast.uop_not() { rt.buf_push_str(mut dst, "(!") }
+        else { rt.buf_push_str(mut dst, "(~") }
+        msl_emit_expr(mut dst, a, fb)
+        rt.buf_push_str(mut dst, ")")
+        return
+    }
+    if k == ast.nk_binary() {
+        rt.buf_push_str(mut dst, "(")
+        msl_emit_expr(mut dst, a, fb)
+        msl_emit_bop(mut dst, fa)
+        msl_emit_expr(mut dst, a, fc)
+        rt.buf_push_str(mut dst, ")")
+        return
+    }
+    if k == ast.nk_cast() {
+        rt.buf_push_str(mut dst, "((")
+        msl_emit_ty(mut dst, a, fb)
+        rt.buf_push_str(mut dst, ")(")
+        msl_emit_expr(mut dst, a, fa)
+        rt.buf_push_str(mut dst, "))")
+        return
+    }
+    if k == ast.nk_call() {
+        tok.buf_push_sid(mut dst, a.pool, fa)
+        rt.buf_push_str(mut dst, "(")
+        var i: i64 = 0
+        while i < fc {
+            if i > 0 { rt.buf_push_str(mut dst, ", ") }
+            msl_emit_expr(mut dst, a, rt.ibuf_get(a.list_items, fb + i))
+            i = i + 1
+        }
+        rt.buf_push_str(mut dst, ")")
+        return
+    }
+    if k == ast.nk_if() {
+        rt.buf_push_str(mut dst, "(")
+        msl_emit_expr(mut dst, a, fa)
+        rt.buf_push_str(mut dst, " ? ")
+        msl_emit_expr(mut dst, a, fb)
+        rt.buf_push_str(mut dst, " : ")
+        msl_emit_expr(mut dst, a, fc)
+        rt.buf_push_str(mut dst, ")")
+        return
+    }
+    rt.buf_push_str(mut dst, "0")
+}
+
+fn msl_emit_stmt(mut dst: RtByteBuf, a: ast.Ast, id: i64, depth: i64) with ffi {
+    if id < 0 || id >= a.nk.len { return }
+    let k = rt.ibuf_get(a.nk, id)
+    let fa = rt.ibuf_get(a.na, id)
+    let fb = rt.ibuf_get(a.nb, id)
+    let fc = rt.ibuf_get(a.nc, id)
+
+    if k == ast.nk_block() {
+        var i: i64 = 0
+        while i < fb {
+            msl_emit_stmt(mut dst, a, rt.ibuf_get(a.list_items, fa + i), depth)
+            i = i + 1
+        }
+        return
+    }
+    if k == ast.nk_let() {
+        msl_emit_indent(mut dst, depth)
+        let ty = rt.ibuf_get(a.ntype, id)
+        msl_emit_ty(mut dst, a, ty)
+        rt.buf_push_str(mut dst, " ")
+        tok.buf_push_sid(mut dst, a.pool, fa)
+        rt.buf_push_str(mut dst, " = ")
+        msl_emit_expr(mut dst, a, fc)
+        rt.buf_push_str(mut dst, ";\n")
+        return
+    }
+    if k == ast.nk_assign() {
+        msl_emit_indent(mut dst, depth)
+        msl_emit_expr(mut dst, a, fa)
+        let op = rt.ibuf_get(a.nd, id)
+        if op == ast.aop_add_eq() { rt.buf_push_str(mut dst, " += ") }
+        else if op == ast.aop_sub_eq() { rt.buf_push_str(mut dst, " -= ") }
+        else { rt.buf_push_str(mut dst, " = ") }
+        msl_emit_expr(mut dst, a, fb)
+        rt.buf_push_str(mut dst, ";\n")
+        return
+    }
+    if k == ast.nk_return() {
+        msl_emit_indent(mut dst, depth)
+        rt.buf_push_str(mut dst, "return;\n")
+        return
+    }
+    if k == ast.nk_if() {
+        msl_emit_indent(mut dst, depth)
+        rt.buf_push_str(mut dst, "if (")
+        msl_emit_expr(mut dst, a, fa)
+        rt.buf_push_str(mut dst, ") {\n")
+        msl_emit_stmt(mut dst, a, fb, depth + 1)
+        if fc >= 0 {
+            msl_emit_indent(mut dst, depth)
+            rt.buf_push_str(mut dst, "} else {\n")
+            msl_emit_stmt(mut dst, a, fc, depth + 1)
+        }
+        msl_emit_indent(mut dst, depth)
+        rt.buf_push_str(mut dst, "}\n")
+        return
+    }
+    if k == ast.nk_while() {
+        msl_emit_indent(mut dst, depth)
+        rt.buf_push_str(mut dst, "while (")
+        msl_emit_expr(mut dst, a, fa)
+        rt.buf_push_str(mut dst, ") {\n")
+        msl_emit_stmt(mut dst, a, fb, depth + 1)
+        msl_emit_indent(mut dst, depth)
+        rt.buf_push_str(mut dst, "}\n")
+        return
+    }
+    if k == ast.nk_expr_stmt() {
+        msl_emit_indent(mut dst, depth)
+        msl_emit_expr(mut dst, a, fa)
+        rt.buf_push_str(mut dst, ";\n")
+        return
+    }
+}
+
+fn emit_msl_gpu_for_1d(
+    mut dst: RtByteBuf,
+    a: ast.Ast,
+    kernel_name: Ptr<u8>,
+    body_node: i64,
+    idx_name: Ptr<u8>,
+    n_name: Ptr<u8>,
+    buf_tys: RtI64Buf,
+    buf_names: RtI64Buf,
+) with ffi {
+    rt.buf_push_str(mut dst, "#include <metal_stdlib>\nusing namespace metal;\n\n")
+    rt.buf_push_str(mut dst, "kernel void ")
+    rt.buf_push_cstr(mut dst, kernel_name)
+    rt.buf_push_str(mut dst, "(\n")
+    var i: i64 = 0
+    while i < buf_tys.len {
+        rt.buf_push_str(mut dst, "    device ")
+        msl_emit_ty(mut dst, a, rt.ibuf_get(buf_tys, i))
+        rt.buf_push_str(mut dst, "* ")
+        tok.buf_push_sid(mut dst, a.pool, rt.ibuf_get(buf_names, i))
+        rt.buf_push_str(mut dst, " [[buffer(")
+        rt.buf_push_i64_dec(mut dst, i)
+        rt.buf_push_str(mut dst, ")]],\n")
+        i = i + 1
+    }
+    rt.buf_push_str(mut dst, "    constant ulong& ")
+    rt.buf_push_cstr(mut dst, n_name)
+    rt.buf_push_str(mut dst, " [[buffer(")
+    rt.buf_push_i64_dec(mut dst, buf_tys.len)
+    rt.buf_push_str(mut dst, ")]],\n")
+    rt.buf_push_str(mut dst, "    uint ")
+    rt.buf_push_cstr(mut dst, idx_name)
+    rt.buf_push_str(mut dst, " [[thread_position_in_grid]]\n) {\n")
+    rt.buf_push_str(mut dst, "    if ((ulong)")
+    rt.buf_push_cstr(mut dst, idx_name)
+    rt.buf_push_str(mut dst, " >= ")
+    rt.buf_push_cstr(mut dst, n_name)
+    rt.buf_push_str(mut dst, ") return;\n")
+    msl_emit_stmt(mut dst, a, body_node, 1)
+    rt.buf_push_str(mut dst, "}\n")
+}
+
+fn emit_msl_gpu_for_2d(
+    mut dst: RtByteBuf,
+    a: ast.Ast,
+    kernel_name: Ptr<u8>,
+    body_node: i64,
+    row_name: Ptr<u8>,
+    col_name: Ptr<u8>,
+    h_name: Ptr<u8>,
+    w_name: Ptr<u8>,
+    buf_tys: RtI64Buf,
+    buf_names: RtI64Buf,
+) with ffi {
+    rt.buf_push_str(mut dst, "#include <metal_stdlib>\nusing namespace metal;\n\n")
+    rt.buf_push_str(mut dst, "kernel void ")
+    rt.buf_push_cstr(mut dst, kernel_name)
+    rt.buf_push_str(mut dst, "(\n")
+    var i: i64 = 0
+    while i < buf_tys.len {
+        rt.buf_push_str(mut dst, "    device ")
+        msl_emit_ty(mut dst, a, rt.ibuf_get(buf_tys, i))
+        rt.buf_push_str(mut dst, "* ")
+        tok.buf_push_sid(mut dst, a.pool, rt.ibuf_get(buf_names, i))
+        rt.buf_push_str(mut dst, " [[buffer(")
+        rt.buf_push_i64_dec(mut dst, i)
+        rt.buf_push_str(mut dst, ")]],\n")
+        i = i + 1
+    }
+    rt.buf_push_str(mut dst, "    constant ulong& ")
+    rt.buf_push_cstr(mut dst, h_name)
+    rt.buf_push_str(mut dst, " [[buffer(")
+    rt.buf_push_i64_dec(mut dst, buf_tys.len)
+    rt.buf_push_str(mut dst, ")]],\n")
+    rt.buf_push_str(mut dst, "    constant ulong& ")
+    rt.buf_push_cstr(mut dst, w_name)
+    rt.buf_push_str(mut dst, " [[buffer(")
+    rt.buf_push_i64_dec(mut dst, buf_tys.len + 1)
+    rt.buf_push_str(mut dst, ")]],\n")
+    rt.buf_push_str(mut dst, "    uint2 __zl_gid [[thread_position_in_grid]]\n) {\n")
+    rt.buf_push_str(mut dst, "    ulong ")
+    rt.buf_push_cstr(mut dst, col_name)
+    rt.buf_push_str(mut dst, " = (ulong)__zl_gid.x;\n")
+    rt.buf_push_str(mut dst, "    ulong ")
+    rt.buf_push_cstr(mut dst, row_name)
+    rt.buf_push_str(mut dst, " = (ulong)__zl_gid.y;\n")
+    rt.buf_push_str(mut dst, "    if (")
+    rt.buf_push_cstr(mut dst, row_name)
+    rt.buf_push_str(mut dst, " >= ")
+    rt.buf_push_cstr(mut dst, h_name)
+    rt.buf_push_str(mut dst, " || ")
+    rt.buf_push_cstr(mut dst, col_name)
+    rt.buf_push_str(mut dst, " >= ")
+    rt.buf_push_cstr(mut dst, w_name)
+    rt.buf_push_str(mut dst, ") return;\n")
+    msl_emit_stmt(mut dst, a, body_node, 1)
+    rt.buf_push_str(mut dst, "}\n")
+}
