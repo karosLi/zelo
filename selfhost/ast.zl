@@ -22,6 +22,24 @@ fn tyk_prim() -> i64 { 0 }
 fn tyk_ptr() -> i64 { 11 }
 fn tyk_mut_ptr() -> i64 { 12 }
 fn tyk_struct() -> i64 { 13 }
+fn tyk_enum() -> i64 { 14 }
+
+// Capability bitmasks
+fn cap_ffi() -> i64 { 1 }
+fn cap_io() -> i64 { 2 }
+fn cap_fs() -> i64 { 4 }
+fn cap_net() -> i64 { 8 }
+
+// Proof bitmasks (stored in Ast.nproved)
+fn proof_div0() -> i64 { 1 }
+fn proof_nonneg() -> i64 { 2 }
+fn proof_bounds() -> i64 { 4 }
+
+// Match pattern kinds
+fn pat_wild() -> i64 { 0 }
+fn pat_int() -> i64 { 1 }
+fn pat_bool() -> i64 { 2 }
+fn pat_enum() -> i64 { 3 }
 
 // Node kinds: Statements
 fn nk_let() -> i64 { 1 }
@@ -32,6 +50,7 @@ fn nk_continue() -> i64 { 5 }
 fn nk_while() -> i64 { 6 }
 fn nk_for() -> i64 { 7 }
 fn nk_expr_stmt() -> i64 { 8 }
+fn nk_become() -> i64 { 9 }
 
 // Node kinds: Expressions
 fn nk_block() -> i64 { 20 }
@@ -49,6 +68,8 @@ fn nk_struct_lit() -> i64 { 31 }
 fn nk_call() -> i64 { 32 }
 fn nk_method_call() -> i64 { 33 }
 fn nk_ptr_static() -> i64 { 34 }
+fn nk_match() -> i64 { 35 }
+fn nk_enum_val() -> i64 { 36 }
 
 // Unary op codes
 fn uop_neg() -> i64 { 1 }
@@ -109,6 +130,7 @@ struct Ast {
     nd: RtI64Buf,
     ntype: RtI64Buf,
     nline: RtI64Buf,
+    nproved: RtI64Buf,
     list_items: RtI64Buf,
 
     // Struct definitions
@@ -116,6 +138,12 @@ struct Ast {
     st_fstart: RtI64Buf,
     st_flen: RtI64Buf,
     st_field_items: RtI64Buf, // pairs: (name_sid, ty_id)
+
+    // Enum definitions
+    en_name: RtI64Buf,
+    en_vstart: RtI64Buf,
+    en_vlen: RtI64Buf,
+    en_var_items: RtI64Buf,   // triples: (var_name_sid, payload_ty_or_neg1, tag_val)
 
     // Const definitions
     cn_name: RtI64Buf,
@@ -139,7 +167,14 @@ struct Ast {
     fn_plen: RtI64Buf,
     fn_ret: RtI64Buf,
     fn_ffi: RtI64Buf,
+    fn_caps: RtI64Buf,
     fn_body: RtI64Buf,
+    fn_req_start: RtI64Buf,
+    fn_req_len: RtI64Buf,
+    fn_ens_start: RtI64Buf,
+    fn_ens_len: RtI64Buf,
+    req_exprs: RtI64Buf,
+    ens_exprs: RtI64Buf,
 
     // Shared parameter triples: (name_sid, ty_id, is_mut)
     param_items: RtI64Buf,
@@ -153,6 +188,11 @@ struct Ast {
 
     // Unique @link("...") libraries
     link_libs: RtI64Buf,
+
+    // Verification proof counters
+    proved_div0: i64,
+    proved_nonneg_div: i64,
+    proved_bounds: i64,
 
     // Error counter
     err_count: i64,
@@ -181,11 +221,16 @@ fn ast_new() -> Ast with ffi {
         nd: rt.ibuf_new(4096),
         ntype: rt.ibuf_new(4096),
         nline: rt.ibuf_new(4096),
+        nproved: rt.ibuf_new(4096),
         list_items: rt.ibuf_new(4096),
         st_name: rt.ibuf_new(64),
         st_fstart: rt.ibuf_new(64),
         st_flen: rt.ibuf_new(64),
         st_field_items: rt.ibuf_new(256),
+        en_name: rt.ibuf_new(32),
+        en_vstart: rt.ibuf_new(32),
+        en_vlen: rt.ibuf_new(32),
+        en_var_items: rt.ibuf_new(128),
         cn_name: rt.ibuf_new(32),
         cn_ty: rt.ibuf_new(32),
         cn_expr: rt.ibuf_new(32),
@@ -203,7 +248,14 @@ fn ast_new() -> Ast with ffi {
         fn_plen: rt.ibuf_new(256),
         fn_ret: rt.ibuf_new(256),
         fn_ffi: rt.ibuf_new(256),
+        fn_caps: rt.ibuf_new(256),
         fn_body: rt.ibuf_new(256),
+        fn_req_start: rt.ibuf_new(256),
+        fn_req_len: rt.ibuf_new(256),
+        fn_ens_start: rt.ibuf_new(256),
+        fn_ens_len: rt.ibuf_new(256),
+        req_exprs: rt.ibuf_new(64),
+        ens_exprs: rt.ibuf_new(64),
         param_items: rt.ibuf_new(1024),
         mod_prefix: rt.ibuf_new(32),
         mod_path: rt.ibuf_new(32),
@@ -211,6 +263,9 @@ fn ast_new() -> Ast with ffi {
         alias_name: rt.ibuf_new(64),
         alias_prefix: rt.ibuf_new(64),
         link_libs: rt.ibuf_new(16),
+        proved_div0: 0,
+        proved_nonneg_div: 0,
+        proved_bounds: 0,
         err_count: 0,
     }
 }
@@ -227,11 +282,16 @@ fn ast_free(mut a: Ast) with ffi {
     rt.ibuf_free(mut a.nd)
     rt.ibuf_free(mut a.ntype)
     rt.ibuf_free(mut a.nline)
+    rt.ibuf_free(mut a.nproved)
     rt.ibuf_free(mut a.list_items)
     rt.ibuf_free(mut a.st_name)
     rt.ibuf_free(mut a.st_fstart)
     rt.ibuf_free(mut a.st_flen)
     rt.ibuf_free(mut a.st_field_items)
+    rt.ibuf_free(mut a.en_name)
+    rt.ibuf_free(mut a.en_vstart)
+    rt.ibuf_free(mut a.en_vlen)
+    rt.ibuf_free(mut a.en_var_items)
     rt.ibuf_free(mut a.cn_name)
     rt.ibuf_free(mut a.cn_ty)
     rt.ibuf_free(mut a.cn_expr)
@@ -249,7 +309,14 @@ fn ast_free(mut a: Ast) with ffi {
     rt.ibuf_free(mut a.fn_plen)
     rt.ibuf_free(mut a.fn_ret)
     rt.ibuf_free(mut a.fn_ffi)
+    rt.ibuf_free(mut a.fn_caps)
     rt.ibuf_free(mut a.fn_body)
+    rt.ibuf_free(mut a.fn_req_start)
+    rt.ibuf_free(mut a.fn_req_len)
+    rt.ibuf_free(mut a.fn_ens_start)
+    rt.ibuf_free(mut a.fn_ens_len)
+    rt.ibuf_free(mut a.req_exprs)
+    rt.ibuf_free(mut a.ens_exprs)
     rt.ibuf_free(mut a.param_items)
     rt.ibuf_free(mut a.mod_prefix)
     rt.ibuf_free(mut a.mod_path)
@@ -268,6 +335,7 @@ fn ast_add_node(mut a: Ast, kind: i64, fa: i64, fb: i64, fc: i64, fd: i64, line:
     rt.ibuf_push(mut a.nd, fd)
     rt.ibuf_push(mut a.ntype, ty_unknown())
     rt.ibuf_push(mut a.nline, line)
+    rt.ibuf_push(mut a.nproved, 0)
     id
 }
 
@@ -340,6 +408,70 @@ fn ast_find_struct_field(a: Ast, st_id: i64, field_sid: i64) -> i64 with ffi {
 fn ast_struct_field_ty(a: Ast, st_id: i64, field_idx: i64) -> i64 with ffi {
     let start = rt.ibuf_get(a.st_fstart, st_id)
     rt.ibuf_get(a.st_field_items, start + field_idx * 2 + 1)
+}
+
+fn ast_intern_enum_ty(mut a: Ast, name_sid: i64) -> i64 with ffi {
+    var i: i64 = 11
+    while i < a.ty_kind.len {
+        if rt.ibuf_get(a.ty_kind, i) == tyk_enum() && rt.ibuf_get(a.ty_name, i) == name_sid {
+            return i
+        }
+        i = i + 1
+    }
+    let id = a.ty_kind.len
+    rt.ibuf_push(mut a.ty_kind, tyk_enum())
+    rt.ibuf_push(mut a.ty_elem, -1)
+    rt.ibuf_push(mut a.ty_name, name_sid)
+    id
+}
+
+fn ast_find_enum(a: Ast, name_sid: i64) -> i64 with ffi {
+    var i: i64 = 0
+    while i < a.en_name.len {
+        if rt.ibuf_get(a.en_name, i) == name_sid {
+            return i
+        }
+        i = i + 1
+    }
+    -1
+}
+
+fn ast_find_enum_variant(a: Ast, en_id: i64, var_sid: i64) -> i64 with ffi {
+    if en_id < 0 || en_id >= a.en_name.len { return -1 }
+    let start = rt.ibuf_get(a.en_vstart, en_id)
+    let vlen = rt.ibuf_get(a.en_vlen, en_id)
+    var i: i64 = 0
+    while i < vlen {
+        if rt.ibuf_get(a.en_var_items, start + i * 3) == var_sid {
+            return i
+        }
+        i = i + 1
+    }
+    -1
+}
+
+fn ast_enum_var_payload_ty(a: Ast, en_id: i64, var_idx: i64) -> i64 with ffi {
+    let start = rt.ibuf_get(a.en_vstart, en_id)
+    rt.ibuf_get(a.en_var_items, start + var_idx * 3 + 1)
+}
+
+fn ast_enum_var_tag(a: Ast, en_id: i64, var_idx: i64) -> i64 with ffi {
+    let start = rt.ibuf_get(a.en_vstart, en_id)
+    rt.ibuf_get(a.en_var_items, start + var_idx * 3 + 2)
+}
+
+fn ast_enum_has_payload(a: Ast, en_id: i64) -> bool with ffi {
+    if en_id < 0 || en_id >= a.en_name.len { return false }
+    let start = rt.ibuf_get(a.en_vstart, en_id)
+    let vlen = rt.ibuf_get(a.en_vlen, en_id)
+    var i: i64 = 0
+    while i < vlen {
+        if rt.ibuf_get(a.en_var_items, start + i * 3 + 1) >= 0 {
+            return true
+        }
+        i = i + 1
+    }
+    false
 }
 
 fn ast_find_fn(a: Ast, name_sid: i64) -> i64 with ffi {
@@ -445,6 +577,11 @@ fn ty_is_struct(a: Ast, ty: i64) -> bool with ffi {
     rt.ibuf_get(a.ty_kind, ty) == tyk_struct()
 }
 
+fn ty_is_enum(a: Ast, ty: i64) -> bool with ffi {
+    if ty < 0 || ty >= a.ty_kind.len { return false }
+    rt.ibuf_get(a.ty_kind, ty) == tyk_enum()
+}
+
 fn ty_is_float(ty: i64) -> bool {
     ty == ty_f32() || ty == ty_f64()
 }
@@ -487,6 +624,11 @@ fn ty_byte_size(a: Ast, ty: i64) -> i64 with ffi {
             if rem != 0 { off = off + (max_al - rem) }
         }
         return off
+    }
+    if ty_is_enum(a, ty) {
+        let en_id = rt.ibuf_get(a.ty_elem, ty)
+        if ast_enum_has_payload(a, en_id) { return 16 }
+        return 8
     }
     8
 }

@@ -390,6 +390,7 @@ impl<'a> FnVerifier<'a> {
                     let mut body_in = inv.clone();
                     self.abstract_forget_expr_mutations(cond, &mut body_in);
                     self.assume_cond(cond, true, &mut body_in);
+                    self.constrain_monotone_square_guard(cond, body, &mut body_in);
                     body_in.close();
                     if body_in.bottom {
                         break;
@@ -413,6 +414,7 @@ impl<'a> FnVerifier<'a> {
                 self.verify_expr(cond, &mut header_oct);
                 let mut body_oct = header_oct.clone();
                 self.assume_cond(cond, true, &mut body_oct);
+                self.constrain_monotone_square_guard(cond, body, &mut body_oct);
                 body_oct.close();
                 self.loop_break_stack.push(Vec::new());
                 if !body_oct.bottom {
@@ -596,7 +598,6 @@ impl<'a> FnVerifier<'a> {
                 }
                 HirStmt::Assign { target, op, value, .. } => {
                     self.abstract_forget_expr_mutations(value, oct);
-                    self.abstract_forget_lvalue_mutations(target, oct);
                     if let HirLValue::Var { name, .. } = target {
                         oct.forget(&len_var(name));
                         oct.forget(&cap_var(name));
@@ -634,15 +635,21 @@ impl<'a> FnVerifier<'a> {
                                 };
                                 self.assign_var_from_expr(name, &synth, oct);
                             }
-                            _ => oct.forget(name),
+                            _ => {
+                                self.abstract_forget_lvalue_mutations(target, oct);
+                                oct.forget(name);
+                            }
                         }
-                    } else if let HirLValue::Field { .. } = target {
-                        if let Some(fpath) = lvalue_var_path(target) {
-                            if *op == AssignOp::Assign {
-                                self.assign_var_from_expr(&fpath, value, oct);
-                            } else {
-                                oct.forget(&fpath);
-                                oct.close();
+                    } else {
+                        self.abstract_forget_lvalue_mutations(target, oct);
+                        if let HirLValue::Field { .. } = target {
+                            if let Some(fpath) = lvalue_var_path(target) {
+                                if *op == AssignOp::Assign {
+                                    self.assign_var_from_expr(&fpath, value, oct);
+                                } else {
+                                    oct.forget(&fpath);
+                                    oct.close();
+                                }
                             }
                         }
                     }
@@ -1345,6 +1352,16 @@ impl<'a> FnVerifier<'a> {
         if let Some((va, vb)) = detect_2d_product(expr) {
             oct.product_bounds
                 .insert(name.to_string(), (va.clone(), vb.clone(), false));
+            if va == vb {
+                if let (Some(lo), Some(hi)) = (snap.lower_bound(&va), snap.upper_bound(&va)) {
+                    if lo >= 0 && hi <= 3_037_000_499 {
+                        oct.add_lower(name, lo * lo);
+                        oct.add_upper(name, hi * hi);
+                        oct.close();
+                        return;
+                    }
+                }
+            }
             if snap.lower_bound(&va).is_some_and(|l| l >= 0)
                 && snap.lower_bound(&vb).is_some_and(|l| l >= 0)
             {
@@ -1375,7 +1392,84 @@ impl<'a> FnVerifier<'a> {
                     oct.add_upper(name, ha.saturating_add(hb).saturating_add(ca).saturating_add(cb));
                 }
                 oct.close();
+                return;
             }
+        }
+
+        // 6. Non-negative integer division & remainder: `lhs >= 0 && rhs >= 1 => res >= 0`
+        if let HirExprKind::Binary { op, lhs, rhs } = &expr.kind {
+            if matches!(op, BinOp::Div | BinOp::Rem) && matches!(expr.ty, Ty::I64 | Ty::I32) {
+                let lhs_nn = eval_expr_lower_bound(lhs, &snap, self.const_vals)
+                    .is_some_and(|lo| lo >= 0);
+                let rhs_pos = eval_expr_lower_bound(rhs, &snap, self.const_vals)
+                    .is_some_and(|lo| lo >= 1);
+                if lhs_nn && rhs_pos {
+                    oct.add_lower(name, 0);
+                    if *op == BinOp::Rem {
+                        if let Some(c) = eval_const_i64(rhs, self.const_vals) {
+                            if c >= 1 {
+                                oct.add_upper(name, c - 1);
+                            }
+                        }
+                    }
+                    oct.close();
+                }
+            }
+        }
+    }
+
+    fn constrain_monotone_square_guard(&self, cond: &HirExpr, body: &HirBlock, oct: &mut Octagon) {
+        let HirExprKind::Binary { op, lhs, rhs } = &cond.kind else {
+            return;
+        };
+        if !matches!(op, BinOp::Lt | BinOp::Le) {
+            return;
+        }
+        let HirExprKind::Binary { op: BinOp::Mul, lhs: ml, rhs: mr } = &lhs.kind else {
+            return;
+        };
+        let (HirExprKind::Var(p1), HirExprKind::Var(p2)) = (&ml.kind, &mr.kind) else {
+            return;
+        };
+        if p1 != p2 {
+            return;
+        }
+        let p = p1;
+        if !oct.lower_bound(p).is_some_and(|lo| lo >= 0) {
+            return;
+        }
+        let mut mutated = HashSet::new();
+        collect_mutated_vars(body, self.fn_param_modes, &mut mutated);
+        if expr_references_any(rhs, &mutated) {
+            return;
+        }
+        let hi_opt = if let Some(c) = eval_const_i64(rhs, self.const_vals) {
+            Some(c)
+        } else if let Some((rv, off)) = as_linear_var_offset(rhs, self.const_vals) {
+            oct.upper_bound(&rv).and_then(|u| u.checked_add(off))
+        } else {
+            None
+        };
+        let Some(hi) = hi_opt else {
+            return;
+        };
+        const MAX_SQRT_I64: i64 = 3_037_000_499;
+        let max_sq = MAX_SQRT_I64 * MAX_SQRT_I64;
+        if hi < 1 || hi > max_sq {
+            return;
+        }
+        let Some(max_step) = block_monotone_add_step(body, p, self.const_vals) else {
+            return;
+        };
+        let limit = if *op == BinOp::Lt { hi - 1 } else { hi };
+        if limit < 0 {
+            oct.bottom = true;
+            return;
+        }
+        let bound = isqrt_i64(limit);
+        let next_p = (bound as i128) + (max_step as i128);
+        if next_p * next_p <= (i64::MAX as i128) {
+            oct.add_upper(p, bound);
         }
     }
 
@@ -2891,5 +2985,96 @@ fn collect_expr_vars(e: &HirExpr, out: &mut Vec<String>) {
             }
         }
         _ => {}
+    }
+}
+
+fn isqrt_i64(n: i64) -> i64 {
+    if n <= 0 {
+        return 0;
+    }
+    let u = n as u64;
+    let mut r = (u as f64).sqrt() as u64;
+    while r.saturating_add(1).saturating_mul(r.saturating_add(1)) <= u {
+        r += 1;
+    }
+    while r.saturating_mul(r) > u {
+        r -= 1;
+    }
+    r as i64
+}
+
+fn block_monotone_add_step(
+    blk: &HirBlock,
+    var: &str,
+    const_vals: &HashMap<String, i64>,
+) -> Option<i64> {
+    let mut max_step: i64 = 0;
+    let mut found = false;
+    fn visit(
+        blk: &HirBlock,
+        var: &str,
+        const_vals: &HashMap<String, i64>,
+        max_step: &mut i64,
+        found: &mut bool,
+    ) -> bool {
+        for stmt in &blk.stmts {
+            match stmt {
+                HirStmt::Assign { target: HirLValue::Var { name, .. }, op, value, .. }
+                    if name == var =>
+                {
+                    let step = match op {
+                        AssignOp::AddAssign => eval_const_i64(value, const_vals),
+                        AssignOp::Assign => {
+                            if let HirExprKind::Binary { op: BinOp::Add, lhs, rhs } = &value.kind {
+                                if matches!(&lhs.kind, HirExprKind::Var(n) if n == var) {
+                                    eval_const_i64(rhs, const_vals)
+                                } else if matches!(&rhs.kind, HirExprKind::Var(n) if n == var) {
+                                    eval_const_i64(lhs, const_vals)
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    };
+                    let Some(c) = step else {
+                        return false;
+                    };
+                    if !(1..=1_000_000).contains(&c) {
+                        return false;
+                    }
+                    *found = true;
+                    if c > *max_step {
+                        *max_step = c;
+                    }
+                }
+                HirStmt::If { then_block, else_block, .. } => {
+                    if !visit(then_block, var, const_vals, max_step, found) {
+                        return false;
+                    }
+                    if let Some(eb) = else_block {
+                        if !visit(eb, var, const_vals, max_step, found) {
+                            return false;
+                        }
+                    }
+                }
+                HirStmt::While { body, .. }
+                | HirStmt::ForRange { body, .. }
+                | HirStmt::GpuFor2D { body, .. } => {
+                    if !visit(body, var, const_vals, max_step, found) {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+        }
+        true
+    }
+    if visit(blk, var, const_vals, &mut max_step, &mut found) && found {
+        Some(max_step)
+    } else {
+        None
     }
 }

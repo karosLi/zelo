@@ -246,6 +246,88 @@ fn parse_ptr_static_after_type(mut p: Parser, mut a: ast.Ast, ptr_ty: i64, line:
     ast.ast_add_node(mut a, ast.nk_ptr_static(), ptr_ty, op, arg, 0, line)
 }
 
+fn parse_match_expr(mut p: Parser, mut a: ast.Ast) -> i64 with ffi {
+    let line = p_line(p)
+    let _ = p_expect(mut p, mut a, tok.tok_kw_match(), "expected 'match'".as_ptr())
+    let scrut = parse_expr(mut p, mut a, false)
+    let _ = p_expect(mut p, mut a, tok.tok_lbrace(), "expected '{' in match".as_ptr())
+    var tmp = rt.ibuf_new(32)
+    var arm_count: i64 = 0
+    while p_kind(p) != tok.tok_rbrace() && p_kind(p) != tok.tok_eof() {
+        var pat_kind = ast.pat_wild()
+        var pat_sid: i64 = 0
+        var pat_aux: i64 = -1
+        var pat_var_sid: i64 = 0
+
+        let pk = p_kind(p)
+        if pk == tok.tok_ident() && tok.span_eq_cstr(p.src, p_start(p), p_len(p), "_".as_ptr()) {
+            p.pos = p.pos + 1
+            pat_kind = ast.pat_wild()
+        } else if pk == tok.tok_minus() && p_peek_kind(p, 1) == tok.tok_int() {
+            p.pos = p.pos + 1
+            let iv = tok.parse_int_span(p.src, p_start(p), p_len(p))
+            p.pos = p.pos + 1
+            pat_kind = ast.pat_int()
+            pat_aux = 0 - iv
+        } else if pk == tok.tok_int() {
+            let iv = tok.parse_int_span(p.src, p_start(p), p_len(p))
+            p.pos = p.pos + 1
+            pat_kind = ast.pat_int()
+            pat_aux = iv
+        } else if pk == tok.tok_kw_true() {
+            p.pos = p.pos + 1
+            pat_kind = ast.pat_bool()
+            pat_aux = 1
+        } else if pk == tok.tok_kw_false() {
+            p.pos = p.pos + 1
+            pat_kind = ast.pat_bool()
+            pat_aux = 0
+        } else if pk == tok.tok_ident() {
+            let first_sid = p_intern_cur(mut p, mut a)
+            if p_eat(mut p, tok.tok_colon_colon()) {
+                let v_sid = p_intern_cur(mut p, mut a)
+                pat_kind = ast.pat_enum()
+                pat_sid = first_sid
+                pat_var_sid = v_sid
+            } else {
+                pat_kind = ast.pat_enum()
+                pat_sid = 0
+                pat_var_sid = first_sid
+            }
+            if p_eat(mut p, tok.tok_lparen()) {
+                if p_kind(p) == tok.tok_ident() {
+                    pat_aux = p_intern_cur(mut p, mut a)
+                }
+                let _ = p_expect(mut p, mut a, tok.tok_rparen(), "expected ')' in match pattern".as_ptr())
+            }
+        } else {
+            ast.ast_err(mut a, p_line(p), "E0105".as_ptr(), "invalid match pattern".as_ptr())
+            p.pos = p.pos + 1
+        }
+
+        let _ = p_expect(mut p, mut a, tok.tok_fat_arrow(), "expected '=>' in match arm".as_ptr())
+        var arm_body: i64 = -1
+        if p_kind(p) == tok.tok_lbrace() {
+            arm_body = parse_block(mut p, mut a)
+        } else {
+            arm_body = parse_expr(mut p, mut a, true)
+        }
+        let _ = p_eat(mut p, tok.tok_comma())
+
+        // 5-tuple: (pat_kind, enum_name_sid_or_0, var_name_sid, pat_aux_val_or_bind_sid, arm_body)
+        rt.ibuf_push(mut tmp, pat_kind)
+        rt.ibuf_push(mut tmp, pat_sid)
+        rt.ibuf_push(mut tmp, pat_var_sid)
+        rt.ibuf_push(mut tmp, pat_aux)
+        rt.ibuf_push(mut tmp, arm_body)
+        arm_count = arm_count + 1
+    }
+    let _ = p_expect(mut p, mut a, tok.tok_rbrace(), "expected '}' after match".as_ptr())
+    let astart = ast.ast_push_list(mut a, tmp)
+    rt.ibuf_free(mut tmp)
+    ast.ast_add_node(mut a, ast.nk_match(), scrut, astart, arm_count, 0, line)
+}
+
 fn parse_primary(mut p: Parser, mut a: ast.Ast, allow_struct_lit: bool) -> i64 with ffi {
     let k = p_kind(p)
     let line = p_line(p)
@@ -286,6 +368,9 @@ fn parse_primary(mut p: Parser, mut a: ast.Ast, allow_struct_lit: bool) -> i64 w
     if k == tok.tok_kw_if() {
         return parse_if_expr(mut p, mut a)
     }
+    if k == tok.tok_kw_match() {
+        return parse_match_expr(mut p, mut a)
+    }
     if k == tok.tok_ident() {
         let st = p_start(p)
         let ln = p_len(p)
@@ -299,6 +384,17 @@ fn parse_primary(mut p: Parser, mut a: ast.Ast, allow_struct_lit: bool) -> i64 w
             return parse_ptr_static_after_type(mut p, mut a, ptr_ty, line)
         }
         let name_sid = p_intern_cur(mut p, mut a)
+        if p_eat(mut p, tok.tok_colon_colon()) {
+            let var_sid = p_intern_cur(mut p, mut a)
+            var payload: i64 = -1
+            if p_eat(mut p, tok.tok_lparen()) {
+                if p_kind(p) != tok.tok_rparen() && p_kind(p) != tok.tok_eof() {
+                    payload = parse_expr(mut p, mut a, true)
+                }
+                let _ = p_expect(mut p, mut a, tok.tok_rparen(), "expected ')' after enum payload".as_ptr())
+            }
+            return ast.ast_add_node(mut a, ast.nk_enum_val(), name_sid, var_sid, payload, -1, line)
+        }
         if allow_struct_lit && p_kind(p) == tok.tok_lbrace() {
             return parse_struct_lit(mut p, mut a, name_sid, line)
         }
@@ -463,6 +559,16 @@ fn parse_block(mut p: Parser, mut a: ast.Ast) -> i64 with ffi {
             rt.ibuf_push(mut stmts, nid)
             continue
         }
+        if k == tok.tok_kw_become() {
+            p.pos = p.pos + 1
+            let callee_sid = p_intern_cur(mut p, mut a)
+            let astart = parse_call_args(mut p, mut a)
+            let alen = parse_call_args_count(a, astart)
+            let _ = p_eat(mut p, tok.tok_semi())
+            let nid = ast.ast_add_node(mut a, ast.nk_become(), callee_sid, astart, alen, p.mod_idx, sline)
+            rt.ibuf_push(mut stmts, nid)
+            continue
+        }
         if k == tok.tok_kw_break() {
             p.pos = p.pos + 1
             let _ = p_eat(mut p, tok.tok_semi())
@@ -500,6 +606,17 @@ fn parse_block(mut p: Parser, mut a: ast.Ast) -> i64 with ffi {
 
         if k == tok.tok_kw_if() {
             let expr = parse_if_expr(mut p, mut a)
+            let had_semi = p_eat(mut p, tok.tok_semi())
+            if !had_semi && is_stmt_end_or_rbrace(p_kind(p)) {
+                tail = expr
+                break
+            }
+            let nid = ast.ast_add_node(mut a, ast.nk_expr_stmt(), expr, 0, 0, 0, sline)
+            rt.ibuf_push(mut stmts, nid)
+            continue
+        }
+        if k == tok.tok_kw_match() {
+            let expr = parse_match_expr(mut p, mut a)
             let had_semi = p_eat(mut p, tok.tok_semi())
             if !had_semi && is_stmt_end_or_rbrace(p_kind(p)) {
                 tail = expr
@@ -715,6 +832,52 @@ fn parse_top_items(mut p: Parser, mut a: ast.Ast) with ffi {
             }
             continue
         }
+        if k == tok.tok_kw_enum() {
+            p.pos = p.pos + 1
+            let name_sid = p_intern_cur(mut p, mut a)
+            let _ = p_expect(mut p, mut a, tok.tok_lbrace(), "expected '{' in enum".as_ptr())
+            let vstart = a.en_var_items.len
+            var vlen: i64 = 0
+            var next_tag: i64 = 0
+            while p_kind(p) != tok.tok_rbrace() && p_kind(p) != tok.tok_eof() {
+                let vname = p_intern_cur(mut p, mut a)
+                var payload_ty: i64 = -1
+                var tag_val: i64 = next_tag
+                if p_eat(mut p, tok.tok_lparen()) {
+                    if p_kind(p) != tok.tok_rparen() && p_kind(p) != tok.tok_eof() {
+                        payload_ty = parse_type(mut p, mut a)
+                        while p_eat(mut p, tok.tok_comma()) {
+                            if p_kind(p) == tok.tok_rparen() { break }
+                            let _ = parse_type(mut p, mut a)
+                        }
+                    }
+                    let _ = p_expect(mut p, mut a, tok.tok_rparen(), "expected ')' in enum variant".as_ptr())
+                }
+                if p_eat(mut p, tok.tok_eq()) {
+                    if p_kind(p) == tok.tok_minus() && p_peek_kind(p, 1) == tok.tok_int() {
+                        p.pos = p.pos + 1
+                        tag_val = 0 - tok.parse_int_span(p.src, p_start(p), p_len(p))
+                        p.pos = p.pos + 1
+                    } else if p_kind(p) == tok.tok_int() {
+                        tag_val = tok.parse_int_span(p.src, p_start(p), p_len(p))
+                        p.pos = p.pos + 1
+                    }
+                }
+                next_tag = tag_val + 1
+                rt.ibuf_push(mut a.en_var_items, vname)
+                rt.ibuf_push(mut a.en_var_items, payload_ty)
+                rt.ibuf_push(mut a.en_var_items, tag_val)
+                vlen = vlen + 1
+                let _ = p_eat(mut p, tok.tok_comma())
+            }
+            let _ = p_expect(mut p, mut a, tok.tok_rbrace(), "expected '}' after enum".as_ptr())
+            if ast.ast_find_enum(a, name_sid) < 0 {
+                rt.ibuf_push(mut a.en_name, name_sid)
+                rt.ibuf_push(mut a.en_vstart, vstart)
+                rt.ibuf_push(mut a.en_vlen, vlen)
+            }
+            continue
+        }
         if k == tok.tok_kw_const() {
             p.pos = p.pos + 1
             let cname = p_intern_cur(mut p, mut a)
@@ -742,16 +905,44 @@ fn parse_top_items(mut p: Parser, mut a: ast.Ast) with ffi {
                 ret = parse_type(mut p, mut a)
             }
             var has_ffi: i64 = 0
-            if p_eat(mut p, tok.tok_kw_with()) {
-                while p_kind(p) == tok.tok_ident() {
-                    let eff_sid = p_intern_cur(mut p, mut a)
-                    if tok.str_eq_cstr(a.pool, eff_sid, "ffi".as_ptr()) {
-                        has_ffi = 1
+            var cap_mask: i64 = 0
+            let req_start = a.req_exprs.len
+            var req_len: i64 = 0
+            let ens_start = a.ens_exprs.len
+            var ens_len: i64 = 0
+            while true {
+                if p_eat(mut p, tok.tok_kw_with()) {
+                    while p_kind(p) == tok.tok_ident() {
+                        let eff_sid = p_intern_cur(mut p, mut a)
+                        if tok.str_eq_cstr(a.pool, eff_sid, "ffi".as_ptr()) {
+                            has_ffi = 1
+                            cap_mask = cap_mask | ast.cap_ffi()
+                        } else if tok.str_eq_cstr(a.pool, eff_sid, "io".as_ptr()) {
+                            cap_mask = cap_mask | ast.cap_io()
+                        } else if tok.str_eq_cstr(a.pool, eff_sid, "fs".as_ptr()) {
+                            cap_mask = cap_mask | ast.cap_fs()
+                        } else if tok.str_eq_cstr(a.pool, eff_sid, "net".as_ptr()) {
+                            cap_mask = cap_mask | ast.cap_net()
+                        }
+                        if !p_eat(mut p, tok.tok_comma()) {
+                            break
+                        }
                     }
-                    if !p_eat(mut p, tok.tok_comma()) {
-                        break
-                    }
+                    continue
                 }
+                if p_eat(mut p, tok.tok_kw_requires()) {
+                    let re = parse_expr(mut p, mut a, false)
+                    rt.ibuf_push(mut a.req_exprs, re)
+                    req_len = req_len + 1
+                    continue
+                }
+                if p_eat(mut p, tok.tok_kw_ensures()) {
+                    let ee = parse_expr(mut p, mut a, false)
+                    rt.ibuf_push(mut a.ens_exprs, ee)
+                    ens_len = ens_len + 1
+                    continue
+                }
+                break
             }
             let body = parse_block(mut p, mut a)
             rt.ibuf_push(mut a.fn_name, full_sid)
@@ -761,7 +952,12 @@ fn parse_top_items(mut p: Parser, mut a: ast.Ast) with ffi {
             rt.ibuf_push(mut a.fn_plen, plen)
             rt.ibuf_push(mut a.fn_ret, ret)
             rt.ibuf_push(mut a.fn_ffi, has_ffi)
+            rt.ibuf_push(mut a.fn_caps, cap_mask)
             rt.ibuf_push(mut a.fn_body, body)
+            rt.ibuf_push(mut a.fn_req_start, req_start)
+            rt.ibuf_push(mut a.fn_req_len, req_len)
+            rt.ibuf_push(mut a.fn_ens_start, ens_start)
+            rt.ibuf_push(mut a.fn_ens_len, ens_len)
             continue
         }
 

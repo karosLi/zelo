@@ -3,7 +3,9 @@ use ./tok as tok
 use ./ast as ast
 use ./parser as parser
 use ./sema as sema
+use ./verify as verify
 use ./ir_emit as ir_emit
+use ./wasm_emit as wasm_emit
 use ./llvm_c as llvm_c
 
 // Stage 2 Pure-Zelo Self-Hosting Compiler CLI (`zeloc`).
@@ -100,8 +102,9 @@ fn print_usage() with ffi {
     rt.println_s("Usage:")
     rt.println_s("  zeloc --version")
     rt.println_s("  zeloc check <input.zl>")
+    rt.println_s("  zeloc proofs <input.zl>")
     rt.println_s("  zeloc emit-ir <input.zl> [-o <out.ll>]")
-    rt.println_s("  zeloc build [--release|--dev] [--no-c-runtime] <input.zl> -o <out_bin>")
+    rt.println_s("  zeloc build [--release|--dev] [--no-c-runtime] [--target wasm32] <input.zl> -o <out>")
     rt.println_s("  zeloc run [--release|--dev] <input.zl>")
 }
 
@@ -114,7 +117,24 @@ fn compile_frontend(input_path: Ptr<u8>, mut a: ast.Ast) -> i64 with ffi {
     if a.err_count > 0 {
         return 1
     }
+    verify.verify_module(mut a)
+    if a.err_count > 0 {
+        return 1
+    }
     0
+}
+
+fn print_proofs_summary(a: ast.Ast) with ffi {
+    var b = rt.buf_new(128)
+    rt.buf_push_str(mut b, "proved_div0: ")
+    rt.buf_push_i64_dec(mut b, a.proved_div0)
+    rt.buf_push_str(mut b, "\nproved_nonneg_div: ")
+    rt.buf_push_i64_dec(mut b, a.proved_nonneg_div)
+    rt.buf_push_str(mut b, "\nproved_bounds: ")
+    rt.buf_push_i64_dec(mut b, a.proved_bounds)
+    rt.buf_push_str(mut b, "\n")
+    rt.write_stdout(b.data.as_const(), b.len)
+    rt.buf_free(mut b)
 }
 
 fn main() -> i64 with ffi {
@@ -125,7 +145,7 @@ fn main() -> i64 with ffi {
     }
     let cmd = rt.argv_cstr(1)
     if cstr_eq(cmd, "--version".as_ptr()) || cstr_eq(cmd, "-V".as_ptr()) {
-        rt.println_s("zeloc 2.2.0 (stage2 pure-zelo self-hosted, llvm-22)")
+        rt.println_s("zeloc 2.3.0 (stage2 pure-zelo self-hosted, octagon-dbm, llvm-22, wasm32)")
         return 0
     }
 
@@ -137,6 +157,21 @@ fn main() -> i64 with ffi {
         let input_path = rt.argv_cstr(2)
         var a = ast.ast_new()
         let rc = compile_frontend(input_path, mut a)
+        ast.ast_free(mut a)
+        return rc
+    }
+
+    if cstr_eq(cmd, "proofs".as_ptr()) {
+        if argc < 3 {
+            print_usage()
+            return 1
+        }
+        let input_path = rt.argv_cstr(2)
+        var a = ast.ast_new()
+        let rc = compile_frontend(input_path, mut a)
+        if rc == 0 {
+            print_proofs_summary(a)
+        }
         ast.ast_free(mut a)
         return rc
     }
@@ -181,6 +216,7 @@ fn main() -> i64 with ffi {
     if cstr_eq(cmd, "build".as_ptr()) || cstr_eq(cmd, "run".as_ptr()) {
         let is_run = cstr_eq(cmd, "run".as_ptr())
         var is_dev = false
+        var is_wasm = false
         var input_path = Ptr<u8>::null()
         var out_path = Ptr<u8>::null()
         var i: i64 = 2
@@ -198,6 +234,14 @@ fn main() -> i64 with ffi {
             }
             if cstr_eq(arg, "--no-c-runtime".as_ptr()) {
                 i = i + 1
+                continue
+            }
+            if cstr_eq(arg, "--target".as_ptr()) && i + 1 < argc {
+                let tgt = rt.argv_cstr(i + 1)
+                if cstr_eq(tgt, "wasm32".as_ptr()) || cstr_eq(tgt, "wasm".as_ptr()) {
+                    is_wasm = true
+                }
+                i = i + 2
                 continue
             }
             if cstr_eq(arg, "-o".as_ptr()) && i + 1 < argc {
@@ -233,6 +277,18 @@ fn main() -> i64 with ffi {
             rt.buf_free(mut tmp_run_bin)
             return 1
         }
+
+        if is_wasm {
+            var wasm_buf = rt.buf_new(8192)
+            wasm_emit.emit_module_wasm(a, mut wasm_buf)
+            let wrc = rt.write_file(out_path, wasm_buf.data.as_const(), wasm_buf.len)
+            rt.buf_free(mut wasm_buf)
+            ast.ast_free(mut a)
+            rt.buf_free(mut tmp_run_bin)
+            if wrc < 0 { return 1 }
+            return 0
+        }
+
         var ir = rt.buf_new(32768)
         ir_emit.emit_module_ir(a, mut ir)
 

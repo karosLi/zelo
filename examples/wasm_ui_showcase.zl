@@ -1,0 +1,159 @@
+// examples/wasm_ui_showcase.zl — Zero-HTML-string Wasm32 Binary-DOM/CSSOM/SVG/Canvas UI Showcase.
+// Compile with: zelo build examples/wasm_ui_showcase.zl --target wasm32 -o /tmp/ui_showcase.wasm
+
+extern "C" fn ui_flush(cmd_ptr: i32, cmd_words: i32)
+
+// Linear memory arena layout (1 MiB = 16 Wasm pages):
+//   0x0100..0x3FFF: interned static string data segment
+//   0x4000..0x7FFF: 32-bit binary UI command buffer
+//   0x8000..0x80FF: app state words ([0]=clicks, [1]=frame, [2]=canvas_id, [3]=label_id)
+//   0x10000..0x1FFFF: 64x64 RGBA pixel framebuffer (16384 bytes)
+fn cmd_base() -> i32 { 16384 }
+fn state_base() -> i32 { 32768 }
+fn fb_base() -> i32 { 65536 }
+fn fb_width() -> i32 { 64 }
+fn fb_height() -> i32 { 64 }
+
+fn emit_cmd3(op: i32, a: i32, b: i32) with ffi {
+    let buf = MutPtr<i32>::from_addr(cmd_base() as i64)
+    let cur = buf.read(0)
+    buf.write(cur, op)
+    buf.write(cur + 1, a)
+    buf.write(cur + 2, b)
+    buf.write(0, cur + 3)
+}
+
+fn emit_cmd4(op: i32, a: i32, b: i32, c: i32) with ffi {
+    let buf = MutPtr<i32>::from_addr(cmd_base() as i64)
+    let cur = buf.read(0)
+    buf.write(cur, op)
+    buf.write(cur + 1, a)
+    buf.write(cur + 2, b)
+    buf.write(cur + 3, c)
+    buf.write(0, cur + 4)
+}
+
+fn emit_cmd5(op: i32, a: i32, b: i32, c: i32, d: i32) with ffi {
+    let buf = MutPtr<i32>::from_addr(cmd_base() as i64)
+    let cur = buf.read(0)
+    buf.write(cur, op)
+    buf.write(cur + 1, a)
+    buf.write(cur + 2, b)
+    buf.write(cur + 3, c)
+    buf.write(cur + 4, d)
+    buf.write(0, cur + 5)
+}
+
+fn render_plasma(frame: i32) with ffi {
+    let w = fb_width()
+    let h = fb_height()
+    let fb = MutPtr<i32>::from_addr(fb_base() as i64)
+    var y: i32 = 0
+    while y < h {
+        var x: i32 = 0
+        while x < w {
+            let r = (x * 4 + frame) & 255
+            let g = (y * 4 + frame * 2) & 255
+            let b = ((x ^ y) * 4 + frame * 3) & 255
+            let rgba = r | (g << 8) | (b << 16) | (255 << 24)
+            fb.write((y * w + x) as i64, rgba)
+            x += 1
+        }
+        y += 1
+    }
+}
+
+fn ui_mount() -> i32 with ffi {
+    let cmd = MutPtr<i32>::from_addr(cmd_base() as i64)
+    let st = MutPtr<i32>::from_addr(state_base() as i64)
+    cmd.write(0, 2 as i32)
+    cmd.write(1, 1 as i32)
+
+    // CSSOM binary rule registration (selector + style declarations, zero HTML markup)
+    let sel = ".zelo-card"
+    let decl = "display:flex;gap:12px;padding:16px"
+    emit_cmd5(6, sel.as_ptr().addr() as i32, str_len(sel) as i32, decl.as_ptr().addr() as i32, str_len(decl) as i32)
+
+    // Root container + label + action button + SVG icon + 60 FPS canvas
+    let root_id: i32 = 1
+    let label_id: i32 = 2
+    let btn_id: i32 = 3
+    let svg_id: i32 = 4
+    let canvas_id: i32 = 5
+
+    emit_cmd3(1, root_id, 2)
+    emit_cmd3(1, label_id, 3)
+    emit_cmd3(1, btn_id, 4)
+    emit_cmd3(2, svg_id, 6)
+    emit_cmd3(1, canvas_id, 5)
+
+    emit_cmd3(3, root_id, label_id)
+    emit_cmd3(3, root_id, btn_id)
+    emit_cmd3(3, root_id, svg_id)
+    emit_cmd3(3, root_id, canvas_id)
+
+    let title = "Zelo Binary DOM"
+    emit_cmd4(4, label_id, title.as_ptr().addr() as i32, str_len(title) as i32)
+    let btn_txt = "Increment"
+    emit_cmd4(4, btn_id, btn_txt.as_ptr().addr() as i32, str_len(btn_txt) as i32)
+
+    // Event binding: click on button -> handler_id 1
+    emit_cmd4(7, btn_id, 1, 1)
+
+    // Initial plasma framebuffer blit
+    render_plasma(0)
+    emit_cmd5(8, canvas_id, fb_base(), fb_width(), fb_height())
+    cmd.write(cmd.read(0) as i64, 14 as i32)
+    cmd.write(0, cmd.read(0) + (1 as i32))
+
+    st.write(0, 0 as i32)
+    st.write(1, 0 as i32)
+    st.write(2, canvas_id)
+    st.write(3, label_id)
+
+    let words = cmd.read(0)
+    ui_flush(cmd_base(), words)
+    words
+}
+
+fn ui_tick() -> i32 with ffi {
+    let cmd = MutPtr<i32>::from_addr(cmd_base() as i64)
+    let st = MutPtr<i32>::from_addr(state_base() as i64)
+    let frame = st.read(1) + 1
+    st.write(1, frame)
+    let canvas_id = st.read(2)
+
+    cmd.write(0, 2 as i32)
+    render_plasma(frame)
+    emit_cmd5(8, canvas_id, fb_base(), fb_width(), fb_height())
+    cmd.write(cmd.read(0) as i64, 14 as i32)
+    cmd.write(0, cmd.read(0) + (1 as i32))
+
+    let words = cmd.read(0)
+    ui_flush(cmd_base(), words)
+    frame
+}
+
+fn ui_on_event(handler_id: i32, value: i32) -> i32 with ffi {
+    let cmd = MutPtr<i32>::from_addr(cmd_base() as i64)
+    let st = MutPtr<i32>::from_addr(state_base() as i64)
+    var clicks = st.read(0)
+    if handler_id == 1 {
+        clicks += 1 + (value & 1)
+        st.write(0, clicks)
+    }
+    let label_id = st.read(3)
+    cmd.write(0, 2 as i32)
+    emit_cmd4(10, label_id, 1, clicks)
+    cmd.write(cmd.read(0) as i64, 14 as i32)
+    cmd.write(0, cmd.read(0) + (1 as i32))
+    ui_flush(cmd_base(), cmd.read(0))
+    clicks
+}
+
+fn ui_cmd_buf_ptr() -> i32 { cmd_base() }
+fn ui_cmd_buf_len() -> i32 with ffi {
+    let cmd = MutPtr<i32>::from_addr(cmd_base() as i64)
+    cmd.read(0)
+}
+fn ui_fb_ptr() -> i32 { fb_base() }

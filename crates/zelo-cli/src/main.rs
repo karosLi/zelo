@@ -13,7 +13,8 @@ use std::process::{self, Command};
 use std::time::Instant;
 
 use zelo_codegen_llvm::{
-    build_c_library_llvm, build_release_llvm_with_opts, emit_llvm_ir_with_metal_source_and_opts,
+    build_c_library_llvm, build_release_llvm_with_codegen_opts, emit_llvm_ir_with_codegen_opts,
+    LlvmCodegenOpts,
 };
 use zelo_codegen_native::sha256::sha256;
 use zelo_codegen_native::{
@@ -29,7 +30,7 @@ use zelo_syntax::{
 };
 use zelo_verify::verify_program;
 
-const VERSION: &str = "zelo 2.2.0 (direct-arm64-rt-ffi, static-regex-dfa, zelo-fix-counterexamples, gguf-direct-loader, stream-fusion, simd-regex-json, algebraic-effects, metal4-dequant-gemm, par-sort, direct-arm64-cpu100, f16-kv-quant-lm-head, flash-attn-m4, json-dom, generic-map-iter, vec-fusion-closed-form, arm64-micro-elf, extern-c-ffi, raii-drop-dwarf, llvm-22-inproc, octagon-dbm)";
+const VERSION: &str = "zelo 2.3.0 (simd-json-pmull-lazy, 4ary-heap, wasm32-binary-dom-ui, stage2-octagon-wasm32, metal4-qkv-swiglu-embed, direct-arm64-rt-ffi, static-regex-dfa, zelo-fix-counterexamples, gguf-direct-loader, stream-fusion, simd-regex-json, algebraic-effects, metal4-dequant-gemm, par-sort, direct-arm64-cpu100, f16-kv-quant-lm-head, flash-attn-m4, json-dom, generic-map-iter, vec-fusion-closed-form, arm64-micro-elf, extern-c-ffi, raii-drop-dwarf, llvm-22-inproc, octagon-dbm)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BuildMode {
@@ -530,7 +531,17 @@ fn cmd_emit_ir(args: &[String]) -> i32 {
         }
     };
     let _ = optimize_program_with_flags(&mut hir, true, !no_alg_opt);
-    let ir = emit_llvm_ir_with_metal_source_and_opts(&hir, &proofs, None, None, no_c_runtime).ir;
+    let ir = emit_llvm_ir_with_codegen_opts(
+        &hir,
+        &proofs,
+        None,
+        None,
+        LlvmCodegenOpts {
+            no_c_runtime,
+            strict_fp: no_alg_opt,
+        },
+    )
+    .ir;
     if let Some(op) = out_path {
         if let Err(e) = fs::write(&op, &ir) {
             eprintln!("zelo: {}", e);
@@ -985,14 +996,17 @@ fn cmd_build(args: &[String]) -> i32 {
                 }
                 // Programs using `table` / `Vec` / `par for` / C-runtime seamlessly build via In-Process LLVM 22!
                 let rt = find_runtime_c();
-                match build_release_llvm_with_opts(
+                match build_release_llvm_with_codegen_opts(
                     &hir,
                     &proofs,
                     &out,
                     &rt,
                     &cache_dir_path(),
                     "default<O1>",
-                    no_c_runtime,
+                    LlvmCodegenOpts {
+                        no_c_runtime,
+                        strict_fp: no_alg_opt,
+                    },
                 ) {
                     Ok(st) => {
                         if !no_cache {
@@ -1023,14 +1037,17 @@ fn cmd_build(args: &[String]) -> i32 {
 
     // Release mode: In-Process LLVM 22 `default<O3>` + `-mcpu=native` + multicore SIMD runtime!
     let rt = find_runtime_c();
-    match build_release_llvm_with_opts(
+    match build_release_llvm_with_codegen_opts(
         &hir,
         &proofs,
         &out,
         &rt,
         &cache_dir_path(),
         "default<O3>",
-        no_c_runtime,
+        LlvmCodegenOpts {
+            no_c_runtime,
+            strict_fp: no_alg_opt,
+        },
     ) {
         Ok(st) => {
             if !no_cache {
@@ -1190,14 +1207,17 @@ fn cmd_run(args: &[String]) -> i32 {
     if !built_ok {
         let rt = find_runtime_c();
         let opt = if release { "default<O3>" } else { "default<O1>" };
-        if let Err(e) = build_release_llvm_with_opts(
+        if let Err(e) = build_release_llvm_with_codegen_opts(
             &hir,
             &proofs,
             &tmp_bin,
             &rt,
             &cache_dir_path(),
             opt,
-            no_c_runtime,
+            LlvmCodegenOpts {
+                no_c_runtime,
+                strict_fp: no_alg_opt,
+            },
         ) {
             eprintln!("zelo run build error: {}", e);
             return 1;

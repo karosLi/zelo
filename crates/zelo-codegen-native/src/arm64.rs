@@ -1683,6 +1683,7 @@ fn is_zelo_rt_builtin(name: &str) -> bool {
             | "__rt_json_tape_unescape"
             | "__rt_json_tape_key_eq"
             | "__rt_json_tape_i64"
+            | "__rt_json_lazy_obj_get_i64"
             | "__rt_json_tape_f64"
             | "__rt_json_tape_stringify"
             | "__rt_regex_compile"
@@ -5371,7 +5372,12 @@ impl<'a> FnCodegen<'a> {
                 self.asm.bl_extern(sym, ExternDylib::ZeloRuntime);
                 return Ok(());
             }
-            "__rt_json_stream_filter_sum_i64" if args.len() == 5 => {
+            "__rt_json_stream_filter_sum_i64" | "__rt_json_lazy_obj_get_i64" if args.len() == 5 => {
+                let sym = if callee == "__rt_json_lazy_obj_get_i64" {
+                    "zelo_json_lazy_obj_get_i64"
+                } else {
+                    "zelo_json_stream_filter_sum_i64"
+                };
                 let sp = self.alloc_slots(5);
                 let top = self.next_slot;
                 for i in 0..5 {
@@ -5386,7 +5392,7 @@ impl<'a> FnCodegen<'a> {
                 self.asm.ldr_uoff(3, 31, sp + 16);
                 self.asm.ldr_uoff(4, 31, sp + 24);
                 self.asm.ldr_uoff(5, 31, sp + 32);
-                self.asm.bl_extern("zelo_json_stream_filter_sum_i64", ExternDylib::ZeloRuntime);
+                self.asm.bl_extern(sym, ExternDylib::ZeloRuntime);
                 return Ok(());
             }
             "crc32c_bench" | "sha256_bench" | "base64_bench" | "sort_bench" | "map_bench"
@@ -5397,6 +5403,9 @@ impl<'a> FnCodegen<'a> {
             | "gpu_matmul_gguf_gu_off"
             | "gpu_rms_norm_f16"
             | "gpu_residual_rms_norm_f16"
+            | "gpu_qkv_rope_cache_f16"
+            | "gpu_swiglu_f16"
+            | "gpu_embed_one_f16"
             | "gpu_argmax_f32"
             | "gpu_flash_attn_f16kv" | "gpu_flash_attn_f32kv" | "gpu_sync" | "gpu_barrier"
             | "__map_new_generic" | "__map_clear" | "__map_next_slot"

@@ -727,18 +727,20 @@ static inline void zelo_enc_set_bytes_locked(const void *bytes, NSUInteger len, 
 
 static void zelo_ensure_encoder_locked(void) {
     if (!g_active_cb) {
-        g_active_cb = [g_queue commandBufferWithUnretainedReferences];
-        if (!g_active_cb) {
-            fprintf(stderr, "zelo-gpu: failed to allocate Metal command buffer\n");
-            abort();
+        @autoreleasepool {
+            g_active_cb = [g_queue commandBufferWithUnretainedReferences];
+            if (!g_active_cb) {
+                fprintf(stderr, "zelo-gpu: failed to allocate Metal command buffer\n");
+                abort();
+            }
+            g_active_enc = [g_active_cb computeCommandEncoder];
+            if (!g_active_enc) {
+                g_active_cb = nil;
+                fprintf(stderr, "zelo-gpu: failed to create Metal compute command encoder\n");
+                abort();
+            }
+            zelo_reset_encoder_cache_locked();
         }
-        g_active_enc = [g_active_cb computeCommandEncoder];
-        if (!g_active_enc) {
-            g_active_cb = nil;
-            fprintf(stderr, "zelo-gpu: failed to create Metal compute command encoder\n");
-            abort();
-        }
-        zelo_reset_encoder_cache_locked();
     }
 }
 
@@ -3248,23 +3250,21 @@ static void zelo_gpu_flash_attn_dispatch(
     }
     zelo_prepare_batch_locked(batch_ptrs, batch_lens, 4);
 
-    @autoreleasepool {
-        id<MTLBuffer> bufQ = zelo_wrap_buffer_locked(batch_ptrs[0], batch_lens[0], 0);
-        id<MTLBuffer> bufK = zelo_wrap_buffer_locked(batch_ptrs[1], batch_lens[1], 0);
-        id<MTLBuffer> bufV = zelo_wrap_buffer_locked(batch_ptrs[2], batch_lens[2], 0);
-        id<MTLBuffer> bufO = zelo_wrap_buffer_locked(batch_ptrs[3], batch_lens[3], 1);
-        id<MTLComputePipelineState> pso = zelo_get_pipeline(ZELO_FLASH_ATTN_MSL, kname);
-        zelo_ensure_encoder_locked();
-        zelo_enc_set_pso_locked(pso);
-        zelo_enc_set_buf_locked(bufQ, 0);
-        zelo_enc_set_buf_locked(bufK, 1);
-        zelo_enc_set_buf_locked(bufV, 2);
-        zelo_enc_set_buf_locked(bufO, 3);
-        zelo_enc_set_bytes_locked(dims, sizeof(dims), 4);
-        NSUInteger groups = (NSUInteger)((uint64_t)seq_len * (uint64_t)n_heads);
-        [g_active_enc dispatchThreadgroups:MTLSizeMake(groups, 1, 1)
-                     threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
-    }
+    id<MTLBuffer> bufQ = zelo_wrap_buffer_locked(batch_ptrs[0], batch_lens[0], 0);
+    id<MTLBuffer> bufK = zelo_wrap_buffer_locked(batch_ptrs[1], batch_lens[1], 0);
+    id<MTLBuffer> bufV = zelo_wrap_buffer_locked(batch_ptrs[2], batch_lens[2], 0);
+    id<MTLBuffer> bufO = zelo_wrap_buffer_locked(batch_ptrs[3], batch_lens[3], 1);
+    id<MTLComputePipelineState> pso = zelo_get_pipeline(ZELO_FLASH_ATTN_MSL, kname);
+    zelo_ensure_encoder_locked();
+    zelo_enc_set_pso_locked(pso);
+    zelo_enc_set_buf_locked(bufQ, 0);
+    zelo_enc_set_buf_locked(bufK, 1);
+    zelo_enc_set_buf_locked(bufV, 2);
+    zelo_enc_set_buf_locked(bufO, 3);
+    zelo_enc_set_bytes_locked(dims, sizeof(dims), 4);
+    NSUInteger groups = (NSUInteger)((uint64_t)seq_len * (uint64_t)n_heads);
+    [g_active_enc dispatchThreadgroups:MTLSizeMake(groups, 1, 1)
+                 threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
     pthread_mutex_unlock(&g_metal_mu);
 }
 
@@ -4421,11 +4421,11 @@ static const char *ZELO_GGUF_MSL =
     "            uchar sl, ml, sh, mh;\n"
     "            half2 d2 = *(device const half2 *)bp0;\n"
     "            float d = (float)d2.x, dm = (float)d2.y;\n"
-    "            zl_get_scale_min_k4(il * 2u, bp0 + 4u, sl, ml); zl_get_scale_min_k4(il * 2u + 1u, bp0 + 4u, sh, mh);\n"
+    "            zl_get_scale_min_k4_pair(il, bp0 + 4u, sl, ml, sh, mh);\n"
     "            d0l = d * (float)sl; mm0l = dm * (float)ml; d0h = d * (float)sh; mm0h = dm * (float)mh;\n"
-    "            if (h1) { d2 = *(device const half2 *)bp1; d = (float)d2.x; dm = (float)d2.y; zl_get_scale_min_k4(il * 2u, bp1 + 4u, sl, ml); zl_get_scale_min_k4(il * 2u + 1u, bp1 + 4u, sh, mh); d1l = d * (float)sl; mm1l = dm * (float)ml; d1h = d * (float)sh; mm1h = dm * (float)mh; }\n"
-    "            if (h2) { d2 = *(device const half2 *)bp2; d = (float)d2.x; dm = (float)d2.y; zl_get_scale_min_k4(il * 2u, bp2 + 4u, sl, ml); zl_get_scale_min_k4(il * 2u + 1u, bp2 + 4u, sh, mh); d2l = d * (float)sl; mm2l = dm * (float)ml; d2h = d * (float)sh; mm2h = dm * (float)mh; }\n"
-    "            if (h3) { d2 = *(device const half2 *)bp3; d = (float)d2.x; dm = (float)d2.y; zl_get_scale_min_k4(il * 2u, bp3 + 4u, sl, ml); zl_get_scale_min_k4(il * 2u + 1u, bp3 + 4u, sh, mh); d3l = d * (float)sl; mm3l = dm * (float)ml; d3h = d * (float)sh; mm3h = dm * (float)mh; }\n"
+    "            if (h1) { d2 = *(device const half2 *)bp1; d = (float)d2.x; dm = (float)d2.y; zl_get_scale_min_k4_pair(il, bp1 + 4u, sl, ml, sh, mh); d1l = d * (float)sl; mm1l = dm * (float)ml; d1h = d * (float)sh; mm1h = dm * (float)mh; }\n"
+    "            if (h2) { d2 = *(device const half2 *)bp2; d = (float)d2.x; dm = (float)d2.y; zl_get_scale_min_k4_pair(il, bp2 + 4u, sl, ml, sh, mh); d2l = d * (float)sl; mm2l = dm * (float)ml; d2h = d * (float)sh; mm2h = dm * (float)mh; }\n"
+    "            if (h3) { d2 = *(device const half2 *)bp3; d = (float)d2.x; dm = (float)d2.y; zl_get_scale_min_k4_pair(il, bp3 + 4u, sl, ml, sh, mh); d3l = d * (float)sl; mm3l = dm * (float)ml; d3h = d * (float)sh; mm3h = dm * (float)mh; }\n"
     "            uint qo = 16u + il * 32u + l_start;\n"
     "            float4 a0a = float4(*(device const packed_half4 *)(ag + k_base));\n"
     "            float4 a0b = float4(*(device const packed_half4 *)(ag + k_base + 4u));\n"
@@ -4443,71 +4443,70 @@ static const char *ZELO_GGUF_MSL =
     "            if (h3) { uint2 q3v = *(device const uint2 *)(bp3 + qo); uchar4 q3a = as_type<uchar4>(q3v.x), q3b = as_type<uchar4>(q3v.y); float sl3 = dot(a0a, float4(q3a & 0x0Fu)) + dot(a0b, float4(q3b & 0x0Fu)); float sh3 = dot(a1a, float4(q3a >> 4)) + dot(a1b, float4(q3b >> 4)); acc3 = fma(d3l, sl3, fma(d3h, sh3, acc3)) - (mm3l * al + mm3h * ah); }\n"
     "        }\n"
     "    } else {\n"
-    "        uint sub = lane & 15u;\n"
-    "        uint n = sub >> 3;\n"
-    "        uint l_start = (sub & 7u) * 4u;\n"
-    "        uint is = l_start >> 4;\n"
-    "        for (uint b = lane >> 4; b < bpr; b += 2u) {\n"
-    "            uint k_base = b * 256u + n * 128u + l_start;\n"
+    "        // 32-lane full-warp coalesced Q6_K (2 bytes/lane = 32B coalesced reads; sizeof(block_q6_K) == 210, 2-byte aligned)\n"
+    "        uint n = lane >> 4;\n"
+    "        uint l = (lane & 15u) * 2u;\n"
+    "        uint is = l >> 4;\n"
+    "        uint qlo = n * 64u + l, qho = 128u + n * 32u + l, sco = 192u + n * 8u;\n"
+    "        for (uint b = 0u; b < bpr; ++b) {\n"
+    "            uint k_base = b * 256u + n * 128u + l;\n"
     "            ulong bo = (ulong)b * 210u;\n"
     "            device const uchar *bp0 = w0 + bo;\n"
     "            device const uchar *bp1 = w1 + bo;\n"
     "            device const uchar *bp2 = w2 + bo;\n"
     "            device const uchar *bp3 = w3 + bo;\n"
-    "            float d0 = (float)(*(device const half *)(bp0 + 208u));\n"
-    "            float d1 = h1 ? (float)(*(device const half *)(bp1 + 208u)) : 0.0f;\n"
-    "            float d2 = h2 ? (float)(*(device const half *)(bp2 + 208u)) : 0.0f;\n"
-    "            float d3 = h3 ? (float)(*(device const half *)(bp3 + 208u)) : 0.0f;\n"
-    "            uint qlo = n * 64u, qho = 128u + n * 32u, sco = 192u + n * 8u;\n"
-    "            uint l = l_start;\n"
-    "            float4 a0 = float4(*(device const packed_half4 *)(ag + k_base +  0u));\n"
-    "            float4 a1 = float4(*(device const packed_half4 *)(ag + k_base + 32u));\n"
-    "            float4 a2 = float4(*(device const packed_half4 *)(ag + k_base + 64u));\n"
-    "            float4 a3 = float4(*(device const packed_half4 *)(ag + k_base + 96u));\n"
-    "            float asum0 = a0.x + a0.y + a0.z + a0.w;\n"
-    "            float asum1 = a1.x + a1.y + a1.z + a1.w;\n"
-    "            float asum2 = a2.x + a2.y + a2.z + a2.w;\n"
-    "            float asum3 = a3.x + a3.y + a3.z + a3.w;\n"
-    "            uchar4 hv = zl_ld_u8x4_align2(bp0 + qho + l);\n"
-    "            uchar4 la = zl_ld_u8x4_align2(bp0 + qlo + l);\n"
-    "            uchar4 lb = zl_ld_u8x4_align2(bp0 + qlo + l + 32u);\n"
-    "            float s00 = fma(-32.0f, asum0, dot(a0, float4((la.x & 0x0Fu) | (((hv.x >> 0) & 3u) << 4), (la.y & 0x0Fu) | (((hv.y >> 0) & 3u) << 4), (la.z & 0x0Fu) | (((hv.z >> 0) & 3u) << 4), (la.w & 0x0Fu) | (((hv.w >> 0) & 3u) << 4))));\n"
-    "            float s01 = fma(-32.0f, asum1, dot(a1, float4((lb.x & 0x0Fu) | (((hv.x >> 2) & 3u) << 4), (lb.y & 0x0Fu) | (((hv.y >> 2) & 3u) << 4), (lb.z & 0x0Fu) | (((hv.z >> 2) & 3u) << 4), (lb.w & 0x0Fu) | (((hv.w >> 2) & 3u) << 4))));\n"
-    "            float s02 = fma(-32.0f, asum2, dot(a2, float4((la.x >> 4)    | (((hv.x >> 4) & 3u) << 4), (la.y >> 4)    | (((hv.y >> 4) & 3u) << 4), (la.z >> 4)    | (((hv.z >> 4) & 3u) << 4), (la.w >> 4)    | (((hv.w >> 4) & 3u) << 4))));\n"
-    "            float s03 = fma(-32.0f, asum3, dot(a3, float4((lb.x >> 4)    | (((hv.x >> 6) & 3u) << 4), (lb.y >> 4)    | (((hv.y >> 6) & 3u) << 4), (lb.z >> 4)    | (((hv.z >> 6) & 3u) << 4), (lb.w >> 4)    | (((hv.w >> 6) & 3u) << 4))));\n"
+    "            float2 a0 = float2(*(device const packed_half2 *)(ag + k_base +  0u));\n"
+    "            float2 a1 = float2(*(device const packed_half2 *)(ag + k_base + 32u));\n"
+    "            float2 a2 = float2(*(device const packed_half2 *)(ag + k_base + 64u));\n"
+    "            float2 a3 = float2(*(device const packed_half2 *)(ag + k_base + 96u));\n"
+    "            float asum0 = a0.x + a0.y, asum1 = a1.x + a1.y, asum2 = a2.x + a2.y, asum3 = a3.x + a3.y;\n"
+    "            ushort hvu = *(device const ushort *)(bp0 + qho);\n"
+    "            ushort lau = *(device const ushort *)(bp0 + qlo);\n"
+    "            ushort lbu = *(device const ushort *)(bp0 + qlo + 32u);\n"
+    "            uchar2 hv = as_type<uchar2>(hvu), la = as_type<uchar2>(lau), lb = as_type<uchar2>(lbu);\n"
+    "            float s00 = fma(-32.0f, asum0, dot(a0, float2((la.x & 0x0Fu) | (((hv.x >> 0) & 3u) << 4), (la.y & 0x0Fu) | (((hv.y >> 0) & 3u) << 4))));\n"
+    "            float s01 = fma(-32.0f, asum1, dot(a1, float2((lb.x & 0x0Fu) | (((hv.x >> 2) & 3u) << 4), (lb.y & 0x0Fu) | (((hv.y >> 2) & 3u) << 4))));\n"
+    "            float s02 = fma(-32.0f, asum2, dot(a2, float2((la.x >> 4)    | (((hv.x >> 4) & 3u) << 4), (la.y >> 4)    | (((hv.y >> 4) & 3u) << 4))));\n"
+    "            float s03 = fma(-32.0f, asum3, dot(a3, float2((lb.x >> 4)    | (((hv.x >> 6) & 3u) << 4), (lb.y >> 4)    | (((hv.y >> 6) & 3u) << 4))));\n"
     "            char4 sca = zl_ld_s8x4_align2((device const char *)(bp0 + sco));\n"
     "            char4 scb = zl_ld_s8x4_align2((device const char *)(bp0 + sco + 4u));\n"
     "            float4 scv = is ? float4(sca.y, sca.w, scb.y, scb.w) : float4(sca.x, sca.z, scb.x, scb.z);\n"
-    "            acc0 = fma(d0, dot(scv, float4(s00, s01, s02, s03)), acc0);\n"
+    "            acc0 = fma((float)(*(device const half *)(bp0 + 208u)), dot(scv, float4(s00, s01, s02, s03)), acc0);\n"
     "            if (h1) {\n"
-    "                hv = zl_ld_u8x4_align2(bp1 + qho + l); la = zl_ld_u8x4_align2(bp1 + qlo + l); lb = zl_ld_u8x4_align2(bp1 + qlo + l + 32u);\n"
-    "                float s10 = fma(-32.0f, asum0, dot(a0, float4((la.x & 0x0Fu) | (((hv.x >> 0) & 3u) << 4), (la.y & 0x0Fu) | (((hv.y >> 0) & 3u) << 4), (la.z & 0x0Fu) | (((hv.z >> 0) & 3u) << 4), (la.w & 0x0Fu) | (((hv.w >> 0) & 3u) << 4))));\n"
-    "                float s11 = fma(-32.0f, asum1, dot(a1, float4((lb.x & 0x0Fu) | (((hv.x >> 2) & 3u) << 4), (lb.y & 0x0Fu) | (((hv.y >> 2) & 3u) << 4), (lb.z & 0x0Fu) | (((hv.z >> 2) & 3u) << 4), (lb.w & 0x0Fu) | (((hv.w >> 2) & 3u) << 4))));\n"
-    "                float s12 = fma(-32.0f, asum2, dot(a2, float4((la.x >> 4)    | (((hv.x >> 4) & 3u) << 4), (la.y >> 4)    | (((hv.y >> 4) & 3u) << 4), (la.z >> 4)    | (((hv.z >> 4) & 3u) << 4), (la.w >> 4)    | (((hv.w >> 4) & 3u) << 4))));\n"
-    "                float s13 = fma(-32.0f, asum3, dot(a3, float4((lb.x >> 4)    | (((hv.x >> 6) & 3u) << 4), (lb.y >> 4)    | (((hv.y >> 6) & 3u) << 4), (lb.z >> 4)    | (((hv.z >> 6) & 3u) << 4), (lb.w >> 4)    | (((hv.w >> 6) & 3u) << 4))));\n"
+    "                hv = as_type<uchar2>(*(device const ushort *)(bp1 + qho));\n"
+    "                la = as_type<uchar2>(*(device const ushort *)(bp1 + qlo));\n"
+    "                lb = as_type<uchar2>(*(device const ushort *)(bp1 + qlo + 32u));\n"
+    "                s00 = fma(-32.0f, asum0, dot(a0, float2((la.x & 0x0Fu) | (((hv.x >> 0) & 3u) << 4), (la.y & 0x0Fu) | (((hv.y >> 0) & 3u) << 4))));\n"
+    "                s01 = fma(-32.0f, asum1, dot(a1, float2((lb.x & 0x0Fu) | (((hv.x >> 2) & 3u) << 4), (lb.y & 0x0Fu) | (((hv.y >> 2) & 3u) << 4))));\n"
+    "                s02 = fma(-32.0f, asum2, dot(a2, float2((la.x >> 4)    | (((hv.x >> 4) & 3u) << 4), (la.y >> 4)    | (((hv.y >> 4) & 3u) << 4))));\n"
+    "                s03 = fma(-32.0f, asum3, dot(a3, float2((lb.x >> 4)    | (((hv.x >> 6) & 3u) << 4), (lb.y >> 4)    | (((hv.y >> 6) & 3u) << 4))));\n"
     "                sca = zl_ld_s8x4_align2((device const char *)(bp1 + sco)); scb = zl_ld_s8x4_align2((device const char *)(bp1 + sco + 4u));\n"
     "                scv = is ? float4(sca.y, sca.w, scb.y, scb.w) : float4(sca.x, sca.z, scb.x, scb.z);\n"
-    "                acc1 = fma(d1, dot(scv, float4(s10, s11, s12, s13)), acc1);\n"
+    "                acc1 = fma((float)(*(device const half *)(bp1 + 208u)), dot(scv, float4(s00, s01, s02, s03)), acc1);\n"
     "            }\n"
     "            if (h2) {\n"
-    "                hv = zl_ld_u8x4_align2(bp2 + qho + l); la = zl_ld_u8x4_align2(bp2 + qlo + l); lb = zl_ld_u8x4_align2(bp2 + qlo + l + 32u);\n"
-    "                float s20 = fma(-32.0f, asum0, dot(a0, float4((la.x & 0x0Fu) | (((hv.x >> 0) & 3u) << 4), (la.y & 0x0Fu) | (((hv.y >> 0) & 3u) << 4), (la.z & 0x0Fu) | (((hv.z >> 0) & 3u) << 4), (la.w & 0x0Fu) | (((hv.w >> 0) & 3u) << 4))));\n"
-    "                float s21 = fma(-32.0f, asum1, dot(a1, float4((lb.x & 0x0Fu) | (((hv.x >> 2) & 3u) << 4), (lb.y & 0x0Fu) | (((hv.y >> 2) & 3u) << 4), (lb.z & 0x0Fu) | (((hv.z >> 2) & 3u) << 4), (lb.w & 0x0Fu) | (((hv.w >> 2) & 3u) << 4))));\n"
-    "                float s22 = fma(-32.0f, asum2, dot(a2, float4((la.x >> 4)    | (((hv.x >> 4) & 3u) << 4), (la.y >> 4)    | (((hv.y >> 4) & 3u) << 4), (la.z >> 4)    | (((hv.z >> 4) & 3u) << 4), (la.w >> 4)    | (((hv.w >> 4) & 3u) << 4))));\n"
-    "                float s23 = fma(-32.0f, asum3, dot(a3, float4((lb.x >> 4)    | (((hv.x >> 6) & 3u) << 4), (lb.y >> 4)    | (((hv.y >> 6) & 3u) << 4), (lb.z >> 4)    | (((hv.z >> 6) & 3u) << 4), (lb.w >> 4)    | (((hv.w >> 6) & 3u) << 4))));\n"
+    "                hv = as_type<uchar2>(*(device const ushort *)(bp2 + qho));\n"
+    "                la = as_type<uchar2>(*(device const ushort *)(bp2 + qlo));\n"
+    "                lb = as_type<uchar2>(*(device const ushort *)(bp2 + qlo + 32u));\n"
+    "                s00 = fma(-32.0f, asum0, dot(a0, float2((la.x & 0x0Fu) | (((hv.x >> 0) & 3u) << 4), (la.y & 0x0Fu) | (((hv.y >> 0) & 3u) << 4))));\n"
+    "                s01 = fma(-32.0f, asum1, dot(a1, float2((lb.x & 0x0Fu) | (((hv.x >> 2) & 3u) << 4), (lb.y & 0x0Fu) | (((hv.y >> 2) & 3u) << 4))));\n"
+    "                s02 = fma(-32.0f, asum2, dot(a2, float2((la.x >> 4)    | (((hv.x >> 4) & 3u) << 4), (la.y >> 4)    | (((hv.y >> 4) & 3u) << 4))));\n"
+    "                s03 = fma(-32.0f, asum3, dot(a3, float2((lb.x >> 4)    | (((hv.x >> 6) & 3u) << 4), (lb.y >> 4)    | (((hv.y >> 6) & 3u) << 4))));\n"
     "                sca = zl_ld_s8x4_align2((device const char *)(bp2 + sco)); scb = zl_ld_s8x4_align2((device const char *)(bp2 + sco + 4u));\n"
     "                scv = is ? float4(sca.y, sca.w, scb.y, scb.w) : float4(sca.x, sca.z, scb.x, scb.z);\n"
-    "                acc2 = fma(d2, dot(scv, float4(s20, s21, s22, s23)), acc2);\n"
+    "                acc2 = fma((float)(*(device const half *)(bp2 + 208u)), dot(scv, float4(s00, s01, s02, s03)), acc2);\n"
     "            }\n"
     "            if (h3) {\n"
-    "                hv = zl_ld_u8x4_align2(bp3 + qho + l); la = zl_ld_u8x4_align2(bp3 + qlo + l); lb = zl_ld_u8x4_align2(bp3 + qlo + l + 32u);\n"
-    "                float s30 = fma(-32.0f, asum0, dot(a0, float4((la.x & 0x0Fu) | (((hv.x >> 0) & 3u) << 4), (la.y & 0x0Fu) | (((hv.y >> 0) & 3u) << 4), (la.z & 0x0Fu) | (((hv.z >> 0) & 3u) << 4), (la.w & 0x0Fu) | (((hv.w >> 0) & 3u) << 4))));\n"
-    "                float s31 = fma(-32.0f, asum1, dot(a1, float4((lb.x & 0x0Fu) | (((hv.x >> 2) & 3u) << 4), (lb.y & 0x0Fu) | (((hv.y >> 2) & 3u) << 4), (lb.z & 0x0Fu) | (((hv.z >> 2) & 3u) << 4), (lb.w & 0x0Fu) | (((hv.w >> 2) & 3u) << 4))));\n"
-    "                float s32 = fma(-32.0f, asum2, dot(a2, float4((la.x >> 4)    | (((hv.x >> 4) & 3u) << 4), (la.y >> 4)    | (((hv.y >> 4) & 3u) << 4), (la.z >> 4)    | (((hv.z >> 4) & 3u) << 4), (la.w >> 4)    | (((hv.w >> 4) & 3u) << 4))));\n"
-    "                float s33 = fma(-32.0f, asum3, dot(a3, float4((lb.x >> 4)    | (((hv.x >> 6) & 3u) << 4), (lb.y >> 4)    | (((hv.y >> 6) & 3u) << 4), (lb.z >> 4)    | (((hv.z >> 6) & 3u) << 4), (lb.w >> 4)    | (((hv.w >> 6) & 3u) << 4))));\n"
+    "                hv = as_type<uchar2>(*(device const ushort *)(bp3 + qho));\n"
+    "                la = as_type<uchar2>(*(device const ushort *)(bp3 + qlo));\n"
+    "                lb = as_type<uchar2>(*(device const ushort *)(bp3 + qlo + 32u));\n"
+    "                s00 = fma(-32.0f, asum0, dot(a0, float2((la.x & 0x0Fu) | (((hv.x >> 0) & 3u) << 4), (la.y & 0x0Fu) | (((hv.y >> 0) & 3u) << 4))));\n"
+    "                s01 = fma(-32.0f, asum1, dot(a1, float2((lb.x & 0x0Fu) | (((hv.x >> 2) & 3u) << 4), (lb.y & 0x0Fu) | (((hv.y >> 2) & 3u) << 4))));\n"
+    "                s02 = fma(-32.0f, asum2, dot(a2, float2((la.x >> 4)    | (((hv.x >> 4) & 3u) << 4), (la.y >> 4)    | (((hv.y >> 4) & 3u) << 4))));\n"
+    "                s03 = fma(-32.0f, asum3, dot(a3, float2((lb.x >> 4)    | (((hv.x >> 6) & 3u) << 4), (lb.y >> 4)    | (((hv.y >> 6) & 3u) << 4))));\n"
     "                sca = zl_ld_s8x4_align2((device const char *)(bp3 + sco)); scb = zl_ld_s8x4_align2((device const char *)(bp3 + sco + 4u));\n"
     "                scv = is ? float4(sca.y, sca.w, scb.y, scb.w) : float4(sca.x, sca.z, scb.x, scb.z);\n"
-    "                acc3 = fma(d3, dot(scv, float4(s30, s31, s32, s33)), acc3);\n"
+    "                acc3 = fma((float)(*(device const half *)(bp3 + 208u)), dot(scv, float4(s00, s01, s02, s03)), acc3);\n"
     "            }\n"
     "        }\n"
     "    }\n"
@@ -5382,21 +5381,19 @@ static void zelo_gpu_matmul_gguf_multi3_impl(
             void *batch_ptrs[3] = { a_f16_ptr, w_u8_ptr, c_f32_ptr };
             size_t batch_lens[3] = { a_bytes, w_bytes, c_bytes };
             zelo_prepare_batch_locked(batch_ptrs, batch_lens, 3);
-            @autoreleasepool {
-                id<MTLBuffer> bufA = zelo_wrap_buffer_locked(a_f16_ptr, a_bytes, 0);
-                id<MTLBuffer> bufW = zelo_wrap_buffer_locked(w_u8_ptr, w_bytes, 0);
-                id<MTLBuffer> bufC = zelo_wrap_buffer_locked(c_f32_ptr, c_bytes, 1);
-                id<MTLComputePipelineState> pso = zelo_get_pipeline(ZELO_GGUF_MSL, kname);
-                zelo_ensure_encoder_locked();
-                zelo_enc_set_pso_locked(pso);
-                zelo_enc_set_buf_locked(bufA, 0);
-                zelo_enc_set_buf_locked(bufW, 1);
-                zelo_enc_set_buf_locked(bufC, 2);
-                zelo_enc_set_bytes_locked(&p, sizeof(p), 3);
-                NSUInteger groups = (NSUInteger)(((uint64_t)total_n - 1) / 8 + 1);
-                [g_active_enc dispatchThreadgroups:MTLSizeMake(groups, 1, 1)
-                             threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
-            }
+            id<MTLBuffer> bufA = zelo_wrap_buffer_locked(a_f16_ptr, a_bytes, 0);
+            id<MTLBuffer> bufW = zelo_wrap_buffer_locked(w_u8_ptr, w_bytes, 0);
+            id<MTLBuffer> bufC = zelo_wrap_buffer_locked(c_f32_ptr, c_bytes, 1);
+            id<MTLComputePipelineState> pso = zelo_get_pipeline(ZELO_GGUF_MSL, kname);
+            zelo_ensure_encoder_locked();
+            zelo_enc_set_pso_locked(pso);
+            zelo_enc_set_buf_locked(bufA, 0);
+            zelo_enc_set_buf_locked(bufW, 1);
+            zelo_enc_set_buf_locked(bufC, 2);
+            zelo_enc_set_bytes_locked(&p, sizeof(p), 3);
+            NSUInteger groups = (NSUInteger)(((uint64_t)total_n - 1) / 8 + 1);
+            [g_active_enc dispatchThreadgroups:MTLSizeMake(groups, 1, 1)
+                         threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
             pthread_mutex_unlock(&g_metal_mu);
             return;
         }
@@ -5715,6 +5712,149 @@ static const char *ZELO_UTIL_MSL =
     "            out_idx[0] = (long)ti;\n"
     "        }\n"
     "    }\n"
+    "}\n"
+    "\n"
+    "struct QkvRopeParams {\n"
+    "    uint layer;\n"
+    "    uint has_bias;\n"
+    "    uint layer_base;\n"
+    "    uint pos_offset;\n"
+    "    uint seq_len;\n"
+    "    uint d_model;\n"
+    "    uint kv_dim;\n"
+    "    uint head_dim;\n"
+    "    uint rope_neox;\n"
+    "};\n"
+    "\n"
+    "kernel void zl_qkv_rope_cache_f16(\n"
+    "    device float *q_out [[buffer(0)]],\n"
+    "    device half *k_cache [[buffer(1)]],\n"
+    "    device half *v_cache [[buffer(2)]],\n"
+    "    device const float *qkv [[buffer(3)]],\n"
+    "    device const float *bq_all [[buffer(4)]],\n"
+    "    device const float *bk_all [[buffer(5)]],\n"
+    "    device const float *bv_all [[buffer(6)]],\n"
+    "    device const float *rope_cos [[buffer(7)]],\n"
+    "    device const float *rope_sin [[buffer(8)]],\n"
+    "    constant QkvRopeParams &p [[buffer(9)]],\n"
+    "    uint2 gid [[thread_position_in_grid]])\n"
+    "{\n"
+    "    uint half_q = p.d_model >> 1;\n"
+    "    uint half_kv = p.kv_dim >> 1;\n"
+    "    uint total_pairs = half_q + half_kv;\n"
+    "    uint pair = gid.x;\n"
+    "    uint row = gid.y;\n"
+    "    if (pair >= total_pairs || row >= p.seq_len) return;\n"
+    "    uint qkv_dim = p.d_model + (p.kv_dim << 1);\n"
+    "    uint half_hd = p.head_dim >> 1;\n"
+    "    ulong row_qkv = (ulong)row * qkv_dim;\n"
+    "    ulong pos = (ulong)p.pos_offset + row;\n"
+    "    if (pair < half_q) {\n"
+    "        uint head = pair / half_hd;\n"
+    "        uint local_p = pair - head * half_hd;\n"
+    "        uint h_off = head * p.head_dim;\n"
+    "        float c_val = rope_cos[pos * half_hd + local_p];\n"
+    "        float s_val = rope_sin[pos * half_hd + local_p];\n"
+    "        uint i0 = (p.rope_neox == 1u) ? (h_off + local_p) : (h_off + (local_p << 1));\n"
+    "        uint i1 = (p.rope_neox == 1u) ? (i0 + half_hd) : (i0 + 1u);\n"
+    "        float x0 = qkv[row_qkv + i0];\n"
+    "        float x1 = qkv[row_qkv + i1];\n"
+    "        if (p.has_bias == 1u) {\n"
+    "            ulong bq_off = (ulong)p.layer * p.d_model;\n"
+    "            x0 += bq_all[bq_off + i0];\n"
+    "            x1 += bq_all[bq_off + i1];\n"
+    "        }\n"
+    "        ulong q_base = (ulong)row * p.d_model;\n"
+    "        q_out[q_base + i0] = fma(x0, c_val, -x1 * s_val);\n"
+    "        q_out[q_base + i1] = fma(x0, s_val,  x1 * c_val);\n"
+    "    } else {\n"
+    "        uint kv_pair = pair - half_q;\n"
+    "        uint head = kv_pair / half_hd;\n"
+    "        uint local_p = kv_pair - head * half_hd;\n"
+    "        uint h_off = head * p.head_dim;\n"
+    "        float c_val = rope_cos[pos * half_hd + local_p];\n"
+    "        float s_val = rope_sin[pos * half_hd + local_p];\n"
+    "        uint i0 = (p.rope_neox == 1u) ? (h_off + local_p) : (h_off + (local_p << 1));\n"
+    "        uint i1 = (p.rope_neox == 1u) ? (i0 + half_hd) : (i0 + 1u);\n"
+    "        ulong k_src = row_qkv + p.d_model;\n"
+    "        ulong v_src = k_src + p.kv_dim;\n"
+    "        float k0 = qkv[k_src + i0];\n"
+    "        float k1 = qkv[k_src + i1];\n"
+    "        float v0 = qkv[v_src + i0];\n"
+    "        float v1 = qkv[v_src + i1];\n"
+    "        if (p.has_bias == 1u) {\n"
+    "            ulong bkv_off = (ulong)p.layer * p.kv_dim;\n"
+    "            k0 += bk_all[bkv_off + i0];\n"
+    "            k1 += bk_all[bkv_off + i1];\n"
+    "            v0 += bv_all[bkv_off + i0];\n"
+    "            v1 += bv_all[bkv_off + i1];\n"
+    "        }\n"
+    "        ulong cache_base = (ulong)p.layer_base + pos * p.kv_dim;\n"
+    "        k_cache[cache_base + i0] = (half)fma(k0, c_val, -k1 * s_val);\n"
+    "        k_cache[cache_base + i1] = (half)fma(k0, s_val,  k1 * c_val);\n"
+    "        v_cache[cache_base + i0] = (half)v0;\n"
+    "        v_cache[cache_base + i1] = (half)v1;\n"
+    "    }\n"
+    "}\n"
+    "\n"
+    "struct SwigluParams {\n"
+    "    uint rows;\n"
+    "    uint d_ff;\n"
+    "};\n"
+    "\n"
+    "kernel void zl_swiglu_f16(\n"
+    "    device half *dst [[buffer(0)]],\n"
+    "    device const float *gu [[buffer(1)]],\n"
+    "    constant SwigluParams &p [[buffer(2)]],\n"
+    "    uint gid [[thread_position_in_grid]])\n"
+    "{\n"
+    "    uint d_ff = p.d_ff;\n"
+    "    if ((d_ff & 3u) == 0u) {\n"
+    "        uint d4 = d_ff >> 2;\n"
+    "        uint total4 = p.rows * d4;\n"
+    "        if (gid >= total4) return;\n"
+    "        uint r = gid / d4;\n"
+    "        uint c4 = gid - r * d4;\n"
+    "        ulong gu_base = (ulong)r * (ulong)(d_ff << 1);\n"
+    "        float4 g = ((device const float4 *)(gu + gu_base))[c4];\n"
+    "        float4 u = ((device const float4 *)(gu + gu_base + d_ff))[c4];\n"
+    "        float4 silu = g / (1.0f + exp(-g));\n"
+    "        ((device half4 *)dst)[gid] = half4(silu * u);\n"
+    "    } else {\n"
+    "        uint total = p.rows * d_ff;\n"
+    "        if (gid >= total) return;\n"
+    "        uint r = gid / d_ff;\n"
+    "        uint c = gid - r * d_ff;\n"
+    "        ulong gu_base = (ulong)r * (ulong)(d_ff << 1);\n"
+    "        float g = gu[gu_base + c];\n"
+    "        float u = gu[gu_base + d_ff + c];\n"
+    "        float silu = g / (1.0f + exp(-g));\n"
+    "        dst[gid] = (half)(silu * u);\n"
+    "    }\n"
+    "}\n"
+    "\n"
+    "struct EmbedOneParams {\n"
+    "    ulong src_off;\n"
+    "    uint d_model;\n"
+    "};\n"
+    "\n"
+    "kernel void zl_embed_one_f16(\n"
+    "    device float *dst [[buffer(0)]],\n"
+    "    device const half *embed [[buffer(1)]],\n"
+    "    constant EmbedOneParams &p [[buffer(2)]],\n"
+    "    uint gid [[thread_position_in_grid]])\n"
+    "{\n"
+    "    uint d_model = p.d_model;\n"
+    "    device const half *src = embed + p.src_off;\n"
+    "    if ((d_model & 3u) == 0u) {\n"
+    "        uint d4 = d_model >> 2;\n"
+    "        if (gid >= d4) return;\n"
+    "        half4 h = ((device const half4 *)src)[gid];\n"
+    "        ((device float4 *)dst)[gid] = float4(h);\n"
+    "    } else {\n"
+    "        if (gid >= d_model) return;\n"
+    "        dst[gid] = (float)src[gid];\n"
+    "    }\n"
     "}\n";
 
 typedef struct {
@@ -5757,21 +5897,19 @@ void zelo_gpu_rms_norm_f16(
     void *batch_ptrs[3] = { src_f32_ptr, gamma_f32_ptr, dst_f16_ptr };
     size_t batch_lens[3] = { src_bytes, gamma_bytes, dst_bytes };
     zelo_prepare_batch_locked(batch_ptrs, batch_lens, 3);
-    @autoreleasepool {
-        id<MTLBuffer> bufDst   = zelo_wrap_buffer_locked(dst_f16_ptr, dst_bytes, 1);
-        id<MTLBuffer> bufSrc   = zelo_wrap_buffer_locked(src_f32_ptr, src_bytes, 0);
-        id<MTLBuffer> bufGamma = zelo_wrap_buffer_locked(gamma_f32_ptr, gamma_bytes, 0);
-        id<MTLComputePipelineState> pso = zelo_get_pipeline(ZELO_UTIL_MSL, "zl_rms_norm_f16");
-        zelo_ensure_encoder_locked();
-        zelo_enc_set_pso_locked(pso);
-        zelo_enc_set_buf_locked(bufDst, 0);
-        zelo_enc_set_buf_locked(bufSrc, 1);
-        zelo_enc_set_buf_locked(bufGamma, 2);
-        zelo_enc_set_bytes_locked(&p, sizeof(p), 3);
-        NSUInteger tg_threads = (d_model < 1024) ? 128 : 256;
-        [g_active_enc dispatchThreadgroups:MTLSizeMake((NSUInteger)rows, 1, 1)
-                     threadsPerThreadgroup:MTLSizeMake(tg_threads, 1, 1)];
-    }
+    id<MTLBuffer> bufDst   = zelo_wrap_buffer_locked(dst_f16_ptr, dst_bytes, 1);
+    id<MTLBuffer> bufSrc   = zelo_wrap_buffer_locked(src_f32_ptr, src_bytes, 0);
+    id<MTLBuffer> bufGamma = zelo_wrap_buffer_locked(gamma_f32_ptr, gamma_bytes, 0);
+    id<MTLComputePipelineState> pso = zelo_get_pipeline(ZELO_UTIL_MSL, "zl_rms_norm_f16");
+    zelo_ensure_encoder_locked();
+    zelo_enc_set_pso_locked(pso);
+    zelo_enc_set_buf_locked(bufDst, 0);
+    zelo_enc_set_buf_locked(bufSrc, 1);
+    zelo_enc_set_buf_locked(bufGamma, 2);
+    zelo_enc_set_bytes_locked(&p, sizeof(p), 3);
+    NSUInteger tg_threads = (d_model < 1024) ? 128 : 256;
+    [g_active_enc dispatchThreadgroups:MTLSizeMake((NSUInteger)rows, 1, 1)
+                 threadsPerThreadgroup:MTLSizeMake(tg_threads, 1, 1)];
     pthread_mutex_unlock(&g_metal_mu);
 }
 
@@ -5806,23 +5944,21 @@ void zelo_gpu_residual_rms_norm_f16(
     void *batch_ptrs[4] = { x_f32_ptr, delta_f32_ptr, gamma_f32_ptr, dst_f16_ptr };
     size_t batch_lens[4] = { x_bytes, delta_bytes, gamma_bytes, dst_bytes };
     zelo_prepare_batch_locked(batch_ptrs, batch_lens, 4);
-    @autoreleasepool {
-        id<MTLBuffer> bufDst   = zelo_wrap_buffer_locked(dst_f16_ptr, dst_bytes, 1);
-        id<MTLBuffer> bufX     = zelo_wrap_buffer_locked(x_f32_ptr, x_bytes, 1);
-        id<MTLBuffer> bufDelta = zelo_wrap_buffer_locked(delta_f32_ptr, delta_bytes, 0);
-        id<MTLBuffer> bufGamma = zelo_wrap_buffer_locked(gamma_f32_ptr, gamma_bytes, 0);
-        id<MTLComputePipelineState> pso = zelo_get_pipeline(ZELO_UTIL_MSL, "zl_residual_rms_norm_f16");
-        zelo_ensure_encoder_locked();
-        zelo_enc_set_pso_locked(pso);
-        zelo_enc_set_buf_locked(bufDst, 0);
-        zelo_enc_set_buf_locked(bufX, 1);
-        zelo_enc_set_buf_locked(bufDelta, 2);
-        zelo_enc_set_buf_locked(bufGamma, 3);
-        zelo_enc_set_bytes_locked(&p, sizeof(p), 4);
-        NSUInteger tg_threads = (d_model < 1024) ? 128 : 256;
-        [g_active_enc dispatchThreadgroups:MTLSizeMake((NSUInteger)rows, 1, 1)
-                     threadsPerThreadgroup:MTLSizeMake(tg_threads, 1, 1)];
-    }
+    id<MTLBuffer> bufDst   = zelo_wrap_buffer_locked(dst_f16_ptr, dst_bytes, 1);
+    id<MTLBuffer> bufX     = zelo_wrap_buffer_locked(x_f32_ptr, x_bytes, 1);
+    id<MTLBuffer> bufDelta = zelo_wrap_buffer_locked(delta_f32_ptr, delta_bytes, 0);
+    id<MTLBuffer> bufGamma = zelo_wrap_buffer_locked(gamma_f32_ptr, gamma_bytes, 0);
+    id<MTLComputePipelineState> pso = zelo_get_pipeline(ZELO_UTIL_MSL, "zl_residual_rms_norm_f16");
+    zelo_ensure_encoder_locked();
+    zelo_enc_set_pso_locked(pso);
+    zelo_enc_set_buf_locked(bufDst, 0);
+    zelo_enc_set_buf_locked(bufX, 1);
+    zelo_enc_set_buf_locked(bufDelta, 2);
+    zelo_enc_set_buf_locked(bufGamma, 3);
+    zelo_enc_set_bytes_locked(&p, sizeof(p), 4);
+    NSUInteger tg_threads = (d_model < 1024) ? 128 : 256;
+    [g_active_enc dispatchThreadgroups:MTLSizeMake((NSUInteger)rows, 1, 1)
+                 threadsPerThreadgroup:MTLSizeMake(tg_threads, 1, 1)];
     pthread_mutex_unlock(&g_metal_mu);
 }
 
@@ -5844,18 +5980,234 @@ void zelo_gpu_argmax_f32(
     void *batch_ptrs[2] = { logits_f32_ptr, out_i64_ptr };
     size_t batch_lens[2] = { logits_bytes, out_bytes };
     zelo_prepare_batch_locked(batch_ptrs, batch_lens, 2);
-    @autoreleasepool {
-        id<MTLBuffer> bufOut    = zelo_wrap_buffer_locked(out_i64_ptr, out_bytes, 1);
-        id<MTLBuffer> bufLogits = zelo_wrap_buffer_locked(logits_f32_ptr, logits_bytes, 0);
-        id<MTLComputePipelineState> pso = zelo_get_pipeline(ZELO_UTIL_MSL, "zl_argmax_f32");
+    id<MTLBuffer> bufOut    = zelo_wrap_buffer_locked(out_i64_ptr, out_bytes, 1);
+    id<MTLBuffer> bufLogits = zelo_wrap_buffer_locked(logits_f32_ptr, logits_bytes, 0);
+    id<MTLComputePipelineState> pso = zelo_get_pipeline(ZELO_UTIL_MSL, "zl_argmax_f32");
+    zelo_ensure_encoder_locked();
+    zelo_enc_set_pso_locked(pso);
+    zelo_enc_set_buf_locked(bufOut, 0);
+    zelo_enc_set_buf_locked(bufLogits, 1);
+    zelo_enc_set_bytes_locked(&un, sizeof(un), 2);
+    [g_active_enc dispatchThreadgroups:MTLSizeMake(1, 1, 1)
+                 threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    pthread_mutex_unlock(&g_metal_mu);
+}
+
+typedef struct {
+    uint32_t layer;
+    uint32_t has_bias;
+    uint32_t layer_base;
+    uint32_t pos_offset;
+    uint32_t seq_len;
+    uint32_t d_model;
+    uint32_t kv_dim;
+    uint32_t head_dim;
+    uint32_t rope_neox;
+} ZlQkvRopeParams;
+
+void zelo_gpu_qkv_rope_cache_f16(
+    void *q_out_ptr, int64_t q_out_len,
+    void *k_cache_ptr, int64_t k_cache_len,
+    void *v_cache_ptr, int64_t v_cache_len,
+    void *qkv_ptr, int64_t qkv_len,
+    void *bq_ptr, int64_t bq_len,
+    void *bk_ptr, int64_t bk_len,
+    void *bv_ptr, int64_t bv_len,
+    void *cos_ptr, int64_t cos_len,
+    void *sin_ptr, int64_t sin_len,
+    int64_t layer, int64_t has_bias, int64_t layer_base, int64_t pos_offset,
+    int64_t seq_len, int64_t d_model, int64_t kv_dim, int64_t head_dim, int64_t rope_neox
+) {
+    if (seq_len <= 0 || d_model <= 0 || kv_dim <= 0 || head_dim <= 0) return;
+    if ((d_model & 1) != 0 || (kv_dim & 1) != 0 || (head_dim & 1) != 0 ||
+        pos_offset < 0 || layer < 0 || layer_base < 0) {
+        zelo_gpu_bounds_trap("gpu_qkv_rope_cache_f16.dims", d_model, kv_dim);
+    }
+    int64_t qkv_dim = d_model + kv_dim * 2;
+    int64_t half_hd = head_dim / 2;
+    int64_t total_pairs = d_model / 2 + kv_dim / 2;
+    (void)zelo_check_gpu_slice("gpu_qkv_rope_cache_f16.q_out", q_out_ptr, q_out_len, 0, seq_len, d_model, sizeof(float), UINT32_MAX, INT32_MAX);
+    (void)zelo_check_gpu_slice("gpu_qkv_rope_cache_f16.k_cache", k_cache_ptr, k_cache_len, layer_base + pos_offset * kv_dim, seq_len, kv_dim, 2, UINT32_MAX, INT32_MAX);
+    (void)zelo_check_gpu_slice("gpu_qkv_rope_cache_f16.v_cache", v_cache_ptr, v_cache_len, layer_base + pos_offset * kv_dim, seq_len, kv_dim, 2, UINT32_MAX, INT32_MAX);
+    (void)zelo_check_gpu_slice("gpu_qkv_rope_cache_f16.qkv", qkv_ptr, qkv_len, 0, seq_len, qkv_dim, sizeof(float), UINT32_MAX, INT32_MAX);
+    (void)zelo_check_gpu_slice("gpu_qkv_rope_cache_f16.cos", cos_ptr, cos_len, pos_offset * half_hd, seq_len, half_hd, sizeof(float), UINT32_MAX, INT32_MAX);
+    (void)zelo_check_gpu_slice("gpu_qkv_rope_cache_f16.sin", sin_ptr, sin_len, pos_offset * half_hd, seq_len, half_hd, sizeof(float), UINT32_MAX, INT32_MAX);
+    if (has_bias == 1) {
+        (void)zelo_check_gpu_slice("gpu_qkv_rope_cache_f16.bq", bq_ptr, bq_len, layer * d_model, 1, d_model, sizeof(float), UINT32_MAX, INT32_MAX);
+        (void)zelo_check_gpu_slice("gpu_qkv_rope_cache_f16.bk", bk_ptr, bk_len, layer * kv_dim, 1, kv_dim, sizeof(float), UINT32_MAX, INT32_MAX);
+        (void)zelo_check_gpu_slice("gpu_qkv_rope_cache_f16.bv", bv_ptr, bv_len, layer * kv_dim, 1, kv_dim, sizeof(float), UINT32_MAX, INT32_MAX);
+    }
+    size_t q_bytes   = (size_t)q_out_len * sizeof(float);
+    size_t k_bytes   = (size_t)k_cache_len * 2u;
+    size_t v_bytes   = (size_t)v_cache_len * 2u;
+    size_t qkv_bytes = (size_t)qkv_len * sizeof(float);
+    size_t cos_bytes = (size_t)cos_len * sizeof(float);
+    size_t sin_bytes = (size_t)sin_len * sizeof(float);
+
+    ZlQkvRopeParams p = {
+        (uint32_t)layer,
+        (uint32_t)(has_bias == 1 ? 1u : 0u),
+        (uint32_t)layer_base,
+        (uint32_t)pos_offset,
+        (uint32_t)seq_len,
+        (uint32_t)d_model,
+        (uint32_t)kv_dim,
+        (uint32_t)head_dim,
+        (uint32_t)(rope_neox == 1 ? 1u : 0u)
+    };
+
+    pthread_mutex_lock(&g_metal_mu);
+    zelo_metal_init_locked();
+    zelo_invalidate_q8_1_cache_locked();
+    if (has_bias == 1) {
+        size_t bq_bytes = (size_t)bq_len * sizeof(float);
+        size_t bk_bytes = (size_t)bk_len * sizeof(float);
+        size_t bv_bytes = (size_t)bv_len * sizeof(float);
+        void *batch_ptrs[9] = { q_out_ptr, k_cache_ptr, v_cache_ptr, qkv_ptr, bq_ptr, bk_ptr, bv_ptr, cos_ptr, sin_ptr };
+        size_t batch_lens[9] = { q_bytes, k_bytes, v_bytes, qkv_bytes, bq_bytes, bk_bytes, bv_bytes, cos_bytes, sin_bytes };
+        zelo_prepare_batch_locked(batch_ptrs, batch_lens, 9);
+        id<MTLBuffer> bufQ   = zelo_wrap_buffer_locked(q_out_ptr, q_bytes, 1);
+        id<MTLBuffer> bufK   = zelo_wrap_buffer_locked(k_cache_ptr, k_bytes, 1);
+        id<MTLBuffer> bufV   = zelo_wrap_buffer_locked(v_cache_ptr, v_bytes, 1);
+        id<MTLBuffer> bufQkv = zelo_wrap_buffer_locked(qkv_ptr, qkv_bytes, 0);
+        id<MTLBuffer> bufBq  = zelo_wrap_buffer_locked(bq_ptr, bq_bytes, 0);
+        id<MTLBuffer> bufBk  = zelo_wrap_buffer_locked(bk_ptr, bk_bytes, 0);
+        id<MTLBuffer> bufBv  = zelo_wrap_buffer_locked(bv_ptr, bv_bytes, 0);
+        id<MTLBuffer> bufCos = zelo_wrap_buffer_locked(cos_ptr, cos_bytes, 0);
+        id<MTLBuffer> bufSin = zelo_wrap_buffer_locked(sin_ptr, sin_bytes, 0);
+        id<MTLComputePipelineState> pso = zelo_get_pipeline(ZELO_UTIL_MSL, "zl_qkv_rope_cache_f16");
         zelo_ensure_encoder_locked();
         zelo_enc_set_pso_locked(pso);
-        zelo_enc_set_buf_locked(bufOut, 0);
-        zelo_enc_set_buf_locked(bufLogits, 1);
-        zelo_enc_set_bytes_locked(&un, sizeof(un), 2);
-        [g_active_enc dispatchThreadgroups:MTLSizeMake(1, 1, 1)
-                     threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        zelo_enc_set_buf_locked(bufQ, 0);
+        zelo_enc_set_buf_locked(bufK, 1);
+        zelo_enc_set_buf_locked(bufV, 2);
+        zelo_enc_set_buf_locked(bufQkv, 3);
+        zelo_enc_set_buf_locked(bufBq, 4);
+        zelo_enc_set_buf_locked(bufBk, 5);
+        zelo_enc_set_buf_locked(bufBv, 6);
+        zelo_enc_set_buf_locked(bufCos, 7);
+        zelo_enc_set_buf_locked(bufSin, 8);
+        zelo_enc_set_bytes_locked(&p, sizeof(p), 9);
+        NSUInteger tg_x = (total_pairs < 128) ? (NSUInteger)total_pairs : 128;
+        [g_active_enc dispatchThreads:MTLSizeMake((NSUInteger)total_pairs, (NSUInteger)seq_len, 1)
+                threadsPerThreadgroup:MTLSizeMake(tg_x, 1, 1)];
+    } else {
+        void *batch_ptrs[6] = { q_out_ptr, k_cache_ptr, v_cache_ptr, qkv_ptr, cos_ptr, sin_ptr };
+        size_t batch_lens[6] = { q_bytes, k_bytes, v_bytes, qkv_bytes, cos_bytes, sin_bytes };
+        zelo_prepare_batch_locked(batch_ptrs, batch_lens, 6);
+        id<MTLBuffer> bufQ   = zelo_wrap_buffer_locked(q_out_ptr, q_bytes, 1);
+        id<MTLBuffer> bufK   = zelo_wrap_buffer_locked(k_cache_ptr, k_bytes, 1);
+        id<MTLBuffer> bufV   = zelo_wrap_buffer_locked(v_cache_ptr, v_bytes, 1);
+        id<MTLBuffer> bufQkv = zelo_wrap_buffer_locked(qkv_ptr, qkv_bytes, 0);
+        id<MTLBuffer> bufCos = zelo_wrap_buffer_locked(cos_ptr, cos_bytes, 0);
+        id<MTLBuffer> bufSin = zelo_wrap_buffer_locked(sin_ptr, sin_bytes, 0);
+        id<MTLComputePipelineState> pso = zelo_get_pipeline(ZELO_UTIL_MSL, "zl_qkv_rope_cache_f16");
+        zelo_ensure_encoder_locked();
+        zelo_enc_set_pso_locked(pso);
+        zelo_enc_set_buf_locked(bufQ, 0);
+        zelo_enc_set_buf_locked(bufK, 1);
+        zelo_enc_set_buf_locked(bufV, 2);
+        zelo_enc_set_buf_locked(bufQkv, 3);
+        zelo_enc_set_buf_locked(bufQkv, 4);
+        zelo_enc_set_buf_locked(bufQkv, 5);
+        zelo_enc_set_buf_locked(bufQkv, 6);
+        zelo_enc_set_buf_locked(bufCos, 7);
+        zelo_enc_set_buf_locked(bufSin, 8);
+        zelo_enc_set_bytes_locked(&p, sizeof(p), 9);
+        NSUInteger tg_x = (total_pairs < 128) ? (NSUInteger)total_pairs : 128;
+        [g_active_enc dispatchThreads:MTLSizeMake((NSUInteger)total_pairs, (NSUInteger)seq_len, 1)
+                threadsPerThreadgroup:MTLSizeMake(tg_x, 1, 1)];
     }
+    pthread_mutex_unlock(&g_metal_mu);
+}
+
+typedef struct {
+    uint32_t rows;
+    uint32_t d_ff;
+} ZlSwigluParams;
+
+void zelo_gpu_swiglu_f16(
+    void *dst_f16_ptr, int64_t dst_len,
+    void *gu_f32_ptr, int64_t gu_len,
+    int64_t rows, int64_t d_ff
+) {
+    if (rows <= 0 || d_ff <= 0) return;
+    if (d_ff > INT64_MAX / 2) {
+        zelo_gpu_bounds_trap("gpu_swiglu_f16.d_ff", d_ff, 0);
+    }
+    (void)zelo_check_gpu_slice("gpu_swiglu_f16.dst", dst_f16_ptr, dst_len, 0, rows, d_ff, 2, UINT32_MAX, INT32_MAX);
+    (void)zelo_check_gpu_slice("gpu_swiglu_f16.gu",  gu_f32_ptr,  gu_len,  0, rows, d_ff * 2, sizeof(float), UINT32_MAX, INT32_MAX);
+    size_t dst_bytes = (size_t)dst_len * 2u;
+    size_t gu_bytes  = (size_t)gu_len * sizeof(float);
+
+    ZlSwigluParams p = { (uint32_t)rows, (uint32_t)d_ff };
+    NSUInteger n_threads = ((d_ff & 3) == 0)
+        ? (NSUInteger)((uint64_t)rows * (uint64_t)(d_ff >> 2))
+        : (NSUInteger)((uint64_t)rows * (uint64_t)d_ff);
+    NSUInteger tg_threads = (n_threads < 256) ? n_threads : 256;
+
+    pthread_mutex_lock(&g_metal_mu);
+    zelo_metal_init_locked();
+    zelo_invalidate_q8_1_cache_locked();
+    void *batch_ptrs[2] = { gu_f32_ptr, dst_f16_ptr };
+    size_t batch_lens[2] = { gu_bytes, dst_bytes };
+    zelo_prepare_batch_locked(batch_ptrs, batch_lens, 2);
+    id<MTLBuffer> bufDst = zelo_wrap_buffer_locked(dst_f16_ptr, dst_bytes, 1);
+    id<MTLBuffer> bufGu  = zelo_wrap_buffer_locked(gu_f32_ptr, gu_bytes, 0);
+    id<MTLComputePipelineState> pso = zelo_get_pipeline(ZELO_UTIL_MSL, "zl_swiglu_f16");
+    zelo_ensure_encoder_locked();
+    zelo_enc_set_pso_locked(pso);
+    zelo_enc_set_buf_locked(bufDst, 0);
+    zelo_enc_set_buf_locked(bufGu, 1);
+    zelo_enc_set_bytes_locked(&p, sizeof(p), 2);
+    [g_active_enc dispatchThreads:MTLSizeMake(n_threads, 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(tg_threads, 1, 1)];
+    pthread_mutex_unlock(&g_metal_mu);
+}
+
+typedef struct {
+    uint64_t src_off;
+    uint32_t d_model;
+    uint32_t pad;
+} ZlEmbedOneParams;
+
+void zelo_gpu_embed_one_f16(
+    void *dst_f32_ptr, int64_t dst_len,
+    void *embed_f16_ptr, int64_t embed_len,
+    int64_t tid, int64_t d_model
+) {
+    if (d_model <= 0) return;
+    if (tid < 0 || tid > INT64_MAX / d_model) {
+        zelo_gpu_bounds_trap("gpu_embed_one_f16.tid", tid, d_model);
+    }
+    int64_t src_off = tid * d_model;
+    (void)zelo_check_gpu_slice("gpu_embed_one_f16.dst",   dst_f32_ptr,   dst_len,   0,       1, d_model, sizeof(float), UINT32_MAX, INT32_MAX);
+    (void)zelo_check_gpu_slice("gpu_embed_one_f16.embed", embed_f16_ptr, embed_len, src_off, 1, d_model, 2, UINT32_MAX, INT32_MAX);
+    size_t dst_bytes   = (size_t)dst_len * sizeof(float);
+    size_t embed_bytes = (size_t)embed_len * 2u;
+
+    ZlEmbedOneParams p = { (uint64_t)src_off, (uint32_t)d_model, 0u };
+    NSUInteger n_threads = ((d_model & 3) == 0)
+        ? (NSUInteger)(d_model >> 2)
+        : (NSUInteger)d_model;
+    NSUInteger tg_threads = (n_threads < 256) ? n_threads : 256;
+
+    pthread_mutex_lock(&g_metal_mu);
+    zelo_metal_init_locked();
+    zelo_invalidate_q8_1_cache_locked();
+    void *batch_ptrs[2] = { embed_f16_ptr, dst_f32_ptr };
+    size_t batch_lens[2] = { embed_bytes, dst_bytes };
+    zelo_prepare_batch_locked(batch_ptrs, batch_lens, 2);
+    id<MTLBuffer> bufDst   = zelo_wrap_buffer_locked(dst_f32_ptr, dst_bytes, 1);
+    id<MTLBuffer> bufEmbed = zelo_wrap_buffer_locked(embed_f16_ptr, embed_bytes, 0);
+    id<MTLComputePipelineState> pso = zelo_get_pipeline(ZELO_UTIL_MSL, "zl_embed_one_f16");
+    zelo_ensure_encoder_locked();
+    zelo_enc_set_pso_locked(pso);
+    zelo_enc_set_buf_locked(bufDst, 0);
+    zelo_enc_set_buf_locked(bufEmbed, 1);
+    zelo_enc_set_bytes_locked(&p, sizeof(p), 2);
+    [g_active_enc dispatchThreads:MTLSizeMake(n_threads, 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(tg_threads, 1, 1)];
     pthread_mutex_unlock(&g_metal_mu);
 }
 

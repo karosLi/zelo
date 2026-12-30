@@ -6954,6 +6954,9 @@ fn builtin_return_type(name: &str, _args: &[(ParamMode, HirExpr)]) -> Option<Ty>
         | "gpu_matmul_gguf_gu_off"
         | "gpu_rms_norm_f16"
         | "gpu_residual_rms_norm_f16"
+        | "gpu_qkv_rope_cache_f16"
+        | "gpu_swiglu_f16"
+        | "gpu_embed_one_f16"
         | "gpu_argmax_f32"
         | "gpu_flash_attn_f16kv" | "gpu_flash_attn_f32kv" | "gpu_sync"
         | "gpu_barrier" | "__rt_sort_i64_slice" | "__rt_sort_u32_slice"
@@ -6987,7 +6990,7 @@ fn builtin_return_type(name: &str, _args: &[(ParamMode, HirExpr)]) -> Option<Ty>
         "__rt_empty_u8_slice" => Ty::Slice(Box::new(Ty::U8)),
         "__rt_json_tape_unescape" | "__rt_json_tape_stringify" | "__rt_json_query_path_str" => Ty::Str,
         "__rt_json_tape_key_eq" | "__rt_regex_is_match_slice" => Ty::Bool,
-        "__rt_json_tape_i64" | "__rt_affine_pow_u64" | "__rt_arith_sum_i64"
+        "__rt_json_tape_i64" | "__rt_json_lazy_obj_get_i64" | "__rt_affine_pow_u64" | "__rt_arith_sum_i64"
         | "__rt_affine_mod_sum" | "__rt_regex_compile" | "__rt_regex_find_span_slice"
         | "__rt_regex_count_matches_slice" | "__rt_regex_count_lines_slice"
         | "__rt_regex_par_count_lines_slice" | "__rt_regex_grep_file_count"

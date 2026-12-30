@@ -365,6 +365,27 @@ fn std_regex__grep_file_count(pattern: str, path: str) -> i64 with fs.Read {
         ],
         source: include_str!("../../../std/rt.zl"),
     },
+    StdModuleSpec {
+        name: "ui",
+        summary: "Zero-HTML-string declarative binary DOM/CSSOM/SVG/Canvas Wasm32 UI library (14 compact 32-bit opcodes in linear memory)",
+        exports: &[
+            ("ui_cmd_reset", "fn(base_addr: i32) -> void"),
+            ("ui_cmd_len", "fn(base_addr: i32) -> i32"),
+            ("ui_cmd_ptr", "fn(base_addr: i32) -> i32"),
+            ("ui_create_el", "fn(base_addr: i32, tag_code: i32) -> i32"),
+            ("ui_create_svg", "fn(base_addr: i32, tag_code: i32) -> i32"),
+            ("ui_append", "fn(base_addr: i32, parent_id: i32, child_id: i32) -> void"),
+            ("ui_set_text", "fn(base_addr: i32, node_id: i32, text_ptr: i32, text_len: i32) -> void"),
+            ("ui_set_attr", "fn(base_addr: i32, node_id: i32, k_ptr: i32, k_len: i32, v_ptr: i32, v_len: i32) -> void"),
+            ("ui_css_rule", "fn(base_addr: i32, sel_ptr: i32, sel_len: i32, decl_ptr: i32, decl_len: i32) -> void"),
+            ("ui_on_event", "fn(base_addr: i32, node_id: i32, evt_code: i32, handler_id: i32) -> void"),
+            ("ui_canvas_blit", "fn(base_addr: i32, node_id: i32, fb_ptr: i32, w: i32, h: i32) -> void"),
+            ("ui_patch_text", "fn(base_addr: i32, node_id: i32, text_ptr: i32, text_len: i32) -> void"),
+            ("ui_patch_style", "fn(base_addr: i32, node_id: i32, prop_ptr: i32, prop_len: i32, val_ptr: i32, val_len: i32) -> void"),
+            ("ui_commit_frame", "fn(base_addr: i32) -> void"),
+        ],
+        source: include_str!("../../../std/ui.zl"),
+    },
 ];
 
 pub const BUILTIN_ORD_PRELUDE: &str = r#"

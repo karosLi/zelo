@@ -59,6 +59,12 @@ pub fn emit_llvm_ir_with_metal_and_source(
     emit_llvm_ir_with_metal_source_and_opts(prog, proofs, aot_metallib, source_path, false)
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LlvmCodegenOpts {
+    pub no_c_runtime: bool,
+    pub strict_fp: bool,
+}
+
 pub fn emit_llvm_ir_with_metal_source_and_opts(
     prog: &HirProgram,
     proofs: &ProofReport,
@@ -66,7 +72,26 @@ pub fn emit_llvm_ir_with_metal_source_and_opts(
     source_path: Option<&Path>,
     no_c_runtime: bool,
 ) -> EmittedLlvm {
-    let mut ctx = ModuleCtx::new(prog, proofs, false, source_path, no_c_runtime);
+    emit_llvm_ir_with_codegen_opts(
+        prog,
+        proofs,
+        aot_metallib,
+        source_path,
+        LlvmCodegenOpts {
+            no_c_runtime,
+            strict_fp: false,
+        },
+    )
+}
+
+pub fn emit_llvm_ir_with_codegen_opts(
+    prog: &HirProgram,
+    proofs: &ProofReport,
+    aot_metallib: Option<&[u8]>,
+    source_path: Option<&Path>,
+    opts: LlvmCodegenOpts,
+) -> EmittedLlvm {
+    let mut ctx = ModuleCtx::new(prog, proofs, false, source_path, opts.no_c_runtime, opts.strict_fp);
     let ir = ctx.emit_module(aot_metallib);
     let combined_msl = ctx.build_combined_msl();
     EmittedLlvm { ir, combined_msl }
@@ -86,7 +111,7 @@ pub fn emit_llvm_ir_for_library_with_source(
     aot_metallib: Option<&[u8]>,
     source_path: Option<&Path>,
 ) -> EmittedLlvm {
-    let mut ctx = ModuleCtx::new(prog, proofs, true, source_path, false);
+    let mut ctx = ModuleCtx::new(prog, proofs, true, source_path, false, false);
     let ir = ctx.emit_module(aot_metallib);
     let combined_msl = ctx.build_combined_msl();
     EmittedLlvm { ir, combined_msl }
@@ -497,6 +522,7 @@ pub(crate) struct ModuleCtx<'a> {
     proofs: &'a ProofReport,
     is_library: bool,
     no_c_runtime: bool,
+    strict_fp: bool,
     exported_names: HashSet<String>,
     table_map: HashMap<String, &'a HirTable>,
     pub(crate) struct_map: HashMap<String, &'a HirStruct>,
@@ -531,6 +557,7 @@ impl<'a> ModuleCtx<'a> {
         is_library: bool,
         source_path: Option<&Path>,
         no_c_runtime: bool,
+        strict_fp: bool,
     ) -> Self {
         let mut table_map = HashMap::new();
         for t in &prog.tables {
@@ -581,6 +608,7 @@ impl<'a> ModuleCtx<'a> {
             proofs,
             is_library,
             no_c_runtime,
+            strict_fp,
             exported_names,
             table_map,
             struct_map,
@@ -902,6 +930,7 @@ declare i64 @zelo_json_stream_filter_sum_i64(ptr, i64, ptr, ptr, ptr, ptr)
 declare i64 @zelo_json_par_ndjson_filter_sum_i64(ptr, i64, ptr, ptr, ptr)
 declare i8 @zelo_json_tape_key_eq(ptr, i64, i64, ptr)
 declare i64 @zelo_json_tape_i64(ptr, i64, i64, i64)
+declare i64 @zelo_json_lazy_obj_get_i64(ptr, i64, i64, i64, ptr, i64)
 declare double @zelo_json_tape_f64(ptr, i64, i64, double)
 declare ptr @zelo_json_tape_stringify(ptr, i64, ptr, i64, i64)
 declare i64 @zelo_rt_affine_pow_u64(i64, i64, i64, i64) nounwind readnone
@@ -936,6 +965,9 @@ declare void @zelo_gpu_matmul_gguf_qkv_off(ptr, i64, i64, ptr, i64, i64, ptr, i6
 declare void @zelo_gpu_matmul_gguf_gu_off(ptr, i64, i64, ptr, i64, i64, ptr, i64, i64, i64, i64, i64, i64, i64, i64, i64)
 declare void @zelo_gpu_rms_norm_f16(ptr, i64, i64, ptr, i64, i64, ptr, i64, i64, i64, i64, float)
 declare void @zelo_gpu_residual_rms_norm_f16(ptr, i64, ptr, i64, ptr, i64, ptr, i64, i64, i64, i64, float)
+declare void @zelo_gpu_qkv_rope_cache_f16(ptr, i64, ptr, i64, ptr, i64, ptr, i64, ptr, i64, ptr, i64, ptr, i64, ptr, i64, ptr, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare void @zelo_gpu_swiglu_f16(ptr, i64, ptr, i64, i64, i64)
+declare void @zelo_gpu_embed_one_f16(ptr, i64, ptr, i64, i64, i64)
 declare void @zelo_gpu_argmax_f32(ptr, i64, ptr, i64, i64)
 declare void @zelo_gpu_flash_attn_f16kv(ptr, i64, i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, i64, i64, i64, i64, i64, i64)
 declare void @zelo_gpu_flash_attn_f32kv(ptr, i64, i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, i64, i64, i64, i64, i64, i64)
@@ -3656,21 +3688,24 @@ impl<'a, 'b> FnGen<'a, 'b> {
         let acc_next = inner_fg.fresh_tmp();
         let _ = writeln!(inner_fg.body, "  {} = load {}, ptr {}", acc_cur, ret_llvm, acc_slot);
         if is_fp {
+            let fadd = if inner_fg.mctx.strict_fp { "fadd" } else { "fadd fast" };
+            let fmul = if inner_fg.mctx.strict_fp { "fmul" } else { "fmul fast" };
+            let call_fp = if inner_fg.mctx.strict_fp { "call" } else { "call fast" };
             match op {
                 ReduceOp::Add => {
-                    let _ = writeln!(inner_fg.body, "  {} = fadd fast double {}, {}", acc_next, acc_cur, item);
+                    let _ = writeln!(inner_fg.body, "  {} = {} double {}, {}", acc_next, fadd, acc_cur, item);
                 }
                 ReduceOp::Mul => {
-                    let _ = writeln!(inner_fg.body, "  {} = fmul fast double {}, {}", acc_next, acc_cur, item);
+                    let _ = writeln!(inner_fg.body, "  {} = {} double {}, {}", acc_next, fmul, acc_cur, item);
                 }
                 ReduceOp::Min => {
-                    let _ = writeln!(inner_fg.body, "  {} = call fast double @llvm.minnum.f64(double {}, double {})", acc_next, acc_cur, item);
+                    let _ = writeln!(inner_fg.body, "  {} = {} double @llvm.minnum.f64(double {}, double {})", acc_next, call_fp, acc_cur, item);
                 }
                 ReduceOp::Max => {
-                    let _ = writeln!(inner_fg.body, "  {} = call fast double @llvm.maxnum.f64(double {}, double {})", acc_next, acc_cur, item);
+                    let _ = writeln!(inner_fg.body, "  {} = {} double @llvm.maxnum.f64(double {}, double {})", acc_next, call_fp, acc_cur, item);
                 }
                 ReduceOp::BitXor => {
-                    let _ = writeln!(inner_fg.body, "  {} = fadd fast double {}, {}", acc_next, acc_cur, item);
+                    let _ = writeln!(inner_fg.body, "  {} = {} double {}, {}", acc_next, fadd, acc_cur, item);
                 }
             }
         } else {
@@ -4053,12 +4088,22 @@ impl<'a, 'b> FnGen<'a, 'b> {
         }
         let res = self.fresh_tmp();
         let inst = if is_fp {
-            match op {
-                AssignOp::AddAssign => "fadd fast",
-                AssignOp::SubAssign => "fsub fast",
-                AssignOp::MulAssign => "fmul fast",
-                AssignOp::DivAssign => "fdiv fast",
-                AssignOp::Assign => unreachable!(),
+            if self.mctx.strict_fp {
+                match op {
+                    AssignOp::AddAssign => "fadd",
+                    AssignOp::SubAssign => "fsub",
+                    AssignOp::MulAssign => "fmul",
+                    AssignOp::DivAssign => "fdiv",
+                    AssignOp::Assign => unreachable!(),
+                }
+            } else {
+                match op {
+                    AssignOp::AddAssign => "fadd fast",
+                    AssignOp::SubAssign => "fsub fast",
+                    AssignOp::MulAssign => "fmul fast",
+                    AssignOp::DivAssign => "fdiv fast",
+                    AssignOp::Assign => unreachable!(),
+                }
             }
         } else {
             match op {
@@ -4229,11 +4274,15 @@ impl<'a, 'b> FnGen<'a, 'b> {
                     }
                 };
                 if is_fp {
+                    let fadd = if self.mctx.strict_fp { "fadd" } else { "fadd fast" };
+                    let fsub = if self.mctx.strict_fp { "fsub" } else { "fsub fast" };
+                    let fmul = if self.mctx.strict_fp { "fmul" } else { "fmul fast" };
+                    let fdiv = if self.mctx.strict_fp { "fdiv" } else { "fdiv fast" };
                     match op {
-                        BinOp::Add => writeln!(self.body, "  {} = fadd fast {} {}, {}", res, lty, lv, rv).unwrap(),
-                        BinOp::Sub => writeln!(self.body, "  {} = fsub fast {} {}, {}", res, lty, lv, rv).unwrap(),
-                        BinOp::Mul => writeln!(self.body, "  {} = fmul fast {} {}, {}", res, lty, lv, rv).unwrap(),
-                        BinOp::Div => writeln!(self.body, "  {} = fdiv fast {} {}, {}", res, lty, lv, rv).unwrap(),
+                        BinOp::Add => writeln!(self.body, "  {} = {} {} {}, {}", res, fadd, lty, lv, rv).unwrap(),
+                        BinOp::Sub => writeln!(self.body, "  {} = {} {} {}, {}", res, fsub, lty, lv, rv).unwrap(),
+                        BinOp::Mul => writeln!(self.body, "  {} = {} {} {}, {}", res, fmul, lty, lv, rv).unwrap(),
+                        BinOp::Div => writeln!(self.body, "  {} = {} {} {}, {}", res, fdiv, lty, lv, rv).unwrap(),
                         BinOp::Eq => writeln!(self.body, "  {} = fcmp oeq {} {}, {}", res, lty, lv, rv).unwrap(),
                         BinOp::Ne => writeln!(self.body, "  {} = fcmp one {} {}, {}", res, lty, lv, rv).unwrap(),
                         BinOp::Lt => writeln!(self.body, "  {} = fcmp olt {} {}, {}", res, lty, lv, rv).unwrap(),
@@ -6385,6 +6434,24 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let _ = writeln!(self.body, "  {} = call i64 @zelo_json_tape_i64(ptr {}, i64 {}, i64 {}, i64 {})", r, ptr, len, off, def);
                 return r;
             }
+            "__rt_json_lazy_obj_get_i64" => {
+                let raw = self.emit_expr(&args[0].1);
+                let off = self.emit_expr(&args[1].1);
+                let span_len = self.emit_expr(&args[2].1);
+                let key = self.emit_expr(&args[3].1);
+                let def = self.emit_expr(&args[4].1);
+                let len = self.fresh_tmp();
+                let ptr = self.fresh_tmp();
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 0", len, raw);
+                let _ = writeln!(self.body, "  {} = extractvalue %ZeloVec {}, 2", ptr, raw);
+                let _ = writeln!(
+                    self.body,
+                    "  {} = call i64 @zelo_json_lazy_obj_get_i64(ptr {}, i64 {}, i64 {}, i64 {}, ptr {}, i64 {})",
+                    r, ptr, len, off, span_len, key, def
+                );
+                return r;
+            }
             "__rt_json_tape_f64" => {
                 let raw = self.emit_expr(&args[0].1);
                 let off = self.emit_expr(&args[1].1);
@@ -7051,6 +7118,131 @@ impl<'a, 'b> FnGen<'a, 'b> {
                     self.body,
                     "  call void @zelo_gpu_residual_rms_norm_f16(ptr {}, i64 {}, ptr {}, i64 {}, ptr {}, i64 {}, ptr {}, i64 {}, i64 {}, i64 {}, i64 {}, float {})",
                     dst_ptr, dst_len, x_ptr, x_len, delta_ptr, delta_len, gamma_ptr, gamma_len, gamma_off, rows, d_model, rms_eps
+                );
+                self.gpu_dirty = true;
+                return "0".to_string();
+            }
+            "gpu_qkv_rope_cache_f16" if args.len() == 18 => {
+                let extract_vec = |this: &mut Self, e: &HirExpr| -> (String, String) {
+                    if let HirExprKind::Var(n) = &e.kind {
+                        let slot = this.locals[n].ptr.clone();
+                        let lp = this.fresh_tmp();
+                        let lv = this.fresh_tmp();
+                        let _ = writeln!(this.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 0", lp, slot);
+                        let _ = writeln!(this.body, "  {} = load i64, ptr {}", lv, lp);
+                        (this.load_vec_data_ptr(n), lv)
+                    } else {
+                        let vv = this.emit_expr(e);
+                        let sl = this.alloca_entry("gpu_qkv_vec", &e.ty);
+                        let _ = writeln!(this.body, "  store %ZeloVec {}, ptr {}", vv, sl);
+                        let lp = this.fresh_tmp();
+                        let lv = this.fresh_tmp();
+                        let dp = this.fresh_tmp();
+                        let dv = this.fresh_tmp();
+                        let _ = writeln!(this.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 0", lp, sl);
+                        let _ = writeln!(this.body, "  {} = load i64, ptr {}", lv, lp);
+                        let _ = writeln!(this.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 2", dp, sl);
+                        let _ = writeln!(this.body, "  {} = load ptr, ptr {}", dv, dp);
+                        (dv, lv)
+                    }
+                };
+                let (q_out_ptr, q_out_len) = extract_vec(self, &args[0].1);
+                let (k_ptr, k_len) = extract_vec(self, &args[1].1);
+                let (v_ptr, v_len) = extract_vec(self, &args[2].1);
+                let (qkv_ptr, qkv_len) = extract_vec(self, &args[3].1);
+                let (bq_ptr, bq_len) = extract_vec(self, &args[4].1);
+                let (bk_ptr, bk_len) = extract_vec(self, &args[5].1);
+                let (bv_ptr, bv_len) = extract_vec(self, &args[6].1);
+                let (cos_ptr, cos_len) = extract_vec(self, &args[7].1);
+                let (sin_ptr, sin_len) = extract_vec(self, &args[8].1);
+                let layer = self.emit_expr(&args[9].1);
+                let has_bias = self.emit_expr(&args[10].1);
+                let layer_base = self.emit_expr(&args[11].1);
+                let pos_offset = self.emit_expr(&args[12].1);
+                let seq_len = self.emit_expr(&args[13].1);
+                let d_model = self.emit_expr(&args[14].1);
+                let kv_dim = self.emit_expr(&args[15].1);
+                let head_dim = self.emit_expr(&args[16].1);
+                let rope_neox = self.emit_expr(&args[17].1);
+                let _ = writeln!(
+                    self.body,
+                    "  call void @zelo_gpu_qkv_rope_cache_f16(ptr {}, i64 {}, ptr {}, i64 {}, ptr {}, i64 {}, ptr {}, i64 {}, ptr {}, i64 {}, ptr {}, i64 {}, ptr {}, i64 {}, ptr {}, i64 {}, ptr {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {})",
+                    q_out_ptr, q_out_len, k_ptr, k_len, v_ptr, v_len,
+                    qkv_ptr, qkv_len, bq_ptr, bq_len, bk_ptr, bk_len,
+                    bv_ptr, bv_len, cos_ptr, cos_len, sin_ptr, sin_len,
+                    layer, has_bias, layer_base, pos_offset, seq_len, d_model, kv_dim, head_dim, rope_neox
+                );
+                self.gpu_dirty = true;
+                return "0".to_string();
+            }
+            "gpu_swiglu_f16" if args.len() == 4 => {
+                let extract_vec = |this: &mut Self, e: &HirExpr| -> (String, String) {
+                    if let HirExprKind::Var(n) = &e.kind {
+                        let slot = this.locals[n].ptr.clone();
+                        let lp = this.fresh_tmp();
+                        let lv = this.fresh_tmp();
+                        let _ = writeln!(this.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 0", lp, slot);
+                        let _ = writeln!(this.body, "  {} = load i64, ptr {}", lv, lp);
+                        (this.load_vec_data_ptr(n), lv)
+                    } else {
+                        let vv = this.emit_expr(e);
+                        let sl = this.alloca_entry("gpu_swiglu_vec", &e.ty);
+                        let _ = writeln!(this.body, "  store %ZeloVec {}, ptr {}", vv, sl);
+                        let lp = this.fresh_tmp();
+                        let lv = this.fresh_tmp();
+                        let dp = this.fresh_tmp();
+                        let dv = this.fresh_tmp();
+                        let _ = writeln!(this.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 0", lp, sl);
+                        let _ = writeln!(this.body, "  {} = load i64, ptr {}", lv, lp);
+                        let _ = writeln!(this.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 2", dp, sl);
+                        let _ = writeln!(this.body, "  {} = load ptr, ptr {}", dv, dp);
+                        (dv, lv)
+                    }
+                };
+                let (dst_ptr, dst_len) = extract_vec(self, &args[0].1);
+                let (gu_ptr, gu_len) = extract_vec(self, &args[1].1);
+                let rows = self.emit_expr(&args[2].1);
+                let d_ff = self.emit_expr(&args[3].1);
+                let _ = writeln!(
+                    self.body,
+                    "  call void @zelo_gpu_swiglu_f16(ptr {}, i64 {}, ptr {}, i64 {}, i64 {}, i64 {})",
+                    dst_ptr, dst_len, gu_ptr, gu_len, rows, d_ff
+                );
+                self.gpu_dirty = true;
+                return "0".to_string();
+            }
+            "gpu_embed_one_f16" if args.len() == 4 => {
+                let extract_vec = |this: &mut Self, e: &HirExpr| -> (String, String) {
+                    if let HirExprKind::Var(n) = &e.kind {
+                        let slot = this.locals[n].ptr.clone();
+                        let lp = this.fresh_tmp();
+                        let lv = this.fresh_tmp();
+                        let _ = writeln!(this.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 0", lp, slot);
+                        let _ = writeln!(this.body, "  {} = load i64, ptr {}", lv, lp);
+                        (this.load_vec_data_ptr(n), lv)
+                    } else {
+                        let vv = this.emit_expr(e);
+                        let sl = this.alloca_entry("gpu_emb1_vec", &e.ty);
+                        let _ = writeln!(this.body, "  store %ZeloVec {}, ptr {}", vv, sl);
+                        let lp = this.fresh_tmp();
+                        let lv = this.fresh_tmp();
+                        let dp = this.fresh_tmp();
+                        let dv = this.fresh_tmp();
+                        let _ = writeln!(this.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 0", lp, sl);
+                        let _ = writeln!(this.body, "  {} = load i64, ptr {}", lv, lp);
+                        let _ = writeln!(this.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 2", dp, sl);
+                        let _ = writeln!(this.body, "  {} = load ptr, ptr {}", dv, dp);
+                        (dv, lv)
+                    }
+                };
+                let (dst_ptr, dst_len) = extract_vec(self, &args[0].1);
+                let (emb_ptr, emb_len) = extract_vec(self, &args[1].1);
+                let tid = self.emit_expr(&args[2].1);
+                let d_model = self.emit_expr(&args[3].1);
+                let _ = writeln!(
+                    self.body,
+                    "  call void @zelo_gpu_embed_one_f16(ptr {}, i64 {}, ptr {}, i64 {}, i64 {}, i64 {})",
+                    dst_ptr, dst_len, emb_ptr, emb_len, tid, d_model
                 );
                 self.gpu_dirty = true;
                 return "0".to_string();
@@ -9145,10 +9337,14 @@ hash:
   %h7 = and i64 %h, 127
   %h2 = trunc i64 %h7 to i8
   %h128 = zext i64 %h to i128
-  %c128 = zext i64 %cap to i128
+  %cap_grp = lshr i64 %cap, 4
+  %c128 = zext i64 %cap_grp to i128
   %prod = mul nuw i128 %h128, %c128
   %pos128 = lshr i128 %prod, 64
-  %pos0 = trunc i128 %pos128 to i64
+  %pos_grp = trunc i128 %pos128 to i64
+  %pos0 = shl i64 %pos_grp, 4
+  %pf_ptr = getelementptr inbounds %ZeloMapKV, ptr %kvs, i64 %pos0
+  call void @llvm.prefetch.p0(ptr %pf_ptr, i32 1, i32 3, i32 1)
   %no_tomb = icmp eq i64 %tomb, 0
   br i1 %no_tomb, label %fast_probe, label %slow_probe
 fast_probe:
@@ -9161,10 +9357,7 @@ fast_check_m:
   %fmask = phi i64 [ %fm0, %fast_probe ], [ %fnmask, %fast_next_m ]
   %ftz = call i64 @llvm.cttz.i64(i64 %fmask, i1 true)
   %flane = lshr i64 %ftz, 2
-  %fraw_idx = add i64 %fpos, %flane
-  %fov = icmp uge i64 %fraw_idx, %cap
-  %fw_idx = sub i64 %fraw_idx, %cap
-  %fidx = select i1 %fov, i64 %fw_idx, i64 %fraw_idx
+  %fidx = add i64 %fpos, %flane
   %fep = getelementptr inbounds %ZeloMapKV, ptr %kvs, i64 %fidx
   %fek = load i64, ptr %fep, align 8
   %feq = icmp eq i64 %fek, %key
@@ -9185,11 +9378,9 @@ fast_after_m:
 fast_insert:
   %fetz = call i64 @llvm.cttz.i64(i64 %fem, i1 true)
   %felane = lshr i64 %fetz, 2
-  %feraw = add i64 %fpos, %felane
-  %feov = icmp uge i64 %feraw, %cap
-  %few = sub i64 %feraw, %cap
-  %fdst = select i1 %feov, i64 %few, i64 %feraw
-  call void @__zelo_swiss_set_ctrl(ptr %ctrl, i64 %cap, i64 %fdst, i8 %h2)
+  %fdst = add i64 %fpos, %felane
+  %fdcp = getelementptr inbounds i8, ptr %ctrl, i64 %fdst
+  store i8 %h2, ptr %fdcp, align 1
   %fdk = getelementptr inbounds %ZeloMapKV, ptr %kvs, i64 %fdst
   store i64 %key, ptr %fdk, align 8
   %fdv = getelementptr inbounds %ZeloMapKV, ptr %kvs, i64 %fdst, i32 1
@@ -9203,9 +9394,8 @@ fast_insert:
   br label %done
 fast_next_grp:
   %fp_add = add i64 %fpos, 16
-  %fp_ov = icmp uge i64 %fp_add, %cap
-  %fp_sub = sub i64 %fp_add, %cap
-  %fnpos = select i1 %fp_ov, i64 %fp_sub, i64 %fp_add
+  %fp_ov = icmp eq i64 %fp_add, %cap
+  %fnpos = select i1 %fp_ov, i64 0, i64 %fp_add
   br label %fast_probe
 slow_probe:
   %spos = phi i64 [ %pos0, %hash ], [ %snpos, %slow_next_grp ]
@@ -9218,10 +9408,7 @@ slow_check_m:
   %smask = phi i64 [ %sm0, %slow_probe ], [ %snmask, %slow_next_m ]
   %stz = call i64 @llvm.cttz.i64(i64 %smask, i1 true)
   %slane = lshr i64 %stz, 2
-  %sraw_idx = add i64 %spos, %slane
-  %sov = icmp uge i64 %sraw_idx, %cap
-  %sw_idx = sub i64 %sraw_idx, %cap
-  %sidx = select i1 %sov, i64 %sw_idx, i64 %sraw_idx
+  %sidx = add i64 %spos, %slane
   %sep = getelementptr inbounds %ZeloMapKV, ptr %kvs, i64 %sidx
   %sek = load i64, ptr %sep, align 8
   %seq = icmp eq i64 %sek, %key
@@ -9245,10 +9432,7 @@ slow_find_avail:
 slow_set_avail:
   %satz = call i64 @llvm.cttz.i64(i64 %sam, i1 true)
   %salane = lshr i64 %satz, 2
-  %saraw = add i64 %spos, %salane
-  %saov = icmp uge i64 %saraw, %cap
-  %saw = sub i64 %saraw, %cap
-  %sa_idx = select i1 %saov, i64 %saw, i64 %saraw
+  %sa_idx = add i64 %spos, %salane
   br label %slow_chk_emp
 slow_chk_emp:
   %fa_next = phi i64 [ %fa_in, %slow_after_m ], [ -1, %slow_find_avail ], [ %sa_idx, %slow_set_avail ]
@@ -9271,7 +9455,8 @@ dec_tomb:
   store i64 %st1, ptr %tomb_p, align 8
   br label %slow_store
 slow_store:
-  call void @__zelo_swiss_set_ctrl(ptr %ctrl, i64 %cap, i64 %fa_next, i8 %h2)
+  %sdcp = getelementptr inbounds i8, ptr %ctrl, i64 %fa_next
+  store i8 %h2, ptr %sdcp, align 1
   %sdk = getelementptr inbounds %ZeloMapKV, ptr %kvs, i64 %fa_next
   store i64 %key, ptr %sdk, align 8
   %sdv = getelementptr inbounds %ZeloMapKV, ptr %kvs, i64 %fa_next, i32 1
@@ -9282,9 +9467,8 @@ slow_store:
   br label %done
 slow_next_grp:
   %sp_add = add i64 %spos, 16
-  %sp_ov = icmp uge i64 %sp_add, %cap
-  %sp_sub = sub i64 %sp_add, %cap
-  %snpos = select i1 %sp_ov, i64 %sp_sub, i64 %sp_add
+  %sp_ov = icmp eq i64 %sp_add, %cap
+  %snpos = select i1 %sp_ov, i64 0, i64 %sp_add
   br label %slow_probe
 done:
   ret void
@@ -9325,10 +9509,14 @@ hash:
   %h7 = and i64 %h, 127
   %h2 = trunc i64 %h7 to i8
   %h128 = zext i64 %h to i128
-  %c128 = zext i64 %cap to i128
+  %cap_grp = lshr i64 %cap, 4
+  %c128 = zext i64 %cap_grp to i128
   %prod = mul nuw i128 %h128, %c128
   %pos128 = lshr i128 %prod, 64
-  %pos0 = trunc i128 %pos128 to i64
+  %pos_grp = trunc i128 %pos128 to i64
+  %pos0 = shl i64 %pos_grp, 4
+  %pf_ptr = getelementptr inbounds %ZeloMapKV, ptr %kvs, i64 %pos0
+  call void @llvm.prefetch.p0(ptr %pf_ptr, i32 0, i32 3, i32 1)
   br label %probe
 probe:
   %pos = phi i64 [ %pos0, %hash ], [ %npos, %next_grp ]
@@ -9340,10 +9528,7 @@ check_m:
   %mask = phi i64 [ %m0, %probe ], [ %nmask, %next_m ]
   %tz = call i64 @llvm.cttz.i64(i64 %mask, i1 true)
   %lane = lshr i64 %tz, 2
-  %raw_idx = add i64 %pos, %lane
-  %ov = icmp uge i64 %raw_idx, %cap
-  %w_idx = sub i64 %raw_idx, %cap
-  %idx = select i1 %ov, i64 %w_idx, i64 %raw_idx
+  %idx = add i64 %pos, %lane
   %ep = getelementptr inbounds %ZeloMapKV, ptr %kvs, i64 %idx
   %ek = load i64, ptr %ep, align 8
   %eq = icmp eq i64 %ek, %key
@@ -9363,9 +9548,8 @@ after_m:
   br i1 %has_e, label %ret_def, label %next_grp
 next_grp:
   %p_add = add i64 %pos, 16
-  %p_ov = icmp uge i64 %p_add, %cap
-  %p_sub = sub i64 %p_add, %cap
-  %npos = select i1 %p_ov, i64 %p_sub, i64 %p_add
+  %p_ov = icmp eq i64 %p_add, %cap
+  %npos = select i1 %p_ov, i64 0, i64 %p_add
   br label %probe
 ret_def:
   ret i64 %def_val
@@ -9406,10 +9590,14 @@ hash:
   %h7 = and i64 %h, 127
   %h2 = trunc i64 %h7 to i8
   %h128 = zext i64 %h to i128
-  %c128 = zext i64 %cap to i128
+  %cap_grp = lshr i64 %cap, 4
+  %c128 = zext i64 %cap_grp to i128
   %prod = mul nuw i128 %h128, %c128
   %pos128 = lshr i128 %prod, 64
-  %pos0 = trunc i128 %pos128 to i64
+  %pos_grp = trunc i128 %pos128 to i64
+  %pos0 = shl i64 %pos_grp, 4
+  %pf_ptr = getelementptr inbounds %ZeloMapKV, ptr %kvs, i64 %pos0
+  call void @llvm.prefetch.p0(ptr %pf_ptr, i32 0, i32 3, i32 1)
   br label %probe
 probe:
   %pos = phi i64 [ %pos0, %hash ], [ %npos, %next_grp ]
@@ -9421,10 +9609,7 @@ check_m:
   %mask = phi i64 [ %m0, %probe ], [ %nmask, %next_m ]
   %tz = call i64 @llvm.cttz.i64(i64 %mask, i1 true)
   %lane = lshr i64 %tz, 2
-  %raw_idx = add i64 %pos, %lane
-  %ov = icmp uge i64 %raw_idx, %cap
-  %w_idx = sub i64 %raw_idx, %cap
-  %idx = select i1 %ov, i64 %w_idx, i64 %raw_idx
+  %idx = add i64 %pos, %lane
   %ep = getelementptr inbounds %ZeloMapKV, ptr %kvs, i64 %idx
   %ek = load i64, ptr %ep, align 8
   %eq = icmp eq i64 %ek, %key
@@ -9442,9 +9627,8 @@ after_m:
   br i1 %has_e, label %ret0, label %next_grp
 next_grp:
   %p_add = add i64 %pos, 16
-  %p_ov = icmp uge i64 %p_add, %cap
-  %p_sub = sub i64 %p_add, %cap
-  %npos = select i1 %p_ov, i64 %p_sub, i64 %p_add
+  %p_ov = icmp eq i64 %p_add, %cap
+  %npos = select i1 %p_ov, i64 0, i64 %p_add
   br label %probe
 ret0:
   ret i8 0
@@ -9486,10 +9670,14 @@ hash:
   %h7 = and i64 %h, 127
   %h2 = trunc i64 %h7 to i8
   %h128 = zext i64 %h to i128
-  %c128 = zext i64 %cap to i128
+  %cap_grp = lshr i64 %cap, 4
+  %c128 = zext i64 %cap_grp to i128
   %prod = mul nuw i128 %h128, %c128
   %pos128 = lshr i128 %prod, 64
-  %pos0 = trunc i128 %pos128 to i64
+  %pos_grp = trunc i128 %pos128 to i64
+  %pos0 = shl i64 %pos_grp, 4
+  %pf_ptr = getelementptr inbounds %ZeloMapKV, ptr %kvs, i64 %pos0
+  call void @llvm.prefetch.p0(ptr %pf_ptr, i32 0, i32 3, i32 1)
   br label %probe
 probe:
   %pos = phi i64 [ %pos0, %hash ], [ %npos, %next_grp ]
@@ -9501,16 +9689,14 @@ check_m:
   %mask = phi i64 [ %m0, %probe ], [ %nmask, %next_m ]
   %tz = call i64 @llvm.cttz.i64(i64 %mask, i1 true)
   %lane = lshr i64 %tz, 2
-  %raw_idx = add i64 %pos, %lane
-  %ov = icmp uge i64 %raw_idx, %cap
-  %w_idx = sub i64 %raw_idx, %cap
-  %idx = select i1 %ov, i64 %w_idx, i64 %raw_idx
+  %idx = add i64 %pos, %lane
   %ep = getelementptr inbounds %ZeloMapKV, ptr %kvs, i64 %idx
   %ek = load i64, ptr %ep, align 8
   %eq = icmp eq i64 %ek, %key
   br i1 %eq, label %found, label %next_m
 found:
-  call void @__zelo_swiss_set_ctrl(ptr %ctrl, i64 %cap, i64 %idx, i8 -2)
+  %fdp = getelementptr inbounds i8, ptr %ctrl, i64 %idx
+  store i8 -2, ptr %fdp, align 1
   %t0 = load i64, ptr %tomb_p, align 8
   %t1 = add i64 %t0, 1
   store i64 %t1, ptr %tomb_p, align 8
@@ -9529,9 +9715,8 @@ after_m:
   br i1 %has_e, label %ret0, label %next_grp
 next_grp:
   %p_add = add i64 %pos, 16
-  %p_ov = icmp uge i64 %p_add, %cap
-  %p_sub = sub i64 %p_add, %cap
-  %npos = select i1 %p_ov, i64 %p_sub, i64 %p_add
+  %p_ov = icmp eq i64 %p_add, %cap
+  %npos = select i1 %p_ov, i64 0, i64 %p_add
   br label %probe
 ret0:
   ret i8 0

@@ -36,7 +36,7 @@ pub fn optimize_program_with_flags(
     if allow_closed_form && allow_alg_opt {
         loop_closed_form::run_loop_closed_form(prog, &mut stats);
     }
-    egraph::run_egraph_pass(prog, &mut stats);
+    egraph::run_egraph_pass_with_opts(prog, &mut stats, allow_alg_opt);
     stats
 }
 

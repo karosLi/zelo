@@ -4,6 +4,43 @@ All notable changes to **Zelo** (`karosLi/zelo`) are documented in this file.
 
 ---
 
+## [2.3.0] - 2026-12-30
+
+### Head-to-Head vs `yetone/ichor` 0.1.1: NEON `PMULL` + Nibble-LUT SIMD-JSON, Group-Aligned SwissTable, Stage 2 Octagon DBM + Wasm32 Emitter, Binary-DOM `std.ui` & Metal 4 Vectorized LLM
+
+- **CPU Runtime & Stdlib (`runtime/zelo_rt.c`, `std/json.zl`, `crates/zelo-codegen-llvm/src/ir_gen.rs`)**:
+  - Added **ARM64 64-byte NEON + `PMULL` (`vmull_p64`) + `vqtbl1q_u8` Nibble-LUT SIMD-JSON** with **2-tier lazy-subtree indexed tape** (Tag `8` O(1) root array + Tags `9`/`10` lazy spans + zero-alloc `inline_entry` in `std/json.zl`), `{ -> "key" -> :` / `, -> "key" -> :` bit-pop fast fusion, inline positive integer fast scan, and C fast-path `zelo_json_lazy_obj_get_i64` (`__rt_json_lazy_obj_get_i64`, `JsonDoc.at_get_i64`):
+    - **`json`** dropped from **11.32 ms @ 18.81 MiB** (v2.2.0) to **6.08 ms @ 9.67 MiB** (**1.60×** Grace 9.72 ms, **0.99×** Ichor 6.04 ms with lower RSS!).
+    - **`json_strict`** (100k `score` sum = `499950000`) dropped to **8.14 ms @ 9.67 MiB** (`0.91×` Ichor 7.43 ms @ 9.73 MiB).
+  - Upgraded **SwissTable `Map<K, V>`** (`runtime/zelo_rt.c` + synced `INLINE_ZELO_MAP_IR` in `ir_gen.rs`) to **16-byte group-aligned probing** (`zelo_map_group_pos(h, cap)`), removing all inner-loop wrap branches and mirrored-tail stores, and adding `llvm.prefetch.p0` / `__builtin_prefetch` (`mapint`: **21.26 → 18.07 ms**, **1.29×** Grace, **0.84×** Ichor).
+  - **Octagon Verifier (`crates/zelo-verify/src/verifier.rs`)**: Fixed premature lvalue `forget` in `abstract_exec_block` and added monotone square loop guard (`while p * p < n` / `<=`) — **`sieve_50m` now reports `3/3 bounds elided` (`390 us`)**.
+  - **Strict IEEE-754 `--no-alg-opt` (`crates/zelo-opt/src/egraph.rs`, `crates/zelo-opt/src/lib.rs`, `crates/zelo-codegen-llvm/src/ir_gen.rs`, `crates/zelo-cli/src/main.rs`)**: Added `strict_fp` flag removing `fast` math flags and gated `ENode::Fma` contraction on `allow_alg_opt`, achieving **bit-exact `mandelbrot` = `329048732`** matching `clang -O3 -ffp-contract=off` and `ichor 0.1.1`.
+- **Same-Machine Apple M5 Pro Head-to-Head vs `ichor 0.1.1` & `grace 0.2.17` (7 ABBA rounds, 100% bit-exact parity, `scratch/v23_vs_ichor_results.json`)**:
+  - **Track 2 (8 Stdlib)**: `crc32c` **12.43 ms** (**1.14×** Ichor / **1.12×** Grace), `sha256` **27.71 ms** (**1.00×** / **1.01×**), `base64` **14.68 ms** (**1.02×** / **1.10×**), `sort` **12.87 ms** (0.98× / **1.07×**), `mapint` **18.07 ms** (0.84× / **1.29×**), `heap` **36.39 ms** (**1.02×** / **1.04×**), `json` **6.08 ms @ 9.67 MiB** (0.99× / **1.60×**, lowest RSS), `churn` **2.06 ms @ 1.41 MiB** (**69.59×** Ichor / **432.16×** Grace). **Track 2 Geomean: `1.69×` vs Ichor 0.1.1, `2.43×` vs Grace 0.2.17**.
+  - **Track 1 (5 Pure Codegen, `--no-alg-opt`)**: `collatz` **99.78 ms** (**1.00×** Ichor), `vec_sum` **42.86 ms** (0.98×), `sieve_50m` **152.82 ms** (**1.00×**), `quicksort_2m` **110.82 ms** (0.98×), `tail_lcg` **61.43 ms** (**1.00×**). **Track 1 Geomean: `0.99×` vs Ichor 0.1.1**.
+  - **Track A (Strict Pure Scalar `--no-alg-opt` vs `clang -O3 -ffp-contract=off`)**: `mandelbrot` **590.75 ms** (0.99× Ichor / 0.99× Clang), `tailcall` **61.70 ms** (**1.00×** / **1.00×**), `quicksort` **110.98 ms** (0.98× / 0.98×), `sum_proved` **89.32 ms** (**1.01×** / **1.02×**). **Track A Geomean: `0.99×` vs Ichor 0.1.1, `1.00×` vs Clang `-O3`**.
+- **Stage 2 Pure-Zelo Octagon DBM, Language Completeness & Direct Wasm32 (`selfhost/{tok,ast,parser,sema,verify,ir_emit,wasm_emit,zeloc}.zl`)**:
+  - Added **`selfhost/verify.zl`** (1,250 lines): pure-Zelo Antoine Miné 2n×2n Integer Octagon DBM with `requires`/`ensures`/`result`, `oct_forget`, fixed-point transitive `with <cap>` firewall (`E0402`), `zeloc proofs <file.zl>`, and proved non-negative `udiv`/`urem`/`lshr` lowering.
+  - Added **`enum` + compile-time exhaustive `match`** (`E0210`/`E0211`) and explicit **`become` (`musttail call`)** tail calls.
+  - Added **`selfhost/wasm_emit.zl`** (991 lines): pure-Zelo direct WebAssembly 1.0 binary emitter (`zeloc build --target wasm32`) with linear memory export, active data segment, `"env"` imports, pointer load/store, and full control flow.
+  - **Verified Fixed Point**: `sha256(s2/zeloc) == sha256(s3/zeloc)` (`3a90680df10043d8c70f0e411820a23b0eb3f841ff0999ec2340b9e3ebabf446`), zero `zelo_rt.c` symbols.
+- **Stage 0 Rich Wasm32 Emitter & Declarative Binary-DOM UI Library (`crates/zelo-codegen-native/src/wasm.rs`, `std/ui.zl`, `crates/zelo-syntax/src/stdlib.rs`, `examples/wasm_ui_showcase.zl`)**:
+  - Upgraded `wasm.rs` with linear memory Section 5 (`"memory"`), active data segment Section 11, `"env"` imports Section 2, bitwise/casts/`if`-expr/`break`/`continue`, and `Ptr`/`MutPtr` intrinsics.
+  - Added **`std/ui.zl`** (14 compact 32-bit binary DOM/CSSOM/SVG/Canvas opcodes, **zero HTML strings** in `.wasm`) and **`examples/wasm_ui_showcase.zl`**, verified end-to-end in Node.js WebAssembly runtime.
+- **Metal 4 Vectorized LLM Engine (`runtime/zelo_metal.m`, `examples/llm/qwen_metal4.zl`, `hir.rs`, `ir_gen.rs`, `lib.rs`, `arm64.rs`)**:
+  - Added 32-lane full-warp coalesced `Q6_K` inside `zl_gemv_gguf_multi3_kquant_nr4` (keeping empirically faster 16-lane 2-blocks/warp `Q4_K`), 3 new native vectorized Metal 4 builtins (`gpu_qkv_rope_cache_f16`, `gpu_swiglu_f16`, `gpu_embed_one_f16`) removing all generic `gpu for` calls from GGUF decode, removed redundant per-dispatch `@autoreleasepool` frames, and added short-prompt steady-state GPU warmup.
+  - **Apple M5 Pro vs `llama-bench -ngl 99` (`pp=122`, `tg=64`, 5 ABBA rounds)**:
+    - `SmolLM2-135M-F16`: PF **23,846.8** vs 16,126.3 (**1.48×**) | TG *(after_pp)* **418.4** vs 404.6 (**1.03×**).
+    - `SmolLM2-135M-Q8_0`: PF **18,833.0** vs 16,409.1 (**1.15×**) | TG *(after_pp)* **599.0** vs 499.5 (**1.20×**).
+    - `SmolLM2-135M-Q4_0`: PF **20,773.0** vs 17,627.1 (**1.18×**) | TG **703.1** vs 571.1 (**1.23×**).
+    - `SmolLM2-135M-Q4_K_M`: PF **18,982.4** vs 15,789.3 (**1.20×**) | TG **660.5** vs 508.0 (**1.30×**).
+    - `Qwen2.5-1.5B-Q4_0`: PF **3,853.6** vs 3,733.8 (**1.03×**) | TG **188.7** vs 190.8 (**0.99×**).
+    - `Qwen2.5-1.5B-Q4_K_M`: PF **3,513.3** vs 3,645.0 (**0.96×**) | TG **166.2** vs 179.9 (**0.92×**).
+- **Tests & Versioning**:
+  - Added [`crates/zelo-cli/tests/v23_vs_ichor_wasm_ui_octagon_and_gpu_tests.rs`](crates/zelo-cli/tests/v23_vs_ichor_wasm_ui_octagon_and_gpu_tests.rs) (5/5 passing) and bumped `VERSION` to `zelo 2.3.0`.
+
+---
+
 ## [2.2.0] - 2026-12-30
 
 ### Stage 2 Pure-Zelo Fixed-Point Self-Hosting (`zeloc`), Proof-Driven `udiv`/`urem`/`lshr` & Metal 4 `Qwen2.5-1.5B` SOTA

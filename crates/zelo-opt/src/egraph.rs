@@ -139,7 +139,7 @@ impl EGraph {
         None
     }
 
-    fn saturate(&mut self, is_float: bool) -> usize {
+    fn saturate(&mut self, is_float: bool, allow_fp_contraction: bool) -> usize {
         let mut total_merges = 0usize;
         for _iter in 0..6 {
             if self.classes.len() > 256 {
@@ -290,14 +290,16 @@ impl EGraph {
                                         if self.float_const(ra) == Some(0.0) {
                                             actions.push((cid, ENode::Opaque(usize::MAX - rb)));
                                         }
-                                        for sub in &self.classes[ra].nodes {
-                                            if let ENode::Bin(BinOp::Mul, x, y) = *sub {
-                                                actions.push((cid, ENode::Fma(x, y, rb)));
+                                        if allow_fp_contraction {
+                                            for sub in &self.classes[ra].nodes {
+                                                if let ENode::Bin(BinOp::Mul, x, y) = *sub {
+                                                    actions.push((cid, ENode::Fma(x, y, rb)));
+                                                }
                                             }
-                                        }
-                                        for sub in &self.classes[rb].nodes {
-                                            if let ENode::Bin(BinOp::Mul, x, y) = *sub {
-                                                actions.push((cid, ENode::Fma(x, y, ra)));
+                                            for sub in &self.classes[rb].nodes {
+                                                if let ENode::Bin(BinOp::Mul, x, y) = *sub {
+                                                    actions.push((cid, ENode::Fma(x, y, ra)));
+                                                }
                                             }
                                         }
                                     }
@@ -500,171 +502,181 @@ impl EGraph {
 }
 
 pub fn run_egraph_pass(prog: &mut HirProgram, stats: &mut OptStats) {
+    run_egraph_pass_with_opts(prog, stats, true);
+}
+
+pub fn run_egraph_pass_with_opts(
+    prog: &mut HirProgram,
+    stats: &mut OptStats,
+    allow_fp_contraction: bool,
+) {
     for f in &mut prog.functions {
-        opt_block(&mut f.body, stats);
+        opt_block(&mut f.body, stats, allow_fp_contraction);
     }
 }
 
-fn opt_block(blk: &mut HirBlock, stats: &mut OptStats) {
+fn opt_block(blk: &mut HirBlock, stats: &mut OptStats, allow_fp_contraction: bool) {
     for stmt in &mut blk.stmts {
-        opt_stmt(stmt, stats);
+        opt_stmt(stmt, stats, allow_fp_contraction);
     }
     if let Some(t) = &mut blk.tail_expr {
-        opt_expr(t, stats);
+        opt_expr(t, stats, allow_fp_contraction);
     }
 }
 
-fn opt_stmt(stmt: &mut HirStmt, stats: &mut OptStats) {
+fn opt_stmt(stmt: &mut HirStmt, stats: &mut OptStats, allow_fp_contraction: bool) {
     match stmt {
-        HirStmt::Let { value, .. } => opt_expr(value, stats),
+        HirStmt::Let { value, .. } => opt_expr(value, stats, allow_fp_contraction),
         HirStmt::Assign { target, value, .. } => {
-            opt_lvalue(target, stats);
-            opt_expr(value, stats);
+            opt_lvalue(target, stats, allow_fp_contraction);
+            opt_expr(value, stats, allow_fp_contraction);
         }
         HirStmt::If { cond, then_block, else_block, .. } => {
-            opt_expr(cond, stats);
-            opt_block(then_block, stats);
+            opt_expr(cond, stats, allow_fp_contraction);
+            opt_block(then_block, stats, allow_fp_contraction);
             if let Some(eb) = else_block {
-                opt_block(eb, stats);
+                opt_block(eb, stats, allow_fp_contraction);
             }
         }
         HirStmt::While { cond, body, .. } => {
-            opt_expr(cond, stats);
-            opt_block(body, stats);
+            opt_expr(cond, stats, allow_fp_contraction);
+            opt_block(body, stats, allow_fp_contraction);
         }
         HirStmt::ForRange { start, end, body, .. } => {
-            opt_expr(start, stats);
-            opt_expr(end, stats);
-            opt_block(body, stats);
+            opt_expr(start, stats, allow_fp_contraction);
+            opt_expr(end, stats, allow_fp_contraction);
+            opt_block(body, stats, allow_fp_contraction);
         }
         HirStmt::GpuFor2D { r_start, r_end, c_start, c_end, body, .. } => {
-            opt_expr(r_start, stats);
-            opt_expr(r_end, stats);
-            opt_expr(c_start, stats);
-            opt_expr(c_end, stats);
-            opt_block(body, stats);
+            opt_expr(r_start, stats, allow_fp_contraction);
+            opt_expr(r_end, stats, allow_fp_contraction);
+            opt_expr(c_start, stats, allow_fp_contraction);
+            opt_expr(c_end, stats, allow_fp_contraction);
+            opt_block(body, stats, allow_fp_contraction);
         }
         HirStmt::Return { value, .. } => {
             if let Some(v) = value {
-                opt_expr(v, stats);
+                opt_expr(v, stats, allow_fp_contraction);
             }
         }
         HirStmt::Become { args, .. } => {
             for (_, a) in args {
-                opt_expr(a, stats);
+                opt_expr(a, stats, allow_fp_contraction);
             }
         }
-        HirStmt::Assert { cond, .. } | HirStmt::Expr(cond) => opt_expr(cond, stats),
+        HirStmt::Assert { cond, .. } | HirStmt::Expr(cond) => {
+            opt_expr(cond, stats, allow_fp_contraction)
+        }
         HirStmt::SharedTile { .. } | HirStmt::Break(_) | HirStmt::Continue(_) => {}
     }
 }
 
-fn opt_lvalue(lv: &mut HirLValue, stats: &mut OptStats) {
+fn opt_lvalue(lv: &mut HirLValue, stats: &mut OptStats, allow_fp_contraction: bool) {
     match lv {
         HirLValue::Var { .. } => {}
-        HirLValue::Field { base, .. } => opt_lvalue(base, stats),
-        HirLValue::TableColIndex { index, .. } => opt_expr(index, stats),
+        HirLValue::Field { base, .. } => opt_lvalue(base, stats, allow_fp_contraction),
+        HirLValue::TableColIndex { index, .. } => opt_expr(index, stats, allow_fp_contraction),
         HirLValue::VecIndex { base, index, .. } => {
-            opt_lvalue(base, stats);
-            opt_expr(index, stats);
+            opt_lvalue(base, stats, allow_fp_contraction);
+            opt_expr(index, stats, allow_fp_contraction);
         }
         HirLValue::SharedIndex { row, col, .. } => {
-            opt_expr(row, stats);
+            opt_expr(row, stats, allow_fp_contraction);
             if let Some(c) = col {
-                opt_expr(c, stats);
+                opt_expr(c, stats, allow_fp_contraction);
             }
         }
     }
 }
 
-fn opt_expr(expr: &mut HirExpr, stats: &mut OptStats) {
+fn opt_expr(expr: &mut HirExpr, stats: &mut OptStats, allow_fp_contraction: bool) {
     // First optimize children recursively
     match &mut expr.kind {
         HirExprKind::Binary { lhs, rhs, .. } => {
-            opt_expr(lhs, stats);
-            opt_expr(rhs, stats);
+            opt_expr(lhs, stats, allow_fp_contraction);
+            opt_expr(rhs, stats, allow_fp_contraction);
         }
         HirExprKind::Unary { operand, .. } | HirExprKind::Cast { expr: operand, .. } => {
-            opt_expr(operand, stats);
+            opt_expr(operand, stats, allow_fp_contraction);
         }
         HirExprKind::Call { args, .. } => {
             for (_, a) in args {
-                opt_expr(a, stats);
+                opt_expr(a, stats, allow_fp_contraction);
             }
         }
         HirExprKind::StructLit { fields, .. } => {
             for (_, f) in fields {
-                opt_expr(f, stats);
+                opt_expr(f, stats, allow_fp_contraction);
             }
         }
         HirExprKind::Field { base, .. }
         | HirExprKind::VecLen { vec: base }
-        | HirExprKind::TableLen { table: base, .. } => opt_expr(base, stats),
+        | HirExprKind::TableLen { table: base, .. } => opt_expr(base, stats, allow_fp_contraction),
         HirExprKind::VecNew { capacity, .. } => {
             if let Some(c) = capacity {
-                opt_expr(c, stats);
+                opt_expr(c, stats, allow_fp_contraction);
             }
         }
-        HirExprKind::TableNew { capacity, .. } => opt_expr(capacity, stats),
+        HirExprKind::TableNew { capacity, .. } => opt_expr(capacity, stats, allow_fp_contraction),
         HirExprKind::VecPush { vec, value } => {
-            opt_expr(vec, stats);
-            opt_expr(value, stats);
+            opt_expr(vec, stats, allow_fp_contraction);
+            opt_expr(value, stats, allow_fp_contraction);
         }
         HirExprKind::VecIndex { vec, index } => {
-            opt_expr(vec, stats);
-            opt_expr(index, stats);
+            opt_expr(vec, stats, allow_fp_contraction);
+            opt_expr(index, stats, allow_fp_contraction);
         }
         HirExprKind::TablePush { table, values, .. } => {
-            opt_expr(table, stats);
+            opt_expr(table, stats, allow_fp_contraction);
             for v in values {
-                opt_expr(v, stats);
+                opt_expr(v, stats, allow_fp_contraction);
             }
         }
         HirExprKind::TableColIndex { table, index, .. } => {
-            opt_expr(table, stats);
-            opt_expr(index, stats);
+            opt_expr(table, stats, allow_fp_contraction);
+            opt_expr(index, stats, allow_fp_contraction);
         }
         HirExprKind::SharedIndex { row, col, .. } => {
-            opt_expr(row, stats);
+            opt_expr(row, stats, allow_fp_contraction);
             if let Some(c) = col {
-                opt_expr(c, stats);
+                opt_expr(c, stats, allow_fp_contraction);
             }
         }
         HirExprKind::EnumLit { payload, .. } => {
             for p in payload {
-                opt_expr(p, stats);
+                opt_expr(p, stats, allow_fp_contraction);
             }
         }
         HirExprKind::Match { scrutinee, arms } => {
-            opt_expr(scrutinee, stats);
+            opt_expr(scrutinee, stats, allow_fp_contraction);
             for arm in arms {
-                opt_block(&mut arm.body, stats);
+                opt_block(&mut arm.body, stats, allow_fp_contraction);
             }
         }
-        HirExprKind::StrLen { str_expr } => opt_expr(str_expr, stats),
+        HirExprKind::StrLen { str_expr } => opt_expr(str_expr, stats, allow_fp_contraction),
         HirExprKind::StrSlice { base, start, end }
         | HirExprKind::VecSlice { base, start, end } => {
-            opt_expr(base, stats);
-            opt_expr(start, stats);
-            opt_expr(end, stats);
+            opt_expr(base, stats, allow_fp_contraction);
+            opt_expr(start, stats, allow_fp_contraction);
+            opt_expr(end, stats, allow_fp_contraction);
         }
         HirExprKind::StrInterp { parts } => {
             for p in parts {
                 if let HirInterpPart::Expr(e) = p {
-                    opt_expr(e, stats);
+                    opt_expr(e, stats, allow_fp_contraction);
                 }
             }
         }
         HirExprKind::IfExpr { cond, then_block, else_block } => {
-            opt_expr(cond, stats);
-            opt_block(then_block, stats);
-            opt_block(else_block, stats);
+            opt_expr(cond, stats, allow_fp_contraction);
+            opt_block(then_block, stats, allow_fp_contraction);
+            opt_block(else_block, stats, allow_fp_contraction);
         }
         HirExprKind::ParReduce { init, start, end, body, .. } => {
-            opt_expr(init, stats);
-            opt_expr(start, stats);
-            opt_expr(end, stats);
-            opt_block(body, stats);
+            opt_expr(init, stats, allow_fp_contraction);
+            opt_expr(start, stats, allow_fp_contraction);
+            opt_expr(end, stats, allow_fp_contraction);
+            opt_block(body, stats, allow_fp_contraction);
         }
         HirExprKind::IntLit(_)
         | HirExprKind::FloatLit(_)
@@ -684,7 +696,7 @@ fn opt_expr(expr: &mut HirExpr, stats: &mut OptStats) {
         let mut eg = EGraph::new();
         let mut opaques = Vec::new();
         let root = ingest_expr(expr, &mut eg, &mut opaques, &expr.ty);
-        let merges = eg.saturate(is_float);
+        let merges = eg.saturate(is_float, allow_fp_contraction);
         if merges > 0 {
             stats.egraph_rewrites += merges;
             *expr = eg.materialize(root, &expr.ty, expr.span, &opaques, 0);

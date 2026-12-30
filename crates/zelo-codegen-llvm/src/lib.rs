@@ -14,8 +14,9 @@ use zelo_syntax::hir::*;
 use zelo_verify::ProofReport;
 
 pub use ir_gen::{
-    emit_c_header, emit_llvm_ir, emit_llvm_ir_with_metal_source_and_opts,
-    emit_llvm_ir_with_source, exported_library_fns,
+    emit_c_header, emit_llvm_ir, emit_llvm_ir_with_codegen_opts,
+    emit_llvm_ir_with_metal_source_and_opts, emit_llvm_ir_with_source, exported_library_fns,
+    LlvmCodegenOpts,
 };
 
 pub fn program_uses_gpu(prog: &HirProgram) -> bool {
@@ -66,6 +67,9 @@ fn expr_uses_gpu(e: &HirExpr) -> bool {
                 || callee == "gpu_matmul_gguf_gu_off"
                 || callee == "gpu_rms_norm_f16"
                 || callee == "gpu_residual_rms_norm_f16"
+                || callee == "gpu_qkv_rope_cache_f16"
+                || callee == "gpu_swiglu_f16"
+                || callee == "gpu_embed_one_f16"
                 || callee == "gpu_argmax_f32"
                 || callee == "gpu_flash_attn_f16kv"
                 || callee == "gpu_flash_attn_f32kv"
@@ -111,6 +115,30 @@ pub fn build_release_llvm_with_opts(
     opt_level: &str,
     no_c_runtime: bool,
 ) -> Result<LlvmBuildStats, String> {
+    build_release_llvm_with_codegen_opts(
+        prog,
+        proofs,
+        out_path,
+        runtime_c_path,
+        cache_dir,
+        opt_level,
+        LlvmCodegenOpts {
+            no_c_runtime,
+            strict_fp: false,
+        },
+    )
+}
+
+pub fn build_release_llvm_with_codegen_opts(
+    prog: &HirProgram,
+    proofs: &ProofReport,
+    out_path: &Path,
+    runtime_c_path: &Path,
+    cache_dir: &Path,
+    opt_level: &str,
+    opts: LlvmCodegenOpts,
+) -> Result<LlvmBuildStats, String> {
+    let no_c_runtime = opts.no_c_runtime;
     let uses_gpu = program_uses_gpu(prog);
     if no_c_runtime && uses_gpu {
         return Err("`--no-c-runtime` cannot be used with GPU/Metal kernels".to_string());
@@ -118,21 +146,21 @@ pub fn build_release_llvm_with_opts(
     fs::create_dir_all(cache_dir).map_err(|e| e.to_string())?;
     let src_path = dwarf_gen::infer_source_path(Some(out_path));
     let t0 = std::time::Instant::now();
-    let initial = ir_gen::emit_llvm_ir_with_metal_source_and_opts(
+    let initial = ir_gen::emit_llvm_ir_with_codegen_opts(
         prog,
         proofs,
         None,
         Some(&src_path),
-        no_c_runtime,
+        opts,
     );
     let ir_text = if uses_gpu && !initial.combined_msl.is_empty() {
         if let Ok(metallib_bytes) = compile_aot_metallib(&initial.combined_msl, cache_dir) {
-            ir_gen::emit_llvm_ir_with_metal_source_and_opts(
+            ir_gen::emit_llvm_ir_with_codegen_opts(
                 prog,
                 proofs,
                 Some(&metallib_bytes),
                 Some(&src_path),
-                no_c_runtime,
+                opts,
             )
             .ir
         } else {
