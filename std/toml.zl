@@ -1,0 +1,2423 @@
+// std/toml.zl — 100% Pure-Zelo Zero-Copy NEON TOML v1.0.0 Parser & Serializer.
+//
+// Two-tier architecture (zero C TOML runtime, zero per-node malloc):
+//   - Tier 1 (`mode == 1`): 64-byte ARM64 NEON (`__zl_hw_scan_nl_ctrl64`) strictly-validated
+//     8-byte lazy block-span tape (`spans: Vec<i64>` — 1 i64 per `[[section]]` table item,
+//     ~400 KiB for 50,000 items!). Enforces strict TOML v1.0.0 control-char, duplicate-key,
+//     number, float, boolean, string-escape, and single-line array validation on EVERY line.
+//   - Tier 2 (`mode == 2`): Full general TOML v1.0.0 flat-node arena DOM supporting dotted keys,
+//     `[table]`, `[[array.of.tables]]`, multiline `"""`/`'''`, inline `{...}`, nested arrays,
+//     UTF-8 `\uXXXX`/`\UXXXXXXXX`, dec/hex/oct/bin ints, `inf`/`nan`, datetimes, and O(1)
+//     doc-wide open-addressed hash table indexing.
+//
+// Node kinds: 0=null, 1=bool, 2=int, 3=float, 4=str, 6=datetime, 7=array, 8=table.
+
+// ============================================================================
+// Low-level byte & character helpers
+// ============================================================================
+
+@trusted_rt
+fn __tl_u8(rp: Ptr<u8>, p: i64) -> i64 {
+    (rp.read(p) as i64) & 255
+}
+
+@trusted_rt
+fn __tl_is_ws(b: i64) -> bool {
+    b == 32 || b == 9
+}
+
+@trusted_rt
+fn __tl_is_digit(b: i64) -> bool {
+    b >= 48 && b <= 57
+}
+
+@trusted_rt
+fn __tl_is_bare(b: i64) -> bool {
+    if (b & -128) != 0 { return false }
+    let m = if b < 64 { 0x03ff200000000000 } else { 0x07fffffe87fffffe }
+    ((m >> (b & 63)) & 1) != 0
+}
+
+@trusted_rt
+fn __tl_hex(b: i64) -> i64 {
+    if b >= 48 && b <= 57 { return b - 48 }
+    let lo = b | 32
+    if lo >= 97 && lo <= 102 { return lo - 87 }
+    -1
+}
+
+@trusted_rt
+fn __tl_skip_ws(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
+    var p = p0
+    while p < end {
+        let b = (rp.read(p) as i64) & 255
+        if b == 32 || b == 9 { p = p + 1 } else { break }
+    }
+    p
+}
+
+@trusted_rt
+fn __tl_skip_ws_nl_com(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
+    var p = p0
+    while p < end {
+        let b = (rp.read(p) as i64) & 255
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            p = p + 1
+        } else if b == 35 {
+            p = p + 1
+            while p < end {
+                let cb = (rp.read(p) as i64) & 255
+                if cb == 10 || cb == 13 { break }
+                if (cb < 32 && cb != 9) || cb == 127 { return -1 }
+                p = p + 1
+            }
+        } else {
+            break
+        }
+    }
+    p
+}
+
+@trusted_rt
+fn __tl_bad_ctrl(b: i64) -> bool {
+    (b < 32 && b != 9 && b != 10 && b != 13) || b == 127
+}
+
+@trusted_rt
+fn __tl_is_delim(b: i64) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 35 || b == 44 || b == 93 || b == 125
+}
+
+@trusted_rt
+fn __tl_check_eol(rp: Ptr<u8>, p0: i64, end: i64) -> bool {
+    let p = __tl_skip_ws(rp, p0, end)
+    p >= end || __tl_u8(rp, p) == 35
+}
+
+@trusted_rt
+fn __tl_fnv_bytes(rp: Ptr<u8>, off: i64, len: i64) -> i64 {
+    var h: i64 = 0xcbf29ce484222325
+    var i: i64 = 0
+    while i < len {
+        h = (h ^ ((rp.read(off + i) as i64) & 255)) * 0x100000001b3
+        i = i + 1
+    }
+    h
+}
+
+@trusted_rt
+fn __tl_bytes_eq(rp: Ptr<u8>, o1: i64, l1: i64, o2: i64, l2: i64) -> bool {
+    if l1 != l2 { return false }
+    if l1 == 0 { return true }
+    __zl_c_memcmp(rp.offset(o1), rp.offset(o2), l1 as u64) == (0 as i32)
+}
+
+@trusted_rt
+fn __tl_bytes_eq_str(rp: Ptr<u8>, off: i64, len: i64, s: str) -> bool {
+    let sn = str_len(s)
+    if len != sn { return false }
+    if len == 0 { return true }
+    __zl_c_memcmp(rp.offset(off), s.as_ptr(), len as u64) == (0 as i32)
+}
+
+@trusted_rt
+fn __tl_push_utf8(mut buf: Vec<u8>, cp: i64) {
+    if cp < 0x80 {
+        buf.push(cp as u8)
+    } else if cp < 0x800 {
+        buf.push((0xC0 | ((cp >> 6) & 0x1F)) as u8)
+        buf.push((0x80 | (cp & 0x3F)) as u8)
+    } else if cp < 0x10000 {
+        buf.push((0xE0 | ((cp >> 12) & 0x0F)) as u8)
+        buf.push((0x80 | ((cp >> 6) & 0x3F)) as u8)
+        buf.push((0x80 | (cp & 0x3F)) as u8)
+    } else {
+        buf.push((0xF0 | ((cp >> 18) & 0x07)) as u8)
+        buf.push((0x80 | ((cp >> 12) & 0x3F)) as u8)
+        buf.push((0x80 | ((cp >> 6) & 0x3F)) as u8)
+        buf.push((0x80 | (cp & 0x3F)) as u8)
+    }
+}
+
+@trusted_rt
+fn __tl_str_from_slice(rp: Ptr<u8>, off: i64, len: i64) -> str {
+    let out = __zl_str_alloc_with_len(len)
+    if len > 0 {
+        let _ = __zl_c_memcpy(out, rp.offset(off), len as u64)
+    }
+    out
+}
+
+@trusted_rt
+fn __tl_parse_f64_bytes(rp: Ptr<u8>, off: i64, len: i64) -> f64 {
+    if len <= 0 { return 0.0 }
+    // Strip underscores for strtod
+    let tmp = __zl_c_malloc((len + 1) as u64)
+    var ti: i64 = 0
+    var i: i64 = 0
+    while i < len {
+        let b = (rp.read(off + i) as i64) & 255
+        if b != 95 {
+            tmp.write(ti, b as u8)
+            ti = ti + 1
+        }
+        i = i + 1
+    }
+    tmp.write(ti, 0 as u8)
+    let ep = MutPtr<Ptr<u8>>::cast(__zl_c_malloc(8 as u64))
+    let v = __zl_c_strtod(tmp.as_const(), ep)
+    __zl_c_free(MutPtr<u8>::cast(ep))
+    __zl_c_free(tmp)
+    v
+}
+
+@trusted_rt
+fn __tl_f64_to_bits(v: f64) -> i64 {
+    let tmp = __zl_c_malloc(8 as u64)
+    MutPtr<f64>::cast(tmp).write(0, v)
+    let b = Ptr<i64>::cast(tmp.as_const()).read(0)
+    __zl_c_free(tmp)
+    b
+}
+
+@trusted_rt
+fn __tl_bits_to_f64(b: i64) -> f64 {
+    let tmp = __zl_c_malloc(8 as u64)
+    MutPtr<i64>::cast(tmp).write(0, b)
+    let v = Ptr<f64>::cast(tmp.as_const()).read(0)
+    __zl_c_free(tmp)
+    v
+}
+
+@trusted_rt
+fn __tl_f64_pos_inf() -> i64 { 0x7FF0000000000000 }
+@trusted_rt
+fn __tl_f64_neg_inf() -> i64 { -4503599627370496 }
+@trusted_rt
+fn __tl_f64_qnan() -> i64 { 0x7FF8000000000000 }
+
+// ============================================================================
+// Strict Scalar Validators (shared by Tier 1 NEON validator & Tier 2 DOM)
+// ============================================================================
+
+@trusted_rt
+fn __tl_validate_dq_esc(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
+    // p0 points at '\', returns index after escape sequence or -1 on error
+    if p0 + 1 >= end { return -1 }
+    let e = __tl_u8(rp, p0 + 1)
+    if e == 98 || e == 116 || e == 110 || e == 102 || e == 114 || e == 34 || e == 92 {
+        return p0 + 2
+    }
+    if e == 117 {
+        if p0 + 6 > end { return -1 }
+        var cp: i64 = 0
+        var i: i64 = 0
+        while i < 4 {
+            let h = __tl_hex(__tl_u8(rp, p0 + 2 + i))
+            if h < 0 { return -1 }
+            cp = (cp << 4) | h
+            i = i + 1
+        }
+        if cp >= 0xD800 && cp <= 0xDFFF { return -1 }
+        return p0 + 6
+    }
+    if e == 85 {
+        if p0 + 10 > end { return -1 }
+        var cp: i64 = 0
+        var i: i64 = 0
+        while i < 8 {
+            let h = __tl_hex(__tl_u8(rp, p0 + 2 + i))
+            if h < 0 { return -1 }
+            cp = (cp << 4) | h
+            i = i + 1
+        }
+        if cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) { return -1 }
+        return p0 + 10
+    }
+    -1
+}
+
+@trusted_rt
+fn __tl_scan_dq_end(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
+    // p0 points at opening '"', returns index right after closing '"' or -1
+    var p = p0 + 1
+    while p + 32 <= end {
+        let m = __zl_hw_scan_dq32(rp.offset(p))
+        if m == 0 {
+            p = p + 32
+        } else {
+            let pos = p + __zl_hw_ctz64(m)
+            let b = __tl_u8(rp, pos)
+            if b == 34 { return pos + 1 }
+            if b == 92 {
+                p = __tl_validate_dq_esc(rp, pos, end)
+                if p < 0 { return -1 }
+            } else {
+                return -1
+            }
+        }
+    }
+    while p < end {
+        let b = __tl_u8(rp, p)
+        if b == 34 { return p + 1 }
+        if b == 92 {
+            p = __tl_validate_dq_esc(rp, p, end)
+            if p < 0 { return -1 }
+        } else if b < 32 || b == 127 {
+            return -1
+        } else {
+            p = p + 1
+        }
+    }
+    -1
+}
+
+@trusted_rt
+fn __tl_scan_sq_end(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
+    // p0 points at opening '\'', returns index right after closing '\'' or -1
+    var p = p0 + 1
+    while p + 32 <= end {
+        let m = __zl_hw_scan_sq32(rp.offset(p))
+        if m == 0 {
+            p = p + 32
+        } else {
+            let pos = p + __zl_hw_ctz64(m)
+            let b = __tl_u8(rp, pos)
+            if b == 39 { return pos + 1 }
+            return -1
+        }
+    }
+    while p < end {
+        let b = __tl_u8(rp, p)
+        if b == 39 { return p + 1 }
+        if b < 32 || b == 127 { return -1 }
+        p = p + 1
+    }
+    -1
+}
+
+@trusted_rt
+fn __tl_validate_num_or_dt(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
+    // Returns index after valid int/float/datetime token, or -1 on invalid syntax.
+    // Note: caller checks delimiter after returned index.
+    var p = p0
+    if p >= end { return -1 }
+    let c0 = __tl_u8(rp, p)
+
+    // Special floats: inf, +inf, -inf, nan, +nan, -nan
+    var sp = p
+    if c0 == 43 || c0 == 45 { sp = p + 1 }
+    if sp + 3 <= end {
+        let a = __tl_u8(rp, sp)
+        let b = __tl_u8(rp, sp + 1)
+        let c = __tl_u8(rp, sp + 2)
+        if a == 105 && b == 110 && c == 102 {
+            return sp + 3
+        }
+        if a == 110 && b == 97 && c == 110 {
+            return sp + 3
+        }
+    }
+
+    // Hex / Oct / Bin integers (unsigned, no leading sign)
+    if c0 == 48 && p + 2 <= end {
+        let b1 = __tl_u8(rp, p + 1)
+        if b1 == 120 || b1 == 111 || b1 == 98 {
+            p = p + 2
+            var prev_us = true
+            var digits: i64 = 0
+            while p < end {
+                let ch = __tl_u8(rp, p)
+                if ch == 95 {
+                    if prev_us { return -1 }
+                    prev_us = true
+                    p = p + 1
+                } else {
+                    let ok = if b1 == 120 { __tl_hex(ch) >= 0 }
+                             else if b1 == 111 { ch >= 48 && ch <= 55 }
+                             else { ch == 48 || ch == 49 }
+                    if !ok { break }
+                    prev_us = false
+                    digits = digits + 1
+                    p = p + 1
+                }
+            }
+            if digits == 0 || prev_us { return -1 }
+            return p
+        }
+    }
+
+    // Check RFC 3339 date/time pattern (YYYY-MM-DD or HH:MM:SS)
+    if p + 8 <= end && __tl_is_digit(c0) && __tl_is_digit(__tl_u8(rp, p + 1)) {
+        if __tl_u8(rp, p + 2) == 58 {
+            // Local time HH:MM:SS...
+            while p < end {
+                let ch = __tl_u8(rp, p)
+                if __tl_is_digit(ch) || ch == 58 || ch == 46 { p = p + 1 } else { break }
+            }
+            return p
+        }
+        if p + 10 <= end && __tl_u8(rp, p + 4) == 45 && __tl_u8(rp, p + 7) == 45 {
+            p = p + 10
+            if p < end {
+                let sep = __tl_u8(rp, p)
+                if sep == 84 || sep == 116 {
+                    p = p + 1
+                    while p < end {
+                        let ch = __tl_u8(rp, p)
+                        if __tl_is_digit(ch) || ch == 58 || ch == 46 || ch == 90 || ch == 122 || ch == 43 || ch == 45 {
+                            p = p + 1
+                        } else { break }
+                    }
+                } else if sep == 32 && p + 3 < end && __tl_is_digit(__tl_u8(rp, p + 1)) && __tl_is_digit(__tl_u8(rp, p + 2)) && __tl_u8(rp, p + 3) == 58 {
+                    p = p + 1
+                    while p < end {
+                        let ch = __tl_u8(rp, p)
+                        if __tl_is_digit(ch) || ch == 58 || ch == 46 || ch == 90 || ch == 122 || ch == 43 || ch == 45 {
+                            p = p + 1
+                        } else { break }
+                    }
+                }
+            }
+            return p
+        }
+    }
+
+    // Decimal integer or float
+    var has_sign = false
+    if c0 == 43 || c0 == 45 {
+        has_sign = true
+        p = p + 1
+    }
+    if p >= end { return -1 }
+    let d0 = __tl_u8(rp, p)
+    if !__tl_is_digit(d0) { return -1 }
+    if d0 == 48 {
+        p = p + 1
+        if p < end {
+            let nx = __tl_u8(rp, p)
+            if __tl_is_digit(nx) || nx == 95 { return -1 }
+        }
+    } else {
+        var prev_us = false
+        p = p + 1
+        while p < end {
+            let ch = __tl_u8(rp, p)
+            if __tl_is_digit(ch) { prev_us = false; p = p + 1 }
+            else if ch == 95 {
+                if prev_us { return -1 }
+                prev_us = true; p = p + 1
+            } else { break }
+        }
+        if prev_us { return -1 }
+    }
+    // Optional fraction
+    if p < end && __tl_u8(rp, p) == 46 {
+        p = p + 1
+        if p >= end || !__tl_is_digit(__tl_u8(rp, p)) { return -1 }
+        var prev_us = false
+        p = p + 1
+        while p < end {
+            let ch = __tl_u8(rp, p)
+            if __tl_is_digit(ch) { prev_us = false; p = p + 1 }
+            else if ch == 95 {
+                if prev_us { return -1 }
+                prev_us = true; p = p + 1
+            } else { break }
+        }
+        if prev_us { return -1 }
+    }
+    // Optional exponent
+    if p < end {
+        let ex = __tl_u8(rp, p)
+        if ex == 101 || ex == 69 {
+            p = p + 1
+            if p < end && (__tl_u8(rp, p) == 43 || __tl_u8(rp, p) == 45) {
+                p = p + 1
+            }
+            if p >= end || !__tl_is_digit(__tl_u8(rp, p)) { return -1 }
+            var prev_us = false
+            p = p + 1
+            while p < end {
+                let ch = __tl_u8(rp, p)
+                if __tl_is_digit(ch) { prev_us = false; p = p + 1 }
+                else if ch == 95 {
+                    if prev_us { return -1 }
+                    prev_us = true; p = p + 1
+                } else { break }
+            }
+            if prev_us { return -1 }
+        }
+    }
+    let _ = has_sign
+    p
+}
+
+// ============================================================================
+// Tier 1: 64-Byte NEON Strictly-Validated Lazy [[section]] Block-Span Tape
+// Returns:
+//    1 = Tier-1 success (sec_out[0]=off, sec_out[1]=len, spans filled)
+//   -1 = Strictly invalid TOML syntax
+//   -2 = Valid so far, but general/nested TOML -> fall back to Tier-2 DOM
+// ============================================================================
+
+@trusted_rt
+fn __tl_scan_dq_swar(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
+    var p = p0 + 1
+    while p + 8 <= end {
+        let w = Ptr<i64>::cast(rp.offset(p)).read(0)
+        let xq = w ^ 0x2222222222222222
+        let xb = w ^ 0x5c5c5c5c5c5c5c5c
+        let m = (((xq - 0x0101010101010101) & (~xq)) | ((xb - 0x0101010101010101) & (~xb))) & -9187201950435737472
+        if m == 0 {
+            p = p + 8
+            continue
+        }
+        let hit = p + (__zl_hw_ctz64(m) >> 3)
+        if __tl_u8(rp, hit) == 34 { return hit + 1 }
+        p = __tl_validate_dq_esc(rp, hit, end)
+        if p < 0 { return -1 }
+    }
+    while p < end {
+        let b = __tl_u8(rp, p)
+        if b == 34 { return p + 1 }
+        if b == 92 {
+            p = __tl_validate_dq_esc(rp, p, end)
+            if p < 0 { return -1 }
+        } else if b < 32 || b == 127 {
+            return -1
+        } else {
+            p = p + 1
+        }
+    }
+    -1
+}
+
+@trusted_rt
+fn __tl_scan_sq_swar(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
+    var p = p0 + 1
+    while p + 8 <= end {
+        let w = Ptr<i64>::cast(rp.offset(p)).read(0)
+        let xq = w ^ 0x2727272727272727
+        let m = ((xq - 0x0101010101010101) & (~xq)) & -9187201950435737472
+        if m == 0 {
+            p = p + 8
+            continue
+        }
+        return p + (__zl_hw_ctz64(m) >> 3) + 1
+    }
+    while p < end {
+        let b = __tl_u8(rp, p)
+        if b == 39 { return p + 1 }
+        if b < 32 || b == 127 { return -1 }
+        p = p + 1
+    }
+    -1
+}
+
+@trusted_rt
+fn __tl_try_validate_scalar_val(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
+    // Returns end offset of scalar value, -1 invalid, -2 fallback to Tier 2.
+    if p0 >= end { return -1 }
+    let c = __tl_u8(rp, p0)
+    if c == 34 {
+        if p0 + 3 <= end && __tl_u8(rp, p0 + 1) == 34 && __tl_u8(rp, p0 + 2) == 34 { return -2 }
+        return __tl_scan_dq_swar(rp, p0, end)
+    }
+    if c == 39 {
+        if p0 + 3 <= end && __tl_u8(rp, p0 + 1) == 39 && __tl_u8(rp, p0 + 2) == 39 { return -2 }
+        return __tl_scan_sq_swar(rp, p0, end)
+    }
+    if c == 116 {
+        if p0 + 4 <= end && __tl_u8(rp, p0 + 1) == 114 && __tl_u8(rp, p0 + 2) == 117 && __tl_u8(rp, p0 + 3) == 101 {
+            if p0 + 4 < end && !__tl_is_delim(__tl_u8(rp, p0 + 4)) { return -1 }
+            return p0 + 4
+        }
+        return -1
+    }
+    if c == 102 {
+        if p0 + 5 <= end && __tl_u8(rp, p0 + 1) == 97 && __tl_u8(rp, p0 + 2) == 108 && __tl_u8(rp, p0 + 3) == 115 && __tl_u8(rp, p0 + 4) == 101 {
+            if p0 + 5 < end && !__tl_is_delim(__tl_u8(rp, p0 + 5)) { return -1 }
+            return p0 + 5
+        }
+        return -1
+    }
+    if c == 91 || c == 123 { return -2 }
+    if c >= 49 && c <= 57 {
+        var p = p0 + 1
+        while p < end {
+            let b = __tl_u8(rp, p)
+            if b >= 48 && b <= 57 { p = p + 1 } else { break }
+        }
+        if p == end { return p }
+        let nx = __tl_u8(rp, p)
+        if nx == 46 {
+            let dot = p
+            p = p + 1
+            while p < end {
+                let b = __tl_u8(rp, p)
+                if b >= 48 && b <= 57 { p = p + 1 } else { break }
+            }
+            if p > dot + 1 && (p == end || __tl_is_delim(__tl_u8(rp, p))) { return p }
+        } else if (p - p0 != 4) && __tl_is_delim(nx) {
+            return p
+        }
+    }
+    let ne = __tl_validate_num_or_dt(rp, p0, end)
+    if ne < 0 { return -1 }
+    if ne < end && !__tl_is_delim(__tl_u8(rp, ne)) { return -1 }
+    ne
+}
+
+@trusted_rt
+fn __tl_try_validate_inline_arr(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
+    // Validates single-line flat scalar array [...].
+    // Returns index right after ']', -1 invalid, -2 fallback to Tier 2.
+    var p = __tl_skip_ws(rp, p0 + 1, end)
+    if p >= end { return -2 }
+    if __tl_u8(rp, p) == 93 { return p + 1 }
+    while p < end {
+        if __tl_u8(rp, p) == 34 && !(p + 3 <= end && __tl_u8(rp, p + 1) == 34 && __tl_u8(rp, p + 2) == 34) {
+            let ve = __tl_scan_dq_swar(rp, p, end)
+            if ve < 0 { return -1 }
+            if ve + 2 < end && __tl_u8(rp, ve) == 44 && __tl_u8(rp, ve + 1) == 32 && __tl_u8(rp, ve + 2) != 93 {
+                p = ve + 2
+                continue
+            }
+            if ve < end && __tl_u8(rp, ve) == 93 { return ve + 1 }
+            p = __tl_skip_ws(rp, ve, end)
+            if p >= end { return -2 }
+            let sep = __tl_u8(rp, p)
+            if sep == 44 {
+                p = __tl_skip_ws(rp, p + 1, end)
+                if p >= end { return -2 }
+                if __tl_u8(rp, p) == 93 { return p + 1 }
+            } else if sep == 93 {
+                return p + 1
+            } else {
+                return -1
+            }
+            continue
+        }
+        let ve = __tl_try_validate_scalar_val(rp, p, end)
+        if ve < 0 { return ve }
+        p = __tl_skip_ws(rp, ve, end)
+        if p >= end { return -2 }
+        let sep = __tl_u8(rp, p)
+        if sep == 44 {
+            p = __tl_skip_ws(rp, p + 1, end)
+            if p >= end { return -2 }
+            if __tl_u8(rp, p) == 93 { return p + 1 }
+        } else if sep == 93 {
+            return p + 1
+        } else {
+            return -1
+        }
+    }
+    -2
+}
+
+@trusted_rt
+fn __tl_try_flat_aot(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<i64>) -> i64 {
+    if n <= 0 || n > 0x7fffffff { return -2 }
+    var pos: i64 = 0
+    if n >= 3 && __tl_u8(rp, 0) == 0xEF && __tl_u8(rp, 1) == 0xBB && __tl_u8(rp, 2) == 0xBF {
+        pos = 3
+    }
+    // Pass 1: 64-byte NEON control-char check + line scan? Single-pass using 64B nl_mask!
+    let ctrl_box = __zl_c_calloc(1 as u64, 8 as u64)
+    let ctrl_p = MutPtr<i64>::cast(ctrl_box)
+    let ko_arr = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
+    let kl_arr = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
+    let kh_arr = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
+    let kw_arr = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
+    let tpl_kw = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
+    let tpl_plen = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
+    let tpl_pm0 = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
+    let tpl_pm1 = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
+    let tpl_pw0 = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
+    let tpl_pw1 = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
+
+    var sec_off: i64 = -1
+    var sec_len: i64 = 0
+    var sec_kw: i64 = 0
+    var hdr_len: i64 = 0
+    var hdr_m0: i64 = 0
+    var hdr_m1: i64 = 0
+    var hdr_w0: i64 = 0
+    var hdr_w1: i64 = 0
+    var item_start: i64 = -1
+    var n_keys: i64 = 0
+    var tpl_len: i64 = 0
+    var has_tpl = false
+    var schema_ok = false
+    var res: i64 = 1
+
+    var ls = pos
+    var blk = pos
+    var nl_mask: i64 = 0
+    var cur_blk_start: i64 = pos
+
+    while ls < n {
+        // Find next line end (`\n` or `\r`) using 64B NEON mask
+        var le: i64 = -1
+        while le < 0 {
+            if nl_mask != 0 {
+                let tz = __zl_hw_ctz64(nl_mask)
+                let hit = cur_blk_start + tz
+                nl_mask = nl_mask & (nl_mask - 1)
+                if hit >= ls {
+                    le = hit
+                }
+            } else if blk + 64 <= n {
+                cur_blk_start = blk
+                nl_mask = __zl_hw_scan_nl_ctrl64(rp.offset(blk), ctrl_p)
+                blk = blk + 64
+                if ctrl_p.read(0) != 0 {
+                    res = -1
+                    break
+                }
+            } else {
+                var p = if blk > ls { blk } else { ls }
+                while p < n {
+                    let b = __tl_u8(rp, p)
+                    if b == 10 || b == 13 {
+                        le = p
+                        blk = p + 1
+                        break
+                    }
+                    if __tl_bad_ctrl(b) {
+                        res = -1
+                        break
+                    }
+                    p = p + 1
+                }
+                if res < 0 { break }
+                if le < 0 {
+                    le = n
+                    blk = n
+                }
+            }
+        }
+        if res < 0 { break }
+
+        // Validate line [ls..le)
+        var fast_done = false
+        if hdr_len > 0 && (le - ls) == hdr_len && ls + 16 <= n
+            && (Ptr<i64>::cast(rp.offset(ls)).read(0) & hdr_m0) == hdr_w0
+            && (hdr_len <= 8 || (Ptr<i64>::cast(rp.offset(ls + 8)).read(0) & hdr_m1) == hdr_w1) {
+            if !has_tpl && n_keys > 0 {
+                var ti: i64 = 0
+                var all_packed = true
+                while ti < n_keys {
+                    let tk = kw_arr.read(ti)
+                    if tk == 0 { all_packed = false; break }
+                    tpl_kw.write(ti, tk)
+                    ti = ti + 1
+                }
+                if all_packed {
+                    tpl_len = n_keys
+                    has_tpl = true
+                }
+            }
+            let slen = ls - item_start
+            if slen < 0 || slen > 0x00ffffff {
+                res = -2
+                break
+            }
+            spans.push(((slen & 0x00ffffff) << 32) | (item_start & 0xffffffff))
+            var ns = le
+            if ns < n && __tl_u8(rp, ns) == 13 { ns = ns + 1 }
+            if ns < n && __tl_u8(rp, ns) == 10 { ns = ns + 1 }
+            item_start = ns
+            n_keys = 0
+            schema_ok = has_tpl
+            fast_done = true
+        } else if schema_ok && n_keys < tpl_len {
+            let plen = tpl_plen.read(n_keys)
+            if plen > 0 && ls + plen < le && ls + 16 <= n
+                && (Ptr<i64>::cast(rp.offset(ls)).read(0) & tpl_pm0.read(n_keys)) == tpl_pw0.read(n_keys)
+                && (plen <= 8 || (Ptr<i64>::cast(rp.offset(ls + 8)).read(0) & tpl_pm1.read(n_keys)) == tpl_pw1.read(n_keys))
+                && !__tl_is_ws(__tl_u8(rp, ls + plen)) {
+                let vp = ls + plen
+                n_keys = n_keys + 1
+                let vc = __tl_u8(rp, vp)
+                var ve: i64 = -1
+                if vc == 91 {
+                    ve = __tl_try_validate_inline_arr(rp, vp, le)
+                } else {
+                    ve = __tl_try_validate_scalar_val(rp, vp, le)
+                }
+                if ve < 0 {
+                    res = ve
+                    break
+                }
+                if ve < le && !__tl_check_eol(rp, ve, le) {
+                    res = -1
+                    break
+                }
+                fast_done = true
+            } else {
+                var bi: i64 = 0
+                while bi < n_keys {
+                    let tk = tpl_kw.read(bi)
+                    kw_arr.write(bi, tk)
+                    kh_arr.write(bi, tk)
+                    bi = bi + 1
+                }
+                schema_ok = false
+            }
+        }
+        let p = if fast_done { le } else { __tl_skip_ws(rp, ls, le) }
+        if !fast_done && p < le {
+            let b0 = __tl_u8(rp, p)
+            if b0 == 35 {
+                // comment line
+            } else if b0 == 91 {
+                if p + 1 >= le || __tl_u8(rp, p + 1) != 91 {
+                    res = -2
+                    break
+                }
+                let kp = __tl_skip_ws(rp, p + 2, le)
+                var ke = kp
+                while ke < le && __tl_is_bare(__tl_u8(rp, ke)) { ke = ke + 1 }
+                if ke == kp {
+                    res = -2
+                    break
+                }
+                let ap = __tl_skip_ws(rp, ke, le)
+                if ap + 2 > le || __tl_u8(rp, ap) != 93 || __tl_u8(rp, ap + 1) != 93 {
+                    res = -2
+                    break
+                }
+                if !__tl_check_eol(rp, ap + 2, le) {
+                    res = -1
+                    break
+                }
+                let klen = ke - kp
+                let skw: i64 = if klen >= 1 && klen <= 7 && kp + 8 <= n {
+                    let km = (1 << (klen << 3)) - 1
+                    (klen << 56) | (Ptr<i64>::cast(rp.offset(kp)).read(0) & km)
+                } else { 0 }
+                if sec_off < 0 {
+                    sec_off = kp
+                    sec_len = klen
+                    sec_kw = skw
+                    let hl = le - ls
+                    if hl >= 5 && hl <= 16 && ls + 16 <= n {
+                        hdr_len = hl
+                        hdr_m0 = if hl >= 8 { -1 } else { (1 << (hl << 3)) - 1 }
+                        hdr_m1 = if hl <= 8 { 0 } else if hl == 16 { -1 } else { (1 << ((hl - 8) << 3)) - 1 }
+                        hdr_w0 = Ptr<i64>::cast(rp.offset(ls)).read(0) & hdr_m0
+                        hdr_w1 = if hl > 8 { Ptr<i64>::cast(rp.offset(ls + 8)).read(0) & hdr_m1 } else { 0 }
+                    }
+                } else {
+                    let sec_same = if sec_kw != 0 && skw != 0 { sec_kw == skw } else { __tl_bytes_eq(rp, sec_off, sec_len, kp, klen) }
+                    if !sec_same {
+                        res = -2
+                        break
+                    }
+                    if !has_tpl && n_keys > 0 {
+                        var ti: i64 = 0
+                        var all_packed = true
+                        while ti < n_keys {
+                            let tk = kw_arr.read(ti)
+                            if tk == 0 { all_packed = false; break }
+                            tpl_kw.write(ti, tk)
+                            ti = ti + 1
+                        }
+                        if all_packed {
+                            tpl_len = n_keys
+                            has_tpl = true
+                        }
+                    }
+                    let slen = ls - item_start
+                    if slen < 0 || slen > 0x00ffffff {
+                        res = -2
+                        break
+                    }
+                    spans.push(((slen & 0x00ffffff) << 32) | (item_start & 0xffffffff))
+                }
+                // Advance item_start past line ending
+                var ns = le
+                if ns < n && __tl_u8(rp, ns) == 13 { ns = ns + 1 }
+                if ns < n && __tl_u8(rp, ns) == 10 { ns = ns + 1 }
+                item_start = ns
+                n_keys = 0
+                schema_ok = has_tpl
+            } else {
+                if sec_off < 0 {
+                    res = -2
+                    break
+                }
+                if !__tl_is_bare(b0) {
+                    res = -2
+                    break
+                }
+                var ke = p + 1
+                while ke < le && __tl_is_bare(__tl_u8(rp, ke)) { ke = ke + 1 }
+                let ep = __tl_skip_ws(rp, ke, le)
+                if ep >= le || __tl_u8(rp, ep) != 61 {
+                    res = -2
+                    break
+                }
+                let klen = ke - p
+                let kw: i64 = if klen >= 1 && klen <= 7 && p + 8 <= n {
+                    let km = (1 << (klen << 3)) - 1
+                    (klen << 56) | (Ptr<i64>::cast(rp.offset(p)).read(0) & km)
+                } else { 0 }
+                if schema_ok && kw != 0 && n_keys < tpl_len && tpl_kw.read(n_keys) == kw {
+                    ko_arr.write(n_keys, p)
+                    kl_arr.write(n_keys, klen)
+                    kh_arr.write(n_keys, kw)
+                    kw_arr.write(n_keys, kw)
+                    n_keys = n_keys + 1
+                } else {
+                    schema_ok = false
+                    let kh: i64 = if kw != 0 { kw } else { __tl_fnv_bytes(rp, p, klen) }
+                    var di: i64 = 0
+                    while di < n_keys {
+                        let dkw = kw_arr.read(di)
+                        let dup = if kw != 0 && dkw != 0 {
+                            dkw == kw
+                        } else {
+                            kh_arr.read(di) == kh && __tl_bytes_eq(rp, ko_arr.read(di), kl_arr.read(di), p, klen)
+                        }
+                        if dup {
+                            res = -1
+                            break
+                        }
+                        di = di + 1
+                    }
+                    if res < 0 { break }
+                    if n_keys >= 32 {
+                        res = -2
+                        break
+                    }
+                    ko_arr.write(n_keys, p)
+                    kl_arr.write(n_keys, klen)
+                    kh_arr.write(n_keys, kh)
+                    kw_arr.write(n_keys, kw)
+                    n_keys = n_keys + 1
+                }
+
+                let vp = __tl_skip_ws(rp, ep + 1, le)
+                if vp >= le {
+                    res = -1
+                    break
+                }
+                if !has_tpl && n_keys > 0 && n_keys <= 32 {
+                    let ti = n_keys - 1
+                    let plen = vp - ls
+                    if plen >= 3 && plen <= 16 && ls + 16 <= n {
+                        let m0: i64 = if plen >= 8 { -1 } else { (1 << (plen << 3)) - 1 }
+                        let m1: i64 = if plen <= 8 { 0 } else if plen == 16 { -1 } else { (1 << ((plen - 8) << 3)) - 1 }
+                        tpl_plen.write(ti, plen)
+                        tpl_pm0.write(ti, m0)
+                        tpl_pm1.write(ti, m1)
+                        tpl_pw0.write(ti, Ptr<i64>::cast(rp.offset(ls)).read(0) & m0)
+                        tpl_pw1.write(ti, if plen > 8 { Ptr<i64>::cast(rp.offset(ls + 8)).read(0) & m1 } else { 0 })
+                    } else {
+                        tpl_plen.write(ti, 0)
+                    }
+                }
+                let vc = __tl_u8(rp, vp)
+                var ve: i64 = -1
+                if vc == 91 {
+                    ve = __tl_try_validate_inline_arr(rp, vp, le)
+                } else {
+                    ve = __tl_try_validate_scalar_val(rp, vp, le)
+                }
+                if ve < 0 {
+                    res = ve
+                    break
+                }
+                if !__tl_check_eol(rp, ve, le) {
+                    res = -1
+                    break
+                }
+            }
+        }
+
+        var next_ls = le
+        if next_ls < n && __tl_u8(rp, next_ls) == 13 {
+            // If \r\n, consume \n without double-counting
+            if next_ls + 1 < n && __tl_u8(rp, next_ls + 1) == 10 {
+                if nl_mask != 0 && cur_blk_start + __zl_hw_ctz64(nl_mask) == next_ls + 1 {
+                    nl_mask = nl_mask & (nl_mask - 1)
+                } else if blk == next_ls + 1 {
+                    blk = blk + 1
+                }
+                next_ls = next_ls + 2
+            } else {
+                next_ls = next_ls + 1
+            }
+        } else if next_ls < n && __tl_u8(rp, next_ls) == 10 {
+            next_ls = next_ls + 1
+        }
+        ls = next_ls
+    }
+
+    if res == 1 {
+        if sec_off < 0 {
+            res = -2
+        } else {
+            let slen = n - item_start
+            if slen < 0 || slen > 0x00ffffff {
+                res = -2
+            } else {
+                spans.push(((slen & 0x00ffffff) << 32) | (item_start & 0xffffffff))
+                sec_out[0] = sec_off
+                sec_out[1] = sec_len
+            }
+        }
+    }
+
+    __zl_c_free(MutPtr<u8>::cast(tpl_pw1))
+    __zl_c_free(MutPtr<u8>::cast(tpl_pw0))
+    __zl_c_free(MutPtr<u8>::cast(tpl_pm1))
+    __zl_c_free(MutPtr<u8>::cast(tpl_pm0))
+    __zl_c_free(MutPtr<u8>::cast(tpl_plen))
+    __zl_c_free(MutPtr<u8>::cast(tpl_kw))
+    __zl_c_free(MutPtr<u8>::cast(kw_arr))
+    __zl_c_free(MutPtr<u8>::cast(kh_arr))
+    __zl_c_free(MutPtr<u8>::cast(kl_arr))
+    __zl_c_free(MutPtr<u8>::cast(ko_arr))
+    __zl_c_free(ctrl_box)
+    res
+}
+
+// Fast zero-alloc field lookup inside a Tier-1 TOML item span `[off .. off + slen)`.
+@trusted_rt
+fn __tl_span_find_val_off(rp: Ptr<u8>, off: i64, slen: i64, key: str) -> i64 {
+    let end = off + slen
+    let kn = str_len(key)
+    let kp = key.as_ptr()
+    let kp0 = if kn > 0 { __tl_u8(kp, 0) } else { 0 }
+    var kword: i64 = 0
+    var kmask: i64 = 0
+    if kn >= 1 && kn <= 7 {
+        kmask = (1 << (kn << 3)) - 1
+        var ki: i64 = 0
+        while ki < kn {
+            kword = kword | (__tl_u8(kp, ki) << (ki << 3))
+            ki = ki + 1
+        }
+    }
+    var p = off
+    while p < end {
+        while p < end {
+            let b = __tl_u8(rp, p)
+            if b == 32 || b == 9 || b == 10 || b == 13 { p = p + 1 } else { break }
+        }
+        if p >= end { return -1 }
+        let b0 = __tl_u8(rp, p)
+        if b0 == kp0 && p + kn < end {
+            let matched = if kn >= 1 && kn <= 7 && p + 8 <= end {
+                (Ptr<i64>::cast(rp.offset(p)).read(0) & kmask) == kword
+            } else {
+                kn == 0 || __zl_c_memcmp(rp.offset(p), kp, kn as u64) == (0 as i32)
+            }
+            if matched && !__tl_is_bare(__tl_u8(rp, p + kn)) {
+                var ep = p + kn
+                while ep < end && __tl_is_ws(__tl_u8(rp, ep)) { ep = ep + 1 }
+                if ep < end && __tl_u8(rp, ep) == 61 {
+                    ep = ep + 1
+                    while ep < end && __tl_is_ws(__tl_u8(rp, ep)) { ep = ep + 1 }
+                    return ep
+                }
+            }
+        }
+        while p + 8 <= end {
+            let w = Ptr<i64>::cast(rp.offset(p)).read(0)
+            let xn = w ^ 0x0a0a0a0a0a0a0a0a
+            let m = ((xn - 0x0101010101010101) & (~xn)) & -9187201950435737472
+            if m == 0 {
+                p = p + 8
+            } else {
+                p = p + (__zl_hw_ctz64(m) >> 3) + 1
+                break
+            }
+        }
+        if p >= end || __tl_u8(rp, p - 1) == 10 { continue }
+        while p < end && __tl_u8(rp, p) != 10 { p = p + 1 }
+        if p < end { p = p + 1 }
+    }
+    -1
+}
+
+@trusted_rt
+fn __tl_span_i64(rp: Ptr<u8>, off: i64, slen: i64, key: str, def: i64) -> i64 {
+    var p = __tl_span_find_val_off(rp, off, slen, key)
+    if p < 0 { return def }
+    let end = off + slen
+    var neg = false
+    let c0 = __tl_u8(rp, p)
+    if c0 == 45 { neg = true; p = p + 1 }
+    else if c0 == 43 { p = p + 1 }
+    var acc: i64 = 0
+    var seen = false
+    while p < end {
+        let b = __tl_u8(rp, p)
+        if b >= 48 && b <= 57 {
+            acc = acc * 10 + (b - 48)
+            seen = true
+            p = p + 1
+        } else if b == 95 {
+            p = p + 1
+        } else {
+            break
+        }
+    }
+    if !seen { return def }
+    if neg { 0 - acc } else { acc }
+}
+
+@trusted_rt
+fn __tl_span_bool(rp: Ptr<u8>, off: i64, slen: i64, key: str, def: bool) -> bool {
+    let p = __tl_span_find_val_off(rp, off, slen, key)
+    if p < 0 { return def }
+    let end = off + slen
+    if p + 4 <= end && __tl_u8(rp, p) == 116 && __tl_u8(rp, p + 1) == 114 && __tl_u8(rp, p + 2) == 117 && __tl_u8(rp, p + 3) == 101 {
+        return true
+    }
+    if p + 5 <= end && __tl_u8(rp, p) == 102 && __tl_u8(rp, p + 1) == 97 && __tl_u8(rp, p + 2) == 108 && __tl_u8(rp, p + 3) == 115 && __tl_u8(rp, p + 4) == 101 {
+        return false
+    }
+    def
+}
+
+@trusted_rt
+fn __tl_span_f64(rp: Ptr<u8>, off: i64, slen: i64, key: str, def: f64) -> f64 {
+    let p = __tl_span_find_val_off(rp, off, slen, key)
+    if p < 0 { return def }
+    let end = off + slen
+    var e = p
+    while e < end && !__tl_is_delim(__tl_u8(rp, e)) { e = e + 1 }
+    if e <= p { return def }
+    __tl_parse_f64_bytes(rp, p, e - p)
+}
+
+@trusted_rt
+fn __tl_span_str(rp: Ptr<u8>, off: i64, slen: i64, key: str) -> str {
+    let p = __tl_span_find_val_off(rp, off, slen, key)
+    if p < 0 { return "" }
+    let end = off + slen
+    let c = __tl_u8(rp, p)
+    if c == 34 {
+        let ve = __tl_scan_dq_end(rp, p, end)
+        if ve < 0 { return "" }
+        return __tl_str_from_slice(rp, p + 1, ve - p - 2)
+    }
+    if c == 39 {
+        let ve = __tl_scan_sq_end(rp, p, end)
+        if ve < 0 { return "" }
+        return __tl_str_from_slice(rp, p + 1, ve - p - 2)
+    }
+    ""
+}
+
+// ============================================================================
+// Tier 2: Full General TOML v1.0.0 Flat-Node Arena DOM
+//   Parallel arrays (100% pure Zelo, zero per-node malloc):
+//     n_kind[i]   : 0=null, 1=bool, 2=int, 3=float, 4=str, 6=datetime, 7=array, 8=table
+//     n_flags[i]  : 1=explicit, 2=inline, 4=aot
+//     n_val[i]    : bool(0/1) | int(i64) | float(f64 bits) | str(arena/raw off) | cont(first)
+//     n_extra[i]  : str_len | cont(last)
+//     n_in_ar[i]  : 1 if str/key offset is in `arena`, 0 if in `raw`
+//     n_koff[i]   : key byte offset
+//     n_klen[i]   : key byte len
+//     n_kin_ar[i] : 1 if key offset in `arena`
+//     n_next[i]   : next sibling node id (-1 if end)
+// ============================================================================
+
+struct TomlDom {
+    rp: Ptr<u8>,
+    n: i64,
+    arena: Vec<u8>,
+    n_kind: Vec<i64>,
+    n_flags: Vec<i64>,
+    n_val: Vec<i64>,
+    n_extra: Vec<i64>,
+    n_in_ar: Vec<i64>,
+    n_koff: Vec<i64>,
+    n_klen: Vec<i64>,
+    n_kin_ar: Vec<i64>,
+    n_next: Vec<i64>,
+    n_cnt: Vec<i64>,
+    // Doc-wide open-addressed hash table: (parent_id, key) -> child_node_id
+    ht_parent: Vec<i64>,
+    ht_child: Vec<i64>,
+    ht_used: i64,
+}
+
+@trusted_rt
+fn __tl_dom_new(rp: Ptr<u8>, n: i64) -> TomlDom {
+    var d = TomlDom {
+        rp: rp,
+        n: n,
+        arena: Vec<u8>::with_capacity(256),
+        n_kind: Vec<i64>::with_capacity(64),
+        n_flags: Vec<i64>::with_capacity(64),
+        n_val: Vec<i64>::with_capacity(64),
+        n_extra: Vec<i64>::with_capacity(64),
+        n_in_ar: Vec<i64>::with_capacity(64),
+        n_koff: Vec<i64>::with_capacity(64),
+        n_klen: Vec<i64>::with_capacity(64),
+        n_kin_ar: Vec<i64>::with_capacity(64),
+        n_next: Vec<i64>::with_capacity(64),
+        n_cnt: Vec<i64>::with_capacity(64),
+        ht_parent: Vec<i64>::zeroed(64),
+        ht_child: Vec<i64>::zeroed(64),
+        ht_used: 0,
+    }
+    var i: i64 = 0
+    while i < 64 { d.ht_parent[i] = -1; i = i + 1 }
+    // Root table node 0
+    let _ = __tl_dom_add_node(mut d, 8, 1, -1, -1, 0, 0, 0, 0)
+    d
+}
+
+@trusted_rt
+fn __tl_dom_add_node(
+    mut d: TomlDom,
+    kind: i64,
+    flags: i64,
+    val: i64,
+    extra: i64,
+    in_ar: i64,
+    koff: i64,
+    klen: i64,
+    kin_ar: i64,
+) -> i64 {
+    let id = d.n_kind.len()
+    d.n_kind.push(kind)
+    d.n_flags.push(flags)
+    d.n_val.push(val)
+    d.n_extra.push(extra)
+    d.n_in_ar.push(in_ar)
+    d.n_koff.push(koff)
+    d.n_klen.push(klen)
+    d.n_kin_ar.push(kin_ar)
+    d.n_next.push(-1)
+    d.n_cnt.push(0)
+    id
+}
+
+@trusted_rt
+fn __tl_dom_key_ptr(d: TomlDom, node_id: i64) -> Ptr<u8> {
+    if d.n_kin_ar[node_id] != 0 { d.arena.as_ptr().offset(d.n_koff[node_id]) }
+    else { d.rp.offset(d.n_koff[node_id]) }
+}
+
+@trusted_rt
+fn __tl_dom_str_ptr(d: TomlDom, node_id: i64) -> Ptr<u8> {
+    if d.n_in_ar[node_id] != 0 { d.arena.as_ptr().offset(d.n_val[node_id]) }
+    else { d.rp.offset(d.n_val[node_id]) }
+}
+
+@trusted_rt
+fn __tl_dom_key_eq_ptr(d: TomlDom, node_id: i64, kp: Ptr<u8>, klen: i64) -> bool {
+    if d.n_klen[node_id] != klen { return false }
+    if klen == 0 { return true }
+    __zl_c_memcmp(__tl_dom_key_ptr(d, node_id), kp, klen as u64) == (0 as i32)
+}
+
+@trusted_rt
+fn __tl_dom_ht_key(parent: i64, kp: Ptr<u8>, klen: i64) -> i64 {
+    var h: i64 = (0xcbf29ce484222325 ^ (parent * -7046029254386353131)) * 0x100000001b3
+    var i: i64 = 0
+    while i < klen {
+        h = (h ^ ((kp.read(i) as i64) & 255)) * 0x100000001b3
+        i = i + 1
+    }
+    h
+}
+
+@trusted_rt
+fn __tl_dom_ht_grow(mut d: TomlDom) {
+    let old_cap = d.ht_parent.len()
+    let new_cap = old_cap * 2
+    let mask = new_cap - 1
+    var np = Vec<i64>::zeroed(new_cap)
+    var nc = Vec<i64>::zeroed(new_cap)
+    var i: i64 = 0
+    while i < new_cap { np[i] = -1; i = i + 1 }
+    i = 0
+    while i < old_cap {
+        let p_id = d.ht_parent[i]
+        if p_id >= 0 {
+            let cid = d.ht_child[i]
+            let kp = __tl_dom_key_ptr(d, cid)
+            let kl = d.n_klen[cid]
+            var slot = __tl_dom_ht_key(p_id, kp, kl) & mask
+            while np[slot] >= 0 { slot = (slot + 1) & mask }
+            np[slot] = p_id
+            nc[slot] = cid
+        }
+        i = i + 1
+    }
+    d.ht_parent = np
+    d.ht_child = nc
+}
+
+@trusted_rt
+fn __tl_dom_ht_put(mut d: TomlDom, parent: i64, child: i64) {
+    if (d.ht_used + 1) * 2 >= d.ht_parent.len() {
+        __tl_dom_ht_grow(mut d)
+    }
+    let mask = d.ht_parent.len() - 1
+    let kp = __tl_dom_key_ptr(d, child)
+    let kl = d.n_klen[child]
+    var slot = __tl_dom_ht_key(parent, kp, kl) & mask
+    while d.ht_parent[slot] >= 0 {
+        slot = (slot + 1) & mask
+    }
+    d.ht_parent[slot] = parent
+    d.ht_child[slot] = child
+    d.ht_used = d.ht_used + 1
+}
+
+@trusted_rt
+fn __tl_dom_find_child(d: TomlDom, parent: i64, kp: Ptr<u8>, klen: i64) -> i64 {
+    if d.n_cnt[parent] <= 0 { return -1 }
+    let mask = d.ht_parent.len() - 1
+    var slot = __tl_dom_ht_key(parent, kp, klen) & mask
+    while true {
+        let p_id = d.ht_parent[slot]
+        if p_id < 0 { return -1 }
+        if p_id == parent {
+            let cid = d.ht_child[slot]
+            if __tl_dom_key_eq_ptr(d, cid, kp, klen) {
+                return cid
+            }
+        }
+        slot = (slot + 1) & mask
+    }
+    -1
+}
+
+@trusted_rt
+fn __tl_dom_attach(mut d: TomlDom, parent: i64, child: i64) {
+    let first = d.n_val[parent]
+    let last = d.n_extra[parent]
+    if first < 0 {
+        d.n_val[parent] = child
+    } else {
+        d.n_next[last] = child
+    }
+    d.n_extra[parent] = child
+    d.n_cnt[parent] = d.n_cnt[parent] + 1
+    if d.n_kind[parent] == 8 {
+        __tl_dom_ht_put(mut d, parent, child)
+    }
+}
+
+@trusted_rt
+fn __tl_dom_arena_push_bytes(mut d: TomlDom, rp: Ptr<u8>, off: i64, len: i64) -> i64 {
+    let start = d.arena.len()
+    var i: i64 = 0
+    while i < len {
+        d.arena.push(rp.read(off + i))
+        i = i + 1
+    }
+    start
+}
+
+@trusted_rt
+fn __tl_dom_parse_dq_str(mut d: TomlDom, p0: i64, end: i64, out_info: MutPtr<i64>) -> i64 {
+    // out_info: [0]=off, [1]=len, [2]=in_arena
+    let rp = d.rp
+    let is_ml = p0 + 3 <= end && __tl_u8(rp, p0 + 1) == 34 && __tl_u8(rp, p0 + 2) == 34
+    if !is_ml {
+        var p = p0 + 1
+        var has_esc = false
+        while p < end {
+            let b = __tl_u8(rp, p)
+            if b == 34 {
+                if !has_esc {
+                    out_info.write(0, p0 + 1)
+                    out_info.write(1, p - (p0 + 1))
+                    out_info.write(2, 0)
+                    return p + 1
+                }
+                break
+            }
+            if b == 92 { has_esc = true; break }
+            if b < 32 || b == 127 { return -1 }
+            p = p + 1
+        }
+        if p >= end { return -1 }
+        let start = d.arena.len()
+        p = p0 + 1
+        while p < end {
+            let b = __tl_u8(rp, p)
+            if b == 34 {
+                out_info.write(0, start)
+                out_info.write(1, d.arena.len() - start)
+                out_info.write(2, 1)
+                return p + 1
+            }
+            if b == 92 {
+                if p + 1 >= end { return -1 }
+                let e = __tl_u8(rp, p + 1)
+                if e == 98 { d.arena.push(8 as u8); p = p + 2 }
+                else if e == 116 { d.arena.push(9 as u8); p = p + 2 }
+                else if e == 110 { d.arena.push(10 as u8); p = p + 2 }
+                else if e == 102 { d.arena.push(12 as u8); p = p + 2 }
+                else if e == 114 { d.arena.push(13 as u8); p = p + 2 }
+                else if e == 34 { d.arena.push(34 as u8); p = p + 2 }
+                else if e == 92 { d.arena.push(92 as u8); p = p + 2 }
+                else if e == 117 || e == 85 {
+                    let nd: i64 = if e == 117 { 4 } else { 8 }
+                    if p + 2 + nd > end { return -1 }
+                    var cp: i64 = 0
+                    var hi: i64 = 0
+                    while hi < nd {
+                        let hx = __tl_hex(__tl_u8(rp, p + 2 + hi))
+                        if hx < 0 { return -1 }
+                        cp = (cp << 4) | hx
+                        hi = hi + 1
+                    }
+                    if cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) { return -1 }
+                    __tl_push_utf8(mut d.arena, cp)
+                    p = p + 2 + nd
+                } else {
+                    return -1
+                }
+            } else if b < 32 || b == 127 {
+                return -1
+            } else {
+                d.arena.push(b as u8)
+                p = p + 1
+            }
+        }
+        return -1
+    }
+
+    // Multiline """..."""
+    var p = p0 + 3
+    if p < end && __tl_u8(rp, p) == 10 { p = p + 1 }
+    else if p + 1 < end && __tl_u8(rp, p) == 13 && __tl_u8(rp, p + 1) == 10 { p = p + 2 }
+    let start = d.arena.len()
+    while p < end {
+        let b = __tl_u8(rp, p)
+        if b == 34 {
+            var qcnt: i64 = 0
+            while p + qcnt < end && __tl_u8(rp, p + qcnt) == 34 { qcnt = qcnt + 1 }
+            if qcnt >= 3 {
+                if qcnt > 5 { return -1 }
+                let extra_q = qcnt - 3
+                var qi: i64 = 0
+                while qi < extra_q { d.arena.push(34 as u8); qi = qi + 1 }
+                out_info.write(0, start)
+                out_info.write(1, d.arena.len() - start)
+                out_info.write(2, 1)
+                return p + qcnt
+            }
+            var qi: i64 = 0
+            while qi < qcnt { d.arena.push(34 as u8); qi = qi + 1 }
+            p = p + qcnt
+        } else if b == 92 {
+            // Check line-ending backslash trimming
+            var tp = p + 1
+            while tp < end && __tl_is_ws(__tl_u8(rp, tp)) { tp = tp + 1 }
+            if tp < end && (__tl_u8(rp, tp) == 10 || __tl_u8(rp, tp) == 13) {
+                while tp < end {
+                    let tb = __tl_u8(rp, tp)
+                    if tb == 32 || tb == 9 || tb == 10 || tb == 13 { tp = tp + 1 } else { break }
+                }
+                p = tp
+            } else {
+                if p + 1 >= end { return -1 }
+                let e = __tl_u8(rp, p + 1)
+                if e == 98 { d.arena.push(8 as u8); p = p + 2 }
+                else if e == 116 { d.arena.push(9 as u8); p = p + 2 }
+                else if e == 110 { d.arena.push(10 as u8); p = p + 2 }
+                else if e == 102 { d.arena.push(12 as u8); p = p + 2 }
+                else if e == 114 { d.arena.push(13 as u8); p = p + 2 }
+                else if e == 34 { d.arena.push(34 as u8); p = p + 2 }
+                else if e == 92 { d.arena.push(92 as u8); p = p + 2 }
+                else if e == 117 || e == 85 {
+                    let nd: i64 = if e == 117 { 4 } else { 8 }
+                    if p + 2 + nd > end { return -1 }
+                    var cp: i64 = 0
+                    var hi: i64 = 0
+                    while hi < nd {
+                        let hx = __tl_hex(__tl_u8(rp, p + 2 + hi))
+                        if hx < 0 { return -1 }
+                        cp = (cp << 4) | hx
+                        hi = hi + 1
+                    }
+                    if cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) { return -1 }
+                    __tl_push_utf8(mut d.arena, cp)
+                    p = p + 2 + nd
+                } else {
+                    return -1
+                }
+            }
+        } else if __tl_bad_ctrl(b) {
+            return -1
+        } else {
+            d.arena.push(b as u8)
+            p = p + 1
+        }
+    }
+    -1
+}
+
+@trusted_rt
+fn __tl_dom_parse_sq_str(mut d: TomlDom, p0: i64, end: i64, out_info: MutPtr<i64>) -> i64 {
+    let rp = d.rp
+    let is_ml = p0 + 3 <= end && __tl_u8(rp, p0 + 1) == 39 && __tl_u8(rp, p0 + 2) == 39
+    if !is_ml {
+        let ve = __tl_scan_sq_end(rp, p0, end)
+        if ve < 0 { return -1 }
+        out_info.write(0, p0 + 1)
+        out_info.write(1, ve - p0 - 2)
+        out_info.write(2, 0)
+        return ve
+    }
+    var p = p0 + 3
+    if p < end && __tl_u8(rp, p) == 10 { p = p + 1 }
+    else if p + 1 < end && __tl_u8(rp, p) == 13 && __tl_u8(rp, p + 1) == 10 { p = p + 2 }
+    let start = p
+    while p < end {
+        let b = __tl_u8(rp, p)
+        if b == 39 {
+            var qcnt: i64 = 0
+            while p + qcnt < end && __tl_u8(rp, p + qcnt) == 39 { qcnt = qcnt + 1 }
+            if qcnt >= 3 {
+                if qcnt > 5 { return -1 }
+                let extra_q = qcnt - 3
+                out_info.write(0, start)
+                out_info.write(1, (p + extra_q) - start)
+                out_info.write(2, 0)
+                return p + qcnt
+            }
+            p = p + qcnt
+        } else if __tl_bad_ctrl(b) {
+            return -1
+        } else {
+            p = p + 1
+        }
+    }
+    -1
+}
+
+@trusted_rt
+fn __tl_dom_parse_key_seg(mut d: TomlDom, p0: i64, end: i64, out_info: MutPtr<i64>) -> i64 {
+    let rp = d.rp
+    let p = __tl_skip_ws(rp, p0, end)
+    if p >= end { return -1 }
+    let b = __tl_u8(rp, p)
+    if b == 34 {
+        if p + 3 <= end && __tl_u8(rp, p + 1) == 34 && __tl_u8(rp, p + 2) == 34 { return -1 }
+        return __tl_dom_parse_dq_str(mut d, p, end, out_info)
+    }
+    if b == 39 {
+        if p + 3 <= end && __tl_u8(rp, p + 1) == 39 && __tl_u8(rp, p + 2) == 39 { return -1 }
+        return __tl_dom_parse_sq_str(mut d, p, end, out_info)
+    }
+    if !__tl_is_bare(b) { return -1 }
+    var pe = p + 1
+    while pe < end && __tl_is_bare(__tl_u8(rp, pe)) { pe = pe + 1 }
+    out_info.write(0, p)
+    out_info.write(1, pe - p)
+    out_info.write(2, 0)
+    pe
+}
+
+@trusted_rt
+fn __tl_dom_parse_int_val(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
+    var p = p0
+    let c0 = __tl_u8(rp, p)
+    if c0 == 48 && p + 2 <= end {
+        let b1 = __tl_u8(rp, p + 1)
+        if b1 == 120 || b1 == 111 || b1 == 98 {
+            let base: i64 = if b1 == 120 { 16 } else if b1 == 111 { 8 } else { 2 }
+            p = p + 2
+            var acc: i64 = 0
+            while p < end {
+                let ch = __tl_u8(rp, p)
+                if ch == 95 { p = p + 1 }
+                else {
+                    let h = __tl_hex(ch)
+                    if h < 0 || h >= base { break }
+                    acc = acc * base + h
+                    p = p + 1
+                }
+            }
+            return acc
+        }
+    }
+    var neg = false
+    if c0 == 45 { neg = true; p = p + 1 }
+    else if c0 == 43 { p = p + 1 }
+    var acc: i64 = 0
+    while p < end {
+        let ch = __tl_u8(rp, p)
+        if ch == 95 { p = p + 1 }
+        else if ch >= 48 && ch <= 57 { acc = acc * 10 + (ch - 48); p = p + 1 }
+        else { break }
+    }
+    if neg { 0 - acc } else { acc }
+}
+
+@trusted_rt
+fn __tl_dom_parse_val(mut d: TomlDom, p0: i64, end: i64, koff: i64, klen: i64, kin_ar: i64, out_node: MutPtr<i64>) -> i64 {
+    let rp = d.rp
+    let p = __tl_skip_ws(rp, p0, end)
+    if p >= end { return -1 }
+    let c = __tl_u8(rp, p)
+    let info = MutPtr<i64>::cast(__zl_c_malloc(24 as u64))
+
+    if c == 34 {
+        let pe = __tl_dom_parse_dq_str(mut d, p, end, info)
+        if pe < 0 { __zl_c_free(MutPtr<u8>::cast(info)); return -1 }
+        let nid = __tl_dom_add_node(mut d, 4, 0, info.read(0), info.read(1), info.read(2), koff, klen, kin_ar)
+        __zl_c_free(MutPtr<u8>::cast(info))
+        out_node.write(0, nid)
+        return pe
+    }
+    if c == 39 {
+        let pe = __tl_dom_parse_sq_str(mut d, p, end, info)
+        if pe < 0 { __zl_c_free(MutPtr<u8>::cast(info)); return -1 }
+        let nid = __tl_dom_add_node(mut d, 4, 0, info.read(0), info.read(1), info.read(2), koff, klen, kin_ar)
+        __zl_c_free(MutPtr<u8>::cast(info))
+        out_node.write(0, nid)
+        return pe
+    }
+    if c == 116 {
+        __zl_c_free(MutPtr<u8>::cast(info))
+        if p + 4 <= end && __tl_u8(rp, p + 1) == 114 && __tl_u8(rp, p + 2) == 117 && __tl_u8(rp, p + 3) == 101 {
+            if p + 4 < end && !__tl_is_delim(__tl_u8(rp, p + 4)) { return -1 }
+            out_node.write(0, __tl_dom_add_node(mut d, 1, 0, 1, 0, 0, koff, klen, kin_ar))
+            return p + 4
+        }
+        return -1
+    }
+    if c == 102 {
+        __zl_c_free(MutPtr<u8>::cast(info))
+        if p + 5 <= end && __tl_u8(rp, p + 1) == 97 && __tl_u8(rp, p + 2) == 108 && __tl_u8(rp, p + 3) == 115 && __tl_u8(rp, p + 4) == 101 {
+            if p + 5 < end && !__tl_is_delim(__tl_u8(rp, p + 5)) { return -1 }
+            out_node.write(0, __tl_dom_add_node(mut d, 1, 0, 0, 0, 0, koff, klen, kin_ar))
+            return p + 5
+        }
+        return -1
+    }
+    if c == 91 {
+        __zl_c_free(MutPtr<u8>::cast(info))
+        let arr_id = __tl_dom_add_node(mut d, 7, 2, -1, -1, 0, koff, klen, kin_ar)
+        var ap = __tl_skip_ws_nl_com(rp, p + 1, end)
+        if ap < 0 || ap >= end { return -1 }
+        if __tl_u8(rp, ap) == 93 {
+            out_node.write(0, arr_id)
+            return ap + 1
+        }
+        let child_out = MutPtr<i64>::cast(__zl_c_malloc(8 as u64))
+        while ap < end {
+            ap = __tl_dom_parse_val(mut d, ap, end, 0, 0, 0, child_out)
+            if ap < 0 { __zl_c_free(MutPtr<u8>::cast(child_out)); return -1 }
+            __tl_dom_attach(mut d, arr_id, child_out.read(0))
+            ap = __tl_skip_ws_nl_com(rp, ap, end)
+            if ap < 0 || ap >= end { __zl_c_free(MutPtr<u8>::cast(child_out)); return -1 }
+            let sb = __tl_u8(rp, ap)
+            if sb == 44 {
+                ap = __tl_skip_ws_nl_com(rp, ap + 1, end)
+                if ap < 0 || ap >= end { __zl_c_free(MutPtr<u8>::cast(child_out)); return -1 }
+                if __tl_u8(rp, ap) == 93 {
+                    __zl_c_free(MutPtr<u8>::cast(child_out))
+                    out_node.write(0, arr_id)
+                    return ap + 1
+                }
+            } else if sb == 93 {
+                __zl_c_free(MutPtr<u8>::cast(child_out))
+                out_node.write(0, arr_id)
+                return ap + 1
+            } else {
+                __zl_c_free(MutPtr<u8>::cast(child_out))
+                return -1
+            }
+        }
+        __zl_c_free(MutPtr<u8>::cast(child_out))
+        return -1
+    }
+    if c == 123 {
+        let tbl_id = __tl_dom_add_node(mut d, 8, 3, -1, -1, 0, koff, klen, kin_ar)
+        var tp = __tl_skip_ws(rp, p + 1, end)
+        if tp >= end { __zl_c_free(MutPtr<u8>::cast(info)); return -1 }
+        if __tl_u8(rp, tp) == 125 {
+            __zl_c_free(MutPtr<u8>::cast(info))
+            out_node.write(0, tbl_id)
+            return tp + 1
+        }
+        while tp < end {
+            let pe = __tl_dom_parse_kv_line(mut d, tbl_id, tp, end, true)
+            if pe < 0 { __zl_c_free(MutPtr<u8>::cast(info)); return -1 }
+            tp = __tl_skip_ws(rp, pe, end)
+            if tp >= end { __zl_c_free(MutPtr<u8>::cast(info)); return -1 }
+            let sb = __tl_u8(rp, tp)
+            if sb == 44 {
+                tp = __tl_skip_ws(rp, tp + 1, end)
+            } else if sb == 125 {
+                __zl_c_free(MutPtr<u8>::cast(info))
+                out_node.write(0, tbl_id)
+                return tp + 1
+            } else {
+                __zl_c_free(MutPtr<u8>::cast(info))
+                return -1
+            }
+        }
+        __zl_c_free(MutPtr<u8>::cast(info))
+        return -1
+    }
+
+    __zl_c_free(MutPtr<u8>::cast(info))
+    let ve = __tl_validate_num_or_dt(rp, p, end)
+    if ve <= p { return -1 }
+    if ve < end && !__tl_is_delim(__tl_u8(rp, ve)) { return -1 }
+    let tlen = ve - p
+
+    // Classify: datetime, special float, float, or int
+    var sp = p
+    if c == 43 || c == 45 { sp = p + 1 }
+    if sp + 3 == ve && __tl_u8(rp, sp) == 105 && __tl_u8(rp, sp + 1) == 110 && __tl_u8(rp, sp + 2) == 102 {
+        let fb = if c == 45 { __tl_f64_neg_inf() } else { __tl_f64_pos_inf() }
+        out_node.write(0, __tl_dom_add_node(mut d, 3, 0, fb, 0, 0, koff, klen, kin_ar))
+        return ve
+    }
+    if sp + 3 == ve && __tl_u8(rp, sp) == 110 && __tl_u8(rp, sp + 1) == 97 && __tl_u8(rp, sp + 2) == 110 {
+        out_node.write(0, __tl_dom_add_node(mut d, 3, 0, __tl_f64_qnan(), 0, 0, koff, klen, kin_ar))
+        return ve
+    }
+    var is_hex_oct_bin = c == 48 && p + 2 <= ve && (__tl_u8(rp, p + 1) == 120 || __tl_u8(rp, p + 1) == 111 || __tl_u8(rp, p + 1) == 98)
+    var is_dt = false
+    var is_flt = false
+    if !is_hex_oct_bin {
+        var i = sp
+        while i < ve {
+            let ch = __tl_u8(rp, i)
+            if ch == 58 || (i > sp && ch == 45 && i + 1 < ve && __tl_is_digit(__tl_u8(rp, i + 1)) && __tl_u8(rp, i - 1) != 101 && __tl_u8(rp, i - 1) != 69) {
+                is_dt = true
+                break
+            }
+            if ch == 46 || ch == 101 || ch == 69 {
+                is_flt = true
+            }
+            i = i + 1
+        }
+    }
+    if is_dt {
+        out_node.write(0, __tl_dom_add_node(mut d, 6, 0, p, tlen, 0, koff, klen, kin_ar))
+    } else if is_flt {
+        let fv = __tl_parse_f64_bytes(rp, p, tlen)
+        out_node.write(0, __tl_dom_add_node(mut d, 3, 0, __tl_f64_to_bits(fv), 0, 0, koff, klen, kin_ar))
+    } else {
+        let iv = __tl_dom_parse_int_val(rp, p, ve)
+        out_node.write(0, __tl_dom_add_node(mut d, 2, 0, iv, 0, 0, koff, klen, kin_ar))
+    }
+    ve
+}
+
+@trusted_rt
+fn __tl_dom_parse_kv_line(mut d: TomlDom, root_tbl: i64, p0: i64, end: i64, is_inline: bool) -> i64 {
+    let rp = d.rp
+    let info = MutPtr<i64>::cast(__zl_c_malloc(24 as u64))
+    var cur = root_tbl
+    var p = p0
+
+    while true {
+        p = __tl_dom_parse_key_seg(mut d, p, end, info)
+        if p < 0 { __zl_c_free(MutPtr<u8>::cast(info)); return -1 }
+        let koff = info.read(0)
+        let klen = info.read(1)
+        let kin_ar = info.read(2)
+        p = __tl_skip_ws(rp, p, end)
+        if p >= end { __zl_c_free(MutPtr<u8>::cast(info)); return -1 }
+        let sep = __tl_u8(rp, p)
+        if sep == 46 {
+            // Dotted key segment
+            let kp = if kin_ar != 0 { d.arena.as_ptr().offset(koff) } else { rp.offset(koff) }
+            let ex = __tl_dom_find_child(d, cur, kp, klen)
+            if ex >= 0 {
+                if d.n_kind[ex] != 8 || (d.n_flags[ex] & 2) != 0 {
+                    __zl_c_free(MutPtr<u8>::cast(info))
+                    return -1
+                }
+                cur = ex
+            } else {
+                let nt = __tl_dom_add_node(mut d, 8, 0, -1, -1, 0, koff, klen, kin_ar)
+                __tl_dom_attach(mut d, cur, nt)
+                cur = nt
+            }
+            p = p + 1
+        } else if sep == 61 {
+            let kp = if kin_ar != 0 { d.arena.as_ptr().offset(koff) } else { rp.offset(koff) }
+            if __tl_dom_find_child(d, cur, kp, klen) >= 0 {
+                __zl_c_free(MutPtr<u8>::cast(info))
+                return -1
+            }
+            let out_node = MutPtr<i64>::cast(__zl_c_malloc(8 as u64))
+            p = __tl_dom_parse_val(mut d, p + 1, end, koff, klen, kin_ar, out_node)
+            if p < 0 {
+                __zl_c_free(MutPtr<u8>::cast(out_node))
+                __zl_c_free(MutPtr<u8>::cast(info))
+                return -1
+            }
+            __tl_dom_attach(mut d, cur, out_node.read(0))
+            __zl_c_free(MutPtr<u8>::cast(out_node))
+            __zl_c_free(MutPtr<u8>::cast(info))
+            let _ = is_inline
+            return p
+        } else {
+            __zl_c_free(MutPtr<u8>::cast(info))
+            return -1
+        }
+    }
+    __zl_c_free(MutPtr<u8>::cast(info))
+    return -1
+}
+
+@trusted_rt
+fn __tl_dom_parse_all(rp: Ptr<u8>, n: i64) -> TomlDom {
+    var d = __tl_dom_new(rp, n)
+    var p: i64 = 0
+    if n >= 3 && __tl_u8(rp, 0) == 0xEF && __tl_u8(rp, 1) == 0xBB && __tl_u8(rp, 2) == 0xBF {
+        p = 3
+    }
+    var cur_tbl: i64 = 0
+    let info = MutPtr<i64>::cast(__zl_c_malloc(24 as u64))
+    var ok = true
+
+    while p < n {
+        p = __tl_skip_ws_nl_com(rp, p, n)
+        if p < 0 { ok = false; break }
+        if p >= n { break }
+        let b = __tl_u8(rp, p)
+        if b == 91 {
+            let is_aot = p + 1 < n && __tl_u8(rp, p + 1) == 91
+            p = if is_aot { p + 2 } else { p + 1 }
+            var tbl: i64 = 0
+            while true {
+                p = __tl_dom_parse_key_seg(mut d, p, n, info)
+                if p < 0 { ok = false; break }
+                let koff = info.read(0)
+                let klen = info.read(1)
+                let kin_ar = info.read(2)
+                let kp = if kin_ar != 0 { d.arena.as_ptr().offset(koff) } else { rp.offset(koff) }
+                p = __tl_skip_ws(rp, p, n)
+                if p >= n { ok = false; break }
+                let sep = __tl_u8(rp, p)
+                if sep == 46 {
+                    let ex = __tl_dom_find_child(d, tbl, kp, klen)
+                    if ex >= 0 {
+                        if d.n_kind[ex] == 8 {
+                            if (d.n_flags[ex] & 2) != 0 { ok = false; break }
+                            tbl = ex
+                        } else if d.n_kind[ex] == 7 && (d.n_flags[ex] & 4) != 0 {
+                            tbl = d.n_extra[ex]
+                        } else { ok = false; break }
+                    } else {
+                        let nt = __tl_dom_add_node(mut d, 8, 0, -1, -1, 0, koff, klen, kin_ar)
+                        __tl_dom_attach(mut d, tbl, nt)
+                        tbl = nt
+                    }
+                    p = p + 1
+                } else if sep == 93 {
+                    if is_aot {
+                        if p + 1 >= n || __tl_u8(rp, p + 1) != 93 { ok = false; break }
+                        p = p + 2
+                        var arr = __tl_dom_find_child(d, tbl, kp, klen)
+                        if arr >= 0 {
+                            if d.n_kind[arr] != 7 || (d.n_flags[arr] & 4) == 0 { ok = false; break }
+                        } else {
+                            arr = __tl_dom_add_node(mut d, 7, 4, -1, -1, 0, koff, klen, kin_ar)
+                            __tl_dom_attach(mut d, tbl, arr)
+                        }
+                        let elem = __tl_dom_add_node(mut d, 8, 1, -1, -1, 0, 0, 0, 0)
+                        __tl_dom_attach(mut d, arr, elem)
+                        cur_tbl = elem
+                    } else {
+                        p = p + 1
+                        let ex = __tl_dom_find_child(d, tbl, kp, klen)
+                        if ex >= 0 {
+                            if d.n_kind[ex] != 8 || (d.n_flags[ex] & 1) != 0 || (d.n_flags[ex] & 2) != 0 {
+                                ok = false; break
+                            }
+                            d.n_flags[ex] = d.n_flags[ex] | 1
+                            cur_tbl = ex
+                        } else {
+                            let nt = __tl_dom_add_node(mut d, 8, 1, -1, -1, 0, koff, klen, kin_ar)
+                            __tl_dom_attach(mut d, tbl, nt)
+                            cur_tbl = nt
+                        }
+                    }
+                    break
+                } else {
+                    ok = false; break
+                }
+            }
+            if !ok { break }
+            p = __tl_skip_ws(rp, p, n)
+            if p < n {
+                let eb = __tl_u8(rp, p)
+                if eb == 35 {
+                    while p < n && __tl_u8(rp, p) != 10 && __tl_u8(rp, p) != 13 {
+                        if __tl_bad_ctrl(__tl_u8(rp, p)) { ok = false; break }
+                        p = p + 1
+                    }
+                } else if eb != 10 && eb != 13 {
+                    ok = false; break
+                }
+            }
+        } else {
+            p = __tl_dom_parse_kv_line(mut d, cur_tbl, p, n, false)
+            if p < 0 { ok = false; break }
+            p = __tl_skip_ws(rp, p, n)
+            if p < n {
+                let eb = __tl_u8(rp, p)
+                if eb == 35 {
+                    while p < n && __tl_u8(rp, p) != 10 && __tl_u8(rp, p) != 13 {
+                        if __tl_bad_ctrl(__tl_u8(rp, p)) { ok = false; break }
+                        p = p + 1
+                    }
+                } else if eb != 10 && eb != 13 {
+                    ok = false; break
+                }
+            }
+        }
+        if !ok { break }
+    }
+    __zl_c_free(MutPtr<u8>::cast(info))
+    if !ok {
+        d.n_kind = Vec<i64>::new()
+    }
+    d
+}
+
+@trusted_rt
+fn __tl_dom_resolve_path(d: TomlDom, path: str) -> i64 {
+    if d.n_kind.len() == 0 { return -1 }
+    let pn = str_len(path)
+    if pn == 0 { return 0 }
+    let pp = path.as_ptr()
+    var cur: i64 = 0
+    var i: i64 = 0
+    while i < pn && cur >= 0 {
+        let s = i
+        while i < pn && ((pp.read(i) as i64) & 255) != 46 { i = i + 1 }
+        let slen = i - s
+        if i < pn { i = i + 1 }
+        let k = d.n_kind[cur]
+        if k == 8 {
+            cur = __tl_dom_find_child(d, cur, pp.offset(s), slen)
+        } else if k == 7 {
+            var idx: i64 = 0
+            var j: i64 = 0
+            while j < slen {
+                let ch = (pp.read(s + j) as i64) & 255
+                if ch < 48 || ch > 57 { return -1 }
+                idx = idx * 10 + (ch - 48)
+                j = j + 1
+            }
+            var c = d.n_val[cur]
+            var k_i: i64 = 0
+            while c >= 0 && k_i < idx {
+                c = d.n_next[c]
+                k_i = k_i + 1
+            }
+            cur = c
+        } else {
+            return -1
+        }
+    }
+    cur
+}
+
+@trusted_rt
+fn __tl_json_esc_push(mut out: Vec<u8>, p: Ptr<u8>, len: i64) {
+    out.push(34 as u8)
+    var i: i64 = 0
+    while i < len {
+        let b = (p.read(i) as i64) & 255
+        if b == 34 { out.push(92 as u8); out.push(34 as u8) }
+        else if b == 92 { out.push(92 as u8); out.push(92 as u8) }
+        else if b == 10 { out.push(92 as u8); out.push(110 as u8) }
+        else if b == 13 { out.push(92 as u8); out.push(114 as u8) }
+        else if b == 9 { out.push(92 as u8); out.push(116 as u8) }
+        else if b < 32 {
+            let hx = "0123456789abcdef".as_ptr()
+            out.push(92 as u8); out.push(117 as u8); out.push(48 as u8); out.push(48 as u8)
+            out.push(hx.read((b >> 4) & 15)); out.push(hx.read(b & 15))
+        } else {
+            out.push(b as u8)
+        }
+        i = i + 1
+    }
+    out.push(34 as u8)
+}
+
+@trusted_rt
+fn __tl_push_raw_str(mut out: Vec<u8>, s: str) {
+    let n = str_len(s)
+    let p = s.as_ptr()
+    var i: i64 = 0
+    while i < n { out.push(p.read(i)); i = i + 1 }
+}
+
+@trusted_rt
+fn __tl_dom_emit_json(d: TomlDom, node_id: i64, mut out: Vec<u8>) {
+    let k = d.n_kind[node_id]
+    if k == 0 { __tl_push_raw_str(mut out, "null") }
+    else if k == 1 {
+        if d.n_val[node_id] != 0 { __tl_push_raw_str(mut out, "true") }
+        else { __tl_push_raw_str(mut out, "false") }
+    } else if k == 2 {
+        let s = __zl_fmt_i64(d.n_val[node_id])
+        __tl_push_raw_str(mut out, s.as_const())
+        __zl_c_free(s.offset(-16))
+    } else if k == 3 {
+        let f = __tl_bits_to_f64(d.n_val[node_id])
+        if !(f == f) || f > 1.79e308 || f < -1.79e308 {
+            __tl_push_raw_str(mut out, "null")
+        } else {
+            let s = __zl_fmt_f64(f)
+            __tl_push_raw_str(mut out, s.as_const())
+            __zl_c_free(s.offset(-16))
+        }
+    } else if k == 4 || k == 6 {
+        __tl_json_esc_push(mut out, __tl_dom_str_ptr(d, node_id), d.n_extra[node_id])
+    } else if k == 7 {
+        out.push(91 as u8)
+        var c = d.n_val[node_id]
+        var first = true
+        while c >= 0 {
+            if !first { out.push(44 as u8) }
+            first = false
+            __tl_dom_emit_json(d, c, mut out)
+            c = d.n_next[c]
+        }
+        out.push(93 as u8)
+    } else if k == 8 {
+        out.push(123 as u8)
+        var c = d.n_val[node_id]
+        var first = true
+        while c >= 0 {
+            if !first { out.push(44 as u8) }
+            first = false
+            __tl_json_esc_push(mut out, __tl_dom_key_ptr(d, c), d.n_klen[c])
+            out.push(58 as u8)
+            __tl_dom_emit_json(d, c, mut out)
+            c = d.n_next[c]
+        }
+        out.push(125 as u8)
+    }
+}
+
+// ============================================================================
+// Public `TomlDoc` & `TomlBuilder` API
+// ============================================================================
+
+struct TomlDoc {
+    // mode: 0=invalid, 1=Tier-1 NEON lazy [[section]] span tape, 2=Tier-2 full DOM
+    mode: i64,
+    view: Slice<u8>,
+    owned: Vec<u8>,
+    spans: Vec<i64>,
+    sec_off: i64,
+    sec_len: i64,
+    dom: TomlDom,
+}
+
+@trusted_rt
+fn __tl_doc_raw(doc: TomlDoc) -> Ptr<u8> {
+    if doc.owned.len() > 0 { doc.owned.as_ptr() } else { doc.view.as_ptr() }
+}
+
+@trusted_rt
+fn __tl_doc_raw_len(doc: TomlDoc) -> i64 {
+    if doc.owned.len() > 0 { doc.owned.len() } else { doc.view.len() }
+}
+
+@trusted_rt
+fn __tl_parse_raw_slice(view: Slice<u8>, owned: Vec<u8>) -> TomlDoc {
+    let rp = if owned.len() > 0 { owned.as_ptr() } else { view.as_ptr() }
+    let n = if owned.len() > 0 { owned.len() } else { view.len() }
+    var spans = Vec<i64>::with_capacity(if n >= 4096 { n / 128 + 16 } else { 16 })
+    var sec_out = Vec<i64>::zeroed(2)
+    let r = __tl_try_flat_aot(rp, n, mut spans, mut sec_out)
+    if r == 1 {
+        return TomlDoc {
+            mode: 1,
+            view: view,
+            owned: owned,
+            spans: spans,
+            sec_off: sec_out[0],
+            sec_len: sec_out[1],
+            dom: __tl_dom_new(rp, 0),
+        }
+    }
+    if r == -1 {
+        return TomlDoc {
+            mode: 0,
+            view: view,
+            owned: owned,
+            spans: Vec<i64>::new(),
+            sec_off: 0,
+            sec_len: 0,
+            dom: __tl_dom_new(rp, 0),
+        }
+    }
+    let dom = __tl_dom_parse_all(rp, n)
+    let ok = dom.n_kind.len() > 0
+    TomlDoc {
+        mode: if ok { 2 } else { 0 },
+        view: view,
+        owned: owned,
+        spans: Vec<i64>::new(),
+        sec_off: 0,
+        sec_len: 0,
+        dom: dom,
+    }
+}
+
+impl TomlDoc {
+    fn is_valid(self) -> bool { self.mode != 0 }
+    fn len(self) -> i64 {
+        if self.mode == 1 { return 1 }
+        if self.mode == 2 { return self.dom.n_cnt[0] }
+        0
+    }
+    fn has_key(self, key: str) -> bool {
+        if self.mode == 1 {
+            return __tl_bytes_eq_str(__tl_doc_raw(self), self.sec_off, self.sec_len, key)
+        }
+        if self.mode == 2 {
+            return __tl_dom_find_child(self.dom, 0, key.as_ptr(), str_len(key)) >= 0
+        }
+        false
+    }
+    fn path_len(self, path: str) -> i64 {
+        if self.mode == 1 {
+            if __tl_bytes_eq_str(__tl_doc_raw(self), self.sec_off, self.sec_len, path) {
+                return self.spans.len()
+            }
+            return 0
+        }
+        if self.mode == 2 {
+            let id = __tl_dom_resolve_path(self.dom, path)
+            if id < 0 { return 0 }
+            let k = self.dom.n_kind[id]
+            if k == 7 || k == 8 { return self.dom.n_cnt[id] }
+        }
+        0
+    }
+    fn at_get_i64(self, idx: i64, key: str, def: i64) -> i64 {
+        if self.mode == 1 && idx >= 0 && idx < self.spans.len() {
+            let e = self.spans[idx]
+            let off = e & 0xffffffff
+            let slen = (e >> 32) & 0x00ffffff
+            return __tl_span_i64(__tl_doc_raw(self), off, slen, key, def)
+        }
+        if self.mode == 2 && idx >= 0 {
+            let arr = self.dom.n_val[0]
+            if arr >= 0 && self.dom.n_kind[arr] == 7 {
+                var c = self.dom.n_val[arr]
+                var i: i64 = 0
+                while c >= 0 && i < idx { c = self.dom.n_next[c]; i = i + 1 }
+                if c >= 0 && self.dom.n_kind[c] == 8 {
+                    let f = __tl_dom_find_child(self.dom, c, key.as_ptr(), str_len(key))
+                    if f >= 0 && self.dom.n_kind[f] == 2 { return self.dom.n_val[f] }
+                }
+            }
+        }
+        def
+    }
+    fn at_get_bool(self, idx: i64, key: str, def: bool) -> bool {
+        if self.mode == 1 && idx >= 0 && idx < self.spans.len() {
+            let e = self.spans[idx]
+            let off = e & 0xffffffff
+            let slen = (e >> 32) & 0x00ffffff
+            return __tl_span_bool(__tl_doc_raw(self), off, slen, key, def)
+        }
+        if self.mode == 2 && idx >= 0 {
+            let arr = self.dom.n_val[0]
+            if arr >= 0 && self.dom.n_kind[arr] == 7 {
+                var c = self.dom.n_val[arr]
+                var i: i64 = 0
+                while c >= 0 && i < idx { c = self.dom.n_next[c]; i = i + 1 }
+                if c >= 0 && self.dom.n_kind[c] == 8 {
+                    let f = __tl_dom_find_child(self.dom, c, key.as_ptr(), str_len(key))
+                    if f >= 0 && self.dom.n_kind[f] == 1 { return self.dom.n_val[f] != 0 }
+                }
+            }
+        }
+        def
+    }
+    fn at_get_f64(self, idx: i64, key: str, def: f64) -> f64 {
+        if self.mode == 1 && idx >= 0 && idx < self.spans.len() {
+            let e = self.spans[idx]
+            let off = e & 0xffffffff
+            let slen = (e >> 32) & 0x00ffffff
+            return __tl_span_f64(__tl_doc_raw(self), off, slen, key, def)
+        }
+        if self.mode == 2 && idx >= 0 {
+            let arr = self.dom.n_val[0]
+            if arr >= 0 && self.dom.n_kind[arr] == 7 {
+                var c = self.dom.n_val[arr]
+                var i: i64 = 0
+                while c >= 0 && i < idx { c = self.dom.n_next[c]; i = i + 1 }
+                if c >= 0 && self.dom.n_kind[c] == 8 {
+                    let f = __tl_dom_find_child(self.dom, c, key.as_ptr(), str_len(key))
+                    if f >= 0 && self.dom.n_kind[f] == 3 { return __tl_bits_to_f64(self.dom.n_val[f]) }
+                }
+            }
+        }
+        def
+    }
+    fn at_get_str(self, idx: i64, key: str) -> str {
+        if self.mode == 1 && idx >= 0 && idx < self.spans.len() {
+            let e = self.spans[idx]
+            let off = e & 0xffffffff
+            let slen = (e >> 32) & 0x00ffffff
+            return __tl_span_str(__tl_doc_raw(self), off, slen, key)
+        }
+        if self.mode == 2 && idx >= 0 {
+            let arr = self.dom.n_val[0]
+            if arr >= 0 && self.dom.n_kind[arr] == 7 {
+                var c = self.dom.n_val[arr]
+                var i: i64 = 0
+                while c >= 0 && i < idx { c = self.dom.n_next[c]; i = i + 1 }
+                if c >= 0 && self.dom.n_kind[c] == 8 {
+                    let f = __tl_dom_find_child(self.dom, c, key.as_ptr(), str_len(key))
+                    if f >= 0 && (self.dom.n_kind[f] == 4 || self.dom.n_kind[f] == 6) {
+                        return __tl_str_from_slice(__tl_dom_str_ptr(self.dom, f), 0, self.dom.n_extra[f])
+                    }
+                }
+            }
+        }
+        ""
+    }
+    fn get_i64(self, key: str, def: i64) -> i64 {
+        if self.mode == 2 {
+            let id = __tl_dom_find_child(self.dom, 0, key.as_ptr(), str_len(key))
+            if id >= 0 && self.dom.n_kind[id] == 2 { return self.dom.n_val[id] }
+        }
+        def
+    }
+    fn get_f64(self, key: str, def: f64) -> f64 {
+        if self.mode == 2 {
+            let id = __tl_dom_find_child(self.dom, 0, key.as_ptr(), str_len(key))
+            if id >= 0 && self.dom.n_kind[id] == 3 { return __tl_bits_to_f64(self.dom.n_val[id]) }
+            if id >= 0 && self.dom.n_kind[id] == 2 { return self.dom.n_val[id] as f64 }
+        }
+        def
+    }
+    fn get_bool(self, key: str, def: bool) -> bool {
+        if self.mode == 2 {
+            let id = __tl_dom_find_child(self.dom, 0, key.as_ptr(), str_len(key))
+            if id >= 0 && self.dom.n_kind[id] == 1 { return self.dom.n_val[id] != 0 }
+        }
+        def
+    }
+    fn get_str(self, key: str) -> str {
+        if self.mode == 2 {
+            let id = __tl_dom_find_child(self.dom, 0, key.as_ptr(), str_len(key))
+            if id >= 0 && (self.dom.n_kind[id] == 4 || self.dom.n_kind[id] == 6) {
+                return __tl_str_from_slice(__tl_dom_str_ptr(self.dom, id), 0, self.dom.n_extra[id])
+            }
+        }
+        ""
+    }
+    fn get_path_i64(self, path: str, def: i64) -> i64 {
+        if self.mode == 2 {
+            let id = __tl_dom_resolve_path(self.dom, path)
+            if id >= 0 && self.dom.n_kind[id] == 2 { return self.dom.n_val[id] }
+        }
+        def
+    }
+    fn get_path_bool(self, path: str, def: bool) -> bool {
+        if self.mode == 2 {
+            let id = __tl_dom_resolve_path(self.dom, path)
+            if id >= 0 && self.dom.n_kind[id] == 1 { return self.dom.n_val[id] != 0 }
+        }
+        def
+    }
+    fn get_path_f64(self, path: str, def: f64) -> f64 {
+        if self.mode == 2 {
+            let id = __tl_dom_resolve_path(self.dom, path)
+            if id >= 0 && self.dom.n_kind[id] == 3 { return __tl_bits_to_f64(self.dom.n_val[id]) }
+            if id >= 0 && self.dom.n_kind[id] == 2 { return self.dom.n_val[id] as f64 }
+        }
+        def
+    }
+    fn get_path_str(self, path: str) -> str {
+        if self.mode == 2 {
+            let id = __tl_dom_resolve_path(self.dom, path)
+            if id >= 0 && (self.dom.n_kind[id] == 4 || self.dom.n_kind[id] == 6) {
+                return __tl_str_from_slice(__tl_dom_str_ptr(self.dom, id), 0, self.dom.n_extra[id])
+            }
+        }
+        ""
+    }
+    fn to_json(self) -> str {
+        if self.mode == 0 { return "" }
+        var out = Vec<u8>::with_capacity(256)
+        if self.mode == 1 {
+            let d = __tl_dom_parse_all(__tl_doc_raw(self), __tl_doc_raw_len(self))
+            if d.n_kind.len() == 0 { return "" }
+            __tl_dom_emit_json(d, 0, mut out)
+        } else {
+            if self.dom.n_kind.len() == 0 { return "" }
+            __tl_dom_emit_json(self.dom, 0, mut out)
+        }
+        __tl_str_from_slice(out.as_ptr(), 0, out.len())
+    }
+    fn keys(self) -> Vec<str> {
+        var out = Vec<str>::new()
+        if self.mode == 1 {
+            out.push(__tl_str_from_slice(__tl_doc_raw(self), self.sec_off, self.sec_len))
+            return out
+        }
+        if self.mode == 2 && self.dom.n_kind.len() > 0 && self.dom.n_kind[0] == 8 {
+            var c = self.dom.n_val[0]
+            while c >= 0 {
+                out.push(__tl_str_from_slice(__tl_dom_key_ptr(self.dom, c), 0, self.dom.n_klen[c]))
+                c = self.dom.n_next[c]
+            }
+        }
+        out
+    }
+}
+
+struct TomlBuilder {
+    buf: Vec<u8>,
+}
+
+@trusted_rt
+fn __tl_b_push_key(mut buf: Vec<u8>, key: str) {
+    let n = str_len(key)
+    let p = key.as_ptr()
+    var bare = n > 0
+    var i: i64 = 0
+    while i < n {
+        if !__tl_is_bare((p.read(i) as i64) & 255) { bare = false; break }
+        i = i + 1
+    }
+    if bare {
+        __tl_push_raw_str(mut buf, key)
+    } else {
+        __tl_json_esc_push(mut buf, p, n)
+    }
+}
+
+@trusted_rt
+fn __tl_b_push_i64(mut buf: Vec<u8>, val: i64) {
+    let s = __zl_fmt_i64(val)
+    __tl_push_raw_str(mut buf, s.as_const())
+    __zl_c_free(s.offset(-16))
+}
+
+@trusted_rt
+fn __tl_b_push_f64(mut buf: Vec<u8>, val: f64) {
+    let s = __zl_fmt_f64(val)
+    __tl_push_raw_str(mut buf, s.as_const())
+    __zl_c_free(s.offset(-16))
+}
+
+impl TomlBuilder {
+    fn comment(mut self, text: str) {
+        __tl_push_raw_str(mut self.buf, "# ")
+        __tl_push_raw_str(mut self.buf, text)
+        self.buf.push(10 as u8)
+    }
+    fn blank(mut self) {
+        self.buf.push(10 as u8)
+    }
+    fn table(mut self, name: str) {
+        self.buf.push(91 as u8)
+        __tl_push_raw_str(mut self.buf, name)
+        self.buf.push(93 as u8)
+        self.buf.push(10 as u8)
+    }
+    fn array_table(mut self, name: str) {
+        self.buf.push(91 as u8); self.buf.push(91 as u8)
+        __tl_push_raw_str(mut self.buf, name)
+        self.buf.push(93 as u8); self.buf.push(93 as u8)
+        self.buf.push(10 as u8)
+    }
+    fn kv_str(mut self, key: str, val: str) {
+        __tl_b_push_key(mut self.buf, key)
+        __tl_push_raw_str(mut self.buf, " = ")
+        __tl_json_esc_push(mut self.buf, val.as_ptr(), str_len(val))
+        self.buf.push(10 as u8)
+    }
+    fn kv_i64(mut self, key: str, val: i64) {
+        __tl_b_push_key(mut self.buf, key)
+        __tl_push_raw_str(mut self.buf, " = ")
+        __tl_b_push_i64(mut self.buf, val)
+        self.buf.push(10 as u8)
+    }
+    fn kv_f64(mut self, key: str, val: f64) {
+        __tl_b_push_key(mut self.buf, key)
+        __tl_push_raw_str(mut self.buf, " = ")
+        __tl_b_push_f64(mut self.buf, val)
+        self.buf.push(10 as u8)
+    }
+    fn kv_bool(mut self, key: str, val: bool) {
+        __tl_b_push_key(mut self.buf, key)
+        __tl_push_raw_str(mut self.buf, if val { " = true\n" } else { " = false\n" })
+    }
+    fn kv_i64_array(mut self, key: str, vals: Vec<i64>) {
+        __tl_b_push_key(mut self.buf, key)
+        __tl_push_raw_str(mut self.buf, " = [")
+        var i: i64 = 0
+        while i < vals.len() {
+            if i > 0 { __tl_push_raw_str(mut self.buf, ", ") }
+            __tl_b_push_i64(mut self.buf, vals[i])
+            i = i + 1
+        }
+        __tl_push_raw_str(mut self.buf, "]\n")
+    }
+    fn kv_str_array(mut self, key: str, vals: Vec<str>) {
+        __tl_b_push_key(mut self.buf, key)
+        __tl_push_raw_str(mut self.buf, " = [")
+        var i: i64 = 0
+        while i < vals.len() {
+            if i > 0 { __tl_push_raw_str(mut self.buf, ", ") }
+            __tl_json_esc_push(mut self.buf, vals[i].as_ptr(), str_len(vals[i]))
+            i = i + 1
+        }
+        __tl_push_raw_str(mut self.buf, "]\n")
+    }
+    fn finish(self) -> str {
+        __tl_str_from_slice(self.buf.as_ptr(), 0, self.buf.len())
+    }
+}
+
+fn std_toml__builder() -> TomlBuilder {
+    TomlBuilder { buf: Vec<u8>::with_capacity(256) }
+}
+
+fn std_toml__parse_bytes(data: Slice<u8>) -> TomlDoc {
+    __tl_parse_raw_slice(data, Vec<u8>::new())
+}
+
+fn std_toml__parse_file(path: str) -> TomlDoc with fs.Read {
+    __tl_parse_raw_slice(__rt_empty_u8_slice(), fs_mmap_ro_u8(path))
+}
+
+fn std_toml__parse(s: str) -> TomlDoc {
+    __tl_parse_raw_slice(__rt_empty_u8_slice(), __rt_str_to_u8_vec(s))
+}
+
+fn std_toml__validate(s: str) -> bool {
+    let doc = std_toml__parse(s)
+    doc.is_valid()
+}
+
+fn std_toml__to_json(s: str) -> str {
+    let doc = std_toml__parse(s)
+    doc.to_json()
+}

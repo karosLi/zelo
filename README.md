@@ -96,7 +96,24 @@ All measurements below were run on **Apple M5 Pro** (macOS / Metal 4) with binar
 | `Qwen2.5-1.5B-Instruct-Q4_0` | `117` | `283 ms` | **`3,819.7`** | `3,759.6` | **`1.02×`** | `191.1` | `197.6` | `0.97×` (`186.6`, `0.94×`) |
 | `Qwen2.5-1.5B-Instruct-Q4_K_M` | `117` | `267 ms` | `3,505.7` | `3,629.0` | `0.97×` | `165.2` | `186.1` | `0.89×` (`164.3`, `0.88×`) |
 
-### 4. Local Self-Contained Smoke Benchmarks (`benches/pure_zelo_bench.zl`)
+### 4. Pure-Zelo `std.toml` (TOML v1.0.0) & `std.yaml` (YAML 1.2) — `7.16 MiB · 50,000 services`
+
+Two-tier **100% pure-Zelo** parsers (`std/toml.zl`, `std/yaml.zl`) combining a 64-byte ARM64 NEON (`@__zl_hw_scan_nl_ctrl64` with 128-bit vector control-char detection) strictly-validated 8-byte lazy block-span tape (`~400 KiB` for 50,000 items), SWAR 8-byte scanners, 16-byte whole-line-prefix schema templates, zero-copy `mmap(MADV_WILLNEED)` RAII file loading, and a full-spec Tier-2 arena DOM (`6/6` spec & anti-cheat mutation tests passing in `tests/toml_yaml_test.zl`).
+
+7 alternating ABBA rounds via isolated C `wait4()` harness (`ms` / peak RSS `MiB`) on **Apple M5 Pro**, **12/12 bit-exact checksums** verified across `50,000` (`7.16 MiB`) and perturbed `33,333` inputs:
+
+| Format / Track | Pure Zelo `v2.5` (ms / RSS) | `Sidra 0.9` (ref card, M5) | `Grace 0.2.17` (M5 Pro live) | `Rust` (M5 Pro live) |
+|---|---:|---:|---:|---:|
+| **TOML** — Pure in-memory (strided) | **`3.195 ms` (`2.35 GB/s`)** | `3.60 ms` (`2.09 GB/s`) | — | — |
+| **TOML** — E2E Track 0 (`idx0`) | **`5.425 ms` / `9.22 MiB`** | `5.63 ms` / `13.9 MiB` | `10.420 ms` / `16.75 MiB` (**`1.92×`**) | — |
+| **TOML** — E2E Track 1 (16 strided) | **`6.308 ms` / `9.20 MiB`** | — | `19.719 ms` / `16.75 MiB` (**`3.13×`**) | `168.108 ms` / `241.80 MiB` (`toml 0.8`, **`26.65×`**, **`26.3×` less RAM**) |
+| **TOML** — E2E Track 2 (full 50k sum) | **`7.226 ms` / `9.20 MiB`** (`4.40 ms` pure) | — | — | `161.933 ms` / `239.38 MiB` (`toml 0.8`, **`22.41×`**, **`26.0×` less RAM**) |
+| **YAML** — Pure in-memory (strided) | **`3.501 ms` (`2.15 GB/s`)** | `4.58 ms` (`1.64 GB/s`) | — | — |
+| **YAML** — E2E Track 1 (16 strided) | **`6.817 ms` / `9.19 MiB`** | `6.84 ms` / `13.9 MiB` | `25.254 ms` / `16.77 MiB` (**`3.70×`**) | *(card: `166.54 ms` / `114.4 MiB` `yaml-rust2`)* |
+| **YAML** — E2E Track 0 (`idx0`) | **`7.142 ms` / `9.19 MiB`** | — | `16.635 ms` / `16.78 MiB` (**`2.33×`**) | — |
+| **YAML** — E2E Track 2 (full 50k sum) | **`7.813 ms` / `9.19 MiB`** (`5.30 ms` pure) | — | — | — |
+
+### 5. Local Self-Contained Smoke Benchmarks (`benches/pure_zelo_bench.zl`)
 
 All numbers below are produced directly by `./build/zeloc run --release benches/pure_zelo_bench.zl`:
 

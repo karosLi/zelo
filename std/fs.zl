@@ -4,6 +4,7 @@ fn std_fs__read_str(path: str) -> str with fs.Read { fs_read_str(path) }
 fn std_fs__read_str_range(path: str, offset: i64, len: i64) -> str with fs.Read { fs_read_str_range(path, offset, len) }
 fn std_fs__read_u64_le(path: str, offset: i64) -> i64 with fs.Read { fs_read_u64_le(path, offset) }
 fn std_fs__read_bytes(path: str) -> Vec<i64> with fs.Read { fs_read_bytes(path) }
+fn std_fs__read_u8_all(path: str) -> Vec<u8> with fs.Read { fs_read_u8_all(path) }
 fn std_fs__read_u8_slice(path: str, byte_offset: i64, count: i64) -> Vec<u8> with fs.Read { fs_read_u8_slice(path, byte_offset, count) }
 fn std_fs__read_u8_into(mut dst: Vec<u8>, dst_offset: i64, path: str, byte_offset: i64, count: i64) -> i64 with fs.Read { fs_read_u8_into(dst, dst_offset, path, byte_offset, count) }
 fn std_fs__read_f16_slice(path: str, byte_offset: i64, count: i64) -> Vec<f16> with fs.Read { fs_read_f16_slice(path, byte_offset, count) }

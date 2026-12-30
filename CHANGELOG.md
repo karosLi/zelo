@@ -6,6 +6,20 @@ All notable changes to **Zelo** (`karosLi/zelo`) are documented in this file.
 
 ## [Unreleased]
 
+---
+
+## [2.6.0] - 2026-12-31
+
+### Pure-Zelo `std.toml` (TOML v1.0.0) & `std.yaml` (YAML 1.2) — Faster than Sidra 0.9, Grace 0.2.17 & Rust `toml 0.8`
+
+- **Two-Tier NEON + SWAR Config Parsers (`std/toml.zl`, `std/yaml.zl`, `selfhost/simd_ir.zl`, `std/runtime.zl`, `std/fs.zl`)**:
+  - Added 64-byte ARM64 NEON line & control-character scanner (`@__zl_hw_scan_nl_ctrl64` with 128-bit vector control-char detection and `alwaysinline` `@__zl_hw_mask16_to_u16`), SWAR 8-byte string/line/plain-scalar scanners, 16-byte whole-line-prefix schema templates, zero-copy `mmap(MADV_WILLNEED)` RAII file loading (`fs_mmap_ro_u8`), clamped `Vec<T>.set_len` (eliminating redundant `memset` in `fs_read_u8_all`), and struct-literal RAII move zeroing in `selfhost/ir_emit.zl` (Stage-2 == Stage-3 byte-for-byte fixed point verified).
+  - Tier-1 produces a strictly-validated 8-byte lazy block-span tape (`~400 KiB` for 50k items); Tier-2 supports full TOML v1.0.0 (dotted keys, `[table]`, `[[array.of.tables]]`, multiline `"""`/`'''`, inline `{...}`, UTF-8 `\uXXXX`/`\UXXXXXXXX`, dec/hex/oct/bin, `inf`/`nan`, datetimes, O(1) hash index) and full YAML 1.2 Core Schema (block/flow collections, `|`/`|-`/`|+`/`|2`/`>`/`>-` chomping, `&anchor`/`*alias`, `<<:` multi-merge, quoted escapes, O(1) hash index).
+  - **Apple M5 Pro `7.16 MiB · 50,000 services` (7-round ABBA `wait4()`, 12/12 bit-exact checksums)**:
+    - **TOML v1.0.0**: **`3.195 ms` (`2.35 GB/s`)** pure vs Sidra 0.9 `3.60 ms` (`2.09 GB/s`); **`5.425 ms · 9.22 MiB`** E2E `idx0` (vs Sidra `5.63 ms · 13.9 MiB`, Grace `10.420 ms · 16.75 MiB` **`1.92×`**); **`6.308 ms · 9.20 MiB`** E2E strided (vs Grace `19.719 ms` **`3.13×`**, Rust `toml 0.8` `168.108 ms · 241.80 MiB` **`26.65×`**, **`26.3×` less RAM**); **`7.226 ms · 9.20 MiB`** E2E full 50k (vs Rust `161.933 ms` **`22.41×`**).
+    - **YAML 1.2**: **`3.501 ms` (`2.15 GB/s`)** pure vs Sidra 0.9 `4.58 ms` (`1.64 GB/s`, **`1.31×`**); **`6.817 ms · 9.19 MiB`** E2E strided (vs Sidra `6.84 ms · 13.9 MiB` **`-33.9%` RAM**, Grace `25.254 ms · 16.77 MiB` **`3.70×`**); **`7.142 ms · 9.19 MiB`** E2E `idx0` (vs Grace `16.635 ms` **`2.33×`**).
+  - **Tests**: `tests/toml_yaml_test.zl` (`6/6`), `tests/smoke.zl` (`5/5`), `tests/stage2_full.zl` (`5/5`).
+
 ### Pure-Zelo CPU (`3.14×` Track 2 / `2.27×` Track 1 vs `Ichor 0.3.2`) & Metal 4 GGUF LLM Benchmarks
 
 - **Zero-C Runtime & Compiler Optimizations (`std/runtime.zl`, `selfhost/simd_ir.zl`, `selfhost/mono.zl`)**:

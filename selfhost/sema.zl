@@ -611,7 +611,8 @@ fn sema_node(mut a: ast.Ast, mut s: Sema, nid: i64) -> i64 with ffi {
             if ast.ty_is_vec(a, recv_ty) {
                 let elem = rt.ibuf_get(a.ty_elem, recv_ty)
                 if tok.str_eq_cstr(a.pool, msid, "push".as_ptr()) || tok.str_eq_cstr(a.pool, msid, "set".as_ptr())
-                    || tok.str_eq_cstr(a.pool, msid, "clear".as_ptr()) || tok.str_eq_cstr(a.pool, msid, "reserve".as_ptr())
+                    || tok.str_eq_cstr(a.pool, msid, "clear".as_ptr()) || tok.str_eq_cstr(a.pool, msid, "set_len".as_ptr())
+                    || tok.str_eq_cstr(a.pool, msid, "reserve".as_ptr())
                     || tok.str_eq_cstr(a.pool, msid, "drop".as_ptr()) {
                     out_ty = ast.ty_void()
                 } else if tok.str_eq_cstr(a.pool, msid, "pop".as_ptr()) || tok.str_eq_cstr(a.pool, msid, "get".as_ptr()) {

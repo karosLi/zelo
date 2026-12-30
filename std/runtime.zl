@@ -45,6 +45,15 @@ extern "C" fn __zl_c_creat(path: Ptr<u8>, mode: u32) -> i32
 @link_name("lseek")
 extern "C" fn __zl_c_lseek(fd: i32, off: i64, whence: i32) -> i64
 
+@link_name("mmap")
+extern "C" fn __zl_c_mmap(addr: MutPtr<u8>, len: u64, prot: i32, flags: i32, fd: i32, offset: i64) -> MutPtr<u8>
+
+@link_name("munmap")
+extern "C" fn __zl_c_munmap(addr: MutPtr<u8>, len: u64) -> i32
+
+@link_name("madvise")
+extern "C" fn __zl_c_madvise(addr: MutPtr<u8>, len: u64, advice: i32) -> i32
+
 @link_name("close")
 extern "C" fn __zl_c_close(fd: i32) -> i32
 
@@ -171,6 +180,18 @@ extern "C" fn __zl_hw_b64_enc48(src48: Ptr<u8>, dst64: MutPtr<u8>)
 
 @link_name("__zl_hw_b64_dec64")
 extern "C" fn __zl_hw_b64_dec64(src64: Ptr<u8>, dst48: MutPtr<u8>) -> i64
+
+@link_name("__zl_hw_scan_nl_ctrl64")
+extern "C" fn __zl_hw_scan_nl_ctrl64(p: Ptr<u8>, out_ctrl: MutPtr<i64>) -> i64
+
+@link_name("__zl_hw_scan_dq32")
+extern "C" fn __zl_hw_scan_dq32(p: Ptr<u8>) -> i64
+
+@link_name("__zl_hw_scan_sq32")
+extern "C" fn __zl_hw_scan_sq32(p: Ptr<u8>) -> i64
+
+@link_name("__zl_hw_scan_yaml32")
+extern "C" fn __zl_hw_scan_yaml32(p: Ptr<u8>) -> i64
 
 // ============================================================================
 // 1. Hashing & O(1)-Header Strings (ZL_STR_MAGIC = 6505509120415863329)
@@ -598,6 +619,10 @@ fn __zl_vec_drop(ptr: MutPtr<u8>) {
 @trusted_rt
 fn __zl_vec_drop_cap(ptr: MutPtr<u8>, byte_cap: i64) {
     if ptr.is_null() { return }
+    if byte_cap < 0 {
+        let _ = __zl_c_munmap(ptr, (0 - byte_cap) as u64)
+        return
+    }
     if byte_cap > 0 && byte_cap <= 33554432 {
         let vc = __zl_hw_vcache_ptr()
         let cnt = vc.read(0)
@@ -2557,18 +2582,66 @@ fn fs_read_bytes(path: str) -> Vec<i64> with fs.Read {
 }
 
 @trusted_rt
+fn fs_read_u8_all(path: str) -> Vec<u8> with fs.Read {
+    let fd = __zl_c_open(path.as_ptr(), 0 as i32)
+    if fd < (0 as i32) { return Vec<u8>::new() }
+    let sz = __zl_c_lseek(fd, 0, 2 as i32)
+    if sz <= 0 {
+        let _ = __zl_c_close(fd)
+        return Vec<u8>::new()
+    }
+    let _ = __zl_c_lseek(fd, 0, 0 as i32)
+    var out = Vec<u8>::with_capacity(sz)
+    var off: i64 = 0
+    while off < sz {
+        let n = __zl_c_read(fd, out.as_mut_ptr().offset(off), (sz - off) as u64)
+        if n <= 0 { break }
+        off = off + n
+    }
+    out.set_len(off)
+    let _ = __zl_c_close(fd)
+    out
+}
+
+@trusted_rt
+fn fs_mmap_ro_u8(path: str) -> Vec<u8> with fs.Read {
+    let fd = __zl_c_open(path.as_ptr(), 0 as i32)
+    if fd < (0 as i32) { return Vec<u8>::new() }
+    let sz = __zl_c_lseek(fd, 0, 2 as i32)
+    if sz >= 65536 {
+        let map = __zl_c_mmap(MutPtr<u8>::null(), sz as u64, 1 as i32, 2 as i32, fd, 0)
+        let _ = __zl_c_close(fd)
+        if !map.is_null() && (map.addr() as i64) != -1 {
+            let _ = __zl_c_madvise(map, sz as u64, 3 as i32)
+            let box = __zl_c_malloc(24 as u64)
+            let ip = MutPtr<i64>::cast(box)
+            ip.write(0, map.addr() as i64)
+            ip.write(1, sz)
+            ip.write(2, 0 - sz)
+            let v = Ptr<Vec<u8> >::cast(box.as_const()).read(0)
+            __zl_c_free(box)
+            return v
+        }
+        return fs_read_u8_all(path)
+    }
+    let _ = __zl_c_close(fd)
+    fs_read_u8_all(path)
+}
+
+@trusted_rt
 fn fs_read_u8_slice(path: str, byte_offset: i64, count: i64) -> Vec<u8> with fs.Read {
     if count <= 0 || byte_offset < 0 { return Vec<u8>::new() }
     let fd = __zl_c_open(path.as_ptr(), 0 as i32)
     if fd < (0 as i32) { return Vec<u8>::new() }
     let _ = __zl_c_lseek(fd, byte_offset, 0 as i32)
-    var out = Vec<u8>::zeroed(count)
+    var out = Vec<u8>::with_capacity(count)
     var off: i64 = 0
     while off < count {
         let n = __zl_c_read(fd, out.as_mut_ptr().offset(off), (count - off) as u64)
         if n <= 0 { break }
         off = off + n
     }
+    out.set_len(off)
     let _ = __zl_c_close(fd)
     out
 }
