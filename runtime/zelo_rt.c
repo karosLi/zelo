@@ -145,33 +145,30 @@ static void zelo_trap_track_push(ZeloTrapFrame *f, void *ptr, uint8_t is_map) {
 }
 
 static inline void zelo_trap_track_add(void *ptr, uint8_t is_map) {
-    if (__builtin_expect(tls_trap_top != NULL, 0)) {
-        zelo_trap_track_push(tls_trap_top, ptr, is_map);
-    }
+    if (__builtin_expect(tls_trap_top == NULL, 1)) return;
+    zelo_trap_track_push(tls_trap_top, ptr, is_map);
 }
 
 static inline void zelo_trap_track_replace(void *old_ptr, void *new_ptr) {
-    if (__builtin_expect(tls_trap_top != NULL, 0) && old_ptr) {
-        for (ZeloTrapFrame *f = tls_trap_top; f != NULL; f = f->prev) {
-            for (size_t i = f->allocs_len; i > 0; i--) {
-                if (f->allocs[i - 1].ptr == old_ptr) {
-                    f->allocs[i - 1].ptr = new_ptr;
-                    return;
-                }
+    if (__builtin_expect(tls_trap_top == NULL, 1) || !old_ptr) return;
+    for (ZeloTrapFrame *f = tls_trap_top; f != NULL; f = f->prev) {
+        for (size_t i = f->allocs_len; i > 0; i--) {
+            if (f->allocs[i - 1].ptr == old_ptr) {
+                f->allocs[i - 1].ptr = new_ptr;
+                return;
             }
         }
     }
 }
 
 static inline void zelo_trap_track_remove(void *ptr) {
-    if (__builtin_expect(tls_trap_top != NULL, 0) && ptr) {
-        for (ZeloTrapFrame *f = tls_trap_top; f != NULL; f = f->prev) {
-            for (size_t i = f->allocs_len; i > 0; i--) {
-                if (f->allocs[i - 1].ptr == ptr) {
-                    f->allocs[i - 1] = f->allocs[f->allocs_len - 1];
-                    f->allocs_len--;
-                    return;
-                }
+    if (__builtin_expect(tls_trap_top == NULL, 1) || !ptr) return;
+    for (ZeloTrapFrame *f = tls_trap_top; f != NULL; f = f->prev) {
+        for (size_t i = f->allocs_len; i > 0; i--) {
+            if (f->allocs[i - 1].ptr == ptr) {
+                f->allocs[i - 1] = f->allocs[f->allocs_len - 1];
+                f->allocs_len--;
+                return;
             }
         }
     }
@@ -8260,6 +8257,154 @@ const char *zelo_gguf_export_bpe_text(int64_t h) {
     return out;
 }
 
+static inline int gguf_hex_nibble(uint8_t b) {
+    if (b >= '0' && b <= '9') return (int)(b - '0');
+    if (b >= 'a' && b <= 'f') return (int)(b - 'a' + 10);
+    if (b >= 'A' && b <= 'F') return (int)(b - 'A' + 10);
+    return 0;
+}
+
+int64_t zelo_gguf_load_bpe_into(
+    int64_t h,
+    ZeloVecRT *id_to_tok,
+    void *tok_to_id,
+    void *merge_rank,
+    void *merge_to
+) {
+    const ZeloGguf *g = gguf_get(h);
+    if (!g || g->n_tokens == 0) return 0;
+
+    if (id_to_tok) {
+        if (id_to_tok->cap < (int64_t)g->n_tokens) {
+            id_to_tok->data = zelo_vec_realloc_gpu(
+                id_to_tok->data,
+                id_to_tok->len,
+                id_to_tok->cap,
+                (int64_t)g->n_tokens,
+                (int64_t)sizeof(char *)
+            );
+            id_to_tok->cap = (int64_t)g->n_tokens;
+        }
+        id_to_tok->len = (int64_t)g->n_tokens;
+    }
+
+    size_t tcap = 16;
+    while (tcap < (size_t)g->n_tokens * 2) tcap <<= 1;
+    size_t tmask = tcap - 1;
+    GgufTokMapEntry *tmap = (GgufTokMapEntry *)calloc(tcap, sizeof(GgufTokMapEntry));
+    if (tmap) {
+        for (uint32_t i = 0; i < g->n_tokens; i++) {
+            size_t idx = (size_t)gguf_fnv1a_bytes(g->tok_ptrs[i], g->tok_lens[i]) & tmask;
+            while (tmap[idx].ptr != NULL) idx = (idx + 1) & tmask;
+            tmap[idx].ptr = g->tok_ptrs[i];
+            tmap[idx].len = g->tok_lens[i];
+            tmap[idx].id = (int32_t)i;
+        }
+    }
+
+    char **id_arr = (id_to_tok && id_to_tok->data) ? (char **)id_to_tok->data : NULL;
+    size_t scratch_cap = 256;
+    uint8_t *scratch = (uint8_t *)malloc(scratch_cap);
+    if (!scratch) {
+        free(tmap);
+        return 0;
+    }
+
+    for (uint32_t i = 0; i < g->n_tokens; i++) {
+        const uint8_t *tp = g->tok_ptrs[i];
+        uint64_t tn = g->tok_lens[i];
+        int32_t ttype = g->tok_types ? g->tok_types[i] : 1;
+        size_t need = (size_t)tn + 4;
+        if (need > scratch_cap) {
+            scratch_cap = need * 2;
+            uint8_t *ns = (uint8_t *)realloc(scratch, scratch_cap);
+            if (!ns) {
+                free(scratch);
+                free(tmap);
+                return 0;
+            }
+            scratch = ns;
+        }
+
+        size_t piece_len = 0;
+        if (ttype == 3 || ttype == 4) {
+            if (tn > 0) memcpy(scratch, tp, (size_t)tn);
+            piece_len = (size_t)tn;
+        } else if (ttype == 6 && tn == 6 && tp[0] == '<' && tp[1] == '0' && tp[2] == 'x' && tp[5] == '>') {
+            int hi = gguf_hex_nibble(tp[3]);
+            int lo = gguf_hex_nibble(tp[4]);
+            scratch[0] = (uint8_t)((hi << 4) | lo);
+            piece_len = 1;
+        } else {
+            size_t p = 0;
+            while (p < (size_t)tn) {
+                size_t prev = p;
+                uint32_t cp = gguf_utf8_next(tp, (size_t)tn, &p);
+                int b = gguf_gpt2_cp_to_byte(cp);
+                if (b >= 0) {
+                    scratch[piece_len++] = (uint8_t)b;
+                } else {
+                    for (size_t k = prev; k < p; k++) {
+                        scratch[piece_len++] = tp[k];
+                    }
+                }
+            }
+        }
+
+        char *piece_str = (char *)zelo_str_alloc(piece_len + 1);
+        if (!piece_str) {
+            free(scratch);
+            free(tmap);
+            return 0;
+        }
+        if (piece_len > 0) memcpy(piece_str, scratch, piece_len);
+        piece_str[piece_len] = '\0';
+
+        if (id_arr) {
+            id_arr[i] = piece_str;
+        }
+        if (tok_to_id) {
+            zelo_map_insert(tok_to_id, (int64_t)(uintptr_t)piece_str, (int64_t)i, 1);
+        }
+    }
+    free(scratch);
+
+    if (tmap && g->n_merges > 0 && (merge_rank || merge_to)) {
+        size_t tmp_cap = 4096;
+        uint8_t *tmp_m = (uint8_t *)malloc(tmp_cap);
+        if (tmp_m) {
+            for (uint32_t r = 0; r < g->n_merges; r++) {
+                const uint8_t *mp = g->merge_ptrs[r];
+                uint64_t mn = g->merge_lens[r];
+                const uint8_t *sp = (const uint8_t *)memchr(mp, ' ', (size_t)mn);
+                if (!sp) continue;
+                uint64_t l_len = (uint64_t)(sp - mp);
+                const uint8_t *rp = sp + 1;
+                uint64_t r_len = mn - l_len - 1;
+                int32_t lid = gguf_tok_lookup(tmap, tmask, mp, l_len);
+                int32_t rid = gguf_tok_lookup(tmap, tmask, rp, r_len);
+                if (lid < 0 || rid < 0) continue;
+                if ((size_t)(l_len + r_len) > tmp_cap) {
+                    tmp_cap = (size_t)(l_len + r_len) * 2;
+                    uint8_t *nt = (uint8_t *)realloc(tmp_m, tmp_cap);
+                    if (!nt) break;
+                    tmp_m = nt;
+                }
+                if (l_len > 0) memcpy(tmp_m, mp, (size_t)l_len);
+                if (r_len > 0) memcpy(tmp_m + l_len, rp, (size_t)r_len);
+                int32_t mid = gguf_tok_lookup(tmap, tmask, tmp_m, l_len + r_len);
+                if (mid < 0) continue;
+                int64_t key = ((int64_t)(uint32_t)lid << 32) | (int64_t)(uint32_t)rid;
+                if (merge_rank) zelo_map_insert_i64(merge_rank, key, (int64_t)r);
+                if (merge_to) zelo_map_insert_i64(merge_to, key, (int64_t)mid);
+            }
+            free(tmp_m);
+        }
+    }
+    free(tmap);
+    return (int64_t)g->n_tokens;
+}
+
 int64_t zelo_gguf_load_1d_f32_into(ZeloVecRT *dst, int64_t dst_off, int64_t h, const char *name) {
     const ZeloGguf *g = gguf_get(h);
     const ZeloGgufTensor *t = gguf_find_tensor(g, name);
@@ -8295,6 +8440,47 @@ static void gguf_embed_f16_worker(int64_t start, int64_t end, void *arg) {
         }
         return;
     }
+#if defined(__FLT16_MANT_DIG__)
+    if (c->ttype == 2) { /* Q4_0 -> direct _Float16 fast path */
+        uint64_t nb = c->ne0 / 32;
+        for (int64_t r = start; r < end; r++) {
+            const uint8_t *src_row = c->src_base + (size_t)r * c->row_bytes;
+            _Float16 *o_row = (_Float16 *)(c->dst_f16 + (size_t)r * c->ne0);
+            for (uint64_t b = 0; b < nb; b++) {
+                const uint8_t *blk = src_row + b * 18;
+                uint16_t d_bits = gguf_rd_u16(blk);
+                _Float16 d;
+                memcpy(&d, &d_bits, sizeof(d));
+                const uint8_t *qs = blk + 2;
+                _Float16 *o = o_row + b * 32;
+                for (int j = 0; j < 16; j++) {
+                    o[j]      = (_Float16)((int)(qs[j] & 0x0F) - 8) * d;
+                    o[j + 16] = (_Float16)((int)(qs[j] >> 4) - 8) * d;
+                }
+            }
+        }
+        return;
+    }
+    if (c->ttype == 8) { /* Q8_0 -> direct _Float16 fast path */
+        uint64_t nb = c->ne0 / 32;
+        for (int64_t r = start; r < end; r++) {
+            const uint8_t *src_row = c->src_base + (size_t)r * c->row_bytes;
+            _Float16 *o_row = (_Float16 *)(c->dst_f16 + (size_t)r * c->ne0);
+            for (uint64_t b = 0; b < nb; b++) {
+                const uint8_t *blk = src_row + b * 34;
+                uint16_t d_bits = gguf_rd_u16(blk);
+                _Float16 d;
+                memcpy(&d, &d_bits, sizeof(d));
+                const int8_t *qs = (const int8_t *)(blk + 2);
+                _Float16 *o = o_row + b * 32;
+                for (int j = 0; j < 32; j++) {
+                    o[j] = (_Float16)qs[j] * d;
+                }
+            }
+        }
+        return;
+    }
+#endif
     float *row_buf = (float *)malloc((size_t)c->ne0 * sizeof(float));
     if (!row_buf) return;
     for (int64_t r = start; r < end; r++) {
@@ -8551,6 +8737,30 @@ int64_t zelo_gguf_tensor_bytes(int64_t h, const char *name) {
     return (int64_t)total;
 }
 
+int64_t zelo_gguf_init_raw_arena_u8(ZeloVecRT *dst_u8, int64_t total_bytes) {
+    if (!dst_u8 || total_bytes <= 0) return 0;
+    size_t req = (size_t)total_bytes;
+    size_t page_bytes = zelo_checked_add_size(req, 16383u) & ~(size_t)16383u;
+    if (dst_u8->data && dst_u8->cap >= (int64_t)page_bytes && (((uintptr_t)dst_u8->data & 16383u) == 0)) {
+        dst_u8->len = total_bytes;
+        return total_bytes;
+    }
+    if (dst_u8->data) {
+        zelo_free_aligned(dst_u8->data);
+        dst_u8->data = NULL;
+        dst_u8->len = 0;
+        dst_u8->cap = 0;
+    }
+    void *p = NULL;
+    if (posix_memalign(&p, 16384u, page_bytes) != 0 || !p) abort();
+    atomic_fetch_add_explicit(&g_zelo_live_allocs, 1, memory_order_relaxed);
+    zelo_trap_track_add(p, 0);
+    dst_u8->data = p;
+    dst_u8->len = total_bytes;
+    dst_u8->cap = (int64_t)page_bytes;
+    return total_bytes;
+}
+
 int64_t zelo_gguf_copy_raw_into(ZeloVecRT *dst_u8, int64_t byte_off, int64_t h, const char *name) {
     const ZeloGguf *g = gguf_get(h);
     const ZeloGgufTensor *t = gguf_find_tensor(g, name);
@@ -8568,6 +8778,12 @@ int64_t zelo_gguf_copy_raw_into(ZeloVecRT *dst_u8, int64_t byte_off, int64_t h, 
         int64_t n_chunks = (int64_t)((total + chunk - 1) / chunk);
         GgufRawCopyCtx ctx = { src, dst, total };
         zelo_par_for_tiles(n_chunks, 1, gguf_raw_copy_worker, &ctx);
+    }
+    size_t end_off = (size_t)byte_off + total;
+    size_t pad_end = (end_off + 15u) & ~(size_t)15u;
+    if (pad_end > (size_t)dst_u8->cap) pad_end = (size_t)dst_u8->cap;
+    if (pad_end > end_off) {
+        memset(((uint8_t *)dst_u8->data) + end_off, 0, pad_end - end_off);
     }
     return (int64_t)total;
 }

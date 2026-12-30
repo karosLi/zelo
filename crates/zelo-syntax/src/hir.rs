@@ -6689,6 +6689,7 @@ fn builtin_return_type(name: &str, _args: &[(ParamMode, HirExpr)]) -> Option<Ty>
         | "__rt_sha256_into"
         | "gguf_open" | "gguf_meta_i64" | "gguf_tensor_dim" | "gguf_tensor_type"
         | "gguf_tensor_bytes" | "gguf_copy_raw_into" | "gguf_quant_mode"
+        | "gguf_load_bpe_into" | "gguf_init_raw_arena_u8"
         | "gguf_load_1d_f32_into" | "gguf_load_embed_f16_into"
         | "gguf_load_mat_f16_into" | "gguf_load_mat_q8_into" | "gguf_load_mat_q4_into" => Ty::I64,
         "gguf_close" => Ty::Void,

@@ -4,6 +4,38 @@ All notable changes to **Zelo** (`kiln-sh/Zelo`) are documented in this file.
 
 ---
 
+## [2.0.0] - 2026-12-30
+
+### Fused On-Chip SRAM-MPP Metal 4 Prefill, Vectorized `NR=4` GEMV, Binary Direct GGUF BPE Loader, Unzeroed Arena & 4-Way Scalar Interleaved `churn`
+
+- **Fused On-Chip Threadgroup-SRAM Dequant + Metal 4 `mpp::matmul2d` `cooperative_tensor` Prefill Kernels (`runtime/zelo_metal.m`)**:
+  - Added `zl_mpp_gemm_f16_nt_32x64` (`execution_simdgroups<4>`) for small `M < 64 || N < 1024` shapes.
+  - Added 18 fused SRAM dequant + `mpp::matmul2d` `cooperative_tensor` kernels: `zl_fused_mpp_{bf16,q4_0,q4_1,q5_0,q5_1,q8_0,q4_k,q5_k,q6_k}_{64x128,32x64}` (≤2-byte-alignment-safe GGUF reads, dispatched on macOS 26.0+ when `M >= 8 && (K & 63) == 0`, eliminating the 2-pass DRAM `bufB16` round-trip). Verified 40/40 accuracy (`max_err <= 4.29e-3`) across all 10 ggml types.
+- **Zero-`malloc_size` MRU `MTLBuffer` Cache Fast Path & Vectorized `NR=4` Decode GEMV (`runtime/zelo_metal.m`)**:
+  - Added MRU `g_last_buf_idx` + `g_buf_cache` hit check at the top of `zelo_wrap_buffer_locked` before `malloc_size(ptr)` and a last-4 reverse fast scan in `zelo_track_inflight_locked`.
+  - Vectorized `zl_gemv_gguf_q6_k` with `packed_half4`/`packed_uchar4` and added `NR=4` (16 rows/TG) kernels `zl_gemv_gguf_{q4_0,q8_0,q4_k,q6_k}_nr4` selected when `M == 1 && N >= 4096`.
+- **Direct Binary BPE GGUF Loader & Unzeroed 16 KiB-Aligned Weight Arena (`runtime/zelo_rt.c`, `examples/llm/{qwen_metal4,openai_server}.zl`, `crates/zelo-{syntax,codegen-native,codegen-llvm}`)**:
+  - Added `gguf_load_bpe_into` (eliminating the `gguf_export_bpe_text` + hex-decode bottleneck) and `gguf_init_raw_arena_u8` (`posix_memalign` 16 KiB, zero `memset`).
+  - Added trailing ≤16 B padding zeroing in `zelo_gguf_copy_raw_into`, direct `_Float16` fast paths for `Q4_0`/`Q8_0` in `gguf_embed_f16_worker`, and fast-return guards in `zelo_trap_track_{add,replace,remove}` when `tls_trap_top == NULL`.
+  - Measured on Apple M5 Pro (`pp=122`, `tg=64`, 5-run ABBA median vs `/Users/karosli/.local/bin/llama-bench -ngl 99`, raw JSON in `v20_bench_results.json`):
+    - **SmolLM2-135M-Instruct F16 (direct `.gguf`)**: load **44 ms** (was 455 ms, **10.3×**), PF **21,758.5 tok/s** vs 16,583.9 (**1.31×**), TG **379.5 tok/s** vs 408.2 (0.93×).
+    - **SmolLM2-135M-Instruct Q8_0 (direct `.gguf`)**: load **31 ms** (was 400 ms, **12.9×**), PF **19,931.4 tok/s** vs 16,301.0 (**1.22×**), TG **520.3 tok/s** vs 493.7 (**1.05×**).
+    - **SmolLM2-135M-Instruct Q4_0 (direct `.gguf`)**: load **23 ms** (was 417 ms, **18.1×**), PF **21,118.2 tok/s** vs 16,773.7 (**1.26×**), TG **572.8 tok/s** vs 569.5 (**1.01×**).
+    - **SmolLM2-135M-Instruct Q4_K_M (native `Q4_K`/`Q6_K`)**: load **26 ms** (was 447 ms, **17.2×**), PF **18,007.4 tok/s** vs 15,875.0 (**1.13×**), TG **539.0 tok/s** vs 510.3 (**1.06×**).
+    - **Qwen2.5-1.5B-Instruct Q4_0 (1.54B, direct `.gguf`)**: load **185 ms** (was 3,733 ms, **20.2×**), PF **3,187.4 tok/s** vs 3,509.1 (0.91×, was 0.72×), TG **166.3 tok/s** vs 184.8 (0.90×).
+    - **Qwen2.5-1.5B-Instruct Q4_K_M (1.54B, native `Q4_K`/`Q6_K`)**: load **194 ms** (was 4,553 ms, **23.5×**), PF **2,572.6 tok/s** vs 3,258.5 (0.79×, was 0.57×), TG **130.7 tok/s** vs 170.2 (0.77×).
+- **Artifact Cache Self-Hash, `apple-m4` Target CPU, `emit-ir --no-alg-opt` & Scalar-Unrolled `churn` (`crates/zelo-cli/src/main.rs`, `crates/zelo-codegen-llvm/src/ir_gen.rs`)**:
+  - Hashed `std::env::current_exe()` (`len` + `modified` ns) inside `compute_artifact_cache_path` so rebuilding `zelo` invalidates stale cached artifacts.
+  - Added `--no-alg-opt` flag to `cmd_emit_ir`, bumped `VERSION` to `zelo 2.0.0`, and emitted `attributes #99 = { "target-cpu"="apple-m4" }` on macOS arm64.
+  - Attached `!llvm.loop` (`!{!"llvm.loop.vectorize.enable", i1 false}`, `!{!"llvm.loop.unroll.count", i32 4}`) ONLY on `ForRange` loops with `proved_push_spans` `VecPush` containing integer `Div`/`Rem`, eliminating LLVM 22's NEON `umull.2d` + `fmov` stall and emitting 4 interleaved scalar `umulh + lsr + msub` chains + paired `stp` stores.
+  - Measured `churn 500×1M` on Apple M5 Pro (7 interleaved rounds, exact checksum `248999187750`):
+    - `zelo --release`: **2.33 ms | 1.41 MiB** (was 2.73 ms)
+    - `zelo --release --no-alg-opt`: **145.14 ms | 9.05 MiB** (was 209.86 ms, **-30.8%**, vs `clang -O3 -mcpu=native` **141.18 ms | 9.03 MiB**)
+    - `zelo --release --no-proof-elision`: **223.36 ms | 9.05 MiB** (was 235.01 ms)
+  - Added [`crates/zelo-cli/tests/v20_fused_sram_mpp_fast_bpe_and_cache_tests.rs`](crates/zelo-cli/tests/v20_fused_sram_mpp_fast_bpe_and_cache_tests.rs).
+
+---
+
 ## [1.9.0] - 2026-12-30
 
 ### Zero-Requant Native GGUF K-Quant Metal 4 MPP NT & GEMV Kernels, 4-Slot LRU Large-Buffer Allocator, `--no-alg-opt`, Octagon `Vec::push` Capacity Elision & `cpu_only_vecs` GPU-Sync Pruning

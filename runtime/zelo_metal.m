@@ -66,6 +66,7 @@ static int g_last_pso_idx = -1;
 
 static BufCacheEntry g_buf_cache[MAX_BUF_CACHE];
 static int g_num_buf_cache = 0;
+static int g_last_buf_idx = -1;
 
 // Unbounded dynamic tracking for staged copybacks and ALL in-flight host ranges/MTLBuffers bound to g_active_cb.
 static HostRangeEntry *g_staged_hosts = NULL;
@@ -135,6 +136,15 @@ static void zelo_gpu_sync_locked(void);
 static void zelo_track_inflight_locked(void *host_ptr, size_t byte_len, id<MTLBuffer> buf) {
     const void *btag = (__bridge const void *)buf;
     if (host_ptr && byte_len > 0) {
+        size_t scan_start = g_num_inflight_ranges > 4 ? g_num_inflight_ranges - 4 : 0;
+        for (size_t i = g_num_inflight_ranges; i > scan_start; ) {
+            i--;
+            if (g_inflight_ranges[i].host_ptr == host_ptr &&
+                g_inflight_ranges[i].byte_len >= byte_len &&
+                g_inflight_ranges[i].buf_tag == btag) {
+                return;
+            }
+        }
         for (size_t i = 0; i < g_num_inflight_ranges; i++) {
             if (g_inflight_ranges[i].host_ptr == host_ptr) {
                 if (g_inflight_ranges[i].byte_len >= byte_len && g_inflight_ranges[i].buf_tag == btag) {
@@ -215,12 +225,15 @@ static void zelo_metal_on_free(void *ptr) {
     zelo_gpu_sync_locked();
     for (int i = 0; i < g_num_buf_cache; ) {
         if (zelo_ranges_overlap(ptr, alloc_sz, g_buf_cache[i].ptr, g_buf_cache[i].len)) {
+            int last_idx = g_num_buf_cache - 1;
             g_buf_cache[i].buf = nil;
-            g_buf_cache[i] = g_buf_cache[g_num_buf_cache - 1];
-            g_buf_cache[g_num_buf_cache - 1].ptr = NULL;
-            g_buf_cache[g_num_buf_cache - 1].len = 0;
-            g_buf_cache[g_num_buf_cache - 1].buf = nil;
+            g_buf_cache[i] = g_buf_cache[last_idx];
+            g_buf_cache[last_idx].ptr = NULL;
+            g_buf_cache[last_idx].len = 0;
+            g_buf_cache[last_idx].buf = nil;
             g_num_buf_cache--;
+            if (g_last_buf_idx == i) g_last_buf_idx = -1;
+            else if (g_last_buf_idx == last_idx) g_last_buf_idx = i;
         } else {
             i++;
         }
@@ -356,6 +369,7 @@ static NSString *zelo_pso_cache_path(const char *msl_src, const char *kernel_nam
 
 static const char *ZELO_GEMM_MSL;
 static const char *ZELO_MPP_GEMM_MSL;
+static const char *ZELO_FUSED_MPP_GGUF_MSL;
 static const char *ZELO_GGUF_MSL;
 static const char *ZELO_FLASH_ATTN_MSL;
 
@@ -482,6 +496,7 @@ static id<MTLComputePipelineState> zelo_get_pipeline_ex(const char *msl_src, con
         desc.computeFunction = fn;
         if (strncmp(kernel_name, "zl_simdgroup_gemm", 17) == 0 ||
             strncmp(kernel_name, "zl_mpp_gemm_", 12) == 0 ||
+            strncmp(kernel_name, "zl_fused_mpp_", 13) == 0 ||
             strncmp(kernel_name, "zl_gpu_red_", 11) == 0 ||
             strncmp(kernel_name, "zl_gpu_rowpar_", 14) == 0 ||
             strncmp(kernel_name, "zl_gemv_", 8) == 0 ||
@@ -528,7 +543,7 @@ static id<MTLComputePipelineState> zelo_get_pipeline_ex(const char *msl_src, con
         }
 
         if (g_num_pipelines < MAX_PIPELINES) {
-            BOOL ro_msl = (msl_src == ZELO_GEMM_MSL || msl_src == ZELO_MPP_GEMM_MSL || msl_src == ZELO_GGUF_MSL || msl_src == ZELO_FLASH_ATTN_MSL) || zelo_is_ro_image_ptr(msl_src);
+            BOOL ro_msl = (msl_src == ZELO_GEMM_MSL || msl_src == ZELO_MPP_GEMM_MSL || msl_src == ZELO_FUSED_MPP_GGUF_MSL || msl_src == ZELO_GGUF_MSL || msl_src == ZELO_FLASH_ATTN_MSL) || zelo_is_ro_image_ptr(msl_src);
             BOOL ro_name = zelo_is_ro_image_ptr(kernel_name);
             g_pipelines[g_num_pipelines].name = strdup(kernel_name);
             g_pipelines[g_num_pipelines].name_ptr = ro_name ? kernel_name : NULL;
@@ -589,16 +604,29 @@ static id<MTLBuffer> zelo_wrap_buffer_locked(void *ptr, size_t byte_len, int wri
     if (!ptr || byte_len == 0 || byte_len > SIZE_MAX - 16383) {
         zelo_gpu_bounds_trap("gpu_wrap_buffer", (int64_t)byte_len, 0);
     }
+    // Zero-`malloc_size` MRU + cache fast path: cache entries are guaranteed 16 KiB-aligned
+    // and evicted on free before reallocation, so `entry.ptr == ptr && entry.len >= byte_len` is exact.
+    if (g_last_buf_idx >= 0 && g_last_buf_idx < g_num_buf_cache) {
+        const BufCacheEntry *last = &g_buf_cache[g_last_buf_idx];
+        if (last->buf && last->ptr == ptr && last->len >= byte_len) {
+            id<MTLBuffer> cached = last->buf;
+            zelo_track_inflight_locked(ptr, last->len, cached);
+            return cached;
+        }
+    }
+    for (int i = 0; i < g_num_buf_cache; i++) {
+        if (g_buf_cache[i].buf && g_buf_cache[i].ptr == ptr && g_buf_cache[i].len >= byte_len) {
+            g_last_buf_idx = i;
+            id<MTLBuffer> cached = g_buf_cache[i].buf;
+            zelo_track_inflight_locked(ptr, g_buf_cache[i].len, cached);
+            return cached;
+        }
+    }
     size_t aligned_len = 0;
     if (zelo_can_nocopy_wrap(ptr, byte_len, &aligned_len)) {
         int existing_idx = -1;
         for (int i = 0; i < g_num_buf_cache; i++) {
             if (g_buf_cache[i].ptr == ptr) {
-                if (g_buf_cache[i].len >= aligned_len) {
-                    id<MTLBuffer> cached = g_buf_cache[i].buf;
-                    zelo_track_inflight_locked(ptr, aligned_len, cached);
-                    return cached;
-                }
                 existing_idx = i;
                 break;
             }
@@ -611,10 +639,12 @@ static id<MTLBuffer> zelo_wrap_buffer_locked(void *ptr, size_t byte_len, int wri
             if (existing_idx >= 0) {
                 g_buf_cache[existing_idx].len = aligned_len;
                 g_buf_cache[existing_idx].buf = buf;
+                g_last_buf_idx = existing_idx;
             } else if (g_num_buf_cache < MAX_BUF_CACHE) {
                 g_buf_cache[g_num_buf_cache].ptr = ptr;
                 g_buf_cache[g_num_buf_cache].len = aligned_len;
                 g_buf_cache[g_num_buf_cache].buf = buf;
+                g_last_buf_idx = g_num_buf_cache;
                 g_num_buf_cache++;
             }
             // Always retain and track host range through completion, even when cache is full!
@@ -1781,7 +1811,282 @@ static const char *ZELO_MPP_GEMM_MSL =
     "    auto sB = tB.slice(0, (int)tgid.x * 64);\n"
     "    auto sC = tC.slice((int)d[6] + (int)tgid.x * 64, (int)tgid.y * 64);\n"
     "    op.run(sA, sB, sC);\n"
+    "}\n"
+    "kernel void zl_mpp_gemm_f16_nt_32x64(\n"
+    "    device half *A [[buffer(0)]], device half *B [[buffer(1)]], device float *C [[buffer(2)]],\n"
+    "    constant uint *d [[buffer(3)]], uint2 tgid [[threadgroup_position_in_grid]]) {\n"
+    "    auto tA = tensor<device half, dextents<int32_t, 2>, tensor_inline>(A + d[4], dextents<int32_t, 2>(d[2], d[0]));\n"
+    "    auto tB = tensor<device half, dextents<int32_t, 2>, tensor_inline>(B + d[5], dextents<int32_t, 2>(d[2], d[7]));\n"
+    "    auto tC = tensor<device float, dextents<int32_t, 2>, tensor_inline>(C + d[3], dextents<int32_t, 2>(d[1], d[0]));\n"
+    "    constexpr auto desc = matmul2d_descriptor(32, 64, dynamic_length_v<int>, false, true, false, matmul2d_descriptor::mode::multiply);\n"
+    "    matmul2d<desc, execution_simdgroups<4>> op;\n"
+    "    auto sA = tA.slice(0, (int)tgid.y * 32);\n"
+    "    auto sB = tB.slice(0, (int)tgid.x * 64);\n"
+    "    auto sC = tC.slice((int)d[6] + (int)tgid.x * 64, (int)tgid.y * 32);\n"
+    "    op.run(sA, sB, sC);\n"
     "}\n";
+
+/// Metal 4 Fused On-Chip Threadgroup-SRAM Dequant + `mpp::matmul2d` `cooperative_tensor` Prefill Kernels.
+/// Eliminates the global-memory `bufB16` round-trip for all 9 quantized/BF16 GGUF types when M >= 8 && (K & 63) == 0.
+/// CRITICAL ALIGNMENT RULE: all reads from GGUF blocks use <= 2-byte alignment (half/ushort/uchar/packed_*4).
+static const char *ZELO_FUSED_MPP_GGUF_MSL =
+    "#include <metal_stdlib>\n"
+    "#include <metal_tensor>\n"
+    "#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>\n"
+    "using namespace metal;\n"
+    "using namespace mpp::tensor_ops;\n"
+    "\n"
+    "struct GgufParams {\n"
+    "    ulong w_byte_off;\n"
+    "    uint K;\n"
+    "    uint bpr;\n"
+    "    uint N;\n"
+    "    uint c_off;\n"
+    "    uint a_off;\n"
+    "    uint row_bytes;\n"
+    "};\n"
+    "\n"
+    "static inline void zl_fmpp_get_scale_min_k4(uint j, device const uchar *q, thread uchar &d, thread uchar &m) {\n"
+    "    if (j < 4u) {\n"
+    "        d = q[j] & 63u;\n"
+    "        m = q[j + 4u] & 63u;\n"
+    "    } else {\n"
+    "        d = (q[j + 4u] & 0x0Fu) | ((q[j - 4u] >> 6) << 4);\n"
+    "        m = (q[j + 4u] >> 4)    | ((q[j]      >> 6) << 4);\n"
+    "    }\n"
+    "}\n"
+    "\n"
+    "static inline float zl_fmpp_bf16_to_f32(ushort b) {\n"
+    "    return as_type<float>((uint)b << 16);\n"
+    "}\n"
+    "\n"
+    "static inline void zl_dq64_bf16(device const uchar *row_ptr, uint kt, uint half_k, threadgroup half *dst32) {\n"
+    "    device const ushort *src = (device const ushort *)row_ptr + kt + half_k * 32u;\n"
+    "    for (uint j = 0u; j < 32u; j += 4u) {\n"
+    "        packed_ushort4 v = *(device const packed_ushort4 *)(src + j);\n"
+    "        dst32[j + 0u] = (half)zl_fmpp_bf16_to_f32(v.x);\n"
+    "        dst32[j + 1u] = (half)zl_fmpp_bf16_to_f32(v.y);\n"
+    "        dst32[j + 2u] = (half)zl_fmpp_bf16_to_f32(v.z);\n"
+    "        dst32[j + 3u] = (half)zl_fmpp_bf16_to_f32(v.w);\n"
+    "    }\n"
+    "}\n"
+    "\n"
+    "static inline void zl_dq64_q4_0(device const uchar *row_ptr, uint kt, uint half_k, threadgroup half *dst32) {\n"
+    "    device const uchar *bp = row_ptr + (ulong)((kt >> 5) + half_k) * 18u;\n"
+    "    float d = (float)(*(device const half *)bp);\n"
+    "    device const uchar *qs = bp + 2u;\n"
+    "    for (uint j = 0u; j < 16u; j++) {\n"
+    "        uchar qv = qs[j];\n"
+    "        dst32[j]       = (half)(d * ((float)(qv & 0x0Fu) - 8.0f));\n"
+    "        dst32[j + 16u] = (half)(d * ((float)(qv >> 4)    - 8.0f));\n"
+    "    }\n"
+    "}\n"
+    "\n"
+    "static inline void zl_dq64_q4_1(device const uchar *row_ptr, uint kt, uint half_k, threadgroup half *dst32) {\n"
+    "    device const uchar *bp = row_ptr + (ulong)((kt >> 5) + half_k) * 20u;\n"
+    "    float d = (float)(*(device const half *)bp);\n"
+    "    float m = (float)(*(device const half *)(bp + 2u));\n"
+    "    device const uchar *qs = bp + 4u;\n"
+    "    for (uint j = 0u; j < 16u; j++) {\n"
+    "        uchar qv = qs[j];\n"
+    "        dst32[j]       = (half)(d * (float)(qv & 0x0Fu) + m);\n"
+    "        dst32[j + 16u] = (half)(d * (float)(qv >> 4)    + m);\n"
+    "    }\n"
+    "}\n"
+    "\n"
+    "static inline void zl_dq64_q5_0(device const uchar *row_ptr, uint kt, uint half_k, threadgroup half *dst32) {\n"
+    "    device const uchar *bp = row_ptr + (ulong)((kt >> 5) + half_k) * 22u;\n"
+    "    float d = (float)(*(device const half *)bp);\n"
+    "    uint qh = (uint)(*(device const ushort *)(bp + 2u)) | ((uint)(*(device const ushort *)(bp + 4u)) << 16);\n"
+    "    device const uchar *qs = bp + 6u;\n"
+    "    for (uint j = 0u; j < 16u; j++) {\n"
+    "        uchar qv = qs[j];\n"
+    "        uint xh0 = ((qh >> j) << 4) & 0x10u;\n"
+    "        uint xh1 = (qh >> (j + 12u)) & 0x10u;\n"
+    "        dst32[j]       = (half)(d * (float)((int)((qv & 0x0Fu) | xh0) - 16));\n"
+    "        dst32[j + 16u] = (half)(d * (float)((int)((qv >> 4)    | xh1) - 16));\n"
+    "    }\n"
+    "}\n"
+    "\n"
+    "static inline void zl_dq64_q5_1(device const uchar *row_ptr, uint kt, uint half_k, threadgroup half *dst32) {\n"
+    "    device const uchar *bp = row_ptr + (ulong)((kt >> 5) + half_k) * 24u;\n"
+    "    float d = (float)(*(device const half *)bp);\n"
+    "    float m = (float)(*(device const half *)(bp + 2u));\n"
+    "    uint qh = (uint)(*(device const ushort *)(bp + 4u)) | ((uint)(*(device const ushort *)(bp + 6u)) << 16);\n"
+    "    device const uchar *qs = bp + 8u;\n"
+    "    for (uint j = 0u; j < 16u; j++) {\n"
+    "        uchar qv = qs[j];\n"
+    "        uint xh0 = ((qh >> j) << 4) & 0x10u;\n"
+    "        uint xh1 = (qh >> (j + 12u)) & 0x10u;\n"
+    "        dst32[j]       = (half)(d * (float)((qv & 0x0Fu) | xh0) + m);\n"
+    "        dst32[j + 16u] = (half)(d * (float)((qv >> 4)    | xh1) + m);\n"
+    "    }\n"
+    "}\n"
+    "\n"
+    "static inline void zl_dq64_q8_0(device const uchar *row_ptr, uint kt, uint half_k, threadgroup half *dst32) {\n"
+    "    device const uchar *bp = row_ptr + (ulong)((kt >> 5) + half_k) * 34u;\n"
+    "    float d = (float)(*(device const half *)bp);\n"
+    "    device const char *qs = (device const char *)(bp + 2u);\n"
+    "    for (uint j = 0u; j < 32u; j += 4u) {\n"
+    "        packed_char4 qv = *(device const packed_char4 *)(qs + j);\n"
+    "        dst32[j + 0u] = (half)((float)qv.x * d);\n"
+    "        dst32[j + 1u] = (half)((float)qv.y * d);\n"
+    "        dst32[j + 2u] = (half)((float)qv.z * d);\n"
+    "        dst32[j + 3u] = (half)((float)qv.w * d);\n"
+    "    }\n"
+    "}\n"
+    "\n"
+    "static inline void zl_dq64_q4_k(device const uchar *row_ptr, uint kt, uint half_k, threadgroup half *dst32) {\n"
+    "    uint b = kt >> 8;\n"
+    "    uint il = (kt >> 6) & 3u;\n"
+    "    device const uchar *bp = row_ptr + (ulong)b * 144u;\n"
+    "    float d = (float)(*(device const half *)bp);\n"
+    "    float dmin = (float)(*(device const half *)(bp + 2u));\n"
+    "    uchar sc, mn;\n"
+    "    zl_fmpp_get_scale_min_k4(il * 2u + half_k, bp + 4u, sc, mn);\n"
+    "    float ds = d * (float)sc, mm = dmin * (float)mn;\n"
+    "    device const uchar *q = bp + 16u + il * 32u;\n"
+    "    if (half_k == 0u) {\n"
+    "        for (uint l = 0u; l < 32u; l += 4u) {\n"
+    "            packed_uchar4 qv = *(device const packed_uchar4 *)(q + l);\n"
+    "            dst32[l + 0u] = (half)(ds * (float)(qv.x & 0x0Fu) - mm);\n"
+    "            dst32[l + 1u] = (half)(ds * (float)(qv.y & 0x0Fu) - mm);\n"
+    "            dst32[l + 2u] = (half)(ds * (float)(qv.z & 0x0Fu) - mm);\n"
+    "            dst32[l + 3u] = (half)(ds * (float)(qv.w & 0x0Fu) - mm);\n"
+    "        }\n"
+    "    } else {\n"
+    "        for (uint l = 0u; l < 32u; l += 4u) {\n"
+    "            packed_uchar4 qv = *(device const packed_uchar4 *)(q + l);\n"
+    "            dst32[l + 0u] = (half)(ds * (float)(qv.x >> 4) - mm);\n"
+    "            dst32[l + 1u] = (half)(ds * (float)(qv.y >> 4) - mm);\n"
+    "            dst32[l + 2u] = (half)(ds * (float)(qv.z >> 4) - mm);\n"
+    "            dst32[l + 3u] = (half)(ds * (float)(qv.w >> 4) - mm);\n"
+    "        }\n"
+    "    }\n"
+    "}\n"
+    "\n"
+    "static inline void zl_dq64_q5_k(device const uchar *row_ptr, uint kt, uint half_k, threadgroup half *dst32) {\n"
+    "    uint b = kt >> 8;\n"
+    "    uint il = (kt >> 6) & 3u;\n"
+    "    device const uchar *bp = row_ptr + (ulong)b * 176u;\n"
+    "    float d = (float)(*(device const half *)bp);\n"
+    "    float dmin = (float)(*(device const half *)(bp + 2u));\n"
+    "    uchar sc, mn;\n"
+    "    zl_fmpp_get_scale_min_k4(il * 2u + half_k, bp + 4u, sc, mn);\n"
+    "    float ds = d * (float)sc, mm = dmin * (float)mn;\n"
+    "    device const uchar *qh = bp + 16u;\n"
+    "    device const uchar *q = bp + 48u + il * 32u;\n"
+    "    if (half_k == 0u) {\n"
+    "        uchar u1 = (uchar)(1u << (il * 2u));\n"
+    "        for (uint l = 0u; l < 32u; l += 4u) {\n"
+    "            packed_uchar4 qv = *(device const packed_uchar4 *)(q + l);\n"
+    "            packed_uchar4 hb = *(device const packed_uchar4 *)(qh + l);\n"
+    "            dst32[l + 0u] = (half)(ds * (float)((qv.x & 0x0Fu) + ((hb.x & u1) ? 16u : 0u)) - mm);\n"
+    "            dst32[l + 1u] = (half)(ds * (float)((qv.y & 0x0Fu) + ((hb.y & u1) ? 16u : 0u)) - mm);\n"
+    "            dst32[l + 2u] = (half)(ds * (float)((qv.z & 0x0Fu) + ((hb.z & u1) ? 16u : 0u)) - mm);\n"
+    "            dst32[l + 3u] = (half)(ds * (float)((qv.w & 0x0Fu) + ((hb.w & u1) ? 16u : 0u)) - mm);\n"
+    "        }\n"
+    "    } else {\n"
+    "        uchar u2 = (uchar)(2u << (il * 2u));\n"
+    "        for (uint l = 0u; l < 32u; l += 4u) {\n"
+    "            packed_uchar4 qv = *(device const packed_uchar4 *)(q + l);\n"
+    "            packed_uchar4 hb = *(device const packed_uchar4 *)(qh + l);\n"
+    "            dst32[l + 0u] = (half)(ds * (float)((qv.x >> 4) + ((hb.x & u2) ? 16u : 0u)) - mm);\n"
+    "            dst32[l + 1u] = (half)(ds * (float)((qv.y >> 4) + ((hb.y & u2) ? 16u : 0u)) - mm);\n"
+    "            dst32[l + 2u] = (half)(ds * (float)((qv.z >> 4) + ((hb.z & u2) ? 16u : 0u)) - mm);\n"
+    "            dst32[l + 3u] = (half)(ds * (float)((qv.w >> 4) + ((hb.w & u2) ? 16u : 0u)) - mm);\n"
+    "        }\n"
+    "    }\n"
+    "}\n"
+    "\n"
+    "static inline void zl_dq64_q6_k(device const uchar *row_ptr, uint kt, uint half_k, threadgroup half *dst32) {\n"
+    "    uint b = kt >> 8;\n"
+    "    uint sub64 = (kt >> 6) & 3u;\n"
+    "    uint n = sub64 >> 1;\n"
+    "    uint hi_half = sub64 & 1u;\n"
+    "    device const uchar *bp = row_ptr + (ulong)b * 210u;\n"
+    "    device const uchar *qlp = bp + n * 64u + half_k * 32u;\n"
+    "    device const uchar *qhp = bp + 128u + n * 32u;\n"
+    "    device const char *scp = (device const char *)(bp + 192u + n * 8u);\n"
+    "    float d = (float)(*(device const half *)(bp + 208u));\n"
+    "    uint sc_idx = hi_half * 4u + half_k * 2u;\n"
+    "    uint ql_sh = hi_half * 4u;\n"
+    "    uint qh_sh = hi_half * 4u + half_k * 2u;\n"
+    "    float ds0 = d * (float)scp[sc_idx];\n"
+    "    float ds1 = d * (float)scp[sc_idx + 1u];\n"
+    "    for (uint l = 0u; l < 32u; l += 4u) {\n"
+    "        float ds = (l < 16u) ? ds0 : ds1;\n"
+    "        packed_uchar4 qv = *(device const packed_uchar4 *)(qlp + l);\n"
+    "        packed_uchar4 hv = *(device const packed_uchar4 *)(qhp + l);\n"
+    "        dst32[l + 0u] = (half)(ds * (float)((int)(((qv.x >> ql_sh) & 0x0Fu) | (((hv.x >> qh_sh) & 3u) << 4)) - 32));\n"
+    "        dst32[l + 1u] = (half)(ds * (float)((int)(((qv.y >> ql_sh) & 0x0Fu) | (((hv.y >> qh_sh) & 3u) << 4)) - 32));\n"
+    "        dst32[l + 2u] = (half)(ds * (float)((int)(((qv.z >> ql_sh) & 0x0Fu) | (((hv.z >> qh_sh) & 3u) << 4)) - 32));\n"
+    "        dst32[l + 3u] = (half)(ds * (float)((int)(((qv.w >> ql_sh) & 0x0Fu) | (((hv.w >> qh_sh) & 3u) << 4)) - 32));\n"
+    "    }\n"
+    "}\n"
+    "\n"
+    "#define ZL_DEFINE_FUSED_MPP_KERNEL(SUFFIX, DQ_FN, TILE_M, TILE_N, N_SG) \\\n"
+    "kernel void zl_fused_mpp_##SUFFIX##_##TILE_M##x##TILE_N( \\\n"
+    "    device half *A [[buffer(0)]], \\\n"
+    "    device const uchar *W [[buffer(1)]], \\\n"
+    "    device float *C [[buffer(2)]], \\\n"
+    "    constant GgufParams &p [[buffer(3)]], \\\n"
+    "    constant uint &M_dim [[buffer(4)]], \\\n"
+    "    uint2 tgid [[threadgroup_position_in_grid]], \\\n"
+    "    uint tid [[thread_index_in_threadgroup]]) \\\n"
+    "{ \\\n"
+    "    uint m_base = tgid.y * (TILE_M##u); \\\n"
+    "    uint n_base = tgid.x * (TILE_N##u); \\\n"
+    "    threadgroup half Bs[(TILE_N) * 64]; \\\n"
+    "    auto tA = tensor<device half, dextents<int32_t, 2>, tensor_inline>(A + p.a_off, dextents<int32_t, 2>((int32_t)p.K, (int32_t)M_dim)); \\\n"
+    "    auto tBs = tensor<threadgroup half, dextents<int32_t, 2>, tensor_inline>(Bs, dextents<int32_t, 2>(64, (TILE_N))); \\\n"
+    "    auto tC = tensor<device float, dextents<int32_t, 2>, tensor_inline>(C + p.c_off, dextents<int32_t, 2>((int32_t)p.N, (int32_t)M_dim)); \\\n"
+    "    constexpr auto desc = matmul2d_descriptor((TILE_M), (TILE_N), 64, false, true, false, matmul2d_descriptor::mode::multiply_accumulate); \\\n"
+    "    matmul2d<desc, execution_simdgroups<N_SG>> op; \\\n"
+    "    auto cT = op.get_destination_cooperative_tensor<decltype(tA.slice<64, dynamic_length_v<int>>(0, 0)), decltype(tBs), float>(); \\\n"
+    "    _Pragma(\"unroll\") \\\n"
+    "    for (unsigned short i = 0; i < cT.get_capacity(); ++i) { \\\n"
+    "        if (cT.is_valid_element(i)) cT[i] = 0.0f; \\\n"
+    "    } \\\n"
+    "    uint tn = tid >> 1; \\\n"
+    "    uint half_k = tid & 1u; \\\n"
+    "    uint row = n_base + tn; \\\n"
+    "    bool valid_row = (row < p.N); \\\n"
+    "    device const uchar *row_ptr = valid_row ? (W + p.w_byte_off + (ulong)row * p.row_bytes) : (W + p.w_byte_off); \\\n"
+    "    threadgroup half *dst32 = Bs + tn * 64u + half_k * 32u; \\\n"
+    "    for (uint kt = 0u; kt < p.K; kt += 64u) { \\\n"
+    "        if (valid_row) { \\\n"
+    "            DQ_FN(row_ptr, kt, half_k, dst32); \\\n"
+    "        } else { \\\n"
+    "            for (uint j = 0u; j < 32u; j++) dst32[j] = (half)0.0f; \\\n"
+    "        } \\\n"
+    "        threadgroup_barrier(mem_flags::mem_threadgroup); \\\n"
+    "        auto sA = tA.slice<64, dynamic_length_v<int>>((int)kt, (int)m_base); \\\n"
+    "        op.run(sA, tBs, cT); \\\n"
+    "        threadgroup_barrier(mem_flags::mem_threadgroup); \\\n"
+    "    } \\\n"
+    "    auto mC = tC.slice((int)n_base, (int)m_base); \\\n"
+    "    cT.store(mC); \\\n"
+    "}\n"
+    "\n"
+    "ZL_DEFINE_FUSED_MPP_KERNEL(bf16, zl_dq64_bf16, 64, 128, 8)\n"
+    "ZL_DEFINE_FUSED_MPP_KERNEL(bf16, zl_dq64_bf16, 32, 64,  4)\n"
+    "ZL_DEFINE_FUSED_MPP_KERNEL(q4_0, zl_dq64_q4_0, 64, 128, 8)\n"
+    "ZL_DEFINE_FUSED_MPP_KERNEL(q4_0, zl_dq64_q4_0, 32, 64,  4)\n"
+    "ZL_DEFINE_FUSED_MPP_KERNEL(q4_1, zl_dq64_q4_1, 64, 128, 8)\n"
+    "ZL_DEFINE_FUSED_MPP_KERNEL(q4_1, zl_dq64_q4_1, 32, 64,  4)\n"
+    "ZL_DEFINE_FUSED_MPP_KERNEL(q5_0, zl_dq64_q5_0, 64, 128, 8)\n"
+    "ZL_DEFINE_FUSED_MPP_KERNEL(q5_0, zl_dq64_q5_0, 32, 64,  4)\n"
+    "ZL_DEFINE_FUSED_MPP_KERNEL(q5_1, zl_dq64_q5_1, 64, 128, 8)\n"
+    "ZL_DEFINE_FUSED_MPP_KERNEL(q5_1, zl_dq64_q5_1, 32, 64,  4)\n"
+    "ZL_DEFINE_FUSED_MPP_KERNEL(q8_0, zl_dq64_q8_0, 64, 128, 8)\n"
+    "ZL_DEFINE_FUSED_MPP_KERNEL(q8_0, zl_dq64_q8_0, 32, 64,  4)\n"
+    "ZL_DEFINE_FUSED_MPP_KERNEL(q4_k, zl_dq64_q4_k, 64, 128, 8)\n"
+    "ZL_DEFINE_FUSED_MPP_KERNEL(q4_k, zl_dq64_q4_k, 32, 64,  4)\n"
+    "ZL_DEFINE_FUSED_MPP_KERNEL(q5_k, zl_dq64_q5_k, 64, 128, 8)\n"
+    "ZL_DEFINE_FUSED_MPP_KERNEL(q5_k, zl_dq64_q5_k, 32, 64,  4)\n"
+    "ZL_DEFINE_FUSED_MPP_KERNEL(q6_k, zl_dq64_q6_k, 64, 128, 8)\n"
+    "ZL_DEFINE_FUSED_MPP_KERNEL(q6_k, zl_dq64_q6_k, 32, 64,  4)\n";
 #endif
 
 void zelo_gpu_matmul_f32(
@@ -3394,23 +3699,27 @@ static const char *ZELO_GGUF_MSL =
     "        device const char  *sc1 = (device const char *)(bp1 + 192u + n * 8u);\n"
     "        float s00 = 0.0f, s01 = 0.0f, s02 = 0.0f, s03 = 0.0f;\n"
     "        float s10 = 0.0f, s11 = 0.0f, s12 = 0.0f, s13 = 0.0f;\n"
-    "        for (uint j = 0u; j < 8u; j++) {\n"
+    "        for (uint j = 0u; j < 8u; j += 4u) {\n"
     "            uint l = l_start + j;\n"
-    "            float a0 = (float)ag[k_base + j +  0u];\n"
-    "            float a1 = (float)ag[k_base + j + 32u];\n"
-    "            float a2 = (float)ag[k_base + j + 64u];\n"
-    "            float a3 = (float)ag[k_base + j + 96u];\n"
-    "            uchar h0 = qh0[l], l0a = ql0[l], l0b = ql0[l + 32u];\n"
-    "            s00 = fma(a0, (float)((int)((l0a & 0x0Fu) | (((h0 >> 0) & 3u) << 4)) - 32), s00);\n"
-    "            s01 = fma(a1, (float)((int)((l0b & 0x0Fu) | (((h0 >> 2) & 3u) << 4)) - 32), s01);\n"
-    "            s02 = fma(a2, (float)((int)((l0a >> 4)    | (((h0 >> 4) & 3u) << 4)) - 32), s02);\n"
-    "            s03 = fma(a3, (float)((int)((l0b >> 4)    | (((h0 >> 6) & 3u) << 4)) - 32), s03);\n"
+    "            float4 a0 = float4(*(device const packed_half4 *)(ag + k_base + j +  0u));\n"
+    "            float4 a1 = float4(*(device const packed_half4 *)(ag + k_base + j + 32u));\n"
+    "            float4 a2 = float4(*(device const packed_half4 *)(ag + k_base + j + 64u));\n"
+    "            float4 a3 = float4(*(device const packed_half4 *)(ag + k_base + j + 96u));\n"
+    "            packed_uchar4 h0 = *(device const packed_uchar4 *)(qh0 + l);\n"
+    "            packed_uchar4 l0a = *(device const packed_uchar4 *)(ql0 + l);\n"
+    "            packed_uchar4 l0b = *(device const packed_uchar4 *)(ql0 + l + 32u);\n"
+    "            s00 += dot(a0, float4((int)((l0a.x & 0x0Fu) | (((h0.x >> 0) & 3u) << 4)) - 32, (int)((l0a.y & 0x0Fu) | (((h0.y >> 0) & 3u) << 4)) - 32, (int)((l0a.z & 0x0Fu) | (((h0.z >> 0) & 3u) << 4)) - 32, (int)((l0a.w & 0x0Fu) | (((h0.w >> 0) & 3u) << 4)) - 32));\n"
+    "            s01 += dot(a1, float4((int)((l0b.x & 0x0Fu) | (((h0.x >> 2) & 3u) << 4)) - 32, (int)((l0b.y & 0x0Fu) | (((h0.y >> 2) & 3u) << 4)) - 32, (int)((l0b.z & 0x0Fu) | (((h0.z >> 2) & 3u) << 4)) - 32, (int)((l0b.w & 0x0Fu) | (((h0.w >> 2) & 3u) << 4)) - 32));\n"
+    "            s02 += dot(a2, float4((int)((l0a.x >> 4)    | (((h0.x >> 4) & 3u) << 4)) - 32, (int)((l0a.y >> 4)    | (((h0.y >> 4) & 3u) << 4)) - 32, (int)((l0a.z >> 4)    | (((h0.z >> 4) & 3u) << 4)) - 32, (int)((l0a.w >> 4)    | (((h0.w >> 4) & 3u) << 4)) - 32));\n"
+    "            s03 += dot(a3, float4((int)((l0b.x >> 4)    | (((h0.x >> 6) & 3u) << 4)) - 32, (int)((l0b.y >> 4)    | (((h0.y >> 6) & 3u) << 4)) - 32, (int)((l0b.z >> 4)    | (((h0.z >> 6) & 3u) << 4)) - 32, (int)((l0b.w >> 4)    | (((h0.w >> 6) & 3u) << 4)) - 32));\n"
     "            if (has_r1) {\n"
-    "                uchar h1 = qh1[l], l1a = ql1[l], l1b = ql1[l + 32u];\n"
-    "                s10 = fma(a0, (float)((int)((l1a & 0x0Fu) | (((h1 >> 0) & 3u) << 4)) - 32), s10);\n"
-    "                s11 = fma(a1, (float)((int)((l1b & 0x0Fu) | (((h1 >> 2) & 3u) << 4)) - 32), s11);\n"
-    "                s12 = fma(a2, (float)((int)((l1a >> 4)    | (((h1 >> 4) & 3u) << 4)) - 32), s12);\n"
-    "                s13 = fma(a3, (float)((int)((l1b >> 4)    | (((h1 >> 6) & 3u) << 4)) - 32), s13);\n"
+    "                packed_uchar4 h1 = *(device const packed_uchar4 *)(qh1 + l);\n"
+    "                packed_uchar4 l1a = *(device const packed_uchar4 *)(ql1 + l);\n"
+    "                packed_uchar4 l1b = *(device const packed_uchar4 *)(ql1 + l + 32u);\n"
+    "                s10 += dot(a0, float4((int)((l1a.x & 0x0Fu) | (((h1.x >> 0) & 3u) << 4)) - 32, (int)((l1a.y & 0x0Fu) | (((h1.y >> 0) & 3u) << 4)) - 32, (int)((l1a.z & 0x0Fu) | (((h1.z >> 0) & 3u) << 4)) - 32, (int)((l1a.w & 0x0Fu) | (((h1.w >> 0) & 3u) << 4)) - 32));\n"
+    "                s11 += dot(a1, float4((int)((l1b.x & 0x0Fu) | (((h1.x >> 2) & 3u) << 4)) - 32, (int)((l1b.y & 0x0Fu) | (((h1.y >> 2) & 3u) << 4)) - 32, (int)((l1b.z & 0x0Fu) | (((h1.z >> 2) & 3u) << 4)) - 32, (int)((l1b.w & 0x0Fu) | (((h1.w >> 2) & 3u) << 4)) - 32));\n"
+    "                s12 += dot(a2, float4((int)((l1a.x >> 4)    | (((h1.x >> 4) & 3u) << 4)) - 32, (int)((l1a.y >> 4)    | (((h1.y >> 4) & 3u) << 4)) - 32, (int)((l1a.z >> 4)    | (((h1.z >> 4) & 3u) << 4)) - 32, (int)((l1a.w >> 4)    | (((h1.w >> 4) & 3u) << 4)) - 32));\n"
+    "                s13 += dot(a3, float4((int)((l1b.x >> 4)    | (((h1.x >> 6) & 3u) << 4)) - 32, (int)((l1b.y >> 4)    | (((h1.y >> 6) & 3u) << 4)) - 32, (int)((l1b.z >> 4)    | (((h1.z >> 6) & 3u) << 4)) - 32, (int)((l1b.w >> 4)    | (((h1.w >> 6) & 3u) << 4)) - 32));\n"
     "            }\n"
     "        }\n"
     "        float bsum0 = fma((float)sc0[is + 0u], s00, fma((float)sc0[is + 2u], s01, fma((float)sc0[is + 4u], s02, (float)sc0[is + 6u] * s03)));\n"
@@ -3421,6 +3730,215 @@ static const char *ZELO_GGUF_MSL =
     "        }\n"
     "    }\n"
     "    ZL_GGUF_GEMV_NR2_EPILOGUE\n"
+    "}\n"
+    "\n"
+    "// --- NR=4 (16 rows/TG) Decode GEMV for wide projections (M==1 && N >= 4096) ---\n"
+    "#define ZL_GGUF_GEMV_NR4_PROLOGUE \\\n"
+    "    device const half *ag = A + p.a_off; \\\n"
+    "    uint row0 = (tgid * 4u + sg_id) * 4u; \\\n"
+    "    if (row0 >= p.N) return; \\\n"
+    "    bool h1 = (row0 + 1u < p.N), h2 = (row0 + 2u < p.N), h3 = (row0 + 3u < p.N); \\\n"
+    "    device const uchar *w0 = W + p.w_byte_off + (ulong)row0 * p.row_bytes; \\\n"
+    "    device const uchar *w1 = h1 ? (w0 + p.row_bytes) : w0; \\\n"
+    "    device const uchar *w2 = h2 ? (w1 + p.row_bytes) : w0; \\\n"
+    "    device const uchar *w3 = h3 ? (w2 + p.row_bytes) : w0; \\\n"
+    "    float acc0 = 0.0f, acc1 = 0.0f, acc2 = 0.0f, acc3 = 0.0f;\n"
+    "\n"
+    "#define ZL_GGUF_GEMV_NR4_EPILOGUE \\\n"
+    "    acc0 = simd_sum(acc0); acc1 = simd_sum(acc1); acc2 = simd_sum(acc2); acc3 = simd_sum(acc3); \\\n"
+    "    if (lane == 0u) { \\\n"
+    "        C[p.c_off + row0] = acc0; \\\n"
+    "        if (h1) C[p.c_off + row0 + 1u] = acc1; \\\n"
+    "        if (h2) C[p.c_off + row0 + 2u] = acc2; \\\n"
+    "        if (h3) C[p.c_off + row0 + 3u] = acc3; \\\n"
+    "    }\n"
+    "\n"
+    "kernel void zl_gemv_gguf_q4_0_nr4(\n"
+    "    device const half *A [[buffer(0)]], device const uchar *W [[buffer(1)]], device float *C [[buffer(2)]],\n"
+    "    constant GgufParams &p [[buffer(3)]], uint tgid [[threadgroup_position_in_grid]],\n"
+    "    uint sg_id [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]])\n"
+    "{\n"
+    "    ZL_GGUF_GEMV_NR4_PROLOGUE\n"
+    "    uint l0 = (lane & 3u) * 4u;\n"
+    "    for (uint b = lane >> 2; b < p.bpr; b += 8u) {\n"
+    "        uint k0 = b * 32u + l0;\n"
+    "        float4 a0 = float4(*(device const packed_half4 *)(ag + k0));\n"
+    "        float4 a1 = float4(*(device const packed_half4 *)(ag + k0 + 16u));\n"
+    "        ulong bo = (ulong)b * 18u;\n"
+    "        device const uchar *p0 = w0 + bo;\n"
+    "        float d0 = (float)(*(device const half *)p0);\n"
+    "        packed_uchar4 q0 = *(device const packed_uchar4 *)(p0 + 2u + l0);\n"
+    "        acc0 = fma(d0, dot(a0, float4(q0.x & 0x0Fu, q0.y & 0x0Fu, q0.z & 0x0Fu, q0.w & 0x0Fu) - 8.0f) + dot(a1, float4(q0.x >> 4, q0.y >> 4, q0.z >> 4, q0.w >> 4) - 8.0f), acc0);\n"
+    "        if (h1) {\n"
+    "            device const uchar *p1 = w1 + bo;\n"
+    "            float d1 = (float)(*(device const half *)p1);\n"
+    "            packed_uchar4 q1 = *(device const packed_uchar4 *)(p1 + 2u + l0);\n"
+    "            acc1 = fma(d1, dot(a0, float4(q1.x & 0x0Fu, q1.y & 0x0Fu, q1.z & 0x0Fu, q1.w & 0x0Fu) - 8.0f) + dot(a1, float4(q1.x >> 4, q1.y >> 4, q1.z >> 4, q1.w >> 4) - 8.0f), acc1);\n"
+    "        }\n"
+    "        if (h2) {\n"
+    "            device const uchar *p2 = w2 + bo;\n"
+    "            float d2 = (float)(*(device const half *)p2);\n"
+    "            packed_uchar4 q2 = *(device const packed_uchar4 *)(p2 + 2u + l0);\n"
+    "            acc2 = fma(d2, dot(a0, float4(q2.x & 0x0Fu, q2.y & 0x0Fu, q2.z & 0x0Fu, q2.w & 0x0Fu) - 8.0f) + dot(a1, float4(q2.x >> 4, q2.y >> 4, q2.z >> 4, q2.w >> 4) - 8.0f), acc2);\n"
+    "        }\n"
+    "        if (h3) {\n"
+    "            device const uchar *p3 = w3 + bo;\n"
+    "            float d3 = (float)(*(device const half *)p3);\n"
+    "            packed_uchar4 q3 = *(device const packed_uchar4 *)(p3 + 2u + l0);\n"
+    "            acc3 = fma(d3, dot(a0, float4(q3.x & 0x0Fu, q3.y & 0x0Fu, q3.z & 0x0Fu, q3.w & 0x0Fu) - 8.0f) + dot(a1, float4(q3.x >> 4, q3.y >> 4, q3.z >> 4, q3.w >> 4) - 8.0f), acc3);\n"
+    "        }\n"
+    "    }\n"
+    "    ZL_GGUF_GEMV_NR4_EPILOGUE\n"
+    "}\n"
+    "\n"
+    "kernel void zl_gemv_gguf_q8_0_nr4(\n"
+    "    device const half *A [[buffer(0)]], device const uchar *W [[buffer(1)]], device float *C [[buffer(2)]],\n"
+    "    constant GgufParams &p [[buffer(3)]], uint tgid [[threadgroup_position_in_grid]],\n"
+    "    uint sg_id [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]])\n"
+    "{\n"
+    "    ZL_GGUF_GEMV_NR4_PROLOGUE\n"
+    "    uint l0 = (lane & 3u) * 8u;\n"
+    "    for (uint b = lane >> 2; b < p.bpr; b += 8u) {\n"
+    "        uint k0 = b * 32u + l0;\n"
+    "        float4 a0 = float4(*(device const packed_half4 *)(ag + k0));\n"
+    "        float4 a1 = float4(*(device const packed_half4 *)(ag + k0 + 4u));\n"
+    "        ulong bo = (ulong)b * 34u;\n"
+    "        device const uchar *p0 = w0 + bo;\n"
+    "        float d0 = (float)(*(device const half *)p0);\n"
+    "        acc0 = fma(d0, dot(a0, float4(*(device const packed_char4 *)(p0 + 2u + l0))) + dot(a1, float4(*(device const packed_char4 *)(p0 + 6u + l0))), acc0);\n"
+    "        if (h1) {\n"
+    "            device const uchar *p1 = w1 + bo;\n"
+    "            float d1 = (float)(*(device const half *)p1);\n"
+    "            acc1 = fma(d1, dot(a0, float4(*(device const packed_char4 *)(p1 + 2u + l0))) + dot(a1, float4(*(device const packed_char4 *)(p1 + 6u + l0))), acc1);\n"
+    "        }\n"
+    "        if (h2) {\n"
+    "            device const uchar *p2 = w2 + bo;\n"
+    "            float d2 = (float)(*(device const half *)p2);\n"
+    "            acc2 = fma(d2, dot(a0, float4(*(device const packed_char4 *)(p2 + 2u + l0))) + dot(a1, float4(*(device const packed_char4 *)(p2 + 6u + l0))), acc2);\n"
+    "        }\n"
+    "        if (h3) {\n"
+    "            device const uchar *p3 = w3 + bo;\n"
+    "            float d3 = (float)(*(device const half *)p3);\n"
+    "            acc3 = fma(d3, dot(a0, float4(*(device const packed_char4 *)(p3 + 2u + l0))) + dot(a1, float4(*(device const packed_char4 *)(p3 + 6u + l0))), acc3);\n"
+    "        }\n"
+    "    }\n"
+    "    ZL_GGUF_GEMV_NR4_EPILOGUE\n"
+    "}\n"
+    "\n"
+    "kernel void zl_gemv_gguf_q4_k_nr4(\n"
+    "    device const half *A [[buffer(0)]], device const uchar *W [[buffer(1)]], device float *C [[buffer(2)]],\n"
+    "    constant GgufParams &p [[buffer(3)]], uint tgid [[threadgroup_position_in_grid]],\n"
+    "    uint sg_id [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]])\n"
+    "{\n"
+    "    ZL_GGUF_GEMV_NR4_PROLOGUE\n"
+    "    uint sub = lane & 7u;\n"
+    "    uint il = sub >> 1;\n"
+    "    uint l_start = (sub & 1u) * 16u;\n"
+    "    for (uint b = lane >> 3; b < p.bpr; b += 4u) {\n"
+    "        uint k_base = b * 256u + il * 64u + l_start;\n"
+    "        ulong bo = (ulong)b * 144u;\n"
+    "        device const uchar *bp0 = w0 + bo;\n"
+    "        device const uchar *bp1 = w1 + bo;\n"
+    "        device const uchar *bp2 = w2 + bo;\n"
+    "        device const uchar *bp3 = w3 + bo;\n"
+    "        float d0l, mm0l, d0h, mm0h, d1l = 0.0f, mm1l = 0.0f, d1h = 0.0f, mm1h = 0.0f;\n"
+    "        float d2l = 0.0f, mm2l = 0.0f, d2h = 0.0f, mm2h = 0.0f, d3l = 0.0f, mm3l = 0.0f, d3h = 0.0f, mm3h = 0.0f;\n"
+    "        uchar sl, ml, sh, mh;\n"
+    "        float d = (float)(*(device const half *)bp0), dm = (float)(*(device const half *)(bp0 + 2u));\n"
+    "        zl_get_scale_min_k4(il * 2u, bp0 + 4u, sl, ml); zl_get_scale_min_k4(il * 2u + 1u, bp0 + 4u, sh, mh);\n"
+    "        d0l = d * (float)sl; mm0l = dm * (float)ml; d0h = d * (float)sh; mm0h = dm * (float)mh;\n"
+    "        if (h1) { d = (float)(*(device const half *)bp1); dm = (float)(*(device const half *)(bp1 + 2u)); zl_get_scale_min_k4(il * 2u, bp1 + 4u, sl, ml); zl_get_scale_min_k4(il * 2u + 1u, bp1 + 4u, sh, mh); d1l = d * (float)sl; mm1l = dm * (float)ml; d1h = d * (float)sh; mm1h = dm * (float)mh; }\n"
+    "        if (h2) { d = (float)(*(device const half *)bp2); dm = (float)(*(device const half *)(bp2 + 2u)); zl_get_scale_min_k4(il * 2u, bp2 + 4u, sl, ml); zl_get_scale_min_k4(il * 2u + 1u, bp2 + 4u, sh, mh); d2l = d * (float)sl; mm2l = dm * (float)ml; d2h = d * (float)sh; mm2h = dm * (float)mh; }\n"
+    "        if (h3) { d = (float)(*(device const half *)bp3); dm = (float)(*(device const half *)(bp3 + 2u)); zl_get_scale_min_k4(il * 2u, bp3 + 4u, sl, ml); zl_get_scale_min_k4(il * 2u + 1u, bp3 + 4u, sh, mh); d3l = d * (float)sl; mm3l = dm * (float)ml; d3h = d * (float)sh; mm3h = dm * (float)mh; }\n"
+    "        uint qo = 16u + il * 32u + l_start;\n"
+    "        float sl0 = 0.0f, sh0 = 0.0f, sl1 = 0.0f, sh1 = 0.0f, sl2 = 0.0f, sh2 = 0.0f, sl3 = 0.0f, sh3 = 0.0f, al = 0.0f, ah = 0.0f;\n"
+    "        for (uint l = 0u; l < 16u; l += 4u) {\n"
+    "            float4 a0 = float4(*(device const packed_half4 *)(ag + k_base + l));\n"
+    "            float4 a1 = float4(*(device const packed_half4 *)(ag + k_base + l + 32u));\n"
+    "            al += a0.x + a0.y + a0.z + a0.w; ah += a1.x + a1.y + a1.z + a1.w;\n"
+    "            packed_uchar4 q0 = *(device const packed_uchar4 *)(bp0 + qo + l);\n"
+    "            sl0 += dot(a0, float4(q0.x & 0x0Fu, q0.y & 0x0Fu, q0.z & 0x0Fu, q0.w & 0x0Fu));\n"
+    "            sh0 += dot(a1, float4(q0.x >> 4, q0.y >> 4, q0.z >> 4, q0.w >> 4));\n"
+    "            if (h1) { packed_uchar4 q1 = *(device const packed_uchar4 *)(bp1 + qo + l); sl1 += dot(a0, float4(q1.x & 0x0Fu, q1.y & 0x0Fu, q1.z & 0x0Fu, q1.w & 0x0Fu)); sh1 += dot(a1, float4(q1.x >> 4, q1.y >> 4, q1.z >> 4, q1.w >> 4)); }\n"
+    "            if (h2) { packed_uchar4 q2 = *(device const packed_uchar4 *)(bp2 + qo + l); sl2 += dot(a0, float4(q2.x & 0x0Fu, q2.y & 0x0Fu, q2.z & 0x0Fu, q2.w & 0x0Fu)); sh2 += dot(a1, float4(q2.x >> 4, q2.y >> 4, q2.z >> 4, q2.w >> 4)); }\n"
+    "            if (h3) { packed_uchar4 q3 = *(device const packed_uchar4 *)(bp3 + qo + l); sl3 += dot(a0, float4(q3.x & 0x0Fu, q3.y & 0x0Fu, q3.z & 0x0Fu, q3.w & 0x0Fu)); sh3 += dot(a1, float4(q3.x >> 4, q3.y >> 4, q3.z >> 4, q3.w >> 4)); }\n"
+    "        }\n"
+    "        acc0 = fma(d0l, sl0, fma(d0h, sh0, acc0)) - (mm0l * al + mm0h * ah);\n"
+    "        if (h1) acc1 = fma(d1l, sl1, fma(d1h, sh1, acc1)) - (mm1l * al + mm1h * ah);\n"
+    "        if (h2) acc2 = fma(d2l, sl2, fma(d2h, sh2, acc2)) - (mm2l * al + mm2h * ah);\n"
+    "        if (h3) acc3 = fma(d3l, sl3, fma(d3h, sh3, acc3)) - (mm3l * al + mm3h * ah);\n"
+    "    }\n"
+    "    ZL_GGUF_GEMV_NR4_EPILOGUE\n"
+    "}\n"
+    "\n"
+    "kernel void zl_gemv_gguf_q6_k_nr4(\n"
+    "    device const half *A [[buffer(0)]], device const uchar *W [[buffer(1)]], device float *C [[buffer(2)]],\n"
+    "    constant GgufParams &p [[buffer(3)]], uint tgid [[threadgroup_position_in_grid]],\n"
+    "    uint sg_id [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]])\n"
+    "{\n"
+    "    ZL_GGUF_GEMV_NR4_PROLOGUE\n"
+    "    uint sub = lane & 7u;\n"
+    "    uint n = sub >> 2;\n"
+    "    uint l_start = (sub & 3u) * 8u;\n"
+    "    uint is = l_start >> 4;\n"
+    "    for (uint b = lane >> 3; b < p.bpr; b += 4u) {\n"
+    "        uint k_base = b * 256u + n * 128u + l_start;\n"
+    "        ulong bo = (ulong)b * 210u;\n"
+    "        device const uchar *bp0 = w0 + bo;\n"
+    "        device const uchar *bp1 = w1 + bo;\n"
+    "        device const uchar *bp2 = w2 + bo;\n"
+    "        device const uchar *bp3 = w3 + bo;\n"
+    "        float d0 = (float)(*(device const half *)(bp0 + 208u));\n"
+    "        float d1 = h1 ? (float)(*(device const half *)(bp1 + 208u)) : 0.0f;\n"
+    "        float d2 = h2 ? (float)(*(device const half *)(bp2 + 208u)) : 0.0f;\n"
+    "        float d3 = h3 ? (float)(*(device const half *)(bp3 + 208u)) : 0.0f;\n"
+    "        float s00 = 0.0f, s01 = 0.0f, s02 = 0.0f, s03 = 0.0f;\n"
+    "        float s10 = 0.0f, s11 = 0.0f, s12 = 0.0f, s13 = 0.0f;\n"
+    "        float s20 = 0.0f, s21 = 0.0f, s22 = 0.0f, s23 = 0.0f;\n"
+    "        float s30 = 0.0f, s31 = 0.0f, s32 = 0.0f, s33 = 0.0f;\n"
+    "        uint qlo = n * 64u, qho = 128u + n * 32u, sco = 192u + n * 8u;\n"
+    "        for (uint j = 0u; j < 8u; j += 4u) {\n"
+    "            uint l = l_start + j;\n"
+    "            float4 a0 = float4(*(device const packed_half4 *)(ag + k_base + j +  0u));\n"
+    "            float4 a1 = float4(*(device const packed_half4 *)(ag + k_base + j + 32u));\n"
+    "            float4 a2 = float4(*(device const packed_half4 *)(ag + k_base + j + 64u));\n"
+    "            float4 a3 = float4(*(device const packed_half4 *)(ag + k_base + j + 96u));\n"
+    "            packed_uchar4 hv = *(device const packed_uchar4 *)(bp0 + qho + l);\n"
+    "            packed_uchar4 la = *(device const packed_uchar4 *)(bp0 + qlo + l);\n"
+    "            packed_uchar4 lb = *(device const packed_uchar4 *)(bp0 + qlo + l + 32u);\n"
+    "            s00 += dot(a0, float4((int)((la.x & 0x0Fu) | (((hv.x >> 0) & 3u) << 4)) - 32, (int)((la.y & 0x0Fu) | (((hv.y >> 0) & 3u) << 4)) - 32, (int)((la.z & 0x0Fu) | (((hv.z >> 0) & 3u) << 4)) - 32, (int)((la.w & 0x0Fu) | (((hv.w >> 0) & 3u) << 4)) - 32));\n"
+    "            s01 += dot(a1, float4((int)((lb.x & 0x0Fu) | (((hv.x >> 2) & 3u) << 4)) - 32, (int)((lb.y & 0x0Fu) | (((hv.y >> 2) & 3u) << 4)) - 32, (int)((lb.z & 0x0Fu) | (((hv.z >> 2) & 3u) << 4)) - 32, (int)((lb.w & 0x0Fu) | (((hv.w >> 2) & 3u) << 4)) - 32));\n"
+    "            s02 += dot(a2, float4((int)((la.x >> 4)    | (((hv.x >> 4) & 3u) << 4)) - 32, (int)((la.y >> 4)    | (((hv.y >> 4) & 3u) << 4)) - 32, (int)((la.z >> 4)    | (((hv.z >> 4) & 3u) << 4)) - 32, (int)((la.w >> 4)    | (((hv.w >> 4) & 3u) << 4)) - 32));\n"
+    "            s03 += dot(a3, float4((int)((lb.x >> 4)    | (((hv.x >> 6) & 3u) << 4)) - 32, (int)((lb.y >> 4)    | (((hv.y >> 6) & 3u) << 4)) - 32, (int)((lb.z >> 4)    | (((hv.z >> 6) & 3u) << 4)) - 32, (int)((lb.w >> 4)    | (((hv.w >> 6) & 3u) << 4)) - 32));\n"
+    "            if (h1) {\n"
+    "                hv = *(device const packed_uchar4 *)(bp1 + qho + l); la = *(device const packed_uchar4 *)(bp1 + qlo + l); lb = *(device const packed_uchar4 *)(bp1 + qlo + l + 32u);\n"
+    "                s10 += dot(a0, float4((int)((la.x & 0x0Fu) | (((hv.x >> 0) & 3u) << 4)) - 32, (int)((la.y & 0x0Fu) | (((hv.y >> 0) & 3u) << 4)) - 32, (int)((la.z & 0x0Fu) | (((hv.z >> 0) & 3u) << 4)) - 32, (int)((la.w & 0x0Fu) | (((hv.w >> 0) & 3u) << 4)) - 32));\n"
+    "                s11 += dot(a1, float4((int)((lb.x & 0x0Fu) | (((hv.x >> 2) & 3u) << 4)) - 32, (int)((lb.y & 0x0Fu) | (((hv.y >> 2) & 3u) << 4)) - 32, (int)((lb.z & 0x0Fu) | (((hv.z >> 2) & 3u) << 4)) - 32, (int)((lb.w & 0x0Fu) | (((hv.w >> 2) & 3u) << 4)) - 32));\n"
+    "                s12 += dot(a2, float4((int)((la.x >> 4)    | (((hv.x >> 4) & 3u) << 4)) - 32, (int)((la.y >> 4)    | (((hv.y >> 4) & 3u) << 4)) - 32, (int)((la.z >> 4)    | (((hv.z >> 4) & 3u) << 4)) - 32, (int)((la.w >> 4)    | (((hv.w >> 4) & 3u) << 4)) - 32));\n"
+    "                s13 += dot(a3, float4((int)((lb.x >> 4)    | (((hv.x >> 6) & 3u) << 4)) - 32, (int)((lb.y >> 4)    | (((hv.y >> 6) & 3u) << 4)) - 32, (int)((lb.z >> 4)    | (((hv.z >> 6) & 3u) << 4)) - 32, (int)((lb.w >> 4)    | (((hv.w >> 6) & 3u) << 4)) - 32));\n"
+    "            }\n"
+    "            if (h2) {\n"
+    "                hv = *(device const packed_uchar4 *)(bp2 + qho + l); la = *(device const packed_uchar4 *)(bp2 + qlo + l); lb = *(device const packed_uchar4 *)(bp2 + qlo + l + 32u);\n"
+    "                s20 += dot(a0, float4((int)((la.x & 0x0Fu) | (((hv.x >> 0) & 3u) << 4)) - 32, (int)((la.y & 0x0Fu) | (((hv.y >> 0) & 3u) << 4)) - 32, (int)((la.z & 0x0Fu) | (((hv.z >> 0) & 3u) << 4)) - 32, (int)((la.w & 0x0Fu) | (((hv.w >> 0) & 3u) << 4)) - 32));\n"
+    "                s21 += dot(a1, float4((int)((lb.x & 0x0Fu) | (((hv.x >> 2) & 3u) << 4)) - 32, (int)((lb.y & 0x0Fu) | (((hv.y >> 2) & 3u) << 4)) - 32, (int)((lb.z & 0x0Fu) | (((hv.z >> 2) & 3u) << 4)) - 32, (int)((lb.w & 0x0Fu) | (((hv.w >> 2) & 3u) << 4)) - 32));\n"
+    "                s22 += dot(a2, float4((int)((la.x >> 4)    | (((hv.x >> 4) & 3u) << 4)) - 32, (int)((la.y >> 4)    | (((hv.y >> 4) & 3u) << 4)) - 32, (int)((la.z >> 4)    | (((hv.z >> 4) & 3u) << 4)) - 32, (int)((la.w >> 4)    | (((hv.w >> 4) & 3u) << 4)) - 32));\n"
+    "                s23 += dot(a3, float4((int)((lb.x >> 4)    | (((hv.x >> 6) & 3u) << 4)) - 32, (int)((lb.y >> 4)    | (((hv.y >> 6) & 3u) << 4)) - 32, (int)((lb.z >> 4)    | (((hv.z >> 6) & 3u) << 4)) - 32, (int)((lb.w >> 4)    | (((hv.w >> 6) & 3u) << 4)) - 32));\n"
+    "            }\n"
+    "            if (h3) {\n"
+    "                hv = *(device const packed_uchar4 *)(bp3 + qho + l); la = *(device const packed_uchar4 *)(bp3 + qlo + l); lb = *(device const packed_uchar4 *)(bp3 + qlo + l + 32u);\n"
+    "                s30 += dot(a0, float4((int)((la.x & 0x0Fu) | (((hv.x >> 0) & 3u) << 4)) - 32, (int)((la.y & 0x0Fu) | (((hv.y >> 0) & 3u) << 4)) - 32, (int)((la.z & 0x0Fu) | (((hv.z >> 0) & 3u) << 4)) - 32, (int)((la.w & 0x0Fu) | (((hv.w >> 0) & 3u) << 4)) - 32));\n"
+    "                s31 += dot(a1, float4((int)((lb.x & 0x0Fu) | (((hv.x >> 2) & 3u) << 4)) - 32, (int)((lb.y & 0x0Fu) | (((hv.y >> 2) & 3u) << 4)) - 32, (int)((lb.z & 0x0Fu) | (((hv.z >> 2) & 3u) << 4)) - 32, (int)((lb.w & 0x0Fu) | (((hv.w >> 2) & 3u) << 4)) - 32));\n"
+    "                s32 += dot(a2, float4((int)((la.x >> 4)    | (((hv.x >> 4) & 3u) << 4)) - 32, (int)((la.y >> 4)    | (((hv.y >> 4) & 3u) << 4)) - 32, (int)((la.z >> 4)    | (((hv.z >> 4) & 3u) << 4)) - 32, (int)((la.w >> 4)    | (((hv.w >> 4) & 3u) << 4)) - 32));\n"
+    "                s33 += dot(a3, float4((int)((lb.x >> 4)    | (((hv.x >> 6) & 3u) << 4)) - 32, (int)((lb.y >> 4)    | (((hv.y >> 6) & 3u) << 4)) - 32, (int)((lb.z >> 4)    | (((hv.z >> 6) & 3u) << 4)) - 32, (int)((lb.w >> 4)    | (((hv.w >> 6) & 3u) << 4)) - 32));\n"
+    "            }\n"
+    "        }\n"
+    "        device const char *sc = (device const char *)(bp0 + sco);\n"
+    "        acc0 = fma(d0, fma((float)sc[is + 0u], s00, fma((float)sc[is + 2u], s01, fma((float)sc[is + 4u], s02, (float)sc[is + 6u] * s03))), acc0);\n"
+    "        if (h1) { sc = (device const char *)(bp1 + sco); acc1 = fma(d1, fma((float)sc[is + 0u], s10, fma((float)sc[is + 2u], s11, fma((float)sc[is + 4u], s12, (float)sc[is + 6u] * s13))), acc1); }\n"
+    "        if (h2) { sc = (device const char *)(bp2 + sco); acc2 = fma(d2, fma((float)sc[is + 0u], s20, fma((float)sc[is + 2u], s21, fma((float)sc[is + 4u], s22, (float)sc[is + 6u] * s23))), acc2); }\n"
+    "        if (h3) { sc = (device const char *)(bp3 + sco); acc3 = fma(d3, fma((float)sc[is + 0u], s30, fma((float)sc[is + 2u], s31, fma((float)sc[is + 4u], s32, (float)sc[is + 6u] * s33))), acc3); }\n"
+    "    }\n"
+    "    ZL_GGUF_GEMV_NR4_EPILOGUE\n"
     "}\n";
 
 typedef struct {
@@ -3438,19 +3956,25 @@ static int zelo_gguf_type_info(
     int64_t *out_blk_sz,
     int64_t *out_blk_bytes,
     const char **out_dq_kernel,
-    const char **out_gemv_kernel
+    const char **out_gemv_kernel,
+    const char **out_gemv_nr4_kernel,
+    const char **out_fmpp_64x128,
+    const char **out_fmpp_32x64
 ) {
+    *out_gemv_nr4_kernel = NULL;
+    *out_fmpp_64x128 = NULL;
+    *out_fmpp_32x64 = NULL;
     switch (ggml_type) {
         case 1:  *out_blk_sz = 1;   *out_blk_bytes = 2;   *out_dq_kernel = NULL;                           *out_gemv_kernel = "zl_gemv_gguf_f16";  return 1;
-        case 2:  *out_blk_sz = 32;  *out_blk_bytes = 18;  *out_dq_kernel = "zl_dequant_gguf_q4_0_to_f16";  *out_gemv_kernel = "zl_gemv_gguf_q4_0"; return 1;
-        case 3:  *out_blk_sz = 32;  *out_blk_bytes = 20;  *out_dq_kernel = "zl_dequant_gguf_q4_1_to_f16";  *out_gemv_kernel = "zl_gemv_gguf_q4_1"; return 1;
-        case 6:  *out_blk_sz = 32;  *out_blk_bytes = 22;  *out_dq_kernel = "zl_dequant_gguf_q5_0_to_f16";  *out_gemv_kernel = "zl_gemv_gguf_q5_0"; return 1;
-        case 7:  *out_blk_sz = 32;  *out_blk_bytes = 24;  *out_dq_kernel = "zl_dequant_gguf_q5_1_to_f16";  *out_gemv_kernel = "zl_gemv_gguf_q5_1"; return 1;
-        case 8:  *out_blk_sz = 32;  *out_blk_bytes = 34;  *out_dq_kernel = "zl_dequant_gguf_q8_0_to_f16";  *out_gemv_kernel = "zl_gemv_gguf_q8_0"; return 1;
-        case 12: *out_blk_sz = 256; *out_blk_bytes = 144; *out_dq_kernel = "zl_dequant_gguf_q4_k_to_f16";  *out_gemv_kernel = "zl_gemv_gguf_q4_k"; return 1;
-        case 13: *out_blk_sz = 256; *out_blk_bytes = 176; *out_dq_kernel = "zl_dequant_gguf_q5_k_to_f16";  *out_gemv_kernel = "zl_gemv_gguf_q5_k"; return 1;
-        case 14: *out_blk_sz = 256; *out_blk_bytes = 210; *out_dq_kernel = "zl_dequant_gguf_q6_k_to_f16";  *out_gemv_kernel = "zl_gemv_gguf_q6_k"; return 1;
-        case 30: *out_blk_sz = 1;   *out_blk_bytes = 2;   *out_dq_kernel = "zl_dequant_gguf_bf16_to_f16";  *out_gemv_kernel = "zl_gemv_gguf_bf16"; return 1;
+        case 2:  *out_blk_sz = 32;  *out_blk_bytes = 18;  *out_dq_kernel = "zl_dequant_gguf_q4_0_to_f16";  *out_gemv_kernel = "zl_gemv_gguf_q4_0"; *out_gemv_nr4_kernel = "zl_gemv_gguf_q4_0_nr4"; *out_fmpp_64x128 = "zl_fused_mpp_q4_0_64x128"; *out_fmpp_32x64 = "zl_fused_mpp_q4_0_32x64"; return 1;
+        case 3:  *out_blk_sz = 32;  *out_blk_bytes = 20;  *out_dq_kernel = "zl_dequant_gguf_q4_1_to_f16";  *out_gemv_kernel = "zl_gemv_gguf_q4_1"; *out_fmpp_64x128 = "zl_fused_mpp_q4_1_64x128"; *out_fmpp_32x64 = "zl_fused_mpp_q4_1_32x64"; return 1;
+        case 6:  *out_blk_sz = 32;  *out_blk_bytes = 22;  *out_dq_kernel = "zl_dequant_gguf_q5_0_to_f16";  *out_gemv_kernel = "zl_gemv_gguf_q5_0"; *out_fmpp_64x128 = "zl_fused_mpp_q5_0_64x128"; *out_fmpp_32x64 = "zl_fused_mpp_q5_0_32x64"; return 1;
+        case 7:  *out_blk_sz = 32;  *out_blk_bytes = 24;  *out_dq_kernel = "zl_dequant_gguf_q5_1_to_f16";  *out_gemv_kernel = "zl_gemv_gguf_q5_1"; *out_fmpp_64x128 = "zl_fused_mpp_q5_1_64x128"; *out_fmpp_32x64 = "zl_fused_mpp_q5_1_32x64"; return 1;
+        case 8:  *out_blk_sz = 32;  *out_blk_bytes = 34;  *out_dq_kernel = "zl_dequant_gguf_q8_0_to_f16";  *out_gemv_kernel = "zl_gemv_gguf_q8_0"; *out_gemv_nr4_kernel = "zl_gemv_gguf_q8_0_nr4"; *out_fmpp_64x128 = "zl_fused_mpp_q8_0_64x128"; *out_fmpp_32x64 = "zl_fused_mpp_q8_0_32x64"; return 1;
+        case 12: *out_blk_sz = 256; *out_blk_bytes = 144; *out_dq_kernel = "zl_dequant_gguf_q4_k_to_f16";  *out_gemv_kernel = "zl_gemv_gguf_q4_k"; *out_gemv_nr4_kernel = "zl_gemv_gguf_q4_k_nr4"; *out_fmpp_64x128 = "zl_fused_mpp_q4_k_64x128"; *out_fmpp_32x64 = "zl_fused_mpp_q4_k_32x64"; return 1;
+        case 13: *out_blk_sz = 256; *out_blk_bytes = 176; *out_dq_kernel = "zl_dequant_gguf_q5_k_to_f16";  *out_gemv_kernel = "zl_gemv_gguf_q5_k"; *out_fmpp_64x128 = "zl_fused_mpp_q5_k_64x128"; *out_fmpp_32x64 = "zl_fused_mpp_q5_k_32x64"; return 1;
+        case 14: *out_blk_sz = 256; *out_blk_bytes = 210; *out_dq_kernel = "zl_dequant_gguf_q6_k_to_f16";  *out_gemv_kernel = "zl_gemv_gguf_q6_k"; *out_gemv_nr4_kernel = "zl_gemv_gguf_q6_k_nr4"; *out_fmpp_64x128 = "zl_fused_mpp_q6_k_64x128"; *out_fmpp_32x64 = "zl_fused_mpp_q6_k_32x64"; return 1;
+        case 30: *out_blk_sz = 1;   *out_blk_bytes = 2;   *out_dq_kernel = "zl_dequant_gguf_bf16_to_f16";  *out_gemv_kernel = "zl_gemv_gguf_bf16"; *out_fmpp_64x128 = "zl_fused_mpp_bf16_64x128"; *out_fmpp_32x64 = "zl_fused_mpp_bf16_32x64"; return 1;
         default: return 0;
     }
 }
@@ -3471,7 +3995,10 @@ void zelo_gpu_matmul_gguf_off(
     int64_t blk_sz = 0, blk_bytes = 0;
     const char *dq_name = NULL;
     const char *gemv_name = NULL;
-    if (!zelo_gguf_type_info(ggml_type, &blk_sz, &blk_bytes, &dq_name, &gemv_name)) {
+    const char *gemv_nr4_name = NULL;
+    const char *fmpp_64x128 = NULL;
+    const char *fmpp_32x64 = NULL;
+    if (!zelo_gguf_type_info(ggml_type, &blk_sz, &blk_bytes, &dq_name, &gemv_name, &gemv_nr4_name, &fmpp_64x128, &fmpp_32x64)) {
         zelo_gpu_bounds_trap("gpu_matmul_gguf_off.unsupported_type", ggml_type, 30);
     }
     if ((K % blk_sz) != 0) {
@@ -3513,14 +4040,16 @@ void zelo_gpu_matmul_gguf_off(
                 (uint32_t)a_off,
                 (uint32_t)row_bytes
             };
-            id<MTLComputePipelineState> pso = zelo_get_pipeline(ZELO_GGUF_MSL, gemv_name);
+            BOOL use_nr4 = (N >= 4096) && (gemv_nr4_name != NULL);
+            const char *pick_gemv = use_nr4 ? gemv_nr4_name : gemv_name;
+            id<MTLComputePipelineState> pso = zelo_get_pipeline(ZELO_GGUF_MSL, pick_gemv);
             zelo_ensure_encoder_locked();
             zelo_enc_set_pso_locked(pso);
             zelo_enc_set_buf_locked(bufA, 0);
             zelo_enc_set_buf_locked(bufW, 1);
             zelo_enc_set_buf_locked(bufC, 2);
             zelo_enc_set_bytes_locked(&p, sizeof(p), 3);
-            NSUInteger rows_per_tg = (ggml_type == 1 || ggml_type == 30) ? 16 : 8;
+            NSUInteger rows_per_tg = (use_nr4 || ggml_type == 1 || ggml_type == 30) ? 16 : 8;
             NSUInteger groups = (NSUInteger)(((uint64_t)N - 1) / rows_per_tg + 1);
             [g_active_enc dispatchThreadgroups:MTLSizeMake(groups, 1, 1)
                          threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
@@ -3537,10 +4066,10 @@ void zelo_gpu_matmul_gguf_off(
             };
 #if defined(__MAC_26_0)
             if (@available(macOS 26.0, *)) {
-                BOOL use128 = (M >= 128) && (N >= 128);
-                BOOL use64x128 = (!use128) && (M >= 32) && (N >= 128);
+                BOOL use128 = (M >= 128) && (N >= 1024);
+                BOOL use64x128 = (!use128) && (M >= 64) && (N >= 1024);
                 const char *mpp_name = use128 ? "zl_mpp_gemm_f16_nt_128"
-                                     : (use64x128 ? "zl_mpp_gemm_f16_nt_64x128" : "zl_mpp_gemm_f16_nt_64");
+                                     : (use64x128 ? "zl_mpp_gemm_f16_nt_64x128" : "zl_mpp_gemm_f16_nt_32x64");
                 id<MTLComputePipelineState> mpp_pso = zelo_get_pipeline_ex(ZELO_MPP_GEMM_MSL, mpp_name, YES);
                 zelo_ensure_encoder_locked();
                 zelo_enc_set_pso_locked(mpp_pso);
@@ -3555,7 +4084,7 @@ void zelo_gpu_matmul_gguf_off(
                     MTLSize groups = MTLSizeMake((NSUInteger)(((uint64_t)N - 1) / 128 + 1), (NSUInteger)(((uint64_t)M - 1) / 64 + 1), 1);
                     [g_active_enc dispatchThreadgroups:groups threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
                 } else {
-                    MTLSize groups = MTLSizeMake((NSUInteger)(((uint64_t)N - 1) / 64 + 1), (NSUInteger)(((uint64_t)M - 1) / 64 + 1), 1);
+                    MTLSize groups = MTLSizeMake((NSUInteger)(((uint64_t)N - 1) / 64 + 1), (NSUInteger)(((uint64_t)M - 1) / 32 + 1), 1);
                     [g_active_enc dispatchThreadgroups:groups threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
                 }
                 pthread_mutex_unlock(&g_metal_mu);
@@ -3577,7 +4106,44 @@ void zelo_gpu_matmul_gguf_off(
             return;
         }
 
-        // Quantized / BF16 GGUF [N, K]: chunk N by max_rows <= 64M / K into bufB16 and run dequant + MPP NT on same encoder
+#if defined(__MAC_26_0)
+        // Fused On-Chip Threadgroup-SRAM Dequant + MPP cooperative_tensor Prefill (zero bufB16 DRAM round-trip!)
+        if (@available(macOS 26.0, *)) {
+            if (M >= 8 && (K & 63) == 0 && fmpp_64x128 != NULL && fmpp_32x64 != NULL) {
+                BOOL use64x128 = (M >= 48) && (N >= 1024);
+                const char *fmpp_name = use64x128 ? fmpp_64x128 : fmpp_32x64;
+                ZlGgufParams p = {
+                    (uint64_t)w_byte_off,
+                    (uint32_t)K,
+                    (uint32_t)bpr,
+                    (uint32_t)N,
+                    (uint32_t)c_off,
+                    (uint32_t)a_off,
+                    (uint32_t)row_bytes
+                };
+                uint32_t m_dim = (uint32_t)M;
+                id<MTLComputePipelineState> fmpp_pso = zelo_get_pipeline_ex(ZELO_FUSED_MPP_GGUF_MSL, fmpp_name, YES);
+                zelo_ensure_encoder_locked();
+                zelo_enc_set_pso_locked(fmpp_pso);
+                zelo_enc_set_buf_locked(bufA, 0);
+                zelo_enc_set_buf_locked(bufW, 1);
+                zelo_enc_set_buf_locked(bufC, 2);
+                zelo_enc_set_bytes_locked(&p, sizeof(p), 3);
+                zelo_enc_set_bytes_locked(&m_dim, sizeof(m_dim), 4);
+                if (use64x128) {
+                    MTLSize groups = MTLSizeMake((NSUInteger)(((uint64_t)N - 1) / 128 + 1), (NSUInteger)(((uint64_t)M - 1) / 64 + 1), 1);
+                    [g_active_enc dispatchThreadgroups:groups threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+                } else {
+                    MTLSize groups = MTLSizeMake((NSUInteger)(((uint64_t)N - 1) / 64 + 1), (NSUInteger)(((uint64_t)M - 1) / 32 + 1), 1);
+                    [g_active_enc dispatchThreadgroups:groups threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+                }
+                pthread_mutex_unlock(&g_metal_mu);
+                return;
+            }
+        }
+#endif
+
+        // Fallback for M < 8 or (K & 63) != 0 or macOS < 26.0: dequant into bufB16 + MPP NT on same encoder
         uint64_t cap_elems = 64ULL * 1024ULL * 1024ULL;
         int64_t max_rows = (int64_t)(cap_elems / (uint64_t)K);
         max_rows = (max_rows / 128) * 128;
@@ -3615,10 +4181,10 @@ void zelo_gpu_matmul_gguf_off(
             BOOL dispatched = NO;
 #if defined(__MAC_26_0)
             if (@available(macOS 26.0, *)) {
-                BOOL use128 = (M >= 128) && (nc >= 128);
-                BOOL use64x128 = (!use128) && (M >= 32) && (nc >= 128);
+                BOOL use128 = (M >= 128) && (nc >= 1024);
+                BOOL use64x128 = (!use128) && (M >= 64) && (nc >= 1024);
                 const char *mpp_name = use128 ? "zl_mpp_gemm_f16_nt_128"
-                                     : (use64x128 ? "zl_mpp_gemm_f16_nt_64x128" : "zl_mpp_gemm_f16_nt_64");
+                                     : (use64x128 ? "zl_mpp_gemm_f16_nt_64x128" : "zl_mpp_gemm_f16_nt_32x64");
                 id<MTLComputePipelineState> mpp_pso = zelo_get_pipeline_ex(ZELO_MPP_GEMM_MSL, mpp_name, YES);
                 zelo_enc_set_pso_locked(mpp_pso);
                 zelo_enc_set_buf_locked(bufA, 0);
@@ -3632,7 +4198,7 @@ void zelo_gpu_matmul_gguf_off(
                     MTLSize groups = MTLSizeMake((NSUInteger)(((uint64_t)nc - 1) / 128 + 1), (NSUInteger)(((uint64_t)M - 1) / 64 + 1), 1);
                     [g_active_enc dispatchThreadgroups:groups threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
                 } else {
-                    MTLSize groups = MTLSizeMake((NSUInteger)(((uint64_t)nc - 1) / 64 + 1), (NSUInteger)(((uint64_t)M - 1) / 64 + 1), 1);
+                    MTLSize groups = MTLSizeMake((NSUInteger)(((uint64_t)nc - 1) / 64 + 1), (NSUInteger)(((uint64_t)M - 1) / 32 + 1), 1);
                     [g_active_enc dispatchThreadgroups:groups threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
                 }
                 dispatched = YES;

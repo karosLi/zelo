@@ -19,7 +19,7 @@ use zelo_codegen_native::{
     emit_macos_arm64_macho, emit_macos_arm64_macho_with_rt, emit_macos_arm64_supercompiled,
     emit_wasm32, ensure_runtime_dylib, run_arm64_jit_with_rt, ExternDylib,
 };
-use zelo_opt::optimize_program;
+use zelo_opt::{optimize_program, optimize_program_with_flags};
 use zelo_opt::pure_eval::eval_pure_closed;
 use zelo_syntax::{
     load_program_from_file, load_program_with_files, lower_and_monomorphize, Diagnostic,
@@ -27,7 +27,7 @@ use zelo_syntax::{
 };
 use zelo_verify::verify_program;
 
-const VERSION: &str = "zelo 1.8.0 (direct-arm64-rt-ffi, static-regex-dfa, zelo-fix-counterexamples, gguf-direct-loader, stream-fusion, simd-regex-json, algebraic-effects, metal4-dequant-gemm, par-sort, direct-arm64-cpu100, f16-kv-quant-lm-head, flash-attn-m4, json-dom, generic-map-iter, vec-fusion-closed-form, arm64-micro-elf, extern-c-ffi, raii-drop-dwarf, llvm-22-inproc, octagon-dbm)";
+const VERSION: &str = "zelo 2.0.0 (direct-arm64-rt-ffi, static-regex-dfa, zelo-fix-counterexamples, gguf-direct-loader, stream-fusion, simd-regex-json, algebraic-effects, metal4-dequant-gemm, par-sort, direct-arm64-cpu100, f16-kv-quant-lm-head, flash-attn-m4, json-dom, generic-map-iter, vec-fusion-closed-form, arm64-micro-elf, extern-c-ffi, raii-drop-dwarf, llvm-22-inproc, octagon-dbm)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BuildMode {
@@ -482,11 +482,15 @@ fn cmd_proofs(args: &[String]) -> i32 {
 fn cmd_emit_ir(args: &[String]) -> i32 {
     let mut file = None;
     let mut out_path = None;
+    let mut no_alg_opt = false;
     let mut i = 0;
     while i < args.len() {
         if args[i] == "-o" && i + 1 < args.len() {
             out_path = Some(args[i + 1].clone());
             i += 2;
+        } else if args[i] == "--no-alg-opt" {
+            no_alg_opt = true;
+            i += 1;
         } else if !args[i].starts_with('-') {
             file = Some(args[i].clone());
             i += 1;
@@ -519,7 +523,7 @@ fn cmd_emit_ir(args: &[String]) -> i32 {
             return 1;
         }
     };
-    let _ = optimize_program(&mut hir);
+    let _ = optimize_program_with_flags(&mut hir, true, !no_alg_opt);
     let ir = emit_llvm_ir(&hir, &proofs);
     if let Some(op) = out_path {
         if let Err(e) = fs::write(&op, &ir) {
@@ -1156,6 +1160,16 @@ fn compute_artifact_cache_path(
 ) -> PathBuf {
     let mut material = Vec::with_capacity(4096);
     material.extend_from_slice(VERSION.as_bytes());
+    if let Ok(exe) = env::current_exe() {
+        if let Ok(meta) = fs::metadata(&exe) {
+            material.extend_from_slice(&meta.len().to_le_bytes());
+            if let Ok(mtime) = meta.modified() {
+                if let Ok(dur) = mtime.duration_since(std::time::UNIX_EPOCH) {
+                    material.extend_from_slice(&dur.as_nanos().to_le_bytes());
+                }
+            }
+        }
+    }
     material.extend_from_slice(
         format!("|{:?}|{:?}|{}|{}|{}|", mode, target, no_proof_elision, no_alg_opt, elf_compact).as_bytes(),
     );

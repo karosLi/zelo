@@ -1,4 +1,4 @@
-# Zelo v1.9 (Experimental)
+# Zelo v2.0 (Experimental)
 
 **An experimental, zero-GC, data-oriented compute & GPU kernel language for Apple Silicon — featuring embeddable C / Rust / Python / Swift zero-copy libraries, capability-gated outbound C FFI, Miné Octagon static bounds verification, recursive RAII Drop + DWARF v4 debuggability, and a dual-tier Direct ARM64 + LLVM 22 / Metal 4 backend.**
 
@@ -80,24 +80,24 @@ Zelo's Metal 4 MPP GEMM now beats Apple's own `MPSMatrixMultiplication` (same FP
 
 ### 3. Real Open-Source LLM (Direct `.gguf`, Zero-Requant Native K-Quants) vs `llama.cpp`
 
-Head-to-head `pp=122, tg=64` (5-run median) on **real HuggingFace `.gguf` models** loaded directly with zero Python conversion and zero requantization (`examples/llm/qwen_metal4.zl` Metal 4 MPP NT + zero-TG-SRAM vectorized GEMV vs `/Users/karosli/.local/bin/llama-bench -ngl 99`, Apple M5 Pro, `v1.9.0`):
+Head-to-head `pp=122, tg=64` (5-run ABBA median) on **real HuggingFace `.gguf` models** loaded directly with zero Python conversion and zero requantization (`examples/llm/qwen_metal4.zl` fused on-chip SRAM-MPP Metal 4 kernels + vectorized `NR=4` GEMV + direct binary BPE loader vs `/Users/karosli/.local/bin/llama-bench -ngl 99`, Apple M5 Pro, `v2.0.0`):
 
 | Model & Quant | Engine | Load (ms) | Prefill (tok/s) | Decode (tok/s) | vs `llama.cpp` |
 |---|---|---:|---:|---:|---|
-| **SmolLM2-135M F16** | Zelo Metal 4 (`qwen_metal4.zl`) | 455 | 9,287.5 | 248.6 | 0.58× pf / 0.86× dec |
-| | `llama.cpp` (`llama-bench` MTL) | — | 15,893.3 | 290.7 | baseline |
-| **SmolLM2-135M Q8_0** | Zelo Metal 4 (`qwen_metal4.zl`) | 400 | 8,482.2 | 352.4 | 0.50× pf / **0.93× dec** |
-| | `llama.cpp` (`llama-bench` MTL) | — | 17,059.2 | 378.3 | baseline |
-| **SmolLM2-135M Q4_0** | Zelo Metal 4 (`qwen_metal4.zl`) | 417 | 8,805.5 | 381.7 | 0.48× pf / **0.91× dec** |
-| | `llama.cpp` (`llama-bench` MTL) | — | 18,437.3 | 417.4 | baseline |
-| **SmolLM2-135M Q4_K_M** | Zelo Metal 4 (`qwen_metal4.zl`) | 447 | 8,020.5 | 337.3 | 0.49× pf / 0.86× dec |
-| | `llama.cpp` (`llama-bench` MTL) | — | 16,428.1 | 392.3 | baseline |
-| **Qwen2.5-1.5B Q4_0** | Zelo Metal 4 (`qwen_metal4.zl`) | 3,733 | 2,815.7 | **160.2** | **0.72× pf / 0.98× dec** |
-| | `llama.cpp` (`llama-bench` MTL) | — | 3,934.6 | 163.3 | baseline |
-| **Qwen2.5-1.5B Q4_K_M** | Zelo Metal 4 (`qwen_metal4.zl`) | 4,553 | 2,063.9 | 111.5 | 0.57× pf / 0.88× dec |
-| | `llama.cpp` (`llama-bench` MTL) | — | 3,607.4 | 126.1 | baseline |
+| **SmolLM2-135M F16** | Zelo Metal 4 (`qwen_metal4.zl`) | **44** | **21,758.5** | 379.5 | **1.31× pf** / 0.93× dec |
+| | `llama.cpp` (`llama-bench` MTL) | — | 16,583.9 | 408.2 | baseline |
+| **SmolLM2-135M Q8_0** | Zelo Metal 4 (`qwen_metal4.zl`) | **31** | **19,931.4** | **520.3** | **1.22× pf / 1.05× dec** |
+| | `llama.cpp` (`llama-bench` MTL) | — | 16,301.0 | 493.7 | baseline |
+| **SmolLM2-135M Q4_0** | Zelo Metal 4 (`qwen_metal4.zl`) | **23** | **21,118.2** | **572.8** | **1.26× pf / 1.01× dec** |
+| | `llama.cpp` (`llama-bench` MTL) | — | 16,773.7 | 569.5 | baseline |
+| **SmolLM2-135M Q4_K_M** | Zelo Metal 4 (`qwen_metal4.zl`) | **26** | **18,007.4** | **539.0** | **1.13× pf / 1.06× dec** |
+| | `llama.cpp` (`llama-bench` MTL) | — | 15,875.0 | 510.3 | baseline |
+| **Qwen2.5-1.5B Q4_0** | Zelo Metal 4 (`qwen_metal4.zl`) | **185** | 3,187.4 | 166.3 | **0.91× pf / 0.90× dec** |
+| | `llama.cpp` (`llama-bench` MTL) | — | 3,509.1 | 184.8 | baseline |
+| **Qwen2.5-1.5B Q4_K_M** | Zelo Metal 4 (`qwen_metal4.zl`) | **194** | 2,572.6 | 130.7 | 0.79× pf / 0.77× dec |
+| | `llama.cpp` (`llama-bench` MTL) | — | 3,258.5 | 170.2 | baseline |
 
-**What Changed in v1.9.0**: Native zero-requant support for all 10 ggml types (`F16`, `BF16`, `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q8_0`, `Q4_K`, `Q5_K`, `Q6_K`), zero-TG-SRAM coalesced vectorized GEMV (`230–290 GB/s` standalone on M5 Pro), 4-slot LRU TLS large-buffer allocator, `--no-alg-opt` + Octagon `proved_push_spans` branchless `Vec::push` elision (`churn`: **2.73 ms** `--release`, **209.86 ms** `--no-alg-opt`, **235.01 ms** `--no-proof-elision`, exact checksum `248999187750`), and sound `compute_cpu_only_vecs` GPU-sync pruning (**+14.6×** on `SmolLM2-135M Q4_0` decode).
+**What Changed in v2.0.0**: 18 fused on-chip threadgroup-SRAM dequant + Metal 4 `mpp::matmul2d` `cooperative_tensor` prefill kernels (`64x128`/`32x64` across 9 quantized/BF16 types) beating `llama.cpp` on **all 4 `SmolLM2-135M` prefills (`1.13×–1.31×`)**, MRU zero-`malloc_size` `MTLBuffer` cache fast path + vectorized `Q6_K` and `NR=4` decode GEMV beating `llama.cpp` on **all 3 quantized `SmolLM2-135M` decodes (`1.01×–1.06×`)**, direct binary BPE loader (`gguf_load_bpe_into`) + unzeroed 16 KiB-aligned weight arena (`gguf_init_raw_arena_u8`) cutting load times **10.3×–23.5×** (`4,553 → 194 ms` on `Qwen2.5-1.5B-Q4_K_M`), artifact cache compiler self-hash, `apple-m4` CPU attribute, and 4-way scalar-unrolled proved `VecPush` `Div/Rem` loops (`churn 500×1M`: **2.33 ms** `--release`, **145.14 ms** `--no-alg-opt` vs **141.18 ms** `clang -O3 -mcpu=native` and **223.36 ms** `--no-proof-elision`, checksum `248999187750`).
 
 ### 4. Sidra-Direction Benchmarks: `std.regex` vs `ripgrep 15.2.0` & `std.json` vs `jq 1.8.2`
 

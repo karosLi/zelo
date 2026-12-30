@@ -864,6 +864,8 @@ declare i64 @zelo_gguf_tensor_bytes(i64, ptr)
 declare i64 @zelo_gguf_copy_raw_into(ptr, i64, i64, ptr)
 declare i64 @zelo_gguf_quant_mode(i64)
 declare ptr @zelo_gguf_export_bpe_text(i64)
+declare i64 @zelo_gguf_load_bpe_into(i64, ptr, ptr, ptr, ptr)
+declare i64 @zelo_gguf_init_raw_arena_u8(ptr, i64)
 declare i64 @zelo_gguf_load_1d_f32_into(ptr, i64, i64, ptr)
 declare i64 @zelo_gguf_load_embed_f16_into(ptr, i64, i64, ptr)
 declare i64 @zelo_gguf_load_mat_f16_into(ptr, i64, i64, ptr)
@@ -1003,7 +1005,7 @@ entry:
             attach_dbg_to_new_lines(&mut m_init_dbg, &mut m_cur, entry_loc);
             format!(
                 r#"
-define i32 @main(i32 %argc, ptr %argv) !dbg !{sp} {{
+define i32 @main(i32 %argc, ptr %argv){main_attrs} !dbg !{sp} {{
 entry:
   call void @zelo_set_args(i32 %argc, ptr %argv), !dbg !{loc}
 {minit}  %ret = call i64 @zl_main(), !dbg !{loc}
@@ -1011,6 +1013,11 @@ entry:
   ret i32 %code, !dbg !{loc}
 }}
 "#,
+                main_attrs = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+                    " #99"
+                } else {
+                    ""
+                },
                 sp = entry_sp,
                 loc = entry_loc,
                 minit = m_init_dbg
@@ -1026,7 +1033,16 @@ entry:
         out.push('\n');
         out.push_str(&fns_ir);
         out.push_str(&entry_wrapper);
-        out.push_str(&self.dwarf.emit_module_metadata());
+        if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            out.push_str("\nattributes #99 = { \"target-cpu\"=\"apple-m4\" }\n");
+        }
+        let dwarf_md = self.dwarf.emit_module_metadata();
+        out.push_str(&dwarf_md);
+        if out.contains("!llvm.loop !900000") {
+            out.push_str("!900000 = distinct !{!900000, !900001, !900002}\n");
+            out.push_str("!900001 = !{!\"llvm.loop.vectorize.enable\", i1 false}\n");
+            out.push_str("!900002 = !{!\"llvm.loop.unroll.count\", i32 4}\n");
+        }
         out
     }
 
@@ -1241,7 +1257,13 @@ entry:
             "internal "
         };
         let attrs = if func.name.contains("__spec_") {
-            " alwaysinline nounwind"
+            if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+                " alwaysinline nounwind #99"
+            } else {
+                " alwaysinline nounwind"
+            }
+        } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            " nounwind #99"
         } else {
             " nounwind"
         };
@@ -1358,6 +1380,73 @@ impl<'a, 'b> FnGen<'a, 'b> {
             .proofs
             .proved_push_spans
             .contains(&(self.proof_fn_name.clone(), span.start, span.end))
+    }
+
+    fn expr_has_int_div_or_rem(e: &HirExpr) -> bool {
+        match &e.kind {
+            HirExprKind::Binary { op, lhs, rhs } => {
+                (matches!(op, BinOp::Div | BinOp::Rem) && !e.ty.is_float())
+                    || Self::expr_has_int_div_or_rem(lhs)
+                    || Self::expr_has_int_div_or_rem(rhs)
+            }
+            HirExprKind::Unary { operand, .. } => Self::expr_has_int_div_or_rem(operand),
+            HirExprKind::Cast { expr, .. } | HirExprKind::Field { base: expr, .. } => {
+                Self::expr_has_int_div_or_rem(expr)
+            }
+            HirExprKind::Call { args, .. } => {
+                args.iter().any(|(_, a)| Self::expr_has_int_div_or_rem(a))
+            }
+            HirExprKind::VecPush { vec, value } => {
+                Self::expr_has_int_div_or_rem(vec) || Self::expr_has_int_div_or_rem(value)
+            }
+            _ => false,
+        }
+    }
+
+    fn expr_has_proved_push_int_div_or_rem(&self, e: &HirExpr) -> bool {
+        match &e.kind {
+            HirExprKind::VecPush { vec, value } => {
+                (self.is_push_proved(e.span) && Self::expr_has_int_div_or_rem(value))
+                    || self.expr_has_proved_push_int_div_or_rem(vec)
+                    || self.expr_has_proved_push_int_div_or_rem(value)
+            }
+            _ => false,
+        }
+    }
+
+    fn block_has_proved_push_int_div_or_rem(&self, block: &HirBlock) -> bool {
+        for stmt in &block.stmts {
+            match stmt {
+                HirStmt::Expr(e) => {
+                    if self.expr_has_proved_push_int_div_or_rem(e) {
+                        return true;
+                    }
+                }
+                HirStmt::Let { value, .. } | HirStmt::Assign { value, .. } => {
+                    if self.expr_has_proved_push_int_div_or_rem(value) {
+                        return true;
+                    }
+                }
+                HirStmt::If {
+                    then_block,
+                    else_block,
+                    ..
+                } => {
+                    if self.block_has_proved_push_int_div_or_rem(then_block)
+                        || else_block
+                            .as_ref()
+                            .map_or(false, |b| self.block_has_proved_push_int_div_or_rem(b))
+                    {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        block
+            .tail_expr
+            .as_ref()
+            .map_or(false, |t| self.expr_has_proved_push_int_div_or_rem(t))
     }
 
     fn is_ensures_proved(&self, span: Span) -> bool {
@@ -2562,7 +2651,11 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let _ = writeln!(self.body, "  {} = load i64, ptr {}", i_cur, iv_slot);
                 let _ = writeln!(self.body, "  {} = add nsw i64 {}, 1", i_next, i_cur);
                 let _ = writeln!(self.body, "  store i64 {}, ptr {}", i_next, iv_slot);
-                let _ = writeln!(self.body, "  br label %{}", l_cond);
+                if self.block_has_proved_push_int_div_or_rem(body) {
+                    let _ = writeln!(self.body, "  br label %{}, !llvm.loop !900000", l_cond);
+                } else {
+                    let _ = writeln!(self.body, "  br label %{}", l_cond);
+                }
 
                 let _ = writeln!(self.body, "{}:", l_end);
                 self.terminated = false;
@@ -5849,6 +5942,45 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let h = self.emit_expr(&args[0].1);
                 let r = self.fresh_tmp();
                 let _ = writeln!(self.body, "  {} = call ptr @zelo_gguf_export_bpe_text(i64 {})", r, h);
+                return r;
+            }
+            "gguf_load_bpe_into" if args.len() == 5 => {
+                let h = self.emit_expr(&args[0].1);
+                let id_vec_ptr = if let HirExprKind::Var(n) = &args[1].1.kind {
+                    self.locals[n].ptr.clone()
+                } else {
+                    let vv = self.emit_expr(&args[1].1);
+                    let sl = self.alloca_entry("gguf_bpe_vec", &args[1].1.ty);
+                    let _ = writeln!(self.body, "  store %ZeloVec {}, ptr {}", vv, sl);
+                    sl
+                };
+                let tok_to_id = self.emit_expr(&args[2].1);
+                let merge_rank = self.emit_expr(&args[3].1);
+                let merge_to = self.emit_expr(&args[4].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(
+                    self.body,
+                    "  {} = call i64 @zelo_gguf_load_bpe_into(i64 {}, ptr {}, ptr {}, ptr {}, ptr {})",
+                    r, h, id_vec_ptr, tok_to_id, merge_rank, merge_to
+                );
+                return r;
+            }
+            "gguf_init_raw_arena_u8" if args.len() == 2 => {
+                let vec_ptr = if let HirExprKind::Var(n) = &args[0].1.kind {
+                    self.locals[n].ptr.clone()
+                } else {
+                    let vv = self.emit_expr(&args[0].1);
+                    let sl = self.alloca_entry("gguf_arena", &args[0].1.ty);
+                    let _ = writeln!(self.body, "  store %ZeloVec {}, ptr {}", vv, sl);
+                    sl
+                };
+                let total_bytes = self.emit_expr(&args[1].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(
+                    self.body,
+                    "  {} = call i64 @zelo_gguf_init_raw_arena_u8(ptr {}, i64 {})",
+                    r, vec_ptr, total_bytes
+                );
                 return r;
             }
             "gguf_tensor_type" if args.len() == 2 => {

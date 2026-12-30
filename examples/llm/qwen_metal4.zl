@@ -865,8 +865,7 @@ fn main() -> i64 with io, env, clock, fs.Read {
     let merge_rank = Map<i64, i64>::with_capacity(vocab_size * 2)
     let merge_to = Map<i64, i64>::with_capacity(vocab_size * 2)
     let loaded_vocab = if is_gguf && tok_path == "auto" {
-        let bpe_txt = gguf_export_bpe_text(g_handle)
-        tok.tok_load_str(bpe_txt, mut id_to_tok, tok_to_id, merge_rank, merge_to)
+        gguf_load_bpe_into(g_handle, id_to_tok, tok_to_id, merge_rank, merge_to)
     } else {
         tok.tok_load(tok_path, mut id_to_tok, tok_to_id, merge_rank, merge_to)
     }
@@ -1063,7 +1062,8 @@ fn main() -> i64 with io, env, clock, fs.Read {
         g_lm_off = cur_off
         gguf_arena_bytes = gg.align16(cur_off + lm_bytes)
     }
-    var gguf_w_arena = Vec<u8>::zeroed(gguf_arena_bytes)
+    var gguf_w_arena = Vec<u8>::with_capacity(1)
+    let _ = gguf_init_raw_arena_u8(gguf_w_arena, gguf_arena_bytes)
 
     let q_ext = if quant_q4 { "q4" } else { "q8" }
     for layer in 0..n_layers {
