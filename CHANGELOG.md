@@ -4,6 +4,28 @@ All notable changes to **Zelo** (`karosLi/zelo`) are documented in this file.
 
 ---
 
+## [Unreleased]
+
+### Pure-Zelo CPU (`3.14×` Track 2 / `2.27×` Track 1 vs `Ichor 0.3.2`) & Metal 4 GGUF LLM Benchmarks
+
+- **Zero-C Runtime & Compiler Optimizations (`std/runtime.zl`, `selfhost/simd_ir.zl`, `selfhost/mono.zl`)**:
+  - Lazy-flat JSON tape, SwissTable bit-independent hashing, 4-way PMULL CRC32C, hybrid MSB+LSD12 radix sort, NEON Base64 (`b64_ok=1` exhaustive `blen=1..130`), and non-escaping `Vec` stream fusion (`churn` **`180.30 ms` @ `1.39 MiB`**, `sum_proved` **`12.18 ms` @ `1.38 MiB` vs `764.39 MiB`**).
+  - **Apple M5 Pro vs `Ichor 0.3.2`** (7 alternating ABBA rounds, **15/15 bit-exact checksums**):
+    - **Track 2 (8 Stdlib, Geomean `3.14×`)**: `crc32c` **10.80 ms** (`1.47×`), `sha256` **25.72 ms** (`19.97×`), `base64` **17.45 ms** (`4.43×`), `sort` **18.46 ms** (`1.39×`), `mapint` **20.51 ms** (`1.56×`), `heap` **31.31 ms** (`5.41×`), `json` **7.54 ms** (`1.59×`), `churn` **180.30 ms @ 1.39 MiB** (`3.90×`); `json_strict` **9.77 ms** (`1.72×`).
+    - **Track 1 (5 Pure Scalar Codegen, Geomean `2.27×`)**: `collatz` **93.35 ms** (`1.81×`), `vec_sum` **39.31 ms** (`6.01×`), `sieve_50m` **133.43 ms** (`1.35×`), `quicksort_2m` **106.45 ms** (`2.12×`), `tail_lcg` **60.99 ms** (`1.94×`); `sum_proved` **12.18 ms @ 1.38 MiB** (`16.83×`).
+- **Metal 4 GGUF LLM Optimizations (`std/metal.zl`, `std/metal_msl.zl`, `examples/llm/qwen_metal4.zl`)**:
+  - Added zero-barrier 2-SG `zl_gemv_gguf_qkv_rope_f16` (gated on `rope_neox == 0` for DRAM page locality), contiguous QKV fallback, `zl_embed_rms_norm_f16`, adaptive `1/2/4/8`-SG Decode FlashAttention, 16-lane 2-superblocks/step `uchar4` `Q6_K` inside `zl_gemv_gguf_multi3_kquant_nr4`, persistent cached `Q8_1` activation buffer & kernels (compiled & verified exact; FP32-dot `NR=4` kept as default on Apple M5 Pro where there is no hardware `dp4a`/`sdot`), and `tg_128x64 >= 20` adaptive `32x64`/`128x64` SRAM-MPP prefill tiling.
+  - **Apple M5 Pro vs `llama.cpp` (`llama-bench -ngl 99`, 5 alternating ABBA rounds)**:
+    - `SmolLM2-135M-F16`: PF **22,246.5** vs 16,319.0 (**1.36×**) | TG **456.8** vs 400.9 (**1.14×**) `[after_pp=418.4 (1.04×)]`
+    - `SmolLM2-135M-Q8_0`: PF **21,049.0** vs 16,985.4 (**1.24×**) | TG **603.7** vs 498.8 (**1.21×**) `[after_pp=551.2 (1.11×)]`
+    - `SmolLM2-135M-Q4_0`: PF **22,250.6** vs 17,977.8 (**1.24×**) | TG **665.6** vs 566.3 (**1.18×**) `[after_pp=612.3 (1.08×)]`
+    - `SmolLM2-135M-Q4_K_M`: PF **20,178.6** vs 16,724.9 (**1.21×**) | TG **613.2** vs 525.0 (**1.17×**) `[after_pp=543.2 (1.03×)]`
+    - `Qwen2.5-1.5B-Q4_0`: PF **3,819.7** vs 3,759.6 (**1.02×**) | TG **191.1** vs 197.6 (`0.97×`) `[after_pp=186.6 (0.94×)]`
+    - `Qwen2.5-1.5B-Q4_K_M`: PF **3,505.7** vs 3,629.0 (`0.97×`) | TG **165.2** vs 186.1 (`0.89×`) `[after_pp=164.3 (0.88×)]`
+- **Documentation**: Added full Apple M5 Pro CPU & Metal 4 LLM comparison tables to `README.md` and updated `docs/ARCHITECTURE.md`.
+
+---
+
 ## [2.5.0] - 2026-12-30
 
 ### 100% Pure-Zelo Self-Hosted Repository (`0% Rust / 0% C / 0% ObjC / 0% Python`)

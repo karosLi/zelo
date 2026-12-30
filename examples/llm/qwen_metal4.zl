@@ -1172,6 +1172,8 @@ fn main() -> i64 with io, env, clock, fs.Read {
             if tq == tk && tk == tv {
                 g_qkv_fused[layer] = 1
                 g_q_off[layer] = cur_off
+                g_k_off[layer] = cur_off + bq
+                g_v_off[layer] = cur_off + bq + bk
                 g_q_type[layer] = tq
                 g_k_type[layer] = tk
                 g_v_type[layer] = tv
@@ -1201,6 +1203,7 @@ fn main() -> i64 with io, env, clock, fs.Read {
             if tg == tu {
                 g_gu_fused[layer] = 1
                 g_g_off[layer] = cur_off
+                g_u_off[layer] = cur_off + bg
                 g_g_type[layer] = tg
                 g_u_type[layer] = tu
                 cur_off = gg.align16(cur_off + bg + bu)
@@ -1374,11 +1377,10 @@ fn main() -> i64 with io, env, clock, fs.Read {
                 seen_qkv = seen_qkv | bitq
                 if g_qkv_fused[wl] == 1 {
                     gpu_matmul_gguf_off(qkv_pf, 0, x_norm, 0, gguf_w_arena, g_q_off[wl], tq, prompt_len, qkv_dim, d_model)
-                    gpu_matmul_gguf_off(qkv_dec, 0, x_norm_dec, 0, gguf_w_arena, g_q_off[wl], tq, 1, qkv_dim, d_model)
                 } else {
                     gpu_matmul_gguf_qkv_off(qkv_pf, 0, x_norm, 0, gguf_w_arena, g_q_off[wl], tq, d_model, g_k_off[wl], tk, kv_dim, g_v_off[wl], tv, kv_dim, prompt_len, d_model)
-                    gpu_matmul_gguf_qkv_off(qkv_dec, 0, x_norm_dec, 0, gguf_w_arena, g_q_off[wl], tq, d_model, g_k_off[wl], tk, kv_dim, g_v_off[wl], tv, kv_dim, 1, d_model)
                 }
+                gpu_matmul_gguf_qkv_rope_f16(q_dec, k_cache_f16, v_cache_f16, qkv_dec, x_norm_dec, 0, gguf_w_arena, g_q_off[wl], tq, g_k_off[wl], tk, g_v_off[wl], tv, bq_all, bk_all, bv_all, rope_cos, rope_sin, wl, has_bias_i64, 0, 0, d_model, kv_dim, head_dim, rope_neox)
             }
             let to = g_o_type[wl]
             let bito = gg.gguf_type_bit(to)
@@ -1394,11 +1396,10 @@ fn main() -> i64 with io, env, clock, fs.Read {
                 seen_gu = seen_gu | bitg
                 if g_gu_fused[wl] == 1 {
                     gpu_matmul_gguf_off(gu_pf, 0, x_norm, 0, gguf_w_arena, g_g_off[wl], tg, prompt_len, gu_dim, d_model)
-                    gpu_matmul_gguf_off(gu_dec, 0, x_norm_dec, 0, gguf_w_arena, g_g_off[wl], tg, 1, gu_dim, d_model)
                 } else {
                     gpu_matmul_gguf_gu_off(gu_pf, 0, x_norm, 0, gguf_w_arena, g_g_off[wl], tg, d_ff, g_u_off[wl], tu, d_ff, prompt_len, d_model)
-                    gpu_matmul_gguf_gu_swiglu_f16(ffn_dec, 0, gu_dec, x_norm_dec, 0, gguf_w_arena, g_g_off[wl], tg, g_u_off[wl], tu, d_ff, d_model)
                 }
+                gpu_matmul_gguf_gu_swiglu_f16(ffn_dec, 0, gu_dec, x_norm_dec, 0, gguf_w_arena, g_g_off[wl], tg, g_u_off[wl], tu, d_ff, d_model)
             }
             let td = g_d_type[wl]
             let bitd = gg.gguf_type_bit(td)
@@ -1455,7 +1456,7 @@ fn main() -> i64 with io, env, clock, fs.Read {
     gpu_swiglu_f16(ffn_mid, gu_pf, prompt_len, d_ff)
     gpu_swiglu_f16(ffn_dec, gu_dec, 1, d_ff)
     residual_add(mut x, down, sd)
-    gpu_embed_one_f16(x_dec, embed_f16, bos_id, d_model)
+    gpu_embed_rms_norm_f16(x_norm_dec, x_dec, embed_f16, gamma1_all, bos_id, d_model, rms_eps)
     if is_gguf {
         gpu_matmul_gguf_off(logits, 0, x_norm_dec, 0, gguf_w_arena, g_lm_off, g_lm_type, 1, vocab_size, d_model)
     } else if quant_q4 && use_quant_lm {
@@ -1469,40 +1470,40 @@ fn main() -> i64 with io, env, clock, fs.Read {
         gpu_argmax_f32(argmax_bi, logits, vocab_size)
     }
     if prompt_len < 16 {
-        for _wi in 0..4 {
-            if is_gguf {
-                if g_qkv_fused[0] == 1 {
-                    gpu_matmul_gguf_off(qkv_dec, 0, x_norm_dec, 0, gguf_w_arena, g_q_off[0], g_q_type[0], 1, qkv_dim, d_model)
+        for _wi in 0..2 {
+            for wl in 0..n_layers {
+                let wl_kv = wl * max_seq * kv_dim
+                if is_gguf {
+                    gpu_matmul_gguf_qkv_rope_f16(q_dec, k_cache_f16, v_cache_f16, qkv_dec, x_norm_dec, 0, gguf_w_arena, g_q_off[wl], g_q_type[wl], g_k_off[wl], g_k_type[wl], g_v_off[wl], g_v_type[wl], bq_all, bk_all, bv_all, rope_cos, rope_sin, wl, has_bias_i64, wl_kv, 0, d_model, kv_dim, head_dim, rope_neox)
+                    gpu_flash_attn_f16kv(attn_dec_f16, 0, q_dec, 0, k_cache_f16, v_cache_f16, wl_kv, 1, 1, 0, n_heads, n_kv_heads, head_dim)
+                    gpu_matmul_gguf_off(proj_dec, 0, attn_dec_f16, 0, gguf_w_arena, g_o_off[wl], g_o_type[wl], 1, d_model, d_model)
+                    gpu_residual_rms_norm_f16(x_norm_dec, x_dec, proj_dec, gamma2_all, wl * d_model, 1, d_model, rms_eps)
+                    gpu_matmul_gguf_gu_swiglu_f16(ffn_dec, 0, gu_dec, x_norm_dec, 0, gguf_w_arena, g_g_off[wl], g_g_type[wl], g_u_off[wl], g_u_type[wl], d_ff, d_model)
+                    gpu_matmul_gguf_off(down_dec, 0, ffn_dec, 0, gguf_w_arena, g_d_off[wl], g_d_type[wl], 1, d_model, d_ff)
+                    if wl + 1 < n_layers {
+                        gpu_residual_rms_norm_f16(x_norm_dec, x_dec, down_dec, gamma1_all, (wl + 1) * d_model, 1, d_model, rms_eps)
+                    } else {
+                        gpu_residual_rms_norm_f16(x_norm_dec, x_dec, down_dec, final_norm, 0, 1, d_model, rms_eps)
+                    }
+                } else if quant_q4 {
+                    gpu_matmul_q4_off(qkv_dec, 0, x_norm_dec, 0, wqkv_q, 0, wqkv_sc, 0, 1, qkv_dim, d_model)
+                    gpu_matmul_q4_off(proj_dec, 0, attn_dec_f16, 0, wo_q, 0, wo_sc, 0, 1, d_model, d_model)
+                    gpu_matmul_q4_off(gu_dec, 0, x_norm_dec, 0, wgu_q, 0, wgu_sc, 0, 1, gu_dim, d_model)
+                    gpu_matmul_q4_off(down_dec, 0, ffn_dec, 0, wd_q, 0, wd_sc, 0, 1, d_model, d_ff)
+                } else if quant_q8 {
+                    gpu_matmul_q8_off(qkv_dec, 0, x_norm_dec, 0, wqkv_q, 0, wqkv_sc, 0, 1, qkv_dim, d_model)
+                    gpu_matmul_q8_off(proj_dec, 0, attn_dec_f16, 0, wo_q, 0, wo_sc, 0, 1, d_model, d_model)
+                    gpu_matmul_q8_off(gu_dec, 0, x_norm_dec, 0, wgu_q, 0, wgu_sc, 0, 1, gu_dim, d_model)
+                    gpu_matmul_q8_off(down_dec, 0, ffn_dec, 0, wd_q, 0, wd_sc, 0, 1, d_model, d_ff)
                 } else {
-                    gpu_matmul_gguf_qkv_off(qkv_dec, 0, x_norm_dec, 0, gguf_w_arena, g_q_off[0], g_q_type[0], d_model, g_k_off[0], g_k_type[0], kv_dim, g_v_off[0], g_v_type[0], kv_dim, 1, d_model)
+                    gpu_matmul_f16_off(qkv_dec, 0, x_norm_dec, 0, wqkv_f16, 0, 1, qkv_dim, d_model)
+                    gpu_matmul_f16_off(proj_dec, 0, attn_dec_f16, 0, wo_f16, 0, 1, d_model, d_model)
+                    gpu_matmul_f16_off(gu_dec, 0, x_norm_dec, 0, wgu_f16, 0, 1, gu_dim, d_model)
+                    gpu_matmul_f16_off(down_dec, 0, ffn_dec, 0, wd_f16, 0, 1, d_model, d_ff)
                 }
-                gpu_matmul_gguf_off(proj_dec, 0, attn_dec_f16, 0, gguf_w_arena, g_o_off[0], g_o_type[0], 1, d_model, d_model)
-                if g_gu_fused[0] == 1 {
-                    gpu_matmul_gguf_off(gu_dec, 0, x_norm_dec, 0, gguf_w_arena, g_g_off[0], g_g_type[0], 1, gu_dim, d_model)
-                } else {
-                    gpu_matmul_gguf_gu_off(gu_dec, 0, x_norm_dec, 0, gguf_w_arena, g_g_off[0], g_g_type[0], d_ff, g_u_off[0], g_u_type[0], d_ff, 1, d_model)
-                }
-                gpu_matmul_gguf_off(down_dec, 0, ffn_dec, 0, gguf_w_arena, g_d_off[0], g_d_type[0], 1, d_model, d_ff)
-            } else if quant_q4 {
-                gpu_matmul_q4_off(qkv_dec, 0, x_norm_dec, 0, wqkv_q, 0, wqkv_sc, 0, 1, qkv_dim, d_model)
-                gpu_matmul_q4_off(proj_dec, 0, attn_dec_f16, 0, wo_q, 0, wo_sc, 0, 1, d_model, d_model)
-                gpu_matmul_q4_off(gu_dec, 0, x_norm_dec, 0, wgu_q, 0, wgu_sc, 0, 1, gu_dim, d_model)
-                gpu_matmul_q4_off(down_dec, 0, ffn_dec, 0, wd_q, 0, wd_sc, 0, 1, d_model, d_ff)
-            } else if quant_q8 {
-                gpu_matmul_q8_off(qkv_dec, 0, x_norm_dec, 0, wqkv_q, 0, wqkv_sc, 0, 1, qkv_dim, d_model)
-                gpu_matmul_q8_off(proj_dec, 0, attn_dec_f16, 0, wo_q, 0, wo_sc, 0, 1, d_model, d_model)
-                gpu_matmul_q8_off(gu_dec, 0, x_norm_dec, 0, wgu_q, 0, wgu_sc, 0, 1, gu_dim, d_model)
-                gpu_matmul_q8_off(down_dec, 0, ffn_dec, 0, wd_q, 0, wd_sc, 0, 1, d_model, d_ff)
-            } else {
-                gpu_matmul_f16_off(qkv_dec, 0, x_norm_dec, 0, wqkv_f16, 0, 1, qkv_dim, d_model)
-                gpu_matmul_f16_off(proj_dec, 0, attn_dec_f16, 0, wo_f16, 0, 1, d_model, d_model)
-                gpu_matmul_f16_off(gu_dec, 0, x_norm_dec, 0, wgu_f16, 0, 1, gu_dim, d_model)
-                gpu_matmul_f16_off(down_dec, 0, ffn_dec, 0, wd_f16, 0, 1, d_model, d_ff)
             }
-            if use_f16_kv {
-                gpu_flash_attn_f16kv(attn_dec_f16, 0, q_dec, 0, k_cache_f16, v_cache_f16, 0, 1, 1, 0, n_heads, n_kv_heads, head_dim)
-            } else {
-                gpu_flash_attn_f32kv(attn_dec_f16, 0, q_dec, 0, k_cache, v_cache, 0, 1, 1, 0, n_heads, n_kv_heads, head_dim)
+            if is_gguf {
+                gpu_matmul_gguf_off(logits, 0, x_norm_dec, 0, gguf_w_arena, g_lm_off, g_lm_type, 1, vocab_size, d_model)
             }
         }
     }
@@ -1628,29 +1629,33 @@ fn main() -> i64 with io, env, clock, fs.Read {
     while step < max_new && next_tok != eos_id {
         let cur_pos = prompt_len + step - 1
         let cur_len = cur_pos + 1
-        gpu_embed_one_f16(x_dec, embed_f16, next_tok, d_model)
-        gpu_rms_norm_f16(x_norm_dec, 0, x_dec, 0, gamma1_all, 0, 1, d_model, rms_eps)
+        gpu_embed_rms_norm_f16(x_norm_dec, x_dec, embed_f16, gamma1_all, next_tok, d_model, rms_eps)
         for layer in 0..n_layers {
             let l_kv_base = layer * max_seq * kv_dim
-            if is_gguf {
-                if g_qkv_fused[layer] == 1 {
-                    gpu_matmul_gguf_off(qkv_dec, 0, x_norm_dec, 0, gguf_w_arena, g_q_off[layer], g_q_type[layer], 1, qkv_dim, d_model)
-                } else {
-                    gpu_matmul_gguf_qkv_off(qkv_dec, 0, x_norm_dec, 0, gguf_w_arena, g_q_off[layer], g_q_type[layer], d_model, g_k_off[layer], g_k_type[layer], kv_dim, g_v_off[layer], g_v_type[layer], kv_dim, 1, d_model)
-                }
-            } else if quant_q4 {
-                gpu_matmul_q4_off(qkv_dec, 0, x_norm_dec, 0, wqkv_q, layer * d_model * (qkv_dim / 2), wqkv_sc, layer * d_model * (qkv_dim / 32), 1, qkv_dim, d_model)
-            } else if quant_q8 {
-                gpu_matmul_q8_off(qkv_dec, 0, x_norm_dec, 0, wqkv_q, layer * d_model * qkv_dim, wqkv_sc, layer * d_model * (qkv_dim / 32), 1, qkv_dim, d_model)
-            } else {
-                gpu_matmul_f16_off(qkv_dec, 0, x_norm_dec, 0, wqkv_f16, layer * d_model * qkv_dim, 1, qkv_dim, d_model)
-            }
-            if use_f16_kv {
-                gpu_qkv_rope_cache_f16(q_dec, k_cache_f16, v_cache_f16, qkv_dec, bq_all, bk_all, bv_all, rope_cos, rope_sin, layer, has_bias_i64, l_kv_base, cur_pos, 1, d_model, kv_dim, head_dim, rope_neox)
+            if is_gguf && use_f16_kv {
+                gpu_matmul_gguf_qkv_rope_f16(q_dec, k_cache_f16, v_cache_f16, qkv_dec, x_norm_dec, 0, gguf_w_arena, g_q_off[layer], g_q_type[layer], g_k_off[layer], g_k_type[layer], g_v_off[layer], g_v_type[layer], bq_all, bk_all, bv_all, rope_cos, rope_sin, layer, has_bias_i64, l_kv_base, cur_pos, d_model, kv_dim, head_dim, rope_neox)
                 gpu_flash_attn_f16kv(attn_dec_f16, 0, q_dec, 0, k_cache_f16, v_cache_f16, l_kv_base, 1, cur_len, cur_pos, n_heads, n_kv_heads, head_dim)
             } else {
-                qkv_rope_cache_write(mut q_dec, mut k_cache, mut v_cache, qkv_dec, bq_all, bk_all, bv_all, rope_cos, rope_sin, layer, has_bias_i64, l_kv_base, cur_pos, 1, d_model, kv_dim, head_dim, rope_neox)
-                gpu_flash_attn_f32kv(attn_dec_f16, 0, q_dec, 0, k_cache, v_cache, l_kv_base, 1, cur_len, cur_pos, n_heads, n_kv_heads, head_dim)
+                if is_gguf {
+                    if g_qkv_fused[layer] == 1 {
+                        gpu_matmul_gguf_off(qkv_dec, 0, x_norm_dec, 0, gguf_w_arena, g_q_off[layer], g_q_type[layer], 1, qkv_dim, d_model)
+                    } else {
+                        gpu_matmul_gguf_qkv_off(qkv_dec, 0, x_norm_dec, 0, gguf_w_arena, g_q_off[layer], g_q_type[layer], d_model, g_k_off[layer], g_k_type[layer], kv_dim, g_v_off[layer], g_v_type[layer], kv_dim, 1, d_model)
+                    }
+                } else if quant_q4 {
+                    gpu_matmul_q4_off(qkv_dec, 0, x_norm_dec, 0, wqkv_q, layer * d_model * (qkv_dim / 2), wqkv_sc, layer * d_model * (qkv_dim / 32), 1, qkv_dim, d_model)
+                } else if quant_q8 {
+                    gpu_matmul_q8_off(qkv_dec, 0, x_norm_dec, 0, wqkv_q, layer * d_model * qkv_dim, wqkv_sc, layer * d_model * (qkv_dim / 32), 1, qkv_dim, d_model)
+                } else {
+                    gpu_matmul_f16_off(qkv_dec, 0, x_norm_dec, 0, wqkv_f16, layer * d_model * qkv_dim, 1, qkv_dim, d_model)
+                }
+                if use_f16_kv {
+                    gpu_qkv_rope_cache_f16(q_dec, k_cache_f16, v_cache_f16, qkv_dec, bq_all, bk_all, bv_all, rope_cos, rope_sin, layer, has_bias_i64, l_kv_base, cur_pos, 1, d_model, kv_dim, head_dim, rope_neox)
+                    gpu_flash_attn_f16kv(attn_dec_f16, 0, q_dec, 0, k_cache_f16, v_cache_f16, l_kv_base, 1, cur_len, cur_pos, n_heads, n_kv_heads, head_dim)
+                } else {
+                    qkv_rope_cache_write(mut q_dec, mut k_cache, mut v_cache, qkv_dec, bq_all, bk_all, bv_all, rope_cos, rope_sin, layer, has_bias_i64, l_kv_base, cur_pos, 1, d_model, kv_dim, head_dim, rope_neox)
+                    gpu_flash_attn_f32kv(attn_dec_f16, 0, q_dec, 0, k_cache, v_cache, l_kv_base, 1, cur_len, cur_pos, n_heads, n_kv_heads, head_dim)
+                }
             }
             if is_gguf {
                 gpu_matmul_gguf_off(proj_dec, 0, attn_dec_f16, 0, gguf_w_arena, g_o_off[layer], g_o_type[layer], 1, d_model, d_model)
@@ -1664,12 +1669,7 @@ fn main() -> i64 with io, env, clock, fs.Read {
             gpu_residual_rms_norm_f16(x_norm_dec, x_dec, proj_dec, gamma2_all, layer * d_model, 1, d_model, rms_eps)
 
             if is_gguf {
-                if g_gu_fused[layer] == 1 {
-                    gpu_matmul_gguf_off(gu_dec, 0, x_norm_dec, 0, gguf_w_arena, g_g_off[layer], g_g_type[layer], 1, gu_dim, d_model)
-                    gpu_swiglu_f16(ffn_dec, gu_dec, 1, d_ff)
-                } else {
-                    gpu_matmul_gguf_gu_swiglu_f16(ffn_dec, 0, gu_dec, x_norm_dec, 0, gguf_w_arena, g_g_off[layer], g_g_type[layer], g_u_off[layer], g_u_type[layer], d_ff, d_model)
-                }
+                gpu_matmul_gguf_gu_swiglu_f16(ffn_dec, 0, gu_dec, x_norm_dec, 0, gguf_w_arena, g_g_off[layer], g_g_type[layer], g_u_off[layer], g_u_type[layer], d_ff, d_model)
             } else if quant_q4 {
                 gpu_matmul_q4_off(gu_dec, 0, x_norm_dec, 0, wgu_q, layer * d_model * (gu_dim / 2), wgu_sc, layer * d_model * (gu_dim / 32), 1, gu_dim, d_model)
                 gpu_swiglu_f16(ffn_dec, gu_dec, 1, d_ff)

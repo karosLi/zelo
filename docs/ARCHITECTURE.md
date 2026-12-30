@@ -1,5 +1,10 @@
 # Zelo Compiler & Runtime Architecture
 
+> **Current `main` Branch (`v2.5`, 100% Pure-Zelo Self-Hosted)**: The repository `main` branch contains **0% Rust, 0% C, 0% Objective-C `.m`, and 0% Python** (`selfhost/*.zl`, `std/runtime.zl`, `std/metal.zl`, `std/metal_msl.zl`, `std/gguf_rt.zl`, `bootstrap/bootstrap.zl` + `bootstrap/zeloc_stage2.ll.gz`). On **Apple M5 Pro** (verified ABBA, exact checksums):
+> - **CPU vs `Ichor 0.3.2` (7 rounds, 15/15 exact)**: Track 2 Stdlib Geomean **`3.14×`** (`sha256` `19.97×`, `heap` `5.41×`, `base64` `4.43×`, `churn` `3.90×` @ `1.39 MiB`, `json` `1.59×`, `mapint` `1.56×`, `crc32c` `1.47×`, `sort` `1.39×`); Track 1 Scalar Codegen Geomean **`2.27×`** (`vec_sum` `6.01×`, `quicksort_2m` `2.12×`, `tail_lcg` `1.94×`, `collatz` `1.81×`, `sieve_50m` `1.35×`); `sum_proved` **`16.83×`** @ `1.38 MiB` vs `764.39 MiB`.
+> - **Metal 4 GGUF LLM vs `llama.cpp` (`llama-bench -ngl 99`, 5 rounds)**: `SmolLM2-135M-{F16, Q8_0, Q4_0, Q4_K_M}` **`1.21×–1.36×` Prefill** (`20.2k–22.3k tok/s`) & **`1.14×–1.21×` Decode** (`456.8–665.6 tok/s`); `Qwen2.5-1.5B-Q4_0` **`1.02×` Prefill** (`3,819.7 tok/s`) & **`0.97×` Decode** (`191.1 tok/s`); `Qwen2.5-1.5B-Q4_K_M` **`0.97×` Prefill** (`3,505.7 tok/s`) & **`0.89×` Decode** (`165.2 tok/s`).
+> - See [`README.md`](../README.md) for the full benchmark tables. The sections below describe the archived Stage 0 (`stage0-archive` / `v2.4.0`) Rust/C/ObjC bootstrap lineage whose algorithms and invariants were ported into `selfhost/*.zl` and `std/*.zl`.
+
 Zelo is designed around three engineering invariants:
 
 1. **Zero external Cargo dependencies**: Every frontend, abstract interpreter, optimizer, AArch64/NEON assembler, Mach-O/ELF/Wasm emitter, SHA-256 coder, formatter, doc generator, and LSP server is implemented in pure Rust (`std` only) across 6 workspace crates.

@@ -48,9 +48,57 @@ sh bootstrap/bootstrap.sh --verify
 
 ---
 
-## Apple M5 Pro Pure-Zelo Measurements (`benches/pure_zelo_bench.zl`)
+## Verified Apple M5 Pro Benchmarks (100% Pure Zelo `v2.5`)
 
-All numbers below are produced directly by the self-hosted `build/zeloc` compiler with **0% Rust, 0% C, and 0% Objective-C `.m`**:
+All measurements below were run on **Apple M5 Pro** (macOS / Metal 4) with binaries compiled exclusively by the self-hosted `build/zeloc` compiler (**0% Rust, 0% C, 0% Objective-C `.m`**, linking only macOS system frameworks/`libSystem.B.dylib`).
+
+### 1. CPU Track 2 — Standard Library Suite vs `Ichor 0.3.2`
+
+7 alternating ABBA rounds, median wall-clock latency (`ms`), peak RSS (`MiB`), **9/9 bit-exact checksums**. **Track 2 Geomean (8 standard workloads): `3.14×` faster than `Ichor 0.3.2`.**
+
+| Workload | Pure Zelo `v2.5` (ms / RSS) | `Ichor 0.3.2` (ms / RSS) | Speedup | Checksum |
+|---|---:|---:|---:|---|
+| `crc32c` (100M B) | **`10.80 ms`** / `96.81 MiB` | `15.83 ms` / `96.81 MiB` | **`1.47×`** | `2380675165` |
+| `sha256` (64 MiB) | **`25.72 ms`** / `65.44 MiB` | `513.74 ms` / `65.44 MiB` | **`19.97×`** | `c46af5af…dde43fc11` |
+| `base64` (32 MiB roundtrip) | **`17.45 ms`** / `108.12 MiB` | `77.28 ms` / `108.19 MiB` | **`4.43×`** | `33595392` |
+| `sort` (2M `i64`) | **`18.46 ms`** / `16.83 MiB` | `25.61 ms` / `16.86 MiB` | **`1.39×`** | `529663518` |
+| `mapint` (1M SwissTable) | **`20.51 ms`** / `18.47 MiB` | `32.03 ms` / `19.97 MiB` | **`1.56×`** | `1500006000000` |
+| `heap` (1M `BinaryHeap`) | **`31.31 ms`** / `9.08 MiB` | `169.46 ms` / `9.09 MiB` | **`5.41×`** | `1701327552` |
+| `json` (100k-obj tape) | **`7.54 ms`** / `9.69 MiB` | `11.96 ms` / `9.80 MiB` | **`1.59×`** | `100000` |
+| `churn` (500 × 1M `Vec`) | **`180.30 ms`** / **`1.39 MiB`** | `703.45 ms` / `9.11 MiB` | **`3.90×`** | `248999187750` |
+| *Geomean (8 stdlib)* | — | — | **`3.14×`** | **8/8 exact** |
+| `json_strict` (100k field sum) | **`9.77 ms`** / `9.69 MiB` | `16.83 ms` / `9.80 MiB` | **`1.72×`** | `499950000` |
+
+### 2. CPU Track 1 — Pure Scalar Codegen & Static Proofs vs `Ichor 0.3.2`
+
+7 alternating ABBA rounds, median wall-clock latency (`ms`), peak RSS (`MiB`), **6/6 bit-exact checksums**. **Track 1 Geomean (5 scalar workloads): `2.27×` faster than `Ichor 0.3.2`.**
+
+| Workload | Pure Zelo `v2.5` (ms / RSS) | `Ichor 0.3.2` (ms / RSS) | Speedup | Checksum |
+|---|---:|---:|---:|---|
+| `collatz` (1M) | **`93.35 ms`** / `1.39 MiB` | `169.05 ms` / `1.41 MiB` | **`1.81×`** | `131434424` |
+| `vec_sum` (500 × 1M) | **`39.31 ms`** / `9.08 MiB` | `236.43 ms` / `9.08 MiB` | **`6.01×`** | `248998078500` |
+| `sieve_50m` (50M) | **`133.43 ms`** / `49.11 MiB` | `179.75 ms` / `49.11 MiB` | **`1.35×`** | `72619546875435` |
+| `quicksort_2m` (2M `i64`) | **`106.45 ms`** / `16.70 MiB` | `225.85 ms` / `16.69 MiB` | **`2.12×`** | `529663518` |
+| `tail_lcg` (50M `become`) | **`60.99 ms`** / `1.38 MiB` | `118.50 ms` / `1.39 MiB` | **`1.94×`** | `1042931114` |
+| *Geomean (5 scalar)* | — | — | **`2.27×`** | **5/5 exact** |
+| `sum_proved` (100M fused) | **`12.18 ms`** / **`1.38 MiB`** | `204.97 ms` / `764.39 MiB` | **`16.83×`** | `12750000000` |
+
+### 3. Apple Silicon Metal 4 GGUF LLM Inference vs `llama.cpp` (`llama-bench -ngl 99`)
+
+5 alternating ABBA rounds, median throughput (`tok/s`), zero `.m` / zero `ggml`, pure-Zelo `examples/llm/qwen_metal4.zl` + `std/metal.zl` + `std/metal_msl.zl`. `tg` is short-prompt steady-state decode (`64` tokens); `after_pp` is decode immediately after the `pp` prompt.
+
+| Model | `pp` | Load | Zelo PF (`tok/s`) | `llama.cpp` PF | PF Ratio | Zelo TG (`tok/s`) | `llama.cpp` TG | TG Ratio (`after_pp`) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `SmolLM2-135M-Instruct-F16` | `122` | `54 ms` | **`22,246.5`** | `16,319.0` | **`1.36×`** | **`456.8`** | `400.9` | **`1.14×`** (`418.4`, `1.04×`) |
+| `SmolLM2-135M-Instruct-Q8_0` | `122` | `47 ms` | **`21,049.0`** | `16,985.4` | **`1.24×`** | **`603.7`** | `498.8` | **`1.21×`** (`551.2`, `1.11×`) |
+| `SmolLM2-135M-Instruct-Q4_0` | `122` | `32 ms` | **`22,250.6`** | `17,977.8` | **`1.24×`** | **`665.6`** | `566.3` | **`1.18×`** (`612.3`, `1.08×`) |
+| `SmolLM2-135M-Instruct-Q4_K_M` | `122` | `31 ms` | **`20,178.6`** | `16,724.9` | **`1.21×`** | **`613.2`** | `525.0` | **`1.17×`** (`543.2`, `1.03×`) |
+| `Qwen2.5-1.5B-Instruct-Q4_0` | `117` | `283 ms` | **`3,819.7`** | `3,759.6` | **`1.02×`** | `191.1` | `197.6` | `0.97×` (`186.6`, `0.94×`) |
+| `Qwen2.5-1.5B-Instruct-Q4_K_M` | `117` | `267 ms` | `3,505.7` | `3,629.0` | `0.97×` | `165.2` | `186.1` | `0.89×` (`164.3`, `0.88×`) |
+
+### 4. Local Self-Contained Smoke Benchmarks (`benches/pure_zelo_bench.zl`)
+
+All numbers below are produced directly by `./build/zeloc run --release benches/pure_zelo_bench.zl`:
 
 | Workload | Time | Verification |
 |---|---:|---|
