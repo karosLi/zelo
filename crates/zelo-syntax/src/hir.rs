@@ -6950,6 +6950,11 @@ fn builtin_return_type(name: &str, _args: &[(ParamMode, HirExpr)]) -> Option<Ty>
         | "print_str" | "println_str" | "gpu_matmul_f32" | "gpu_matmul_f16"
         | "gpu_matmul_f16_off" | "gpu_matmul_q8_off" | "gpu_matmul_q4_off"
         | "gpu_matmul_gguf_off"
+        | "gpu_matmul_gguf_qkv_off"
+        | "gpu_matmul_gguf_gu_off"
+        | "gpu_rms_norm_f16"
+        | "gpu_residual_rms_norm_f16"
+        | "gpu_argmax_f32"
         | "gpu_flash_attn_f16kv" | "gpu_flash_attn_f32kv" | "gpu_sync"
         | "gpu_barrier" | "__rt_sort_i64_slice" | "__rt_sort_u32_slice"
         | "__rt_par_sort_i64_slice" | "__rt_par_sort_u32_slice" | "__rt_prefetch_vec" => Ty::Void,

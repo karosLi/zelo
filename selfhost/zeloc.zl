@@ -1,0 +1,285 @@
+use std.rt as rt
+use ./tok as tok
+use ./ast as ast
+use ./parser as parser
+use ./sema as sema
+use ./ir_emit as ir_emit
+use ./llvm_c as llvm_c
+
+// Stage 2 Pure-Zelo Self-Hosting Compiler CLI (`zeloc`).
+// Zero `zelo_rt.c` dependencies — links deterministically via `/usr/bin/ld -dead_strip -S`.
+
+fn cstr_eq(a: Ptr<u8>, b: Ptr<u8>) -> bool with ffi {
+    let na = rt.cstr_len(a)
+    let nb = rt.cstr_len(b)
+    if na != nb { return false }
+    var i: i64 = 0
+    while i < na {
+        if a.read(i) != b.read(i) { return false }
+        i = i + 1
+    }
+    true
+}
+
+fn find_macos_sdk() -> Ptr<u8> with ffi {
+    let env_sdk = rt.getenv_cstr("SDKROOT".as_ptr())
+    if !env_sdk.is_null() && rt.file_exists(env_sdk) {
+        return env_sdk
+    }
+    let p1 = "/Applications/Xcode-26.4.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk".as_ptr()
+    if rt.file_exists(p1) { return p1 }
+    let p2 = "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk".as_ptr()
+    if rt.file_exists(p2) { return p2 }
+    "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk".as_ptr()
+}
+
+fn argv_push(mut argv_buf: RtByteBuf, p: Ptr<u8>) with ffi {
+    let raw = MutPtr<Ptr<u8> >::cast(argv_buf.data.offset(argv_buf.len))
+    raw.write(0, p)
+    argv_buf.len = argv_buf.len + 8
+}
+
+fn link_object_file(a: ast.Ast, obj_path: Ptr<u8>, out_path: Ptr<u8>) -> i64 with ffi {
+    let sdk = find_macos_sdk()
+    let ld_prog = "/usr/bin/ld".as_ptr()
+
+    var argv_buf = rt.buf_new(512)
+    argv_push(mut argv_buf, ld_prog)
+    argv_push(mut argv_buf, "-arch".as_ptr())
+    argv_push(mut argv_buf, "arm64".as_ptr())
+    argv_push(mut argv_buf, "-platform_version".as_ptr())
+    argv_push(mut argv_buf, "macos".as_ptr())
+    argv_push(mut argv_buf, "26.0.0".as_ptr())
+    argv_push(mut argv_buf, "26.0.0".as_ptr())
+    argv_push(mut argv_buf, "-syslibroot".as_ptr())
+    argv_push(mut argv_buf, sdk)
+    argv_push(mut argv_buf, "-dead_strip".as_ptr())
+    argv_push(mut argv_buf, "-S".as_ptr())
+    argv_push(mut argv_buf, "-o".as_ptr())
+    argv_push(mut argv_buf, out_path)
+    argv_push(mut argv_buf, obj_path)
+
+    // Append @link(...) libraries or dylib paths
+    var i: i64 = 0
+    while i < a.link_libs.len {
+        let lib_sid = rt.ibuf_get(a.link_libs, i)
+        let lib_ptr = tok.str_ptr(a.pool, lib_sid)
+        let lib_len = tok.str_len(a.pool, lib_sid)
+        if lib_len > 0 {
+            let first = (lib_ptr.read(0) as i64) & 255
+            if first == 47 {
+                argv_push(mut argv_buf, lib_ptr)
+            } else {
+                var flag = rt.buf_new(lib_len + 4)
+                rt.buf_push_str(mut flag, "-l")
+                rt.buf_push_cstr(mut flag, lib_ptr)
+                rt.buf_push_u8(mut flag, 0 as u8)
+                argv_push(mut argv_buf, flag.data.as_const())
+            }
+        }
+        i = i + 1
+    }
+
+    argv_push(mut argv_buf, "-lSystem".as_ptr())
+    argv_push(mut argv_buf, "-lm".as_ptr())
+    argv_push(mut argv_buf, Ptr<u8>::null())
+
+    let argv_ptr = Ptr<Ptr<u8> >::cast(argv_buf.data.as_const())
+    let rc = rt.spawn_wait(ld_prog, argv_ptr)
+    rt.buf_free(mut argv_buf)
+    rc
+}
+
+fn build_temp_obj_path(out_path: Ptr<u8>, mut dst: RtByteBuf) with ffi {
+    rt.buf_push_cstr(mut dst, out_path)
+    rt.buf_push_str(mut dst, ".zelo_tmp.o")
+    rt.buf_push_u8(mut dst, 0 as u8)
+}
+
+fn print_usage() with ffi {
+    rt.println_s("Usage:")
+    rt.println_s("  zeloc --version")
+    rt.println_s("  zeloc check <input.zl>")
+    rt.println_s("  zeloc emit-ir <input.zl> [-o <out.ll>]")
+    rt.println_s("  zeloc build [--release|--dev] [--no-c-runtime] <input.zl> -o <out_bin>")
+    rt.println_s("  zeloc run [--release|--dev] <input.zl>")
+}
+
+fn compile_frontend(input_path: Ptr<u8>, mut a: ast.Ast) -> i64 with ffi {
+    parser.parse_program_entry(mut a, input_path)
+    if a.err_count > 0 {
+        return 1
+    }
+    sema.sema_check(mut a)
+    if a.err_count > 0 {
+        return 1
+    }
+    0
+}
+
+fn main() -> i64 with ffi {
+    let argc = rt.argc()
+    if argc < 2 {
+        print_usage()
+        return 1
+    }
+    let cmd = rt.argv_cstr(1)
+    if cstr_eq(cmd, "--version".as_ptr()) || cstr_eq(cmd, "-V".as_ptr()) {
+        rt.println_s("zeloc 2.2.0 (stage2 pure-zelo self-hosted, llvm-22)")
+        return 0
+    }
+
+    if cstr_eq(cmd, "check".as_ptr()) {
+        if argc < 3 {
+            print_usage()
+            return 1
+        }
+        let input_path = rt.argv_cstr(2)
+        var a = ast.ast_new()
+        let rc = compile_frontend(input_path, mut a)
+        ast.ast_free(mut a)
+        return rc
+    }
+
+    if cstr_eq(cmd, "emit-ir".as_ptr()) {
+        if argc < 3 {
+            print_usage()
+            return 1
+        }
+        var input_path = rt.argv_cstr(2)
+        var out_path = Ptr<u8>::null()
+        var i: i64 = 3
+        while i < argc {
+            let arg = rt.argv_cstr(i)
+            if cstr_eq(arg, "-o".as_ptr()) && i + 1 < argc {
+                out_path = rt.argv_cstr(i + 1)
+                i = i + 2
+                continue
+            }
+            i = i + 1
+        }
+        var a = ast.ast_new()
+        if compile_frontend(input_path, mut a) != 0 {
+            ast.ast_free(mut a)
+            return 1
+        }
+        var ir = rt.buf_new(32768)
+        ir_emit.emit_module_ir(a, mut ir)
+        if !out_path.is_null() {
+            let wrc = rt.write_file(out_path, ir.data.as_const(), ir.len)
+            rt.buf_free(mut ir)
+            ast.ast_free(mut a)
+            if wrc < 0 { return 1 }
+            return 0
+        }
+        rt.write_stdout(ir.data.as_const(), ir.len)
+        rt.buf_free(mut ir)
+        ast.ast_free(mut a)
+        return 0
+    }
+
+    if cstr_eq(cmd, "build".as_ptr()) || cstr_eq(cmd, "run".as_ptr()) {
+        let is_run = cstr_eq(cmd, "run".as_ptr())
+        var is_dev = false
+        var input_path = Ptr<u8>::null()
+        var out_path = Ptr<u8>::null()
+        var i: i64 = 2
+        while i < argc {
+            let arg = rt.argv_cstr(i)
+            if cstr_eq(arg, "--release".as_ptr()) {
+                is_dev = false
+                i = i + 1
+                continue
+            }
+            if cstr_eq(arg, "--dev".as_ptr()) {
+                is_dev = true
+                i = i + 1
+                continue
+            }
+            if cstr_eq(arg, "--no-c-runtime".as_ptr()) {
+                i = i + 1
+                continue
+            }
+            if cstr_eq(arg, "-o".as_ptr()) && i + 1 < argc {
+                out_path = rt.argv_cstr(i + 1)
+                i = i + 2
+                continue
+            }
+            if input_path.is_null() {
+                input_path = arg
+            }
+            i = i + 1
+        }
+        if input_path.is_null() {
+            print_usage()
+            return 1
+        }
+        var tmp_run_bin = rt.buf_new(64)
+        if out_path.is_null() {
+            if is_run {
+                rt.buf_push_str(mut tmp_run_bin, "/tmp/zeloc_run_bin")
+                rt.buf_push_u8(mut tmp_run_bin, 0 as u8)
+                out_path = tmp_run_bin.data.as_const()
+            } else {
+                rt.buf_free(mut tmp_run_bin)
+                rt.println_s("zeloc: missing -o <out_bin>")
+                return 1
+            }
+        }
+
+        var a = ast.ast_new()
+        if compile_frontend(input_path, mut a) != 0 {
+            ast.ast_free(mut a)
+            rt.buf_free(mut tmp_run_bin)
+            return 1
+        }
+        var ir = rt.buf_new(32768)
+        ir_emit.emit_module_ir(a, mut ir)
+
+        var obj_path = rt.buf_new(128)
+        build_temp_obj_path(out_path, mut obj_path)
+
+        let pipeline = if is_dev { "default<O0>".as_ptr() } else { "default<O3>".as_ptr() }
+        let cg_level = if is_dev { 0 } else { 3 }
+        let orc = llvm_c.compile_ir_to_obj(
+            ir.data.as_const(),
+            ir.len,
+            obj_path.data.as_const(),
+            pipeline,
+            cg_level,
+        )
+        rt.buf_free(mut ir)
+        if orc != 0 {
+            let _ = rt.unlink_file(obj_path.data.as_const())
+            rt.buf_free(mut obj_path)
+            ast.ast_free(mut a)
+            rt.buf_free(mut tmp_run_bin)
+            return 1
+        }
+
+        let lrc = link_object_file(a, obj_path.data.as_const(), out_path)
+        let _ = rt.unlink_file(obj_path.data.as_const())
+        rt.buf_free(mut obj_path)
+        ast.ast_free(mut a)
+        if lrc != 0 {
+            rt.buf_free(mut tmp_run_bin)
+            return 1
+        }
+
+        if is_run {
+            var rargv = rt.buf_new(32)
+            argv_push(mut rargv, out_path)
+            argv_push(mut rargv, Ptr<u8>::null())
+            let rrc = rt.spawn_wait(out_path, Ptr<Ptr<u8> >::cast(rargv.data.as_const()))
+            rt.buf_free(mut rargv)
+            let _ = rt.unlink_file(out_path)
+            rt.buf_free(mut tmp_run_bin)
+            return rrc
+        }
+        rt.buf_free(mut tmp_run_bin)
+        return 0
+    }
+
+    print_usage()
+    1
+}

@@ -62,12 +62,15 @@ impl<T: Ord> BinaryHeap<T> {
             let v1 = self.data[c0 + 1]
             let v2 = self.data[c0 + 2]
             let v3 = self.data[c0 + 3]
-            let b01 = if Ord::cmp(v1, v0) > 0 { c0 + 1 } else { c0 }
-            let m01 = if Ord::cmp(v1, v0) > 0 { v1 } else { v0 }
-            let b23 = if Ord::cmp(v3, v2) > 0 { c0 + 3 } else { c0 + 2 }
-            let m23 = if Ord::cmp(v3, v2) > 0 { v3 } else { v2 }
-            let best = if Ord::cmp(m23, m01) > 0 { b23 } else { b01 }
-            let best_v = if Ord::cmp(m23, m01) > 0 { m23 } else { m01 }
+            let g10 = Ord::cmp(v1, v0) > 0
+            let b01 = if g10 { c0 + 1 } else { c0 }
+            let m01 = if g10 { v1 } else { v0 }
+            let g32 = Ord::cmp(v3, v2) > 0
+            let b23 = if g32 { c0 + 3 } else { c0 + 2 }
+            let m23 = if g32 { v3 } else { v2 }
+            let g23 = Ord::cmp(m23, m01) > 0
+            let best = if g23 { b23 } else { b01 }
+            let best_v = if g23 { m23 } else { m01 }
             self.data[idx] = best_v
             idx = best
         }
@@ -125,12 +128,15 @@ impl<T: Ord> BinaryHeap<T> {
             let v1 = self.data[c0 + 1]
             let v2 = self.data[c0 + 2]
             let v3 = self.data[c0 + 3]
-            let b01 = if Ord::cmp(v1, v0) > 0 { c0 + 1 } else { c0 }
-            let m01 = if Ord::cmp(v1, v0) > 0 { v1 } else { v0 }
-            let b23 = if Ord::cmp(v3, v2) > 0 { c0 + 3 } else { c0 + 2 }
-            let m23 = if Ord::cmp(v3, v2) > 0 { v3 } else { v2 }
-            let best = if Ord::cmp(m23, m01) > 0 { b23 } else { b01 }
-            let best_v = if Ord::cmp(m23, m01) > 0 { m23 } else { m01 }
+            let g10 = Ord::cmp(v1, v0) > 0
+            let b01 = if g10 { c0 + 1 } else { c0 }
+            let m01 = if g10 { v1 } else { v0 }
+            let g32 = Ord::cmp(v3, v2) > 0
+            let b23 = if g32 { c0 + 3 } else { c0 + 2 }
+            let m23 = if g32 { v3 } else { v2 }
+            let g23 = Ord::cmp(m23, m01) > 0
+            let best = if g23 { b23 } else { b01 }
+            let best_v = if g23 { m23 } else { m01 }
             self.data[idx] = best_v
             idx = best
         }

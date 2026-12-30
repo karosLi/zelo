@@ -1,0 +1,514 @@
+use std.rt as rt
+use ./tok as tok
+
+// Stage 2 Self-Hosting Compiler — SoA AST & Type Tables.
+// Zero zelo_rt.c dependencies — uses only std.rt and tok.StrPool.
+
+// Primitive Type IDs (pre-registered as indices 0..10)
+fn ty_void() -> i64 { 0 }
+fn ty_bool() -> i64 { 1 }
+fn ty_u8() -> i64 { 2 }
+fn ty_i32() -> i64 { 3 }
+fn ty_u32() -> i64 { 4 }
+fn ty_i64() -> i64 { 5 }
+fn ty_u64() -> i64 { 6 }
+fn ty_f32() -> i64 { 7 }
+fn ty_f64() -> i64 { 8 }
+fn ty_str() -> i64 { 9 }
+fn ty_unknown() -> i64 { 10 }
+
+// Type kinds
+fn tyk_prim() -> i64 { 0 }
+fn tyk_ptr() -> i64 { 11 }
+fn tyk_mut_ptr() -> i64 { 12 }
+fn tyk_struct() -> i64 { 13 }
+
+// Node kinds: Statements
+fn nk_let() -> i64 { 1 }
+fn nk_assign() -> i64 { 2 }
+fn nk_return() -> i64 { 3 }
+fn nk_break() -> i64 { 4 }
+fn nk_continue() -> i64 { 5 }
+fn nk_while() -> i64 { 6 }
+fn nk_for() -> i64 { 7 }
+fn nk_expr_stmt() -> i64 { 8 }
+
+// Node kinds: Expressions
+fn nk_block() -> i64 { 20 }
+fn nk_if() -> i64 { 21 }
+fn nk_int() -> i64 { 22 }
+fn nk_float() -> i64 { 23 }
+fn nk_bool() -> i64 { 24 }
+fn nk_str() -> i64 { 25 }
+fn nk_var() -> i64 { 26 }
+fn nk_unary() -> i64 { 27 }
+fn nk_binary() -> i64 { 28 }
+fn nk_cast() -> i64 { 29 }
+fn nk_field() -> i64 { 30 }
+fn nk_struct_lit() -> i64 { 31 }
+fn nk_call() -> i64 { 32 }
+fn nk_method_call() -> i64 { 33 }
+fn nk_ptr_static() -> i64 { 34 }
+
+// Unary op codes
+fn uop_neg() -> i64 { 1 }
+fn uop_not() -> i64 { 2 }
+fn uop_bitnot() -> i64 { 3 }
+
+// Binary op codes
+fn bop_add() -> i64 { 1 }
+fn bop_sub() -> i64 { 2 }
+fn bop_mul() -> i64 { 3 }
+fn bop_div() -> i64 { 4 }
+fn bop_mod() -> i64 { 5 }
+fn bop_eq() -> i64 { 6 }
+fn bop_ne() -> i64 { 7 }
+fn bop_lt() -> i64 { 8 }
+fn bop_le() -> i64 { 9 }
+fn bop_gt() -> i64 { 10 }
+fn bop_ge() -> i64 { 11 }
+fn bop_and() -> i64 { 12 }
+fn bop_or() -> i64 { 13 }
+fn bop_bitand() -> i64 { 14 }
+fn bop_bitor() -> i64 { 15 }
+fn bop_bitxor() -> i64 { 16 }
+fn bop_shl() -> i64 { 17 }
+fn bop_shr() -> i64 { 18 }
+
+// Ptr static ops
+fn pso_null() -> i64 { 1 }
+fn pso_from_addr() -> i64 { 2 }
+fn pso_cast() -> i64 { 3 }
+fn pso_size() -> i64 { 4 }
+fn pso_align() -> i64 { 5 }
+
+// Assign ops
+fn aop_eq() -> i64 { 0 }
+fn aop_add_eq() -> i64 { 1 }
+fn aop_sub_eq() -> i64 { 2 }
+
+// Resolved call kinds (stored in nk_call.nd)
+fn ck_unresolved() -> i64 { 0 }
+fn ck_fn() -> i64 { 1 }
+fn ck_extern() -> i64 { 2 }
+
+struct Ast {
+    // Interned strings
+    pool: tok.StrPool,
+
+    // Types
+    ty_kind: RtI64Buf,
+    ty_elem: RtI64Buf,   // inner ty for Ptr/MutPtr; struct_id for Struct (after sema)
+    ty_name: RtI64Buf,   // name sid for Struct
+
+    // Nodes (SoA)
+    nk: RtI64Buf,
+    na: RtI64Buf,
+    nb: RtI64Buf,
+    nc: RtI64Buf,
+    nd: RtI64Buf,
+    ntype: RtI64Buf,
+    nline: RtI64Buf,
+    list_items: RtI64Buf,
+
+    // Struct definitions
+    st_name: RtI64Buf,
+    st_fstart: RtI64Buf,
+    st_flen: RtI64Buf,
+    st_field_items: RtI64Buf, // pairs: (name_sid, ty_id)
+
+    // Const definitions
+    cn_name: RtI64Buf,
+    cn_ty: RtI64Buf,
+    cn_expr: RtI64Buf,
+    cn_mod: RtI64Buf,
+
+    // Extern C function declarations
+    ex_name: RtI64Buf,
+    ex_csym: RtI64Buf,
+    ex_link: RtI64Buf,
+    ex_pstart: RtI64Buf,
+    ex_plen: RtI64Buf,
+    ex_ret: RtI64Buf,
+
+    // Function definitions
+    fn_name: RtI64Buf,
+    fn_orig: RtI64Buf,
+    fn_mod: RtI64Buf,
+    fn_pstart: RtI64Buf,
+    fn_plen: RtI64Buf,
+    fn_ret: RtI64Buf,
+    fn_ffi: RtI64Buf,
+    fn_body: RtI64Buf,
+
+    // Shared parameter triples: (name_sid, ty_id, is_mut)
+    param_items: RtI64Buf,
+
+    // Module table & per-module import aliases
+    mod_prefix: RtI64Buf,
+    mod_path: RtI64Buf,
+    alias_mod: RtI64Buf,
+    alias_name: RtI64Buf,
+    alias_prefix: RtI64Buf,
+
+    // Unique @link("...") libraries
+    link_libs: RtI64Buf,
+
+    // Error counter
+    err_count: i64,
+}
+
+fn ast_new() -> Ast with ffi {
+    var ty_kind = rt.ibuf_new(64)
+    var ty_elem = rt.ibuf_new(64)
+    var ty_name = rt.ibuf_new(64)
+    var i: i64 = 0
+    while i <= 10 {
+        rt.ibuf_push(mut ty_kind, tyk_prim())
+        rt.ibuf_push(mut ty_elem, i)
+        rt.ibuf_push(mut ty_name, 0)
+        i = i + 1
+    }
+    Ast {
+        pool: tok.str_pool_new(),
+        ty_kind: ty_kind,
+        ty_elem: ty_elem,
+        ty_name: ty_name,
+        nk: rt.ibuf_new(4096),
+        na: rt.ibuf_new(4096),
+        nb: rt.ibuf_new(4096),
+        nc: rt.ibuf_new(4096),
+        nd: rt.ibuf_new(4096),
+        ntype: rt.ibuf_new(4096),
+        nline: rt.ibuf_new(4096),
+        list_items: rt.ibuf_new(4096),
+        st_name: rt.ibuf_new(64),
+        st_fstart: rt.ibuf_new(64),
+        st_flen: rt.ibuf_new(64),
+        st_field_items: rt.ibuf_new(256),
+        cn_name: rt.ibuf_new(32),
+        cn_ty: rt.ibuf_new(32),
+        cn_expr: rt.ibuf_new(32),
+        cn_mod: rt.ibuf_new(32),
+        ex_name: rt.ibuf_new(64),
+        ex_csym: rt.ibuf_new(64),
+        ex_link: rt.ibuf_new(64),
+        ex_pstart: rt.ibuf_new(64),
+        ex_plen: rt.ibuf_new(64),
+        ex_ret: rt.ibuf_new(64),
+        fn_name: rt.ibuf_new(256),
+        fn_orig: rt.ibuf_new(256),
+        fn_mod: rt.ibuf_new(256),
+        fn_pstart: rt.ibuf_new(256),
+        fn_plen: rt.ibuf_new(256),
+        fn_ret: rt.ibuf_new(256),
+        fn_ffi: rt.ibuf_new(256),
+        fn_body: rt.ibuf_new(256),
+        param_items: rt.ibuf_new(1024),
+        mod_prefix: rt.ibuf_new(32),
+        mod_path: rt.ibuf_new(32),
+        alias_mod: rt.ibuf_new(64),
+        alias_name: rt.ibuf_new(64),
+        alias_prefix: rt.ibuf_new(64),
+        link_libs: rt.ibuf_new(16),
+        err_count: 0,
+    }
+}
+
+fn ast_free(mut a: Ast) with ffi {
+    tok.str_pool_free(mut a.pool)
+    rt.ibuf_free(mut a.ty_kind)
+    rt.ibuf_free(mut a.ty_elem)
+    rt.ibuf_free(mut a.ty_name)
+    rt.ibuf_free(mut a.nk)
+    rt.ibuf_free(mut a.na)
+    rt.ibuf_free(mut a.nb)
+    rt.ibuf_free(mut a.nc)
+    rt.ibuf_free(mut a.nd)
+    rt.ibuf_free(mut a.ntype)
+    rt.ibuf_free(mut a.nline)
+    rt.ibuf_free(mut a.list_items)
+    rt.ibuf_free(mut a.st_name)
+    rt.ibuf_free(mut a.st_fstart)
+    rt.ibuf_free(mut a.st_flen)
+    rt.ibuf_free(mut a.st_field_items)
+    rt.ibuf_free(mut a.cn_name)
+    rt.ibuf_free(mut a.cn_ty)
+    rt.ibuf_free(mut a.cn_expr)
+    rt.ibuf_free(mut a.cn_mod)
+    rt.ibuf_free(mut a.ex_name)
+    rt.ibuf_free(mut a.ex_csym)
+    rt.ibuf_free(mut a.ex_link)
+    rt.ibuf_free(mut a.ex_pstart)
+    rt.ibuf_free(mut a.ex_plen)
+    rt.ibuf_free(mut a.ex_ret)
+    rt.ibuf_free(mut a.fn_name)
+    rt.ibuf_free(mut a.fn_orig)
+    rt.ibuf_free(mut a.fn_mod)
+    rt.ibuf_free(mut a.fn_pstart)
+    rt.ibuf_free(mut a.fn_plen)
+    rt.ibuf_free(mut a.fn_ret)
+    rt.ibuf_free(mut a.fn_ffi)
+    rt.ibuf_free(mut a.fn_body)
+    rt.ibuf_free(mut a.param_items)
+    rt.ibuf_free(mut a.mod_prefix)
+    rt.ibuf_free(mut a.mod_path)
+    rt.ibuf_free(mut a.alias_mod)
+    rt.ibuf_free(mut a.alias_name)
+    rt.ibuf_free(mut a.alias_prefix)
+    rt.ibuf_free(mut a.link_libs)
+}
+
+fn ast_add_node(mut a: Ast, kind: i64, fa: i64, fb: i64, fc: i64, fd: i64, line: i64) -> i64 with ffi {
+    let id = a.nk.len
+    rt.ibuf_push(mut a.nk, kind)
+    rt.ibuf_push(mut a.na, fa)
+    rt.ibuf_push(mut a.nb, fb)
+    rt.ibuf_push(mut a.nc, fc)
+    rt.ibuf_push(mut a.nd, fd)
+    rt.ibuf_push(mut a.ntype, ty_unknown())
+    rt.ibuf_push(mut a.nline, line)
+    id
+}
+
+fn ast_push_list(mut a: Ast, items: RtI64Buf) -> i64 with ffi {
+    let start = a.list_items.len
+    var i: i64 = 0
+    while i < items.len {
+        rt.ibuf_push(mut a.list_items, rt.ibuf_get(items, i))
+        i = i + 1
+    }
+    start
+}
+
+fn ast_intern_ptr(mut a: Ast, elem: i64, is_mut: bool) -> i64 with ffi {
+    let want_kind = if is_mut { tyk_mut_ptr() } else { tyk_ptr() }
+    var i: i64 = 11
+    while i < a.ty_kind.len {
+        if rt.ibuf_get(a.ty_kind, i) == want_kind && rt.ibuf_get(a.ty_elem, i) == elem {
+            return i
+        }
+        i = i + 1
+    }
+    let id = a.ty_kind.len
+    rt.ibuf_push(mut a.ty_kind, want_kind)
+    rt.ibuf_push(mut a.ty_elem, elem)
+    rt.ibuf_push(mut a.ty_name, 0)
+    id
+}
+
+fn ast_intern_struct_ty(mut a: Ast, name_sid: i64) -> i64 with ffi {
+    var i: i64 = 11
+    while i < a.ty_kind.len {
+        if rt.ibuf_get(a.ty_kind, i) == tyk_struct() && rt.ibuf_get(a.ty_name, i) == name_sid {
+            return i
+        }
+        i = i + 1
+    }
+    let id = a.ty_kind.len
+    rt.ibuf_push(mut a.ty_kind, tyk_struct())
+    rt.ibuf_push(mut a.ty_elem, -1)
+    rt.ibuf_push(mut a.ty_name, name_sid)
+    id
+}
+
+fn ast_find_struct(a: Ast, name_sid: i64) -> i64 with ffi {
+    var i: i64 = 0
+    while i < a.st_name.len {
+        if rt.ibuf_get(a.st_name, i) == name_sid {
+            return i
+        }
+        i = i + 1
+    }
+    -1
+}
+
+fn ast_find_struct_field(a: Ast, st_id: i64, field_sid: i64) -> i64 with ffi {
+    if st_id < 0 || st_id >= a.st_name.len { return -1 }
+    let start = rt.ibuf_get(a.st_fstart, st_id)
+    let flen = rt.ibuf_get(a.st_flen, st_id)
+    var i: i64 = 0
+    while i < flen {
+        if rt.ibuf_get(a.st_field_items, start + i * 2) == field_sid {
+            return i
+        }
+        i = i + 1
+    }
+    -1
+}
+
+fn ast_struct_field_ty(a: Ast, st_id: i64, field_idx: i64) -> i64 with ffi {
+    let start = rt.ibuf_get(a.st_fstart, st_id)
+    rt.ibuf_get(a.st_field_items, start + field_idx * 2 + 1)
+}
+
+fn ast_find_fn(a: Ast, name_sid: i64) -> i64 with ffi {
+    var i: i64 = 0
+    while i < a.fn_name.len {
+        if rt.ibuf_get(a.fn_name, i) == name_sid {
+            return i
+        }
+        i = i + 1
+    }
+    -1
+}
+
+fn ast_find_extern(a: Ast, name_sid: i64) -> i64 with ffi {
+    var i: i64 = 0
+    while i < a.ex_name.len {
+        if rt.ibuf_get(a.ex_name, i) == name_sid {
+            return i
+        }
+        i = i + 1
+    }
+    -1
+}
+
+fn ast_find_extern_csym(a: Ast, csym_sid: i64) -> i64 with ffi {
+    var i: i64 = 0
+    while i < a.ex_csym.len {
+        if rt.ibuf_get(a.ex_csym, i) == csym_sid {
+            return i
+        }
+        i = i + 1
+    }
+    -1
+}
+
+fn ast_find_const(a: Ast, name_sid: i64, mod_idx: i64) -> i64 with ffi {
+    var i: i64 = 0
+    while i < a.cn_name.len {
+        if rt.ibuf_get(a.cn_name, i) == name_sid && rt.ibuf_get(a.cn_mod, i) == mod_idx {
+            return i
+        }
+        i = i + 1
+    }
+    -1
+}
+
+fn ast_add_link_lib(mut a: Ast, lib_sid: i64) with ffi {
+    if lib_sid <= 0 { return }
+    var i: i64 = 0
+    while i < a.link_libs.len {
+        if rt.ibuf_get(a.link_libs, i) == lib_sid {
+            return
+        }
+        i = i + 1
+    }
+    rt.ibuf_push(mut a.link_libs, lib_sid)
+}
+
+fn ast_add_alias(mut a: Ast, mod_idx: i64, alias_sid: i64, prefix_sid: i64) with ffi {
+    rt.ibuf_push(mut a.alias_mod, mod_idx)
+    rt.ibuf_push(mut a.alias_name, alias_sid)
+    rt.ibuf_push(mut a.alias_prefix, prefix_sid)
+}
+
+fn ast_lookup_alias(a: Ast, mod_idx: i64, alias_sid: i64) -> i64 with ffi {
+    var i: i64 = 0
+    while i < a.alias_mod.len {
+        if rt.ibuf_get(a.alias_mod, i) == mod_idx && rt.ibuf_get(a.alias_name, i) == alias_sid {
+            return rt.ibuf_get(a.alias_prefix, i)
+        }
+        i = i + 1
+    }
+    -1
+}
+
+fn ast_err(mut a: Ast, line: i64, code: Ptr<u8>, msg: Ptr<u8>) with ffi {
+    a.err_count = a.err_count + 1
+    var b = rt.buf_new(128)
+    rt.buf_push_str(mut b, "error[")
+    rt.buf_push_cstr(mut b, code)
+    rt.buf_push_str(mut b, "] line ")
+    rt.buf_push_i64_dec(mut b, line)
+    rt.buf_push_str(mut b, ": ")
+    rt.buf_push_cstr(mut b, msg)
+    rt.buf_push_u8(mut b, 10 as u8)
+    rt.write_stderr(b.data.as_const(), b.len)
+    rt.buf_free(mut b)
+}
+
+fn ty_is_ptr(a: Ast, ty: i64) -> bool with ffi {
+    if ty < 0 || ty >= a.ty_kind.len { return false }
+    let k = rt.ibuf_get(a.ty_kind, ty)
+    k == tyk_ptr() || k == tyk_mut_ptr()
+}
+
+fn ty_is_mut_ptr(a: Ast, ty: i64) -> bool with ffi {
+    if ty < 0 || ty >= a.ty_kind.len { return false }
+    rt.ibuf_get(a.ty_kind, ty) == tyk_mut_ptr()
+}
+
+fn ty_is_struct(a: Ast, ty: i64) -> bool with ffi {
+    if ty < 0 || ty >= a.ty_kind.len { return false }
+    rt.ibuf_get(a.ty_kind, ty) == tyk_struct()
+}
+
+fn ty_is_float(ty: i64) -> bool {
+    ty == ty_f32() || ty == ty_f64()
+}
+
+fn ty_is_int(ty: i64) -> bool {
+    ty == ty_u8() || ty == ty_i32() || ty == ty_u32() || ty == ty_i64() || ty == ty_u64()
+}
+
+fn ty_is_unsigned(ty: i64) -> bool {
+    ty == ty_u8() || ty == ty_u32() || ty == ty_u64()
+}
+
+fn ty_byte_size(a: Ast, ty: i64) -> i64 with ffi {
+    if ty == ty_void() { return 0 }
+    if ty == ty_bool() || ty == ty_u8() { return 1 }
+    if ty == ty_i32() || ty == ty_u32() || ty == ty_f32() { return 4 }
+    if ty == ty_i64() || ty == ty_u64() || ty == ty_f64() || ty == ty_str() { return 8 }
+    if ty_is_ptr(a, ty) { return 8 }
+    if ty_is_struct(a, ty) {
+        let st_id = rt.ibuf_get(a.ty_elem, ty)
+        if st_id < 0 || st_id >= a.st_name.len { return 8 }
+        let flen = rt.ibuf_get(a.st_flen, st_id)
+        var off: i64 = 0
+        var max_al: i64 = 1
+        var i: i64 = 0
+        while i < flen {
+            let fty = ast_struct_field_ty(a, st_id, i)
+            let fsz = ty_byte_size(a, fty)
+            let fal = ty_byte_align(a, fty)
+            if fal > max_al { max_al = fal }
+            if fal > 1 {
+                let rem = off % fal
+                if rem != 0 { off = off + (fal - rem) }
+            }
+            off = off + fsz
+            i = i + 1
+        }
+        if max_al > 1 {
+            let rem = off % max_al
+            if rem != 0 { off = off + (max_al - rem) }
+        }
+        return off
+    }
+    8
+}
+
+fn ty_byte_align(a: Ast, ty: i64) -> i64 with ffi {
+    if ty == ty_void() || ty == ty_bool() || ty == ty_u8() { return 1 }
+    if ty == ty_i32() || ty == ty_u32() || ty == ty_f32() { return 4 }
+    if ty == ty_i64() || ty == ty_u64() || ty == ty_f64() || ty == ty_str() { return 8 }
+    if ty_is_ptr(a, ty) { return 8 }
+    if ty_is_struct(a, ty) {
+        let st_id = rt.ibuf_get(a.ty_elem, ty)
+        if st_id < 0 || st_id >= a.st_name.len { return 8 }
+        let flen = rt.ibuf_get(a.st_flen, st_id)
+        var max_al: i64 = 1
+        var i: i64 = 0
+        while i < flen {
+            let fty = ast_struct_field_ty(a, st_id, i)
+            let fal = ty_byte_align(a, fty)
+            if fal > max_al { max_al = fal }
+            i = i + 1
+        }
+        return max_al
+    }
+    8
+}

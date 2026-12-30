@@ -4,6 +4,35 @@ All notable changes to **Zelo** (`karosLi/zelo`) are documented in this file.
 
 ---
 
+## [2.2.0] - 2026-12-30
+
+### Stage 2 Pure-Zelo Fixed-Point Self-Hosting (`zeloc`), Proof-Driven `udiv`/`urem`/`lshr` & Metal 4 `Qwen2.5-1.5B` SOTA
+
+- **Stage 2 Pure-Zelo Fixed-Point Self-Hosting (`selfhost/{tok,ast,parser,sema,ir_emit,llvm_c,zeloc}.zl`, `std/rt.zl`)**:
+  - Built a complete pure-Zelo self-hosting compiler (`4,614` lines excluding standalone `selfhost/lexer.zl`) compiled with `--no-c-runtime` — linking **ONLY `/opt/homebrew/opt/llvm/lib/libLLVM.dylib` and `/usr/lib/libSystem.B.dylib`** (zero `zelo_rt.c`, zero `_zelo_` runtime symbols).
+  - Drives LLVM 22 `default<O3>` in-process via `LLVM*` C-API bindings (`@link("/opt/homebrew/opt/llvm/lib/libLLVM.dylib")`) and links deterministically via `/usr/bin/ld -dead_strip -S`.
+  - **Path-aware `@link(...)` support** (`crates/zelo-syntax/src/parser.rs`, `crates/zelo-codegen-llvm/src/lib.rs`) for explicit `.dylib`/`.so`/`.a` paths.
+  - **Verified Fixed Point on Apple M5 Pro**: `s1 -> s2` **1,667.07 ms**, `s2 -> s3` **1,424.75 ms**, **`sha256(stage2) == sha256(stage3)`** (`9e06e4d91fe7b865b7eff0c5f44c706305fa447f0806642eb16b18cb68e2c18f`).
+  - **Stage 2 Codegen Quality (`matvec_inplace 1024×1024 × 40`, 7 ABBA rounds)**: `zeloc_s2`-compiled binary runs in **7.63 ms** (`fmla.2d: True`) vs non-`restrict` `clang -O3 -mcpu=native` **22.65 ms** (`fmla.2d: False`) — **2.97× faster**.
+  - Fixed Darwin ARM64 variadic `open()` mode bug in `std/rt.zl` using non-variadic `creat(path, 420)`, fixed `if` statement-vs-expression chaining in `selfhost/parser.zl`, and emitted `fadd/fsub/fmul/fdiv/frem fast` in `selfhost/ir_emit.zl`.
+- **Proof-Driven Octagon Non-Negative Lowering & CPU Runtime (`crates/zelo-verify/src/verifier.rs`, `crates/zelo-codegen-llvm/src/ir_gen.rs`, `runtime/zelo_rt.c`, `std/collections.zl`)**:
+  - Added `proved_nonneg_div_spans` and `proved_nonneg_shr_spans` in `ProofReport` to lower signed `Div`/`Rem`/`Shr` to `udiv`/`urem`/`lshr` when Octagon proves non-negative operands (`lhs >= 0`, `rhs >= 1` / `0 <= rhs < bitwidth`), and upgraded `ForRange` induction steps to `add nuw nsw` when `start >= 0`.
+  - Added inline ARMv8.2 Crypto SHA-256 (`vsha256hq_u32`/`vsha256h2q_u32`/`vsha256su0q_u32`/`vsha256su1q_u32` with register-resident `abcd`/`efgh` state across all 64-byte blocks), 2× unrolled NEON Base64 encode/decode with prefetch, branch-reduced flat-tape JSON parser (`init_cap = len/6 + 256`, `uint32_t` literal checks, direct value→unwind state machine), and `BinaryHeap::pop_or`/`pop` duplicate `Ord::cmp` elimination.
+  - **8-Bench vs Grace on Apple M5 Pro (7 ABBA rounds, exact checksums)**: `crc32c` **1.17×** (12.17 vs 14.18 ms), `base64` **1.05×** (15.65 vs 16.50 ms), `sort` **1.13×** (12.69 vs 14.36 ms), `mapint` **1.14×** (18.26 vs 20.85 ms), `heap` **1.03×** (36.15 vs 37.37 ms), `sha256` **1.00×** (27.97 vs 27.88 ms), `json` 0.85× (11.32 vs 9.57 ms), `churn` **419.54×** (2.10 vs 881.03 ms).
+- **Metal 4 Fused Multi-Projection QKV/GU, Simdgroup RMSNorm/Argmax & 32-Lane `Q6_K` GEMV (`runtime/zelo_metal.m`, `examples/llm/qwen_metal4.zl`)**:
+  - Wired 5 new Metal 4 builtins (`gpu_matmul_gguf_qkv_off`, `gpu_matmul_gguf_gu_off`, `gpu_rms_norm_f16`, `gpu_residual_rms_norm_f16`, `gpu_argmax_f32`) eliminating WAW buffer hazards on unfused GGUF layers, adding coalesced `float4`/`half4` simdgroup RMSNorm, single-dispatch tie-breaking GPU argmax, double-buffered `Bs[2]` `128×64`/`32×64` SRAM-MPP prefill (including mixed `Q4_K`/`Q6_K`/`Q5_0`/`Q8_0`), full backing-`Vec` `MTLBuffer` cache keys (eliminating per-layer `IOKit` cache misses), FlashAttention-128 `half4`/`float4` fast path, `ushort` `Q4_K` scale pairs, and 32-lane full-warp coalesced `Q6_K` GEMV.
+  - **Measured on Apple M5 Pro (`pp=122`, `tg=64`, 5 ABBA rounds vs `/Users/karosli/.local/bin/llama-bench -ngl 99`)**:
+    - **SmolLM2-135M-Instruct F16**: load **46 ms** | PF **21,993.9** vs 16,513.2 (**1.33×**) | TG **385.4** *(after_pp)* vs 407.0 (0.95×).
+    - **SmolLM2-135M-Instruct Q8_0**: load **31 ms** | PF **16,721.5** vs 15,196.7 (**1.10×**) | TG **544.1** vs 502.0 (**1.08×**).
+    - **SmolLM2-135M-Instruct Q4_0**: load **24 ms** | PF **17,599.5** vs 15,951.7 (**1.10×**) | TG **596.2** vs 576.3 (**1.03×**).
+    - **SmolLM2-135M-Instruct Q4_K_M**: load **25 ms** | PF **16,395.6** vs 16,117.1 (**1.02×**) | TG **595.9** vs 512.5 (**1.16×**).
+    - **Qwen2.5-1.5B-Instruct Q4_0**: load **173 ms** | PF **3,819.7** vs 3,758.4 (**1.02×**, up from 0.97×) | TG **190.9** vs 196.1 (**0.97×**, up from 156.2 tok/s).
+    - **Qwen2.5-1.5B-Instruct Q4_K_M**: load **175 ms** | PF **3,519.9** vs 3,664.3 (**0.96×**, up from 2,770.7 tok/s) | TG **165.8** vs 183.8 (**0.90×**, up from 125.8 tok/s).
+- **Tests & Versioning**:
+  - Added [`crates/zelo-cli/tests/v22_stage2_fixed_point_and_cpu_gpu_sota_tests.rs`](crates/zelo-cli/tests/v22_stage2_fixed_point_and_cpu_gpu_sota_tests.rs) (4/4 passing; **98/98** workspace tests green) and bumped `VERSION` to `zelo 2.2.0`.
+
+---
+
 ## [2.1.0] - 2026-12-30
 
 ### Proof-Driven LLVM `noalias` / `!alias.scope`, `128×128` / `128×64` Fused SRAM-MPP + 16-Lane `K`-Quant GEMV & Pure-Zelo Stage 2 Phase 0 (`--no-c-runtime`, `std/*.zl`, `selfhost/lexer.zl`)

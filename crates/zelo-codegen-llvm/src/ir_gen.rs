@@ -932,6 +932,11 @@ declare void @zelo_gpu_matmul_f16_off(ptr, i64, i64, ptr, i64, i64, ptr, i64, i6
 declare void @zelo_gpu_matmul_q8_off(ptr, i64, i64, ptr, i64, i64, ptr, i64, i64, ptr, i64, i64, i64, i64, i64)
 declare void @zelo_gpu_matmul_q4_off(ptr, i64, i64, ptr, i64, i64, ptr, i64, i64, ptr, i64, i64, i64, i64, i64)
 declare void @zelo_gpu_matmul_gguf_off(ptr, i64, i64, ptr, i64, i64, ptr, i64, i64, i64, i64, i64, i64)
+declare void @zelo_gpu_matmul_gguf_qkv_off(ptr, i64, i64, ptr, i64, i64, ptr, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare void @zelo_gpu_matmul_gguf_gu_off(ptr, i64, i64, ptr, i64, i64, ptr, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare void @zelo_gpu_rms_norm_f16(ptr, i64, i64, ptr, i64, i64, ptr, i64, i64, i64, i64, float)
+declare void @zelo_gpu_residual_rms_norm_f16(ptr, i64, ptr, i64, ptr, i64, ptr, i64, i64, i64, i64, float)
+declare void @zelo_gpu_argmax_f32(ptr, i64, ptr, i64, i64)
 declare void @zelo_gpu_flash_attn_f16kv(ptr, i64, i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, i64, i64, i64, i64, i64, i64)
 declare void @zelo_gpu_flash_attn_f32kv(ptr, i64, i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, i64, i64, i64, i64, i64, i64)
 declare double @zelo_gpu_reduce_f64(ptr, ptr, i64, i64, i32, double, ptr, ptr, i32, ptr, i32)
@@ -1536,6 +1541,20 @@ impl<'a, 'b> FnGen<'a, 'b> {
         self.mctx
             .proofs
             .proved_div0_spans
+            .contains(&(self.proof_fn_name.clone(), span.start, span.end))
+    }
+
+    fn is_nonneg_div_proved(&self, span: Span) -> bool {
+        self.mctx
+            .proofs
+            .proved_nonneg_div_spans
+            .contains(&(self.proof_fn_name.clone(), span.start, span.end))
+    }
+
+    fn is_nonneg_shr_proved(&self, span: Span) -> bool {
+        self.mctx
+            .proofs
+            .proved_nonneg_shr_spans
             .contains(&(self.proof_fn_name.clone(), span.start, span.end))
     }
 
@@ -2832,11 +2851,13 @@ impl<'a, 'b> FnGen<'a, 'b> {
                     self.gpu_dirty = true;
                 }
 
+                let start_nonneg = matches!(start.kind, HirExprKind::IntLit(v) if v >= 0);
                 let _ = writeln!(self.body, "{}:", l_step);
                 let i_cur = self.fresh_tmp();
                 let i_next = self.fresh_tmp();
                 let _ = writeln!(self.body, "  {} = load i64, ptr {}", i_cur, iv_slot);
-                let _ = writeln!(self.body, "  {} = add nsw i64 {}, 1", i_next, i_cur);
+                let add_flags = if start_nonneg { "nuw nsw" } else { "nsw" };
+                let _ = writeln!(self.body, "  {} = add {} i64 {}, 1", i_next, add_flags, i_cur);
                 let _ = writeln!(self.body, "  store i64 {}, ptr {}", i_next, iv_slot);
                 if self.block_has_proved_push_int_div_or_rem(body) {
                     let _ = writeln!(self.body, "  br label %{}, !llvm.loop !900000", l_cond);
@@ -4229,18 +4250,20 @@ impl<'a, 'b> FnGen<'a, 'b> {
                         BinOp::Mul => writeln!(self.body, "  {} = mul {} {}, {}", res, lty, lv, rv).unwrap(),
                         BinOp::Div => {
                             let rc = if let HirExprKind::IntLit(v) = rhs.kind { Some(v) } else { None };
-                            return self.emit_safe_int_div_rem(false, lty, &lv, &rv, expr.span, true, rc, is_u);
+                            let nonneg_u = !is_u && self.is_nonneg_div_proved(expr.span);
+                            return self.emit_safe_int_div_rem(false, lty, &lv, &rv, expr.span, true, rc, is_u || nonneg_u);
                         }
                         BinOp::Rem => {
                             let rc = if let HirExprKind::IntLit(v) = rhs.kind { Some(v) } else { None };
-                            return self.emit_safe_int_div_rem(true, lty, &lv, &rv, expr.span, true, rc, is_u);
+                            let nonneg_u = !is_u && self.is_nonneg_div_proved(expr.span);
+                            return self.emit_safe_int_div_rem(true, lty, &lv, &rv, expr.span, true, rc, is_u || nonneg_u);
                         }
                         BinOp::BitAnd | BinOp::And => writeln!(self.body, "  {} = and {} {}, {}", res, lty, lv, rv).unwrap(),
                         BinOp::BitOr | BinOp::Or => writeln!(self.body, "  {} = or {} {}, {}", res, lty, lv, rv).unwrap(),
                         BinOp::BitXor => writeln!(self.body, "  {} = xor {} {}, {}", res, lty, lv, rv).unwrap(),
                         BinOp::Shl => writeln!(self.body, "  {} = shl {} {}, {}", res, lty, lv, rv).unwrap(),
                         BinOp::Shr => {
-                            let sh = if is_u { "lshr" } else { "ashr" };
+                            let sh = if is_u || self.is_nonneg_shr_proved(expr.span) { "lshr" } else { "ashr" };
                             writeln!(self.body, "  {} = {} {} {}, {}", res, sh, lty, lv, rv).unwrap();
                         }
                         BinOp::Eq => writeln!(self.body, "  {} = icmp eq {} {}, {}", res, lty, lv, rv).unwrap(),
@@ -6854,6 +6877,215 @@ impl<'a, 'b> FnGen<'a, 'b> {
                     self.body,
                     "  call void @zelo_gpu_matmul_gguf_off(ptr {}, i64 {}, i64 {}, ptr {}, i64 {}, i64 {}, ptr {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {})",
                     c_ptr, c_len, c_off, a_ptr, a_len, a_off, w_ptr, w_len, w_byte_off, ggml_type, m, n, k
+                );
+                self.gpu_dirty = true;
+                return "0".to_string();
+            }
+            "gpu_matmul_gguf_qkv_off" if args.len() == 16 => {
+                let extract_vec = |this: &mut Self, e: &HirExpr| -> (String, String) {
+                    if let HirExprKind::Var(n) = &e.kind {
+                        let slot = this.locals[n].ptr.clone();
+                        let lp = this.fresh_tmp();
+                        let lv = this.fresh_tmp();
+                        let _ = writeln!(this.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 0", lp, slot);
+                        let _ = writeln!(this.body, "  {} = load i64, ptr {}", lv, lp);
+                        (this.load_vec_data_ptr(n), lv)
+                    } else {
+                        let vv = this.emit_expr(e);
+                        let sl = this.alloca_entry("gguf_qkv_vec", &e.ty);
+                        let _ = writeln!(this.body, "  store %ZeloVec {}, ptr {}", vv, sl);
+                        let lp = this.fresh_tmp();
+                        let lv = this.fresh_tmp();
+                        let dp = this.fresh_tmp();
+                        let dv = this.fresh_tmp();
+                        let _ = writeln!(this.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 0", lp, sl);
+                        let _ = writeln!(this.body, "  {} = load i64, ptr {}", lv, lp);
+                        let _ = writeln!(this.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 2", dp, sl);
+                        let _ = writeln!(this.body, "  {} = load ptr, ptr {}", dv, dp);
+                        (dv, lv)
+                    }
+                };
+                let (c_ptr, c_len) = extract_vec(self, &args[0].1);
+                let c_off = self.emit_expr(&args[1].1);
+                let (a_ptr, a_len) = extract_vec(self, &args[2].1);
+                let a_off = self.emit_expr(&args[3].1);
+                let (w_ptr, w_len) = extract_vec(self, &args[4].1);
+                let wq_off = self.emit_expr(&args[5].1);
+                let tq = self.emit_expr(&args[6].1);
+                let nq = self.emit_expr(&args[7].1);
+                let wk_off = self.emit_expr(&args[8].1);
+                let tk = self.emit_expr(&args[9].1);
+                let nk = self.emit_expr(&args[10].1);
+                let wv_off = self.emit_expr(&args[11].1);
+                let tv = self.emit_expr(&args[12].1);
+                let nv = self.emit_expr(&args[13].1);
+                let m = self.emit_expr(&args[14].1);
+                let k = self.emit_expr(&args[15].1);
+                let _ = writeln!(
+                    self.body,
+                    "  call void @zelo_gpu_matmul_gguf_qkv_off(ptr {}, i64 {}, i64 {}, ptr {}, i64 {}, i64 {}, ptr {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {})",
+                    c_ptr, c_len, c_off, a_ptr, a_len, a_off, w_ptr, w_len, wq_off, tq, nq, wk_off, tk, nk, wv_off, tv, nv, m, k
+                );
+                self.gpu_dirty = true;
+                return "0".to_string();
+            }
+            "gpu_matmul_gguf_gu_off" if args.len() == 13 => {
+                let extract_vec = |this: &mut Self, e: &HirExpr| -> (String, String) {
+                    if let HirExprKind::Var(n) = &e.kind {
+                        let slot = this.locals[n].ptr.clone();
+                        let lp = this.fresh_tmp();
+                        let lv = this.fresh_tmp();
+                        let _ = writeln!(this.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 0", lp, slot);
+                        let _ = writeln!(this.body, "  {} = load i64, ptr {}", lv, lp);
+                        (this.load_vec_data_ptr(n), lv)
+                    } else {
+                        let vv = this.emit_expr(e);
+                        let sl = this.alloca_entry("gguf_gu_vec", &e.ty);
+                        let _ = writeln!(this.body, "  store %ZeloVec {}, ptr {}", vv, sl);
+                        let lp = this.fresh_tmp();
+                        let lv = this.fresh_tmp();
+                        let dp = this.fresh_tmp();
+                        let dv = this.fresh_tmp();
+                        let _ = writeln!(this.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 0", lp, sl);
+                        let _ = writeln!(this.body, "  {} = load i64, ptr {}", lv, lp);
+                        let _ = writeln!(this.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 2", dp, sl);
+                        let _ = writeln!(this.body, "  {} = load ptr, ptr {}", dv, dp);
+                        (dv, lv)
+                    }
+                };
+                let (c_ptr, c_len) = extract_vec(self, &args[0].1);
+                let c_off = self.emit_expr(&args[1].1);
+                let (a_ptr, a_len) = extract_vec(self, &args[2].1);
+                let a_off = self.emit_expr(&args[3].1);
+                let (w_ptr, w_len) = extract_vec(self, &args[4].1);
+                let wg_off = self.emit_expr(&args[5].1);
+                let tg = self.emit_expr(&args[6].1);
+                let ng = self.emit_expr(&args[7].1);
+                let wu_off = self.emit_expr(&args[8].1);
+                let tu = self.emit_expr(&args[9].1);
+                let nu = self.emit_expr(&args[10].1);
+                let m = self.emit_expr(&args[11].1);
+                let k = self.emit_expr(&args[12].1);
+                let _ = writeln!(
+                    self.body,
+                    "  call void @zelo_gpu_matmul_gguf_gu_off(ptr {}, i64 {}, i64 {}, ptr {}, i64 {}, i64 {}, ptr {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {})",
+                    c_ptr, c_len, c_off, a_ptr, a_len, a_off, w_ptr, w_len, wg_off, tg, ng, wu_off, tu, nu, m, k
+                );
+                self.gpu_dirty = true;
+                return "0".to_string();
+            }
+            "gpu_rms_norm_f16" if args.len() == 9 => {
+                let extract_vec = |this: &mut Self, e: &HirExpr| -> (String, String) {
+                    if let HirExprKind::Var(n) = &e.kind {
+                        let slot = this.locals[n].ptr.clone();
+                        let lp = this.fresh_tmp();
+                        let lv = this.fresh_tmp();
+                        let _ = writeln!(this.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 0", lp, slot);
+                        let _ = writeln!(this.body, "  {} = load i64, ptr {}", lv, lp);
+                        (this.load_vec_data_ptr(n), lv)
+                    } else {
+                        let vv = this.emit_expr(e);
+                        let sl = this.alloca_entry("gpu_rms_vec", &e.ty);
+                        let _ = writeln!(this.body, "  store %ZeloVec {}, ptr {}", vv, sl);
+                        let lp = this.fresh_tmp();
+                        let lv = this.fresh_tmp();
+                        let dp = this.fresh_tmp();
+                        let dv = this.fresh_tmp();
+                        let _ = writeln!(this.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 0", lp, sl);
+                        let _ = writeln!(this.body, "  {} = load i64, ptr {}", lv, lp);
+                        let _ = writeln!(this.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 2", dp, sl);
+                        let _ = writeln!(this.body, "  {} = load ptr, ptr {}", dv, dp);
+                        (dv, lv)
+                    }
+                };
+                let (dst_ptr, dst_len) = extract_vec(self, &args[0].1);
+                let dst_row_off = self.emit_expr(&args[1].1);
+                let (src_ptr, src_len) = extract_vec(self, &args[2].1);
+                let src_row_off = self.emit_expr(&args[3].1);
+                let (gamma_ptr, gamma_len) = extract_vec(self, &args[4].1);
+                let gamma_off = self.emit_expr(&args[5].1);
+                let rows = self.emit_expr(&args[6].1);
+                let d_model = self.emit_expr(&args[7].1);
+                let rms_eps = self.emit_expr(&args[8].1);
+                let _ = writeln!(
+                    self.body,
+                    "  call void @zelo_gpu_rms_norm_f16(ptr {}, i64 {}, i64 {}, ptr {}, i64 {}, i64 {}, ptr {}, i64 {}, i64 {}, i64 {}, i64 {}, float {})",
+                    dst_ptr, dst_len, dst_row_off, src_ptr, src_len, src_row_off, gamma_ptr, gamma_len, gamma_off, rows, d_model, rms_eps
+                );
+                self.gpu_dirty = true;
+                return "0".to_string();
+            }
+            "gpu_residual_rms_norm_f16" if args.len() == 8 => {
+                let extract_vec = |this: &mut Self, e: &HirExpr| -> (String, String) {
+                    if let HirExprKind::Var(n) = &e.kind {
+                        let slot = this.locals[n].ptr.clone();
+                        let lp = this.fresh_tmp();
+                        let lv = this.fresh_tmp();
+                        let _ = writeln!(this.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 0", lp, slot);
+                        let _ = writeln!(this.body, "  {} = load i64, ptr {}", lv, lp);
+                        (this.load_vec_data_ptr(n), lv)
+                    } else {
+                        let vv = this.emit_expr(e);
+                        let sl = this.alloca_entry("gpu_rrms_vec", &e.ty);
+                        let _ = writeln!(this.body, "  store %ZeloVec {}, ptr {}", vv, sl);
+                        let lp = this.fresh_tmp();
+                        let lv = this.fresh_tmp();
+                        let dp = this.fresh_tmp();
+                        let dv = this.fresh_tmp();
+                        let _ = writeln!(this.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 0", lp, sl);
+                        let _ = writeln!(this.body, "  {} = load i64, ptr {}", lv, lp);
+                        let _ = writeln!(this.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 2", dp, sl);
+                        let _ = writeln!(this.body, "  {} = load ptr, ptr {}", dv, dp);
+                        (dv, lv)
+                    }
+                };
+                let (dst_ptr, dst_len) = extract_vec(self, &args[0].1);
+                let (x_ptr, x_len) = extract_vec(self, &args[1].1);
+                let (delta_ptr, delta_len) = extract_vec(self, &args[2].1);
+                let (gamma_ptr, gamma_len) = extract_vec(self, &args[3].1);
+                let gamma_off = self.emit_expr(&args[4].1);
+                let rows = self.emit_expr(&args[5].1);
+                let d_model = self.emit_expr(&args[6].1);
+                let rms_eps = self.emit_expr(&args[7].1);
+                let _ = writeln!(
+                    self.body,
+                    "  call void @zelo_gpu_residual_rms_norm_f16(ptr {}, i64 {}, ptr {}, i64 {}, ptr {}, i64 {}, ptr {}, i64 {}, i64 {}, i64 {}, i64 {}, float {})",
+                    dst_ptr, dst_len, x_ptr, x_len, delta_ptr, delta_len, gamma_ptr, gamma_len, gamma_off, rows, d_model, rms_eps
+                );
+                self.gpu_dirty = true;
+                return "0".to_string();
+            }
+            "gpu_argmax_f32" if args.len() == 3 => {
+                let extract_vec = |this: &mut Self, e: &HirExpr| -> (String, String) {
+                    if let HirExprKind::Var(n) = &e.kind {
+                        let slot = this.locals[n].ptr.clone();
+                        let lp = this.fresh_tmp();
+                        let lv = this.fresh_tmp();
+                        let _ = writeln!(this.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 0", lp, slot);
+                        let _ = writeln!(this.body, "  {} = load i64, ptr {}", lv, lp);
+                        (this.load_vec_data_ptr(n), lv)
+                    } else {
+                        let vv = this.emit_expr(e);
+                        let sl = this.alloca_entry("gpu_argm_vec", &e.ty);
+                        let _ = writeln!(this.body, "  store %ZeloVec {}, ptr {}", vv, sl);
+                        let lp = this.fresh_tmp();
+                        let lv = this.fresh_tmp();
+                        let dp = this.fresh_tmp();
+                        let dv = this.fresh_tmp();
+                        let _ = writeln!(this.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 0", lp, sl);
+                        let _ = writeln!(this.body, "  {} = load i64, ptr {}", lv, lp);
+                        let _ = writeln!(this.body, "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 2", dp, sl);
+                        let _ = writeln!(this.body, "  {} = load ptr, ptr {}", dv, dp);
+                        (dv, lv)
+                    }
+                };
+                let (out_ptr, out_len) = extract_vec(self, &args[0].1);
+                let (logits_ptr, logits_len) = extract_vec(self, &args[1].1);
+                let n = self.emit_expr(&args[2].1);
+                let _ = writeln!(
+                    self.body,
+                    "  call void @zelo_gpu_argmax_f32(ptr {}, i64 {}, ptr {}, i64 {}, i64 {})",
+                    out_ptr, out_len, logits_ptr, logits_len, n
                 );
                 self.gpu_dirty = true;
                 return "0".to_string();

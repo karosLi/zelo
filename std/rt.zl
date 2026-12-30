@@ -17,7 +17,10 @@ extern "C" fn __zl_rt_memset(dst: MutPtr<u8>, c: i32, n: u64) -> MutPtr<u8>
 extern "C" fn __zl_rt_strlen(s: Ptr<u8>) -> u64
 
 @link_name("open")
-extern "C" fn __zl_rt_open(path: Ptr<u8>, flags: i32, mode: i32) -> i32
+extern "C" fn __zl_rt_open(path: Ptr<u8>, flags: i32) -> i32
+
+@link_name("creat")
+extern "C" fn __zl_rt_creat(path: Ptr<u8>, mode: u32) -> i32
 
 @link_name("read")
 extern "C" fn __zl_rt_read(fd: i32, buf: MutPtr<u8>, count: u64) -> i64
@@ -36,6 +39,31 @@ extern "C" fn __zl_rt_ns_argc() -> Ptr<i32>
 
 @link_name("_NSGetArgv")
 extern "C" fn __zl_rt_ns_argv() -> Ptr<Ptr<u8> >
+
+@link_name("access")
+extern "C" fn __zl_rt_access(path: Ptr<u8>, mode: i32) -> i32
+
+@link_name("unlink")
+extern "C" fn __zl_rt_unlink(path: Ptr<u8>) -> i32
+
+@link_name("getenv")
+extern "C" fn __zl_rt_getenv(name: Ptr<u8>) -> Ptr<u8>
+
+@link_name("_NSGetEnviron")
+extern "C" fn __zl_rt_ns_environ() -> Ptr<Ptr<u8> >
+
+@link_name("posix_spawn")
+extern "C" fn __zl_rt_posix_spawn(
+    pid: MutPtr<i32>,
+    path: Ptr<u8>,
+    file_actions: Ptr<u8>,
+    attrp: Ptr<u8>,
+    argv: Ptr<Ptr<u8> >,
+    envp: Ptr<Ptr<u8> >,
+) -> i32
+
+@link_name("waitpid")
+extern "C" fn __zl_rt_waitpid(pid: i32, status: MutPtr<i32>, options: i32) -> i32
 
 struct RtByteBuf {
     data: MutPtr<u8>,
@@ -275,7 +303,7 @@ fn std_rt__println_int(v: i64) with ffi {
 }
 
 fn std_rt__read_file_into(path: Ptr<u8>, mut dst: RtByteBuf) -> i64 with ffi {
-    let fd = __zl_rt_open(path, 0 as i32, 0 as i32)
+    let fd = __zl_rt_open(path, 0 as i32)
     if fd < (0 as i32) {
         return -1
     }
@@ -299,7 +327,7 @@ fn std_rt__read_file_into(path: Ptr<u8>, mut dst: RtByteBuf) -> i64 with ffi {
 
 fn std_rt__write_file_buf(path: Ptr<u8>, src: RtByteBuf) -> i64 with ffi {
     // macOS/Darwin: O_WRONLY (0x1) | O_CREAT (0x200) | O_TRUNC (0x400) = 0x601 (1537)
-    let fd = __zl_rt_open(path, 1537 as i32, 420 as i32)
+    let fd = __zl_rt_creat(path, 420 as u32)
     if fd < (0 as i32) {
         return -1
     }
@@ -343,4 +371,109 @@ fn std_rt__argv_cstr(idx: i64) -> Ptr<u8> with ffi {
     }
     let argv = Ptr<Ptr<u8> >::cast(argv_raw)
     argv.read(idx)
+}
+
+fn std_rt__write_stderr(p: Ptr<u8>, len: i64) with ffi {
+    if p.is_null() || len <= 0 {
+        return
+    }
+    var off: i64 = 0
+    while off < len {
+        let rem = len - off
+        let n = __zl_rt_write(2 as i32, p.offset(off), rem as u64)
+        if n <= 0 {
+            return
+        }
+        off = off + n
+    }
+}
+
+fn std_rt__write_file(path: Ptr<u8>, data: Ptr<u8>, len: i64) -> i64 with ffi {
+    // macOS/Darwin: O_WRONLY (0x1) | O_CREAT (0x200) | O_TRUNC (0x400) = 0x601 (1537)
+    let fd = __zl_rt_creat(path, 420 as u32)
+    if fd < (0 as i32) {
+        return -1
+    }
+    var off: i64 = 0
+    while off < len {
+        let rem = len - off
+        let n = __zl_rt_write(fd, data.offset(off), rem as u64)
+        if n <= 0 {
+            let _ = __zl_rt_close(fd)
+            return -1
+        }
+        off = off + n
+    }
+    let rc = __zl_rt_close(fd)
+    if rc < (0 as i32) {
+        return -1
+    }
+    off
+}
+
+fn std_rt__file_exists(path: Ptr<u8>) -> bool with ffi {
+    if path.is_null() {
+        return false
+    }
+    __zl_rt_access(path, 0 as i32) == (0 as i32)
+}
+
+fn std_rt__unlink_file(path: Ptr<u8>) -> i64 with ffi {
+    if path.is_null() {
+        return -1
+    }
+    __zl_rt_unlink(path) as i64
+}
+
+fn std_rt__getenv_cstr(name: Ptr<u8>) -> Ptr<u8> with ffi {
+    if name.is_null() {
+        return Ptr<u8>::null()
+    }
+    __zl_rt_getenv(name)
+}
+
+fn std_rt__spawn_wait(prog: Ptr<u8>, argv: Ptr<Ptr<u8> >) -> i64 with ffi {
+    if prog.is_null() {
+        return -1
+    }
+    let ep = __zl_rt_ns_environ()
+    let envp = if ep.is_null() {
+        Ptr<Ptr<u8> >::null()
+    } else {
+        Ptr<Ptr<u8> >::cast(ep.read(0))
+    }
+    let raw = __zl_rt_malloc(8 as u64)
+    if raw.is_null() {
+        return -1
+    }
+    let pid_ptr = MutPtr<i32>::cast(raw)
+    let st_ptr = pid_ptr.offset(1)
+    pid_ptr.write(0, 0 as i32)
+    st_ptr.write(0, 0 as i32)
+
+    let sp = __zl_rt_posix_spawn(
+        pid_ptr,
+        prog,
+        Ptr<u8>::null(),
+        Ptr<u8>::null(),
+        argv,
+        envp,
+    )
+    if sp != (0 as i32) {
+        __zl_rt_free(raw)
+        return -1
+    }
+    let pid = pid_ptr.read(0)
+    let wr = __zl_rt_waitpid(pid, st_ptr, 0 as i32)
+    let st = st_ptr.read(0) as i64
+    __zl_rt_free(raw)
+    if wr < (0 as i32) {
+        return -1
+    }
+    let sig = st & 127
+    if sig == 0 {
+        (st >> 8) & 255
+    } else {
+        128 + sig
+    }
 }

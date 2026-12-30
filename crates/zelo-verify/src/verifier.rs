@@ -44,6 +44,8 @@ pub struct ProofReport {
     pub unproved: Vec<UnprovedSite>,
     pub proved_bounds_spans: HashSet<ProofKey>,
     pub proved_div0_spans: HashSet<ProofKey>,
+    pub proved_nonneg_div_spans: HashSet<ProofKey>,
+    pub proved_nonneg_shr_spans: HashSet<ProofKey>,
     pub proved_push_spans: HashSet<ProofKey>,
     pub proved_ensures_spans: HashSet<ProofKey>,
     pub total_bounds_sites: usize,
@@ -165,6 +167,8 @@ pub fn verify_program(prog: &HirProgram) -> Result<ProofReport, Vec<Diagnostic>>
             unproved_ensures_spans: HashSet::new(),
             unproved_bounds_spans: HashSet::new(),
             unproved_div0_spans: HashSet::new(),
+            unproved_nonneg_div_spans: HashSet::new(),
+            unproved_nonneg_shr_spans: HashSet::new(),
             unproved_push_spans: HashSet::new(),
             in_requires_assumption: false,
             loop_break_stack: Vec::new(),
@@ -180,6 +184,12 @@ pub fn verify_program(prog: &HirProgram) -> Result<ProofReport, Vec<Diagnostic>>
         }
         for sp in &verifier.unproved_div0_spans {
             verifier.report.proved_div0_spans.remove(sp);
+        }
+        for sp in &verifier.unproved_nonneg_div_spans {
+            verifier.report.proved_nonneg_div_spans.remove(sp);
+        }
+        for sp in &verifier.unproved_nonneg_shr_spans {
+            verifier.report.proved_nonneg_shr_spans.remove(sp);
         }
         for sp in &verifier.unproved_push_spans {
             verifier.report.proved_push_spans.remove(sp);
@@ -205,6 +215,8 @@ struct FnVerifier<'a> {
     unproved_ensures_spans: HashSet<ProofKey>,
     unproved_bounds_spans: HashSet<ProofKey>,
     unproved_div0_spans: HashSet<ProofKey>,
+    unproved_nonneg_div_spans: HashSet<ProofKey>,
+    unproved_nonneg_shr_spans: HashSet<ProofKey>,
     unproved_push_spans: HashSet<ProofKey>,
     in_requires_assumption: bool,
     loop_break_stack: Vec<Vec<Octagon>>,
@@ -770,6 +782,36 @@ impl<'a> FnVerifier<'a> {
                 self.verify_expr(rhs, oct);
                 if matches!(op, BinOp::Div | BinOp::Rem) && expr.ty.is_int() {
                     self.check_div_nonzero(rhs, expr.span, oct);
+                    if matches!(expr.ty, Ty::I64 | Ty::I32) {
+                        let key = (self.fn_name.clone(), expr.span.start, expr.span.end);
+                        let lhs_nn = eval_expr_lower_bound(lhs, oct, self.const_vals)
+                            .is_some_and(|lo| lo >= 0);
+                        let rhs_pos = eval_expr_lower_bound(rhs, oct, self.const_vals)
+                            .is_some_and(|lo| lo >= 1);
+                        if lhs_nn && rhs_pos {
+                            self.report.proved_nonneg_div_spans.insert(key);
+                        } else {
+                            self.unproved_nonneg_div_spans.insert(key);
+                        }
+                    }
+                } else if *op == BinOp::Shr && matches!(expr.ty, Ty::I64 | Ty::I32) {
+                    let key = (self.fn_name.clone(), expr.span.start, expr.span.end);
+                    let bitw = if expr.ty == Ty::I32 { 32 } else { 64 };
+                    let lhs_nn = eval_expr_lower_bound(lhs, oct, self.const_vals)
+                        .is_some_and(|lo| lo >= 0);
+                    let rhs_lo_ok = eval_expr_lower_bound(rhs, oct, self.const_vals)
+                        .is_some_and(|lo| lo >= 0);
+                    let rhs_hi_ok = eval_const_i64(rhs, self.const_vals)
+                        .is_some_and(|c| c < bitw)
+                        || as_linear_var_offset(rhs, self.const_vals).is_some_and(|(v, off)| {
+                            oct.upper_bound(&v)
+                                .is_some_and(|hi| hi.saturating_add(off) < bitw)
+                        });
+                    if lhs_nn && rhs_lo_ok && rhs_hi_ok {
+                        self.report.proved_nonneg_shr_spans.insert(key);
+                    } else {
+                        self.unproved_nonneg_shr_spans.insert(key);
+                    }
                 }
             }
             HirExprKind::Unary { operand, .. } | HirExprKind::Cast { expr: operand, .. } => {

@@ -62,6 +62,11 @@ fn expr_uses_gpu(e: &HirExpr) -> bool {
                 || callee == "gpu_matmul_q8_off"
                 || callee == "gpu_matmul_q4_off"
                 || callee == "gpu_matmul_gguf_off"
+                || callee == "gpu_matmul_gguf_qkv_off"
+                || callee == "gpu_matmul_gguf_gu_off"
+                || callee == "gpu_rms_norm_f16"
+                || callee == "gpu_residual_rms_norm_f16"
+                || callee == "gpu_argmax_f32"
                 || callee == "gpu_flash_attn_f16kv"
                 || callee == "gpu_flash_attn_f32kv"
                 || callee == "gpu_sync"
@@ -402,7 +407,16 @@ fn link_shared_library(
             cmd.args(["-framework", fw]);
         }
         for lib in link_libs {
-            cmd.arg(format!("-l{}", lib));
+            if lib.starts_with('/')
+                || lib.starts_with('.')
+                || lib.ends_with(".dylib")
+                || lib.ends_with(".so")
+                || lib.ends_with(".a")
+            {
+                cmd.arg(lib);
+            } else {
+                cmd.arg(format!("-l{}", lib));
+            }
         }
         let status = cmd
             .args(["-lSystem", "-lm"])
@@ -422,7 +436,16 @@ fn link_shared_library(
             .arg(rt_obj)
             .args(["-O3", "-lpthread", "-lm"]);
         for lib in link_libs {
-            cmd.arg(format!("-l{}", lib));
+            if lib.starts_with('/')
+                || lib.starts_with('.')
+                || lib.ends_with(".dylib")
+                || lib.ends_with(".so")
+                || lib.ends_with(".a")
+            {
+                cmd.arg(lib);
+            } else {
+                cmd.arg(format!("-l{}", lib));
+            }
         }
         let status = cmd
             .arg("-o")
@@ -566,7 +589,16 @@ fn link_native_binary(
             cmd.args(["-framework", fw]);
         }
         for lib in link_libs {
-            cmd.arg(format!("-l{}", lib));
+            if lib.starts_with('/')
+                || lib.starts_with('.')
+                || lib.ends_with(".dylib")
+                || lib.ends_with(".so")
+                || lib.ends_with(".a")
+            {
+                cmd.arg(lib);
+            } else {
+                cmd.arg(format!("-l{}", lib));
+            }
         }
         let status = cmd
             .args(["-lSystem", "-lm"])
@@ -587,7 +619,16 @@ fn link_native_binary(
         }
         cmd.args(["-O3", "-lpthread", "-lm"]);
         for lib in link_libs {
-            cmd.arg(format!("-l{}", lib));
+            if lib.starts_with('/')
+                || lib.starts_with('.')
+                || lib.ends_with(".dylib")
+                || lib.ends_with(".so")
+                || lib.ends_with(".a")
+            {
+                cmd.arg(lib);
+            } else {
+                cmd.arg(format!("-l{}", lib));
+            }
         }
         let status = cmd
             .arg("-o")

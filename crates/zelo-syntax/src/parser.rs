@@ -268,7 +268,25 @@ impl Parser {
                                     format!("`@{}` argument cannot be empty", attr),
                                     tok.span,
                                 ));
-                            } else if matches!(attr.as_str(), "link" | "link_framework")
+                            } else if attr == "link"
+                                && (val.starts_with('-')
+                                    || val.contains('\\')
+                                    || val.contains('\0')
+                                    || val.chars().any(|c| c.is_whitespace())
+                                    || (val.contains('/')
+                                        && !(val.ends_with(".dylib")
+                                            || val.ends_with(".so")
+                                            || val.ends_with(".a"))))
+                            {
+                                self.errors.push(Diagnostic::error(
+                                    "E0111",
+                                    format!(
+                                        "invalid `@link(\"{}\")`: library name must not start with `-` or contain whitespace; paths must end with `.dylib`, `.so`, or `.a`",
+                                        val
+                                    ),
+                                    tok.span,
+                                ));
+                            } else if attr == "link_framework"
                                 && (val.starts_with('-')
                                     || val.contains('/')
                                     || val.contains('\\')
@@ -278,8 +296,8 @@ impl Parser {
                                 self.errors.push(Diagnostic::error(
                                     "E0111",
                                     format!(
-                                        "invalid `@{}(\"{}\")`: library/framework name must not start with `-` or contain path separators or whitespace",
-                                        attr, val
+                                        "invalid `@link_framework(\"{}\")`: framework name must not start with `-` or contain path separators or whitespace",
+                                        val
                                     ),
                                     tok.span,
                                 ));

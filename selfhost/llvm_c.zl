@@ -1,0 +1,246 @@
+use std.rt as rt
+
+// Stage 2 Self-Hosting Compiler — Direct LLVM 22 C-API Bindings via libLLVM.dylib.
+// Zero llc/opt/clang forks; runs LLVM 22 New Pass Manager (`default<O3>` / `default<O0>`)
+// and emits native ARM64 Mach-O object files completely in-process.
+
+@link("/opt/homebrew/opt/llvm/lib/libLLVM.dylib")
+@link_name("LLVMInitializeAArch64TargetInfo")
+extern "C" fn llvm_init_aarch64_target_info()
+
+@link("/opt/homebrew/opt/llvm/lib/libLLVM.dylib")
+@link_name("LLVMInitializeAArch64Target")
+extern "C" fn llvm_init_aarch64_target()
+
+@link("/opt/homebrew/opt/llvm/lib/libLLVM.dylib")
+@link_name("LLVMInitializeAArch64TargetMC")
+extern "C" fn llvm_init_aarch64_target_mc()
+
+@link("/opt/homebrew/opt/llvm/lib/libLLVM.dylib")
+@link_name("LLVMInitializeAArch64AsmPrinter")
+extern "C" fn llvm_init_aarch64_asm_printer()
+
+@link("/opt/homebrew/opt/llvm/lib/libLLVM.dylib")
+@link_name("LLVMInitializeAArch64AsmParser")
+extern "C" fn llvm_init_aarch64_asm_parser()
+
+@link("/opt/homebrew/opt/llvm/lib/libLLVM.dylib")
+@link_name("LLVMContextCreate")
+extern "C" fn llvm_context_create() -> MutPtr<u8>
+
+@link("/opt/homebrew/opt/llvm/lib/libLLVM.dylib")
+@link_name("LLVMContextDispose")
+extern "C" fn llvm_context_dispose(ctx: MutPtr<u8>)
+
+@link("/opt/homebrew/opt/llvm/lib/libLLVM.dylib")
+@link_name("LLVMCreateMemoryBufferWithMemoryRangeCopy")
+extern "C" fn llvm_create_mem_buf(data: Ptr<u8>, len: u64, name: Ptr<u8>, req_null: i32) -> MutPtr<u8>
+
+@link("/opt/homebrew/opt/llvm/lib/libLLVM.dylib")
+@link_name("LLVMParseIRInContext")
+extern "C" fn llvm_parse_ir_in_context(
+    ctx: MutPtr<u8>,
+    buf: MutPtr<u8>,
+    out_mod: MutPtr<MutPtr<u8> >,
+    out_err: MutPtr<MutPtr<u8> >,
+) -> i32
+
+@link("/opt/homebrew/opt/llvm/lib/libLLVM.dylib")
+@link_name("LLVMDisposeModule")
+extern "C" fn llvm_dispose_module(m: MutPtr<u8>)
+
+@link("/opt/homebrew/opt/llvm/lib/libLLVM.dylib")
+@link_name("LLVMDisposeMessage")
+extern "C" fn llvm_dispose_message(msg: MutPtr<u8>)
+
+@link("/opt/homebrew/opt/llvm/lib/libLLVM.dylib")
+@link_name("LLVMGetDefaultTargetTriple")
+extern "C" fn llvm_get_default_triple() -> MutPtr<u8>
+
+@link("/opt/homebrew/opt/llvm/lib/libLLVM.dylib")
+@link_name("LLVMGetHostCPUName")
+extern "C" fn llvm_get_host_cpu_name() -> MutPtr<u8>
+
+@link("/opt/homebrew/opt/llvm/lib/libLLVM.dylib")
+@link_name("LLVMGetHostCPUFeatures")
+extern "C" fn llvm_get_host_cpu_features() -> MutPtr<u8>
+
+@link("/opt/homebrew/opt/llvm/lib/libLLVM.dylib")
+@link_name("LLVMGetTargetFromTriple")
+extern "C" fn llvm_get_target_from_triple(
+    triple: Ptr<u8>,
+    out_t: MutPtr<MutPtr<u8> >,
+    out_err: MutPtr<MutPtr<u8> >,
+) -> i32
+
+@link("/opt/homebrew/opt/llvm/lib/libLLVM.dylib")
+@link_name("LLVMCreateTargetMachine")
+extern "C" fn llvm_create_target_machine(
+    t: MutPtr<u8>,
+    triple: Ptr<u8>,
+    cpu: Ptr<u8>,
+    feat: Ptr<u8>,
+    level: u32,
+    reloc: u32,
+    model: u32,
+) -> MutPtr<u8>
+
+@link("/opt/homebrew/opt/llvm/lib/libLLVM.dylib")
+@link_name("LLVMDisposeTargetMachine")
+extern "C" fn llvm_dispose_target_machine(tm: MutPtr<u8>)
+
+@link("/opt/homebrew/opt/llvm/lib/libLLVM.dylib")
+@link_name("LLVMCreatePassBuilderOptions")
+extern "C" fn llvm_create_pass_builder_options() -> MutPtr<u8>
+
+@link("/opt/homebrew/opt/llvm/lib/libLLVM.dylib")
+@link_name("LLVMDisposePassBuilderOptions")
+extern "C" fn llvm_dispose_pass_builder_options(opts: MutPtr<u8>)
+
+@link("/opt/homebrew/opt/llvm/lib/libLLVM.dylib")
+@link_name("LLVMRunPasses")
+extern "C" fn llvm_run_passes(
+    m: MutPtr<u8>,
+    passes: Ptr<u8>,
+    tm: MutPtr<u8>,
+    opts: MutPtr<u8>,
+) -> MutPtr<u8>
+
+@link("/opt/homebrew/opt/llvm/lib/libLLVM.dylib")
+@link_name("LLVMGetErrorMessage")
+extern "C" fn llvm_get_error_message(err: MutPtr<u8>) -> MutPtr<u8>
+
+@link("/opt/homebrew/opt/llvm/lib/libLLVM.dylib")
+@link_name("LLVMDisposeErrorMessage")
+extern "C" fn llvm_dispose_error_message(msg: MutPtr<u8>)
+
+@link("/opt/homebrew/opt/llvm/lib/libLLVM.dylib")
+@link_name("LLVMTargetMachineEmitToFile")
+extern "C" fn llvm_emit_to_file(
+    tm: MutPtr<u8>,
+    m: MutPtr<u8>,
+    file: Ptr<u8>,
+    codegen: u32,
+    out_err: MutPtr<MutPtr<u8> >,
+) -> i32
+
+@link("/opt/homebrew/opt/llvm/lib/libLLVM.dylib")
+@link_name("LLVMSetTarget")
+extern "C" fn llvm_set_target(m: MutPtr<u8>, triple: Ptr<u8>)
+
+fn print_err_msg(prefix: Ptr<u8>, msg: MutPtr<u8>) with ffi {
+    var b = rt.buf_new(128)
+    rt.buf_push_cstr(mut b, prefix)
+    if !msg.is_null() {
+        rt.buf_push_cstr(mut b, msg.as_const())
+    }
+    rt.buf_push_u8(mut b, 10 as u8)
+    rt.write_stderr(b.data.as_const(), b.len)
+    rt.buf_free(mut b)
+}
+
+fn compile_ir_to_obj(
+    ir_ptr: Ptr<u8>,
+    ir_len: i64,
+    obj_path: Ptr<u8>,
+    pass_pipeline: Ptr<u8>,
+    cg_level: i64,
+) -> i64 with ffi {
+    llvm_init_aarch64_target_info()
+    llvm_init_aarch64_target()
+    llvm_init_aarch64_target_mc()
+    llvm_init_aarch64_asm_printer()
+    llvm_init_aarch64_asm_parser()
+
+    var slots = rt.buf_new(64)
+    let pp_mod = MutPtr<MutPtr<u8> >::cast(slots.data)
+    let pp_tgt = MutPtr<MutPtr<u8> >::cast(slots.data.offset(8))
+    let pp_err = MutPtr<MutPtr<u8> >::cast(slots.data.offset(16))
+    pp_mod.write(0, MutPtr<u8>::null())
+    pp_tgt.write(0, MutPtr<u8>::null())
+    pp_err.write(0, MutPtr<u8>::null())
+
+    let ctx = llvm_context_create()
+    let mem_buf = llvm_create_mem_buf(ir_ptr, ir_len as u64, "zelo_module".as_ptr(), 0 as i32)
+
+    let prc = llvm_parse_ir_in_context(ctx, mem_buf, pp_mod, pp_err)
+    if prc != (0 as i32) {
+        let em = pp_err.read(0)
+        print_err_msg("zeloc: LLVM IR parse error: ".as_ptr(), em)
+        if !em.is_null() { llvm_dispose_message(em) }
+        llvm_context_dispose(ctx)
+        rt.buf_free(mut slots)
+        return 1
+    }
+    let module = pp_mod.read(0)
+
+    let triple = llvm_get_default_triple()
+    let cpu = llvm_get_host_cpu_name()
+    let feat = llvm_get_host_cpu_features()
+    llvm_set_target(module, triple.as_const())
+
+    pp_err.write(0, MutPtr<u8>::null())
+    let trc = llvm_get_target_from_triple(triple.as_const(), pp_tgt, pp_err)
+    if trc != (0 as i32) {
+        let em = pp_err.read(0)
+        print_err_msg("zeloc: LLVMGetTargetFromTriple failed: ".as_ptr(), em)
+        if !em.is_null() { llvm_dispose_message(em) }
+        llvm_dispose_message(triple)
+        llvm_dispose_message(cpu)
+        llvm_dispose_message(feat)
+        llvm_dispose_module(module)
+        llvm_context_dispose(ctx)
+        rt.buf_free(mut slots)
+        return 1
+    }
+    let target = pp_tgt.read(0)
+
+    // reloc = LLVMRelocPIC (2), model = LLVMCodeModelDefault (0)
+    let tm = llvm_create_target_machine(
+        target,
+        triple.as_const(),
+        cpu.as_const(),
+        feat.as_const(),
+        cg_level as u32,
+        2 as u32,
+        0 as u32,
+    )
+
+    let pb_opts = llvm_create_pass_builder_options()
+    let pass_err = llvm_run_passes(module, pass_pipeline, tm, pb_opts)
+    llvm_dispose_pass_builder_options(pb_opts)
+    if !pass_err.is_null() {
+        let em = llvm_get_error_message(pass_err)
+        print_err_msg("zeloc: LLVMRunPasses failed: ".as_ptr(), em)
+        if !em.is_null() { llvm_dispose_error_message(em) }
+        llvm_dispose_target_machine(tm)
+        llvm_dispose_message(triple)
+        llvm_dispose_message(cpu)
+        llvm_dispose_message(feat)
+        llvm_dispose_module(module)
+        llvm_context_dispose(ctx)
+        rt.buf_free(mut slots)
+        return 1
+    }
+
+    pp_err.write(0, MutPtr<u8>::null())
+    // codegen = LLVMObjectFile (1)
+    let erc = llvm_emit_to_file(tm, module, obj_path, 1 as u32, pp_err)
+
+    llvm_dispose_target_machine(tm)
+    llvm_dispose_message(triple)
+    llvm_dispose_message(cpu)
+    llvm_dispose_message(feat)
+    llvm_dispose_module(module)
+    llvm_context_dispose(ctx)
+
+    if erc != (0 as i32) {
+        let em = pp_err.read(0)
+        print_err_msg("zeloc: LLVMTargetMachineEmitToFile failed: ".as_ptr(), em)
+        if !em.is_null() { llvm_dispose_message(em) }
+        rt.buf_free(mut slots)
+        return 1
+    }
+    rt.buf_free(mut slots)
+    0
+}
