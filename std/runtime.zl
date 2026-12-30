@@ -544,7 +544,7 @@ fn __zl_vec_alloc(byte_cap: i64) -> MutPtr<u8> {
             }
         }
     }
-    if byte_cap >= 4096 {
+    if byte_cap >= 256 {
         let aligned_cap = (byte_cap + 16383) & (-16384)
         let out_raw = __zl_c_malloc(8 as u64)
         let out = MutPtr<MutPtr<u8>>::cast(out_raw)
