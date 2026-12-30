@@ -1,6 +1,6 @@
 # Zelo Security Model & Hardening Architecture
 
-Zelo (`kiln-sh/Zelo`) is engineered as a **memory-safe, race-free, capability-sandboxed** systems and Apple Silicon Metal 4 GPU programming language.
+Zelo (`karosLi/zelo`) is engineered as a **memory-safe, race-free, capability-sandboxed** systems and Apple Silicon Metal 4 GPU programming language.
 
 ---
 
@@ -45,4 +45,4 @@ Zelo (`kiln-sh/Zelo`) is engineered as a **memory-safe, race-free, capability-sa
 
 ## Reporting a Vulnerability
 
-Please report security issues privately via GitHub Security Advisories at [`https://github.com/kiln-sh/Zelo/security/advisories`](https://github.com/kiln-sh/Zelo/security/advisories). Do not open public issues for undisclosed vulnerabilities.
+Please report security issues privately via GitHub Security Advisories at [`https://github.com/karosLi/zelo/security/advisories`](https://github.com/karosLi/zelo/security/advisories). Do not open public issues for undisclosed vulnerabilities.

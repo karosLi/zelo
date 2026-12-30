@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to **Zelo** (`kiln-sh/Zelo`) are documented in this file.
+All notable changes to **Zelo** (`karosLi/zelo`) are documented in this file.
 
 ---
 

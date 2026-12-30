@@ -1,11 +1,11 @@
 class Zelo < Formula
   desc "Zero-dependency Rust systems & Apple Silicon Metal 4 GPU language with Octagon proofs"
-  homepage "https://github.com/kiln-sh/Zelo"
-  url "https://github.com/kiln-sh/Zelo/archive/refs/tags/v1.8.0.tar.gz"
+  homepage "https://github.com/karosLi/zelo"
+  url "https://github.com/karosLi/zelo/archive/refs/tags/v1.8.0.tar.gz"
   # Replace sha256 with the release tarball digest once tag v1.8.0 is published on GitHub:
-  # curl -fsSL https://github.com/kiln-sh/Zelo/archive/refs/tags/v1.8.0.tar.gz | shasum -a 256
+  # curl -fsSL https://github.com/karosLi/zelo/archive/refs/tags/v1.8.0.tar.gz | shasum -a 256
   license "MIT"
-  head "https://github.com/kiln-sh/Zelo.git", branch: "main"
+  head "https://github.com/karosLi/zelo.git", branch: "main"
 
   depends_on "rust" => :build
 

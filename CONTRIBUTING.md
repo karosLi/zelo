@@ -1,6 +1,6 @@
 # Contributing to Zelo
 
-Thank you for your interest in **Zelo** (`kiln-sh/Zelo`)!
+Thank you for your interest in **Zelo** (`karosLi/zelo`)!
 
 ## Architectural Guardrails
 

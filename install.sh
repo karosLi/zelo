@@ -1,20 +1,20 @@
 #!/bin/sh
-# Zelo installer (https://github.com/kiln-sh/Zelo)
+# Zelo installer (https://github.com/karosLi/zelo)
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/kiln-sh/Zelo/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/karosLi/zelo/main/install.sh | sh
 #   sh install.sh [--version v1.0.0] [--prefix ~/.zelo] [--from-source]
 
 set -eu
 
-REPO="kiln-sh/Zelo"
+REPO="karosLi/zelo"
 VERSION="${ZELO_VERSION:-latest}"
 PREFIX="${ZELO_INSTALL_DIR:-$HOME/.zelo}"
 FROM_SOURCE=0
 
 usage() {
     cat <<'EOF'
-Zelo Installer (https://github.com/kiln-sh/Zelo)
+Zelo Installer (https://github.com/karosLi/zelo)
 
 Usage:
   install.sh [options]

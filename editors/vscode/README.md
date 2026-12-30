@@ -1,4 +1,4 @@
-# Zelo VS Code Extension (`kiln-sh/Zelo`)
+# Zelo VS Code Extension (`karosLi/zelo`)
 
 Provides syntax highlighting (`.zl`, `f"..."` interpolation, `trait`/`impl`, `Slice`, `Option`/`Result`/`?`, `enum`/`match`, `Map`, `table`, `shared`, `gpu for`, `@test`/`@bench`) and live multi-file Language Server Protocol integration via `zelo lsp` (multi-file import diagnostics, cross-file Go-to-Definition, context-aware `.` & `::` completion, hover proof witnesses, `/* DBM proved */` inlay hints, and document symbols).
 

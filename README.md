@@ -2,7 +2,7 @@
 
 **An experimental, zero-GC, data-oriented compute & GPU kernel language for Apple Silicon — featuring embeddable C / Rust / Python / Swift zero-copy libraries, capability-gated outbound C FFI, Miné Octagon static bounds verification, recursive RAII Drop + DWARF v4 debuggability, and a dual-tier Direct ARM64 + LLVM 22 / Metal 4 backend.**
 
-Repository: [`https://github.com/kiln-sh/Zelo`](https://github.com/kiln-sh/Zelo) · [15-Minute Tour](docs/TOUR.md) · [Architecture](docs/ARCHITECTURE.md) · [Security Model](SECURITY.md) · [Changelog](CHANGELOG.md)
+Repository: [`https://github.com/karosLi/zelo`](https://github.com/karosLi/zelo) · [15-Minute Tour](docs/TOUR.md) · [Architecture](docs/ARCHITECTURE.md) · [Security Model](SECURITY.md) · [Changelog](CHANGELOG.md)
 
 > **Project Maturity & Realistic Scope**: Zelo is an early-stage experimental compiler written in Rust with **zero external Cargo dependencies**. Its practical sweet spot is **embeddable Apple Silicon batch compute & GPU kernels** (SoA `table`, zero-copy `Slice<T>`, `View2D<T>`/`View3D<T>`, 16 KiB VM-page-aligned Unified Memory, Metal 4 simdgroup compute/GEMM) invoked from C, Rust, Python, or Swift hosts via `zelo build --lib`. It is **not** a general-purpose replacement for Rust/C++ or a desktop UI framework (it has no Objective-C/AppKit/CoreText/IME bindings, no Metal render/swapchain pipeline, and no async runtime).
 
@@ -149,7 +149,7 @@ Verified on Apple M5 Pro (`n = 8192` `f32`, `zero_copy=1`, `aligned_16k=1`, `max
 ### From Source (Zero External Cargo Dependencies)
 
 ```sh
-git clone https://github.com/kiln-sh/Zelo.git && cd Zelo
+git clone https://github.com/karosLi/zelo.git && cd Zelo
 cargo build --release
 cargo test --release --workspace
 ```
