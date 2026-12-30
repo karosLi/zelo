@@ -117,7 +117,7 @@ impl LspServer {
             "initialize" => {
                 let id_str = id.unwrap_or_else(|| "null".to_string());
                 vec![format!(
-                    "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"capabilities\":{{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"documentSymbolProvider\":true,\"inlayHintProvider\":true,\"completionProvider\":{{\"triggerCharacters\":[\".\",\":\"]}}}},\"serverInfo\":{{\"name\":\"zelo-lsp\",\"version\":\"1.7.0\"}}}}}}",
+                    "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"capabilities\":{{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"documentSymbolProvider\":true,\"inlayHintProvider\":true,\"completionProvider\":{{\"triggerCharacters\":[\".\",\":\"]}}}},\"serverInfo\":{{\"name\":\"zelo-lsp\",\"version\":\"1.8.0\"}}}}}}",
                     id_str
                 )]
             }
@@ -370,6 +370,24 @@ impl LspServer {
                     ef.abi,
                     ef.name,
                     format_extern_fn_sig(ef)
+                ));
+            }
+        }
+        for eff in &ws.merged_ast.effects {
+            if eff.span.line == line_1 {
+                let ops: Vec<String> = eff
+                    .ops
+                    .iter()
+                    .map(|op| format!("{} -> {}", op.name, format_type(&op.ret_ty)))
+                    .collect();
+                return Some(format!(
+                    "**effect `{}`** `{}`",
+                    eff.name,
+                    if ops.is_empty() {
+                        "(marker)".to_string()
+                    } else {
+                        ops.join(", ")
+                    }
                 ));
             }
         }
@@ -701,6 +719,9 @@ impl LspServer {
         let kws = [
             ("enum", "Tagged algebraic sum type with exhaustive match"),
             ("match", "Exhaustive pattern matching expression"),
+            ("effect", "Zero-cost monomorphized algebraic effect declaration"),
+            ("perform", "Invoke an algebraic effect operation"),
+            ("handle", "Handle algebraic effects via zero-alloc monomorphized clause"),
             (
                 "shared",
                 "On-chip Metal threadgroup shared-memory tile inside `gpu for`",
@@ -2093,6 +2114,26 @@ fn build_type_dot_completions(
                 2,
                 &format!("fn(mut self) -> MutPtr<{}> with ffi", et),
             );
+            push_unique("iter", 2, &format!("fn(self) -> Stream<{}> (fused zero-alloc)", et));
+            push_unique("map", 2, "fn(self, f: |x| -> y) -> Stream<y>");
+            push_unique("filter", 2, "fn(self, pred: |x| -> bool) -> Stream<T>");
+            push_unique("skip", 2, "fn(self, n: i64) -> Stream<T>");
+            push_unique("take", 2, "fn(self, n: i64) -> Stream<T>");
+            push_unique("enumerate", 2, "fn(self) -> Stream<(i64, T)>");
+            push_unique("inspect", 2, "fn(self, f: |x| -> void) -> Stream<T>");
+            push_unique("fold", 2, "fn(self, init: U, f: |acc, x| -> U) -> U");
+            push_unique("sum", 2, &format!("fn(self) -> {}", et));
+            push_unique("count", 2, "fn(self) -> i64");
+            push_unique("min_or", 2, &format!("fn(self, default: {}) -> {}", et, et));
+            push_unique("max_or", 2, &format!("fn(self, default: {}) -> {}", et, et));
+            push_unique("any", 2, "fn(self, pred: |x| -> bool) -> bool");
+            push_unique("all", 2, "fn(self, pred: |x| -> bool) -> bool");
+            push_unique("for_each", 2, "fn(self, f: |x| -> void) -> void");
+            push_unique("collect", 2, &format!("fn(self) -> Vec<{}>", et));
+            push_unique("par_sum", 2, &format!("fn(self) -> {} (multi-core)", et));
+            push_unique("par_count", 2, "fn(self, pred: |x| -> bool) -> i64 (multi-core)");
+            push_unique("par_min", 2, &format!("fn(self, default: {}) -> {} (multi-core)", et, et));
+            push_unique("par_max", 2, &format!("fn(self, default: {}) -> {} (multi-core)", et, et));
         }
         TypeExpr::Slice(elem) => {
             let et = format_type(elem);
@@ -2103,6 +2144,26 @@ fn build_type_dot_completions(
                 2,
                 &format!("fn(mut self) -> MutPtr<{}> with ffi", et),
             );
+            push_unique("iter", 2, &format!("fn(self) -> Stream<{}> (fused zero-alloc)", et));
+            push_unique("map", 2, "fn(self, f: |x| -> y) -> Stream<y>");
+            push_unique("filter", 2, "fn(self, pred: |x| -> bool) -> Stream<T>");
+            push_unique("skip", 2, "fn(self, n: i64) -> Stream<T>");
+            push_unique("take", 2, "fn(self, n: i64) -> Stream<T>");
+            push_unique("enumerate", 2, "fn(self) -> Stream<(i64, T)>");
+            push_unique("inspect", 2, "fn(self, f: |x| -> void) -> Stream<T>");
+            push_unique("fold", 2, "fn(self, init: U, f: |acc, x| -> U) -> U");
+            push_unique("sum", 2, &format!("fn(self) -> {}", et));
+            push_unique("count", 2, "fn(self) -> i64");
+            push_unique("min_or", 2, &format!("fn(self, default: {}) -> {}", et, et));
+            push_unique("max_or", 2, &format!("fn(self, default: {}) -> {}", et, et));
+            push_unique("any", 2, "fn(self, pred: |x| -> bool) -> bool");
+            push_unique("all", 2, "fn(self, pred: |x| -> bool) -> bool");
+            push_unique("for_each", 2, "fn(self, f: |x| -> void) -> void");
+            push_unique("collect", 2, &format!("fn(self) -> Vec<{}>", et));
+            push_unique("par_sum", 2, &format!("fn(self) -> {} (multi-core)", et));
+            push_unique("par_count", 2, "fn(self, pred: |x| -> bool) -> i64 (multi-core)");
+            push_unique("par_min", 2, &format!("fn(self, default: {}) -> {} (multi-core)", et, et));
+            push_unique("par_max", 2, &format!("fn(self, default: {}) -> {} (multi-core)", et, et));
         }
         TypeExpr::Map(k, v) => {
             let kt = format_type(k);
@@ -2129,6 +2190,12 @@ fn build_type_dot_completions(
         TypeExpr::Str => {
             push_unique("len", 2, "fn(self) -> i64");
             push_unique("as_ptr", 2, "fn(self) -> Ptr<u8> with ffi");
+            push_unique("bytes", 2, "fn(self) -> Stream<i64> (fused byte stream)");
+            push_unique("map", 2, "fn(self, f: |b: i64| -> y) -> Stream<y>");
+            push_unique("filter", 2, "fn(self, pred: |b: i64| -> bool) -> Stream<i64>");
+            push_unique("count", 2, "fn(self) -> i64");
+            push_unique("any", 2, "fn(self, pred: |b: i64| -> bool) -> bool");
+            push_unique("all", 2, "fn(self, pred: |b: i64| -> bool) -> bool");
         }
         TypeExpr::Named { name, type_args } => {
             if matches!(name.as_str(), "Ptr" | "MutPtr") {
@@ -2768,6 +2835,9 @@ fn build_document_symbols(src: &str) -> Vec<String> {
     }
     for tr in &ast.traits {
         push_sym(&mut syms, &tr.name, 11, "trait", tr.span);
+    }
+    for eff in &ast.effects {
+        push_sym(&mut syms, &eff.name, 11, "effect", eff.span);
     }
     for c in &ast.consts {
         push_sym(

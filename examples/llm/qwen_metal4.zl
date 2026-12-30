@@ -14,6 +14,7 @@
 //   zelo build --release examples/llm/qwen_metal4.zl -o /tmp/zelo_llm
 //   /tmp/zelo_llm <model.safetensors> <tokenizer.txt> "<prompt>" [max_new] [temp_milli] [top_p_milli] [stream]
 
+use ./gguf as gg
 use ./safetensors as st
 use ./tokenizer as tok
 use std.fs
@@ -695,56 +696,140 @@ fn sample_token(
 }
 
 fn main() -> i64 with io, env, clock, fs.Read {
-    if arg_count() < 4 {
-        println_str("usage: qwen_metal4 <model.safetensors> <tokenizer.txt> <prompt> [max_new] [temp_milli] [top_p_milli] [stream]")
+    if arg_count() < 3 {
+        println_str("usage: qwen_metal4 <model.gguf> <prompt> [max_new] [temp_milli] [top_p_milli] [stream] [chat_mode]")
+        println_str("       qwen_metal4 <model.safetensors> <tokenizer.txt> <prompt> [max_new] [temp_milli] [top_p_milli] [stream] [chat_mode]")
         return 1
     }
     let model_path = arg_str(1)
-    let tok_path = arg_str(2)
-    let prompt = arg_str(3)
-    let max_new: i64 = if arg_count() > 4 { arg_i64(4) } else { 16 }
-    let temp_milli: i64 = if arg_count() > 5 { arg_i64(5) } else { 0 }
-    let top_p_milli: i64 = if arg_count() > 6 { arg_i64(6) } else { 900 }
-    let stream: i64 = if arg_count() > 7 { arg_i64(7) } else { 0 }
-    let chat_mode: i64 = if arg_count() > 8 { arg_i64(8) } else { 0 }
-
-    // 1. Parse Safetensors header & model hyperparameters
-    let t_load0 = clock_ns()
-    let hlen = st.st_header_len(model_path)
-    if hlen <= 0 {
-        println_str(f"error: failed to read safetensors header from {model_path}")
-        return 1
+    let is_gguf = gg.is_gguf_file(model_path)
+    var tok_path = ""
+    var prompt = ""
+    var opt_base: i64 = 4
+    if is_gguf {
+        let has_explicit_tok = arg_count() >= 4 && (arg_str(2) == "auto" || fs.exists(arg_str(2)))
+        if has_explicit_tok {
+            tok_path = arg_str(2)
+            prompt = arg_str(3)
+            opt_base = 4
+        } else {
+            tok_path = "auto"
+            prompt = arg_str(2)
+            opt_base = 3
+        }
+    } else {
+        if arg_count() < 4 {
+            println_str("usage: qwen_metal4 <model.safetensors> <tokenizer.txt> <prompt> [max_new] [temp_milli] [top_p_milli] [stream]")
+            return 1
+        }
+        tok_path = arg_str(2)
+        prompt = arg_str(3)
+        opt_base = 4
     }
-    let header = st.st_read_header(model_path, hlen)
-    let data_base = 8 + hlen
+    let max_new: i64 = if arg_count() > opt_base { arg_i64(opt_base) } else { 16 }
+    let temp_milli: i64 = if arg_count() > opt_base + 1 { arg_i64(opt_base + 1) } else { 0 }
+    let top_p_milli: i64 = if arg_count() > opt_base + 2 { arg_i64(opt_base + 2) } else { 900 }
+    let stream: i64 = if arg_count() > opt_base + 3 { arg_i64(opt_base + 3) } else { 0 }
+    let chat_mode: i64 = if arg_count() > opt_base + 4 { arg_i64(opt_base + 4) } else { 0 }
 
-    let d_model = st.st_meta_i64(header, "d_model")
-    let n_layers = st.st_meta_i64(header, "n_layers")
-    let n_heads = st.st_meta_i64(header, "n_heads")
-    let n_kv_heads = st.st_meta_i64(header, "n_kv_heads")
-    let head_dim = st.st_meta_i64(header, "head_dim")
-    let d_ff = st.st_meta_i64(header, "d_ff")
-    let vocab_size = st.st_meta_i64(header, "vocab_size")
-    let rope_theta = st.st_meta_i64(header, "rope_theta")
-    let bos_id = st.st_meta_i64(header, "bos_id")
-    let eos_id = st.st_meta_i64(header, "eos_id")
-    let quant_q4 = st.st_meta_i64(header, "quant_q4") == 1
-    let quant_q8 = !quant_q4 && st.st_meta_i64(header, "quant_q8") == 1
-    let has_qkv_bias = st.st_meta_i64(header, "has_qkv_bias") == 1
-    let tie_emb = st.st_meta_i64(header, "tie_word_embeddings") == 1
-    let eps_e6_raw = st.st_meta_i64(header, "rms_norm_eps_e6")
-    let rms_eps: f32 = if eps_e6_raw > 0 { (eps_e6_raw as f32) * 0.000001 } else { 0.00001 }
-    let rope_neox: i64 = if st.st_meta_i64(header, "rope_neox") == 1 { 1 } else { 0 }
+    // 1. Parse GGUF v2/v3 or Safetensors header & model hyperparameters
+    let t_load0 = clock_ns()
+    var g_handle: i64 = 0
+    var hlen: i64 = 0
+    var header = ""
+    var data_base: i64 = 0
+    var d_model: i64 = 0
+    var n_layers: i64 = 0
+    var n_heads: i64 = 0
+    var n_kv_heads: i64 = 0
+    var head_dim: i64 = 0
+    var d_ff: i64 = 0
+    var vocab_size: i64 = 0
+    var rope_theta: i64 = 10000
+    var bos_id: i64 = 1
+    var eos_id: i64 = 2
+    var quant_q4 = false
+    var quant_q8 = false
+    var has_qkv_bias = false
+    var tie_emb = false
+    var rms_eps: f32 = 0.00001
+    var rope_neox: i64 = 1
+    var use_f16_kv = false
+    var quant_tied_flag = false
+
+    if is_gguf {
+        g_handle = gguf_open(model_path)
+        if g_handle <= 0 {
+            println_str(f"error: failed to open GGUF model {model_path}")
+            return 1
+        }
+        let arch = gguf_meta_str(g_handle, "general.architecture")
+        d_model = gguf_meta_i64(g_handle, f"{arch}.embedding_length", 0)
+        n_layers = gguf_meta_i64(g_handle, f"{arch}.block_count", 0)
+        n_heads = gguf_meta_i64(g_handle, f"{arch}.attention.head_count", 0)
+        n_kv_heads = gguf_meta_i64(g_handle, f"{arch}.attention.head_count_kv", n_heads)
+        head_dim = if n_heads > 0 { d_model / n_heads } else { 0 }
+        d_ff = gguf_meta_i64(g_handle, f"{arch}.feed_forward_length", 0)
+        vocab_size = gguf_tensor_dim(g_handle, "token_embd.weight", 1)
+        let theta_f = gguf_meta_f64(g_handle, f"{arch}.rope.freq_base", 10000.0)
+        rope_theta = theta_f as i64
+        bos_id = gguf_meta_i64(g_handle, "tokenizer.ggml.bos_token_id", 1)
+        eos_id = gguf_meta_i64(g_handle, "tokenizer.ggml.eos_token_id", 2)
+        let qmode = gguf_quant_mode(g_handle)
+        quant_q4 = qmode == 4
+        quant_q8 = qmode == 8
+        has_qkv_bias = gguf_has_tensor(g_handle, "blk.0.attn_q.bias")
+        tie_emb = !gguf_has_tensor(g_handle, "output.weight")
+        let eps_f = gguf_meta_f64(g_handle, f"{arch}.attention.layer_norm_rms_epsilon", 0.00001)
+        rms_eps = if eps_f > 0.0 { eps_f as f32 } else { 0.00001 }
+        // In GGUF, llama.cpp stores `llama` Q/K rows interleaved (adjacent pairs => rope_neox = 0),
+        // while `qwen2` uses NeoX split-half RoPE (rope_neox = 1).
+        rope_neox = if arch == "llama" { 0 } else { 1 }
+        use_f16_kv = true
+        quant_tied_flag = tie_emb && (quant_q4 || quant_q8) && ((vocab_size % 32) == 0)
+    } else {
+        hlen = st.st_header_len(model_path)
+        if hlen <= 0 {
+            println_str(f"error: failed to read safetensors header from {model_path}")
+            return 1
+        }
+        header = st.st_read_header(model_path, hlen)
+        data_base = 8 + hlen
+        d_model = st.st_meta_i64(header, "d_model")
+        n_layers = st.st_meta_i64(header, "n_layers")
+        n_heads = st.st_meta_i64(header, "n_heads")
+        n_kv_heads = st.st_meta_i64(header, "n_kv_heads")
+        head_dim = st.st_meta_i64(header, "head_dim")
+        d_ff = st.st_meta_i64(header, "d_ff")
+        vocab_size = st.st_meta_i64(header, "vocab_size")
+        rope_theta = st.st_meta_i64(header, "rope_theta")
+        bos_id = st.st_meta_i64(header, "bos_id")
+        eos_id = st.st_meta_i64(header, "eos_id")
+        quant_q4 = st.st_meta_i64(header, "quant_q4") == 1
+        quant_q8 = !quant_q4 && st.st_meta_i64(header, "quant_q8") == 1
+        has_qkv_bias = st.st_meta_i64(header, "has_qkv_bias") == 1
+        tie_emb = st.st_meta_i64(header, "tie_word_embeddings") == 1
+        let eps_e6_raw = st.st_meta_i64(header, "rms_norm_eps_e6")
+        rms_eps = if eps_e6_raw > 0 { (eps_e6_raw as f32) * 0.000001 } else { 0.00001 }
+        rope_neox = if st.st_meta_i64(header, "rope_neox") == 1 { 1 } else { 0 }
+        use_f16_kv = st.st_meta_i64(header, "kv_f16") == 1
+        quant_tied_flag = tie_emb && (quant_q4 || quant_q8) && ((vocab_size % 32) == 0) && st.st_meta_i64(header, "quant_tied_lm_head") == 1
+    }
 
     let kv_dim = n_kv_heads * head_dim
     let log_theta = ln_f32(rope_theta as f32)
 
-    // 2. Load BPE tokenizer & encode prompt
+    // 2. Load BPE tokenizer (directly from GGUF KV metadata or tokenizer.txt) & encode prompt
     var id_to_tok = Vec<str>::with_capacity(vocab_size + 8)
     let tok_to_id = Map<str, i64>::with_capacity(vocab_size * 2)
     let merge_rank = Map<i64, i64>::with_capacity(vocab_size * 2)
     let merge_to = Map<i64, i64>::with_capacity(vocab_size * 2)
-    let loaded_vocab = tok.tok_load(tok_path, mut id_to_tok, tok_to_id, merge_rank, merge_to)
+    let loaded_vocab = if is_gguf && tok_path == "auto" {
+        let bpe_txt = gguf_export_bpe_text(g_handle)
+        tok.tok_load_str(bpe_txt, mut id_to_tok, tok_to_id, merge_rank, merge_to)
+    } else {
+        tok.tok_load(tok_path, mut id_to_tok, tok_to_id, merge_rank, merge_to)
+    }
 
     var all_ids = Vec<i64>::with_capacity(512 + max_new)
     let prompt_len = if chat_mode == 1 {
@@ -754,13 +839,19 @@ fn main() -> i64 with io, env, clock, fs.Read {
     }
     let max_seq = prompt_len + max_new + 8
 
-    // 3. Stream Safetensors weights into 16 KiB VM-page-aligned Unified Memory (zero-copy Metal 4!)
-    let embed_f16 = st.st_load_f16(model_path, data_base, header, "model.embed_tokens.weight")
-    let final_norm = st.st_load_f32(model_path, data_base, header, "model.norm.weight")
+    // 3. Stream GGUF or Safetensors weights into 16 KiB VM-page-aligned Unified Memory (zero-copy Metal 4!)
+    var embed_f16 = Vec<f16>::zeroed(if is_gguf { vocab_size * d_model } else { 1 })
+    var final_norm = Vec<f32>::zeroed(if is_gguf { d_model } else { 1 })
+    if is_gguf {
+        let _le = gguf_load_embed_f16_into(embed_f16, 0, g_handle, "token_embd.weight")
+        let _ln = gguf_load_1d_f32_into(final_norm, 0, g_handle, "output_norm.weight")
+    } else {
+        embed_f16 = st.st_load_f16(model_path, data_base, header, "model.embed_tokens.weight")
+        final_norm = st.st_load_f32(model_path, data_base, header, "model.norm.weight")
+    }
 
     let is_quant = quant_q8 || quant_q4
-    let use_f16_kv = st.st_meta_i64(header, "kv_f16") == 1
-    let quant_tied = tie_emb && is_quant && ((vocab_size % 32) == 0) && st.st_meta_i64(header, "quant_tied_lm_head") == 1
+    let quant_tied = quant_tied_flag
     let use_quant_lm = is_quant && (!tie_emb || quant_tied)
     var lm_head_f16 = Vec<f16>::zeroed(if !use_quant_lm { d_model * vocab_size } else { 1 })
     var lm_head_q = Vec<u8>::zeroed(if quant_q4 && use_quant_lm { d_model * (vocab_size / 2) } else if quant_q8 && use_quant_lm { d_model * vocab_size } else { 1 })
@@ -773,6 +864,14 @@ fn main() -> i64 with io, env, clock, fs.Read {
             quantize_tied_lm_q8(mut lm_head_q, mut lm_head_sc, embed_f16, vocab_size, d_model)
         } else {
             transpose_f16_2d(mut lm_head_f16, embed_f16, vocab_size, d_model)
+        }
+    } else if is_gguf {
+        if quant_q4 {
+            let _lh = gguf_load_mat_q4_into(lm_head_q, 0, lm_head_sc, 0, g_handle, "output.weight")
+        } else if quant_q8 {
+            let _lh = gguf_load_mat_q8_into(lm_head_q, 0, lm_head_sc, 0, g_handle, "output.weight")
+        } else {
+            let _lh = gguf_load_mat_f16_into(lm_head_f16, 0, g_handle, "output.weight")
         }
     } else if quant_q4 {
         st.st_load_u8_into(mut lm_head_q, 0, model_path, data_base, header, "lm_head.weight.q4")
@@ -845,51 +944,102 @@ fn main() -> i64 with io, env, clock, fs.Read {
 
     let q_ext = if quant_q4 { "q4" } else { "q8" }
     for layer in 0..n_layers {
-        st.st_load_f32_into(mut gamma1_all, layer * d_model, model_path, data_base, header, f"model.layers.{layer}.input_layernorm.weight")
-        st.st_load_f32_into(mut gamma2_all, layer * d_model, model_path, data_base, header, f"model.layers.{layer}.post_attention_layernorm.weight")
-        if has_qkv_bias {
-            st.st_load_f32_into(mut bq_all, layer * d_model, model_path, data_base, header, f"model.layers.{layer}.self_attn.q_proj.bias")
-            st.st_load_f32_into(mut bk_all, layer * kv_dim, model_path, data_base, header, f"model.layers.{layer}.self_attn.k_proj.bias")
-            st.st_load_f32_into(mut bv_all, layer * kv_dim, model_path, data_base, header, f"model.layers.{layer}.self_attn.v_proj.bias")
-        }
-        if is_quant {
-            st.st_load_u8_into(mut stg_wq_q, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.q_proj.weight.{q_ext}")
-            st.st_load_f16_into(mut stg_wq_sc, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.q_proj.weight.scale")
-            st.st_load_u8_into(mut stg_wk_q, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.k_proj.weight.{q_ext}")
-            st.st_load_f16_into(mut stg_wk_sc, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.k_proj.weight.scale")
-            st.st_load_u8_into(mut stg_wv_q, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.v_proj.weight.{q_ext}")
-            st.st_load_f16_into(mut stg_wv_sc, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.v_proj.weight.scale")
-            pack_qkv_u8(mut wqkv_q, layer * d_model * (qkv_dim / q_div), stg_wq_q, stg_wk_q, stg_wv_q, d_model, d_model / q_div, kv_dim / q_div)
-            pack_qkv_f16(mut wqkv_sc, layer * d_model * (qkv_dim / 32), stg_wq_sc, stg_wk_sc, stg_wv_sc, d_model, d_model / 32, kv_dim / 32)
-
-            st.st_load_u8_into(mut wo_q, layer * d_model * (d_model / q_div), model_path, data_base, header, f"model.layers.{layer}.self_attn.o_proj.weight.{q_ext}")
-            st.st_load_f16_into(mut wo_sc, layer * d_model * (d_model / 32), model_path, data_base, header, f"model.layers.{layer}.self_attn.o_proj.weight.scale")
-
-            st.st_load_u8_into(mut stg_wg_q, 0, model_path, data_base, header, f"model.layers.{layer}.mlp.gate_proj.weight.{q_ext}")
-            st.st_load_f16_into(mut stg_wg_sc, 0, model_path, data_base, header, f"model.layers.{layer}.mlp.gate_proj.weight.scale")
-            st.st_load_u8_into(mut stg_wu_q, 0, model_path, data_base, header, f"model.layers.{layer}.mlp.up_proj.weight.{q_ext}")
-            st.st_load_f16_into(mut stg_wu_sc, 0, model_path, data_base, header, f"model.layers.{layer}.mlp.up_proj.weight.scale")
-            pack_gu_u8(mut wgu_q, layer * d_model * (gu_dim / q_div), stg_wg_q, stg_wu_q, d_model, d_ff / q_div)
-            pack_gu_f16(mut wgu_sc, layer * d_model * (gu_dim / 32), stg_wg_sc, stg_wu_sc, d_model, d_ff / 32)
-
-            st.st_load_u8_into(mut wd_q, layer * d_ff * (d_model / q_div), model_path, data_base, header, f"model.layers.{layer}.mlp.down_proj.weight.{q_ext}")
-            st.st_load_f16_into(mut wd_sc, layer * d_ff * (d_model / 32), model_path, data_base, header, f"model.layers.{layer}.mlp.down_proj.weight.scale")
-            gpu_sync()
+        if is_gguf {
+            let _g1 = gguf_load_1d_f32_into(gamma1_all, layer * d_model, g_handle, f"blk.{layer}.attn_norm.weight")
+            let _g2 = gguf_load_1d_f32_into(gamma2_all, layer * d_model, g_handle, f"blk.{layer}.ffn_norm.weight")
+            if has_qkv_bias {
+                let _bq = gguf_load_1d_f32_into(bq_all, layer * d_model, g_handle, f"blk.{layer}.attn_q.bias")
+                let _bk = gguf_load_1d_f32_into(bk_all, layer * kv_dim, g_handle, f"blk.{layer}.attn_k.bias")
+                let _bv = gguf_load_1d_f32_into(bv_all, layer * kv_dim, g_handle, f"blk.{layer}.attn_v.bias")
+            }
+            if quant_q4 {
+                let _q1 = gguf_load_mat_q4_into(stg_wq_q, 0, stg_wq_sc, 0, g_handle, f"blk.{layer}.attn_q.weight")
+                let _k1 = gguf_load_mat_q4_into(stg_wk_q, 0, stg_wk_sc, 0, g_handle, f"blk.{layer}.attn_k.weight")
+                let _v1 = gguf_load_mat_q4_into(stg_wv_q, 0, stg_wv_sc, 0, g_handle, f"blk.{layer}.attn_v.weight")
+                pack_qkv_u8(mut wqkv_q, layer * d_model * (qkv_dim / q_div), stg_wq_q, stg_wk_q, stg_wv_q, d_model, d_model / q_div, kv_dim / q_div)
+                pack_qkv_f16(mut wqkv_sc, layer * d_model * (qkv_dim / 32), stg_wq_sc, stg_wk_sc, stg_wv_sc, d_model, d_model / 32, kv_dim / 32)
+                let _o1 = gguf_load_mat_q4_into(wo_q, layer * d_model * (d_model / q_div), wo_sc, layer * d_model * (d_model / 32), g_handle, f"blk.{layer}.attn_output.weight")
+                let _fg = gguf_load_mat_q4_into(stg_wg_q, 0, stg_wg_sc, 0, g_handle, f"blk.{layer}.ffn_gate.weight")
+                let _fu = gguf_load_mat_q4_into(stg_wu_q, 0, stg_wu_sc, 0, g_handle, f"blk.{layer}.ffn_up.weight")
+                pack_gu_u8(mut wgu_q, layer * d_model * (gu_dim / q_div), stg_wg_q, stg_wu_q, d_model, d_ff / q_div)
+                pack_gu_f16(mut wgu_sc, layer * d_model * (gu_dim / 32), stg_wg_sc, stg_wu_sc, d_model, d_ff / 32)
+                let _fd = gguf_load_mat_q4_into(wd_q, layer * d_ff * (d_model / q_div), wd_sc, layer * d_ff * (d_model / 32), g_handle, f"blk.{layer}.ffn_down.weight")
+                gpu_sync()
+            } else if quant_q8 {
+                let _q1 = gguf_load_mat_q8_into(stg_wq_q, 0, stg_wq_sc, 0, g_handle, f"blk.{layer}.attn_q.weight")
+                let _k1 = gguf_load_mat_q8_into(stg_wk_q, 0, stg_wk_sc, 0, g_handle, f"blk.{layer}.attn_k.weight")
+                let _v1 = gguf_load_mat_q8_into(stg_wv_q, 0, stg_wv_sc, 0, g_handle, f"blk.{layer}.attn_v.weight")
+                pack_qkv_u8(mut wqkv_q, layer * d_model * (qkv_dim / q_div), stg_wq_q, stg_wk_q, stg_wv_q, d_model, d_model / q_div, kv_dim / q_div)
+                pack_qkv_f16(mut wqkv_sc, layer * d_model * (qkv_dim / 32), stg_wq_sc, stg_wk_sc, stg_wv_sc, d_model, d_model / 32, kv_dim / 32)
+                let _o1 = gguf_load_mat_q8_into(wo_q, layer * d_model * (d_model / q_div), wo_sc, layer * d_model * (d_model / 32), g_handle, f"blk.{layer}.attn_output.weight")
+                let _fg = gguf_load_mat_q8_into(stg_wg_q, 0, stg_wg_sc, 0, g_handle, f"blk.{layer}.ffn_gate.weight")
+                let _fu = gguf_load_mat_q8_into(stg_wu_q, 0, stg_wu_sc, 0, g_handle, f"blk.{layer}.ffn_up.weight")
+                pack_gu_u8(mut wgu_q, layer * d_model * (gu_dim / q_div), stg_wg_q, stg_wu_q, d_model, d_ff / q_div)
+                pack_gu_f16(mut wgu_sc, layer * d_model * (gu_dim / 32), stg_wg_sc, stg_wu_sc, d_model, d_ff / 32)
+                let _fd = gguf_load_mat_q8_into(wd_q, layer * d_ff * (d_model / q_div), wd_sc, layer * d_ff * (d_model / 32), g_handle, f"blk.{layer}.ffn_down.weight")
+                gpu_sync()
+            } else {
+                let _q1 = gguf_load_mat_f16_into(stg_wq_f16, 0, g_handle, f"blk.{layer}.attn_q.weight")
+                let _k1 = gguf_load_mat_f16_into(stg_wk_f16, 0, g_handle, f"blk.{layer}.attn_k.weight")
+                let _v1 = gguf_load_mat_f16_into(stg_wv_f16, 0, g_handle, f"blk.{layer}.attn_v.weight")
+                pack_qkv_f16(mut wqkv_f16, layer * d_model * qkv_dim, stg_wq_f16, stg_wk_f16, stg_wv_f16, d_model, d_model, kv_dim)
+                let _o1 = gguf_load_mat_f16_into(wo_f16, layer * d_model * d_model, g_handle, f"blk.{layer}.attn_output.weight")
+                let _fg = gguf_load_mat_f16_into(stg_wg_f16, 0, g_handle, f"blk.{layer}.ffn_gate.weight")
+                let _fu = gguf_load_mat_f16_into(stg_wu_f16, 0, g_handle, f"blk.{layer}.ffn_up.weight")
+                pack_gu_f16(mut wgu_f16, layer * d_model * gu_dim, stg_wg_f16, stg_wu_f16, d_model, d_ff)
+                let _fd = gguf_load_mat_f16_into(wd_f16, layer * d_ff * d_model, g_handle, f"blk.{layer}.ffn_down.weight")
+                gpu_sync()
+            }
         } else {
-            st.st_load_f16_into(mut stg_wq_f16, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.q_proj.weight")
-            st.st_load_f16_into(mut stg_wk_f16, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.k_proj.weight")
-            st.st_load_f16_into(mut stg_wv_f16, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.v_proj.weight")
-            pack_qkv_f16(mut wqkv_f16, layer * d_model * qkv_dim, stg_wq_f16, stg_wk_f16, stg_wv_f16, d_model, d_model, kv_dim)
+            st.st_load_f32_into(mut gamma1_all, layer * d_model, model_path, data_base, header, f"model.layers.{layer}.input_layernorm.weight")
+            st.st_load_f32_into(mut gamma2_all, layer * d_model, model_path, data_base, header, f"model.layers.{layer}.post_attention_layernorm.weight")
+            if has_qkv_bias {
+                st.st_load_f32_into(mut bq_all, layer * d_model, model_path, data_base, header, f"model.layers.{layer}.self_attn.q_proj.bias")
+                st.st_load_f32_into(mut bk_all, layer * kv_dim, model_path, data_base, header, f"model.layers.{layer}.self_attn.k_proj.bias")
+                st.st_load_f32_into(mut bv_all, layer * kv_dim, model_path, data_base, header, f"model.layers.{layer}.self_attn.v_proj.bias")
+            }
+            if is_quant {
+                st.st_load_u8_into(mut stg_wq_q, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.q_proj.weight.{q_ext}")
+                st.st_load_f16_into(mut stg_wq_sc, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.q_proj.weight.scale")
+                st.st_load_u8_into(mut stg_wk_q, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.k_proj.weight.{q_ext}")
+                st.st_load_f16_into(mut stg_wk_sc, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.k_proj.weight.scale")
+                st.st_load_u8_into(mut stg_wv_q, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.v_proj.weight.{q_ext}")
+                st.st_load_f16_into(mut stg_wv_sc, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.v_proj.weight.scale")
+                pack_qkv_u8(mut wqkv_q, layer * d_model * (qkv_dim / q_div), stg_wq_q, stg_wk_q, stg_wv_q, d_model, d_model / q_div, kv_dim / q_div)
+                pack_qkv_f16(mut wqkv_sc, layer * d_model * (qkv_dim / 32), stg_wq_sc, stg_wk_sc, stg_wv_sc, d_model, d_model / 32, kv_dim / 32)
 
-            st.st_load_f16_into(mut wo_f16, layer * d_model * d_model, model_path, data_base, header, f"model.layers.{layer}.self_attn.o_proj.weight")
+                st.st_load_u8_into(mut wo_q, layer * d_model * (d_model / q_div), model_path, data_base, header, f"model.layers.{layer}.self_attn.o_proj.weight.{q_ext}")
+                st.st_load_f16_into(mut wo_sc, layer * d_model * (d_model / 32), model_path, data_base, header, f"model.layers.{layer}.self_attn.o_proj.weight.scale")
 
-            st.st_load_f16_into(mut stg_wg_f16, 0, model_path, data_base, header, f"model.layers.{layer}.mlp.gate_proj.weight")
-            st.st_load_f16_into(mut stg_wu_f16, 0, model_path, data_base, header, f"model.layers.{layer}.mlp.up_proj.weight")
-            pack_gu_f16(mut wgu_f16, layer * d_model * gu_dim, stg_wg_f16, stg_wu_f16, d_model, d_ff)
+                st.st_load_u8_into(mut stg_wg_q, 0, model_path, data_base, header, f"model.layers.{layer}.mlp.gate_proj.weight.{q_ext}")
+                st.st_load_f16_into(mut stg_wg_sc, 0, model_path, data_base, header, f"model.layers.{layer}.mlp.gate_proj.weight.scale")
+                st.st_load_u8_into(mut stg_wu_q, 0, model_path, data_base, header, f"model.layers.{layer}.mlp.up_proj.weight.{q_ext}")
+                st.st_load_f16_into(mut stg_wu_sc, 0, model_path, data_base, header, f"model.layers.{layer}.mlp.up_proj.weight.scale")
+                pack_gu_u8(mut wgu_q, layer * d_model * (gu_dim / q_div), stg_wg_q, stg_wu_q, d_model, d_ff / q_div)
+                pack_gu_f16(mut wgu_sc, layer * d_model * (gu_dim / 32), stg_wg_sc, stg_wu_sc, d_model, d_ff / 32)
 
-            st.st_load_f16_into(mut wd_f16, layer * d_ff * d_model, model_path, data_base, header, f"model.layers.{layer}.mlp.down_proj.weight")
-            gpu_sync()
+                st.st_load_u8_into(mut wd_q, layer * d_ff * (d_model / q_div), model_path, data_base, header, f"model.layers.{layer}.mlp.down_proj.weight.{q_ext}")
+                st.st_load_f16_into(mut wd_sc, layer * d_ff * (d_model / 32), model_path, data_base, header, f"model.layers.{layer}.mlp.down_proj.weight.scale")
+                gpu_sync()
+            } else {
+                st.st_load_f16_into(mut stg_wq_f16, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.q_proj.weight")
+                st.st_load_f16_into(mut stg_wk_f16, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.k_proj.weight")
+                st.st_load_f16_into(mut stg_wv_f16, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.v_proj.weight")
+                pack_qkv_f16(mut wqkv_f16, layer * d_model * qkv_dim, stg_wq_f16, stg_wk_f16, stg_wv_f16, d_model, d_model, kv_dim)
+
+                st.st_load_f16_into(mut wo_f16, layer * d_model * d_model, model_path, data_base, header, f"model.layers.{layer}.self_attn.o_proj.weight")
+
+                st.st_load_f16_into(mut stg_wg_f16, 0, model_path, data_base, header, f"model.layers.{layer}.mlp.gate_proj.weight")
+                st.st_load_f16_into(mut stg_wu_f16, 0, model_path, data_base, header, f"model.layers.{layer}.mlp.up_proj.weight")
+                pack_gu_f16(mut wgu_f16, layer * d_model * gu_dim, stg_wg_f16, stg_wu_f16, d_model, d_ff)
+
+                st.st_load_f16_into(mut wd_f16, layer * d_ff * d_model, model_path, data_base, header, f"model.layers.{layer}.mlp.down_proj.weight")
+                gpu_sync()
+            }
         }
+    }
+    if is_gguf {
+        gguf_close(g_handle)
     }
     if tie_emb {
         gpu_sync()

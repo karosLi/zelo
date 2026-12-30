@@ -852,6 +852,20 @@ declare i64 @zelo_regex_count_matches_slice(i64, ptr, i64)
 declare i64 @zelo_regex_count_lines_slice(i64, ptr, i64)
 declare i64 @zelo_regex_par_count_lines_slice(i64, ptr, i64)
 declare i64 @zelo_regex_grep_file_count(i64, ptr)
+declare i64 @zelo_gguf_open(ptr)
+declare void @zelo_gguf_close(i64)
+declare i64 @zelo_gguf_meta_i64(i64, ptr, i64)
+declare double @zelo_gguf_meta_f64(i64, ptr, double)
+declare ptr @zelo_gguf_meta_str(i64, ptr)
+declare i8 @zelo_gguf_has_tensor(i64, ptr)
+declare i64 @zelo_gguf_tensor_dim(i64, ptr, i64)
+declare i64 @zelo_gguf_quant_mode(i64)
+declare ptr @zelo_gguf_export_bpe_text(i64)
+declare i64 @zelo_gguf_load_1d_f32_into(ptr, i64, i64, ptr)
+declare i64 @zelo_gguf_load_embed_f16_into(ptr, i64, i64, ptr)
+declare i64 @zelo_gguf_load_mat_f16_into(ptr, i64, i64, ptr)
+declare i64 @zelo_gguf_load_mat_q8_into(ptr, i64, ptr, i64, i64, ptr)
+declare i64 @zelo_gguf_load_mat_q4_into(ptr, i64, ptr, i64, i64, ptr)
 declare void @abort()
 declare ptr @zelo_json_query_path_str(ptr, i64, ptr)
 declare i64 @zelo_json_query_path_i64(ptr, i64, ptr, i64)
@@ -5211,6 +5225,17 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let _ = writeln!(self.body, "  {} = call i64 @zelo_str_byte_at(ptr {}, i64 {})", r, s, idx);
                 return r;
             }
+            "str_byte_unchecked" => {
+                let s = self.emit_expr(&args[0].1);
+                let idx = self.emit_expr(&args[1].1);
+                let p = self.fresh_tmp();
+                let b = self.fresh_tmp();
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = getelementptr inbounds i8, ptr {}, i64 {}", p, s, idx);
+                let _ = writeln!(self.body, "  {} = load i8, ptr {}", b, p);
+                let _ = writeln!(self.body, "  {} = zext i8 {} to i64", r, b);
+                return r;
+            }
             "str_from_byte" => {
                 let b = self.emit_expr(&args[0].1);
                 let r = self.fresh_tmp();
@@ -5716,6 +5741,124 @@ impl<'a, 'b> FnGen<'a, 'b> {
                 let p = self.emit_expr(&args[1].1);
                 let r = self.fresh_tmp();
                 let _ = writeln!(self.body, "  {} = call i64 @zelo_regex_grep_file_count(i64 {}, ptr {})", r, h, p);
+                return r;
+            }
+            "gguf_open" => {
+                let p = self.emit_expr(&args[0].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_gguf_open(ptr {})", r, p);
+                return r;
+            }
+            "gguf_close" => {
+                let h = self.emit_expr(&args[0].1);
+                let _ = writeln!(self.body, "  call void @zelo_gguf_close(i64 {})", h);
+                return "void".into();
+            }
+            "gguf_meta_i64" => {
+                let h = self.emit_expr(&args[0].1);
+                let k = self.emit_expr(&args[1].1);
+                let d = self.emit_expr(&args[2].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_gguf_meta_i64(i64 {}, ptr {}, i64 {})", r, h, k, d);
+                return r;
+            }
+            "gguf_meta_f64" => {
+                let h = self.emit_expr(&args[0].1);
+                let k = self.emit_expr(&args[1].1);
+                let d = self.emit_expr(&args[2].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call double @zelo_gguf_meta_f64(i64 {}, ptr {}, double {})", r, h, k, d);
+                return r;
+            }
+            "gguf_meta_str" => {
+                let h = self.emit_expr(&args[0].1);
+                let k = self.emit_expr(&args[1].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call ptr @zelo_gguf_meta_str(i64 {}, ptr {})", r, h, k);
+                return r;
+            }
+            "gguf_has_tensor" => {
+                let h = self.emit_expr(&args[0].1);
+                let n = self.emit_expr(&args[1].1);
+                let r8 = self.fresh_tmp();
+                let r1 = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i8 @zelo_gguf_has_tensor(i64 {}, ptr {})", r8, h, n);
+                let _ = writeln!(self.body, "  {} = icmp ne i8 {}, 0", r1, r8);
+                return r1;
+            }
+            "gguf_tensor_dim" => {
+                let h = self.emit_expr(&args[0].1);
+                let n = self.emit_expr(&args[1].1);
+                let a = self.emit_expr(&args[2].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_gguf_tensor_dim(i64 {}, ptr {}, i64 {})", r, h, n, a);
+                return r;
+            }
+            "gguf_quant_mode" => {
+                let h = self.emit_expr(&args[0].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 @zelo_gguf_quant_mode(i64 {})", r, h);
+                return r;
+            }
+            "gguf_export_bpe_text" => {
+                let h = self.emit_expr(&args[0].1);
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call ptr @zelo_gguf_export_bpe_text(i64 {})", r, h);
+                return r;
+            }
+            "gguf_load_1d_f32_into" | "gguf_load_embed_f16_into" | "gguf_load_mat_f16_into" if args.len() == 4 => {
+                let vec_ptr = if let HirExprKind::Var(n) = &args[0].1.kind {
+                    self.locals[n].ptr.clone()
+                } else {
+                    let vv = self.emit_expr(&args[0].1);
+                    let sl = self.alloca_entry("gguf_vec", &args[0].1.ty);
+                    let _ = writeln!(self.body, "  store %ZeloVec {}, ptr {}", vv, sl);
+                    sl
+                };
+                let dst_off = self.emit_expr(&args[1].1);
+                let h = self.emit_expr(&args[2].1);
+                let name = self.emit_expr(&args[3].1);
+                let rt = match callee {
+                    "gguf_load_1d_f32_into" => "@zelo_gguf_load_1d_f32_into",
+                    "gguf_load_embed_f16_into" => "@zelo_gguf_load_embed_f16_into",
+                    _ => "@zelo_gguf_load_mat_f16_into",
+                };
+                let r = self.fresh_tmp();
+                let _ = writeln!(self.body, "  {} = call i64 {}(ptr {}, i64 {}, i64 {}, ptr {})", r, rt, vec_ptr, dst_off, h, name);
+                return r;
+            }
+            "gguf_load_mat_q8_into" | "gguf_load_mat_q4_into" if args.len() == 6 => {
+                let q_ptr = if let HirExprKind::Var(n) = &args[0].1.kind {
+                    self.locals[n].ptr.clone()
+                } else {
+                    let vv = self.emit_expr(&args[0].1);
+                    let sl = self.alloca_entry("gguf_q", &args[0].1.ty);
+                    let _ = writeln!(self.body, "  store %ZeloVec {}, ptr {}", vv, sl);
+                    sl
+                };
+                let q_off = self.emit_expr(&args[1].1);
+                let sc_ptr = if let HirExprKind::Var(n) = &args[2].1.kind {
+                    self.locals[n].ptr.clone()
+                } else {
+                    let vv = self.emit_expr(&args[2].1);
+                    let sl = self.alloca_entry("gguf_sc", &args[2].1.ty);
+                    let _ = writeln!(self.body, "  store %ZeloVec {}, ptr {}", vv, sl);
+                    sl
+                };
+                let sc_off = self.emit_expr(&args[3].1);
+                let h = self.emit_expr(&args[4].1);
+                let name = self.emit_expr(&args[5].1);
+                let rt = if callee == "gguf_load_mat_q8_into" {
+                    "@zelo_gguf_load_mat_q8_into"
+                } else {
+                    "@zelo_gguf_load_mat_q4_into"
+                };
+                let r = self.fresh_tmp();
+                let _ = writeln!(
+                    self.body,
+                    "  {} = call i64 {}(ptr {}, i64 {}, ptr {}, i64 {}, i64 {}, ptr {})",
+                    r, rt, q_ptr, q_off, sc_ptr, sc_off, h, name
+                );
                 return r;
             }
             "__rt_json_query_path_str" => {

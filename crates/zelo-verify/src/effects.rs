@@ -1,7 +1,48 @@
 use std::collections::{HashMap, HashSet};
 
-use zelo_syntax::diag::Diagnostic;
+use zelo_syntax::diag::{Diagnostic, FixEdit};
 use zelo_syntax::hir::*;
+
+#[derive(Clone, Copy)]
+struct FnFixCtx {
+    insert_pos: Option<usize>,
+    has_with: bool,
+}
+
+fn make_cap_fix(fix_ctx: Option<FnFixCtx>, fn_name: &str, eff: &str) -> Option<FixEdit> {
+    let ctx = fix_ctx?;
+    let pos = ctx.insert_pos?;
+    let replacement = if ctx.has_with {
+        format!(", {}", eff)
+    } else {
+        format!(" with {}", eff)
+    };
+    Some(FixEdit {
+        start: pos,
+        end: pos,
+        replacement,
+        title: format!("add `{}` capability to `{}`", eff, fn_name),
+    })
+}
+
+fn push_e0401_with_fix(
+    errors: &mut Vec<Diagnostic>,
+    msg: String,
+    hint: String,
+    span: zelo_syntax::diag::Span,
+    fix_ctx: Option<FnFixCtx>,
+    fn_name: &str,
+    eff: &str,
+    user_effects: &HashSet<String>,
+) {
+    let mut diag = Diagnostic::error("E0401", msg, span).with_hint(hint);
+    if !user_effects.contains(eff) {
+        if let Some(fx) = make_cap_fix(fix_ctx, fn_name, eff) {
+            diag = diag.with_fix(fx);
+        }
+    }
+    errors.push(diag);
+}
 
 /// Maps built-in effectful functions to their required capability.
 pub fn builtin_effect(name: &str) -> Option<&'static str> {
@@ -13,7 +54,7 @@ pub fn builtin_effect(name: &str) -> Option<&'static str> {
         "fs_exists" | "fs_file_size" | "fs_read_str" | "fs_read_str_range" | "fs_read_u64_le"
         | "fs_read_bytes" | "fs_read_u8_slice" | "fs_read_u8_into" | "fs_read_f16_slice"
         | "fs_read_f32_slice" | "fs_read_f16_into" | "fs_read_f32_into"
-        | "__rt_regex_grep_file_count" => Some("fs.Read"),
+        | "__rt_regex_grep_file_count" | "gguf_open" => Some("fs.Read"),
         "fs_write_str" | "fs_write_bytes" | "fs_write_f16_vec" | "fs_write_f32_vec" => Some("fs.Write"),
         "http_listen" | "http_local_port" | "http_accept" | "http_req_method" | "http_req_path"
         | "http_req_body" | "http_respond" | "http_sse_begin" | "http_sse_send"
@@ -79,12 +120,18 @@ pub fn check_effects(prog: &HirProgram) -> Vec<Diagnostic> {
             &format!("const {}", c.name),
             &pure_const_allowed,
             &fn_effects,
+            None,
+            &prog.user_effects,
             &mut errors,
         );
     }
 
     for f in &prog.functions {
         let allowed = fn_effects.get(&f.name).cloned().unwrap_or_default();
+        let fix_ctx = Some(FnFixCtx {
+            insert_pos: f.effect_insert_pos,
+            has_with: !f.effects.is_empty(),
+        });
         if f.name == "main" {
             for eff in &allowed {
                 if prog.user_effects.contains(eff) {
@@ -137,12 +184,12 @@ pub fn check_effects(prog: &HirProgram) -> Vec<Diagnostic> {
         // so dependencies can never bypass E0401/E0402 capability ceilings via contract expressions!
         let pure_empty: HashSet<String> = HashSet::new();
         for req in &f.requires {
-            check_expr_effects(req, &f.name, &pure_empty, &fn_effects, &mut errors);
+            check_expr_effects(req, &f.name, &pure_empty, &fn_effects, None, &prog.user_effects, &mut errors);
         }
         for ens in &f.ensures {
-            check_expr_effects(ens, &f.name, &pure_empty, &fn_effects, &mut errors);
+            check_expr_effects(ens, &f.name, &pure_empty, &fn_effects, None, &prog.user_effects, &mut errors);
         }
-        check_block_effects(&f.body, &f.name, &allowed, &fn_effects, &mut errors);
+        check_block_effects(&f.body, &f.name, &allowed, &fn_effects, fix_ctx, &prog.user_effects, &mut errors);
     }
 
     errors
@@ -193,99 +240,107 @@ fn check_block_effects(
     fn_name: &str,
     allowed: &HashSet<String>,
     fn_effects: &HashMap<String, HashSet<String>>,
+    fix_ctx: Option<FnFixCtx>,
+    user_effects: &HashSet<String>,
     errors: &mut Vec<Diagnostic>,
 ) {
     for stmt in &blk.stmts {
         match stmt {
             HirStmt::Let { value, .. } | HirStmt::Expr(value) | HirStmt::Assert { cond: value, .. } => {
-                check_expr_effects(value, fn_name, allowed, fn_effects, errors);
+                check_expr_effects(value, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
             }
             HirStmt::Assign { target, value, .. } => {
-                check_lvalue_effects(target, fn_name, allowed, fn_effects, errors);
-                check_expr_effects(value, fn_name, allowed, fn_effects, errors);
+                check_lvalue_effects(target, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
+                check_expr_effects(value, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
             }
             HirStmt::If { cond, then_block, else_block, .. } => {
-                check_expr_effects(cond, fn_name, allowed, fn_effects, errors);
-                check_block_effects(then_block, fn_name, allowed, fn_effects, errors);
+                check_expr_effects(cond, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
+                check_block_effects(then_block, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
                 if let Some(eb) = else_block {
-                    check_block_effects(eb, fn_name, allowed, fn_effects, errors);
+                    check_block_effects(eb, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
                 }
             }
             HirStmt::While { cond, body, .. } => {
-                check_expr_effects(cond, fn_name, allowed, fn_effects, errors);
-                check_block_effects(body, fn_name, allowed, fn_effects, errors);
+                check_expr_effects(cond, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
+                check_block_effects(body, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
             }
             HirStmt::ForRange { start, end, exec, body, .. } => {
-                check_expr_effects(start, fn_name, allowed, fn_effects, errors);
-                check_expr_effects(end, fn_name, allowed, fn_effects, errors);
+                check_expr_effects(start, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
+                check_expr_effects(end, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
                 if matches!(exec, zelo_syntax::ast::ExecSpace::Gpu) {
                     // GPU kernels must be pure (zero host IO/FS/clock effects!)
                     let empty = HashSet::new();
-                    check_block_effects(body, fn_name, &empty, fn_effects, errors);
+                    check_block_effects(body, fn_name, &empty, fn_effects, None, user_effects, errors);
                 } else {
-                    check_block_effects(body, fn_name, allowed, fn_effects, errors);
+                    check_block_effects(body, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
                 }
             }
             HirStmt::GpuFor2D { r_start, r_end, c_start, c_end, body, .. } => {
-                check_expr_effects(r_start, fn_name, allowed, fn_effects, errors);
-                check_expr_effects(r_end, fn_name, allowed, fn_effects, errors);
-                check_expr_effects(c_start, fn_name, allowed, fn_effects, errors);
-                check_expr_effects(c_end, fn_name, allowed, fn_effects, errors);
+                check_expr_effects(r_start, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
+                check_expr_effects(r_end, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
+                check_expr_effects(c_start, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
+                check_expr_effects(c_end, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
                 let empty = HashSet::new();
-                check_block_effects(body, fn_name, &empty, fn_effects, errors);
+                check_block_effects(body, fn_name, &empty, fn_effects, None, user_effects, errors);
             }
             HirStmt::Return { value, .. } => {
                 if let Some(v) = value {
-                    check_expr_effects(v, fn_name, allowed, fn_effects, errors);
+                    check_expr_effects(v, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
                 }
             }
             HirStmt::Become { callee, args, span } => {
                 for (_, a) in args {
-                    check_expr_effects(a, fn_name, allowed, fn_effects, errors);
+                    check_expr_effects(a, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
                 }
                 if let Some(eff_name) = callee.strip_prefix("__eff_perform__").and_then(|s| s.split("__").next()) {
                     if !allowed.contains(eff_name) {
-                        errors.push(
-                            Diagnostic::error(
-                                "E0401",
-                                format!(
-                                    "function `{}` performs `{}` without declaring `with {}` or enclosing `handle ... with {}`",
-                                    fn_name, eff_name, eff_name, eff_name
-                                ),
-                                *span,
-                            )
-                            .with_hint(format!("add `with {}` to `{}` or handle it with `handle {{ ... }} with {} {{ ... }}`", eff_name, fn_name, eff_name)),
+                        push_e0401_with_fix(
+                            errors,
+                            format!(
+                                "function `{}` performs `{}` without declaring `with {}` or enclosing `handle ... with {}`",
+                                fn_name, eff_name, eff_name, eff_name
+                            ),
+                            format!("add `with {}` to `{}` or handle it with `handle {{ ... }} with {} {{ ... }}`", eff_name, fn_name, eff_name),
+                            *span,
+                            fix_ctx,
+                            fn_name,
+                            eff_name,
+                            user_effects,
                         );
                     }
                 }
                 if let Some(req_eff) = builtin_effect(callee) {
                     if !allowed.contains(req_eff) {
-                        errors.push(
-                            Diagnostic::error(
-                                "E0401",
-                                format!(
-                                    "function `{}` tail-calls `{}` which requires capability `{}`, not declared in `with` clause",
-                                    fn_name, callee, req_eff
-                                ),
-                                *span,
-                            )
-                            .with_hint(format!("add `with {}` to `{}`", req_eff, fn_name)),
+                        push_e0401_with_fix(
+                            errors,
+                            format!(
+                                "function `{}` tail-calls `{}` which requires capability `{}`, not declared in `with` clause",
+                                fn_name, callee, req_eff
+                            ),
+                            format!("add `with {}` to `{}`", req_eff, fn_name),
+                            *span,
+                            fix_ctx,
+                            fn_name,
+                            req_eff,
+                            user_effects,
                         );
                     }
                 }
                 if let Some(callee_effs) = fn_effects.get(callee) {
                     for eff in callee_effs {
                         if !allowed.contains(eff) {
-                            errors.push(
-                                Diagnostic::error(
-                                    "E0401",
-                                    format!(
-                                        "function `{}` tail-calls `{}` which requires capability `{}`, not declared in `with` clause",
-                                        fn_name, callee, eff
-                                    ),
-                                    *span,
-                                )
-                                .with_hint(format!("add `with {}` to `{}`", eff, fn_name)),
+                            push_e0401_with_fix(
+                                errors,
+                                format!(
+                                    "function `{}` tail-calls `{}` which requires capability `{}`, not declared in `with` clause",
+                                    fn_name, callee, eff
+                                ),
+                                format!("add `with {}` to `{}`", eff, fn_name),
+                                *span,
+                                fix_ctx,
+                                fn_name,
+                                eff,
+                                user_effects,
                             );
                         }
                     }
@@ -295,7 +350,7 @@ fn check_block_effects(
         }
     }
     if let Some(t) = &blk.tail_expr {
-        check_expr_effects(t, fn_name, allowed, fn_effects, errors);
+        check_expr_effects(t, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
     }
 }
 
@@ -304,20 +359,22 @@ fn check_lvalue_effects(
     fn_name: &str,
     allowed: &HashSet<String>,
     fn_effects: &HashMap<String, HashSet<String>>,
+    fix_ctx: Option<FnFixCtx>,
+    user_effects: &HashSet<String>,
     errors: &mut Vec<Diagnostic>,
 ) {
     match lv {
         HirLValue::Var { .. } => {}
-        HirLValue::Field { base, .. } => check_lvalue_effects(base, fn_name, allowed, fn_effects, errors),
-        HirLValue::TableColIndex { index, .. } => check_expr_effects(index, fn_name, allowed, fn_effects, errors),
+        HirLValue::Field { base, .. } => check_lvalue_effects(base, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors),
+        HirLValue::TableColIndex { index, .. } => check_expr_effects(index, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors),
         HirLValue::VecIndex { base, index, .. } => {
-            check_lvalue_effects(base, fn_name, allowed, fn_effects, errors);
-            check_expr_effects(index, fn_name, allowed, fn_effects, errors);
+            check_lvalue_effects(base, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
+            check_expr_effects(index, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
         }
         HirLValue::SharedIndex { row, col, .. } => {
-            check_expr_effects(row, fn_name, allowed, fn_effects, errors);
+            check_expr_effects(row, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
             if let Some(c) = col {
-                check_expr_effects(c, fn_name, allowed, fn_effects, errors);
+                check_expr_effects(c, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
             }
         }
     }
@@ -328,6 +385,8 @@ fn check_expr_effects(
     fn_name: &str,
     allowed: &HashSet<String>,
     fn_effects: &HashMap<String, HashSet<String>>,
+    fix_ctx: Option<FnFixCtx>,
+    user_effects: &HashSet<String>,
     errors: &mut Vec<Diagnostic>,
 ) {
     match &expr.kind {
@@ -337,57 +396,63 @@ fn check_expr_effects(
         | HirExprKind::StrLit(_)
         | HirExprKind::Var(_) => {}
         HirExprKind::Binary { lhs, rhs, .. } => {
-            check_expr_effects(lhs, fn_name, allowed, fn_effects, errors);
-            check_expr_effects(rhs, fn_name, allowed, fn_effects, errors);
+            check_expr_effects(lhs, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
+            check_expr_effects(rhs, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
         }
         HirExprKind::Unary { operand, .. } | HirExprKind::Cast { expr: operand, .. } => {
-            check_expr_effects(operand, fn_name, allowed, fn_effects, errors);
+            check_expr_effects(operand, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
         }
         HirExprKind::Call { callee, args } => {
             for (_, a) in args {
-                check_expr_effects(a, fn_name, allowed, fn_effects, errors);
+                check_expr_effects(a, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
             }
             if let Some(eff_name) = callee.strip_prefix("__eff_perform__").and_then(|s| s.split("__").next()) {
                 if !allowed.contains(eff_name) {
-                    errors.push(
-                        Diagnostic::error(
-                            "E0401",
-                            format!(
-                                "function `{}` performs `{}` without declaring `with {}` or enclosing `handle ... with {}`",
-                                fn_name, eff_name, eff_name, eff_name
-                            ),
-                            expr.span,
-                        )
-                        .with_hint(format!("add `with {}` to `{}` or handle it with `handle {{ ... }} with {} {{ ... }}`", eff_name, fn_name, eff_name)),
+                    push_e0401_with_fix(
+                        errors,
+                        format!(
+                            "function `{}` performs `{}` without declaring `with {}` or enclosing `handle ... with {}`",
+                            fn_name, eff_name, eff_name, eff_name
+                        ),
+                        format!("add `with {}` to `{}` or handle it with `handle {{ ... }} with {} {{ ... }}`", eff_name, fn_name, eff_name),
+                        expr.span,
+                        fix_ctx,
+                        fn_name,
+                        eff_name,
+                        user_effects,
                     );
                 }
             } else if let Some(req) = builtin_effect(callee) {
                 if !allowed.contains(req) {
-                    errors.push(
-                        Diagnostic::error(
-                            "E0401",
-                            format!(
-                                "pure function `{}` calls `{}` which requires capability `{}`",
-                                fn_name, callee, req
-                            ),
-                            expr.span,
-                        )
-                        .with_hint(format!("declare `fn {}(...) with {}`", fn_name, req)),
+                    push_e0401_with_fix(
+                        errors,
+                        format!(
+                            "pure function `{}` calls `{}` which requires capability `{}`",
+                            fn_name, callee, req
+                        ),
+                        format!("declare `fn {}(...) with {}`", fn_name, req),
+                        expr.span,
+                        fix_ctx,
+                        fn_name,
+                        req,
+                        user_effects,
                     );
                 }
             } else if let Some(callee_effs) = fn_effects.get(callee) {
                 for eff in callee_effs {
                     if !allowed.contains(eff) {
-                        errors.push(
-                            Diagnostic::error(
-                                "E0401",
-                                format!(
-                                    "function `{}` calls `{}` which requires capability `{}`",
-                                    fn_name, callee, eff
-                                ),
-                                expr.span,
-                            )
-                            .with_hint(format!("propagate `with {}` on `{}`", eff, fn_name)),
+                        push_e0401_with_fix(
+                            errors,
+                            format!(
+                                "function `{}` calls `{}` which requires capability `{}`",
+                                fn_name, callee, eff
+                            ),
+                            format!("propagate `with {}` on `{}`", eff, fn_name),
+                            expr.span,
+                            fix_ctx,
+                            fn_name,
+                            eff,
+                            user_effects,
                         );
                     }
                 }
@@ -395,79 +460,79 @@ fn check_expr_effects(
         }
         HirExprKind::StructLit { fields, .. } => {
             for (_, e) in fields {
-                check_expr_effects(e, fn_name, allowed, fn_effects, errors);
+                check_expr_effects(e, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
             }
         }
         HirExprKind::Field { base, .. } | HirExprKind::VecLen { vec: base } | HirExprKind::TableLen { table: base, .. } => {
-            check_expr_effects(base, fn_name, allowed, fn_effects, errors);
+            check_expr_effects(base, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
         }
         HirExprKind::VecNew { capacity, .. } => {
             if let Some(c) = capacity {
-                check_expr_effects(c, fn_name, allowed, fn_effects, errors);
+                check_expr_effects(c, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
             }
         }
         HirExprKind::TableNew { capacity, .. } => {
-            check_expr_effects(capacity, fn_name, allowed, fn_effects, errors);
+            check_expr_effects(capacity, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
         }
         HirExprKind::VecPush { vec, value } | HirExprKind::VecIndex { vec, index: value } => {
-            check_expr_effects(vec, fn_name, allowed, fn_effects, errors);
-            check_expr_effects(value, fn_name, allowed, fn_effects, errors);
+            check_expr_effects(vec, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
+            check_expr_effects(value, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
         }
         HirExprKind::TablePush { table, values, .. } => {
-            check_expr_effects(table, fn_name, allowed, fn_effects, errors);
+            check_expr_effects(table, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
             for v in values {
-                check_expr_effects(v, fn_name, allowed, fn_effects, errors);
+                check_expr_effects(v, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
             }
         }
         HirExprKind::TableColIndex { table, index, .. } => {
-            check_expr_effects(table, fn_name, allowed, fn_effects, errors);
-            check_expr_effects(index, fn_name, allowed, fn_effects, errors);
+            check_expr_effects(table, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
+            check_expr_effects(index, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
         }
         HirExprKind::SharedIndex { row, col, .. } => {
-            check_expr_effects(row, fn_name, allowed, fn_effects, errors);
+            check_expr_effects(row, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
             if let Some(c) = col {
-                check_expr_effects(c, fn_name, allowed, fn_effects, errors);
+                check_expr_effects(c, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
             }
         }
         HirExprKind::EnumLit { payload, .. } => {
             for p in payload {
-                check_expr_effects(p, fn_name, allowed, fn_effects, errors);
+                check_expr_effects(p, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
             }
         }
         HirExprKind::Match { scrutinee, arms } => {
-            check_expr_effects(scrutinee, fn_name, allowed, fn_effects, errors);
+            check_expr_effects(scrutinee, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
             for arm in arms {
-                check_block_effects(&arm.body, fn_name, allowed, fn_effects, errors);
+                check_block_effects(&arm.body, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
             }
         }
         HirExprKind::StrLen { str_expr } => {
-            check_expr_effects(str_expr, fn_name, allowed, fn_effects, errors);
+            check_expr_effects(str_expr, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
         }
         HirExprKind::StrSlice { base, start, end }
         | HirExprKind::VecSlice { base, start, end } => {
-            check_expr_effects(base, fn_name, allowed, fn_effects, errors);
-            check_expr_effects(start, fn_name, allowed, fn_effects, errors);
-            check_expr_effects(end, fn_name, allowed, fn_effects, errors);
+            check_expr_effects(base, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
+            check_expr_effects(start, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
+            check_expr_effects(end, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
         }
         HirExprKind::StrInterp { parts } => {
             for p in parts {
                 if let HirInterpPart::Expr(e) = p {
-                    check_expr_effects(e, fn_name, allowed, fn_effects, errors);
+                    check_expr_effects(e, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
                 }
             }
         }
         HirExprKind::IfExpr { cond, then_block, else_block } => {
-            check_expr_effects(cond, fn_name, allowed, fn_effects, errors);
-            check_block_effects(then_block, fn_name, allowed, fn_effects, errors);
-            check_block_effects(else_block, fn_name, allowed, fn_effects, errors);
+            check_expr_effects(cond, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
+            check_block_effects(then_block, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
+            check_block_effects(else_block, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
         }
         HirExprKind::ParReduce { init, start, end, body, .. } => {
-            check_expr_effects(init, fn_name, allowed, fn_effects, errors);
-            check_expr_effects(start, fn_name, allowed, fn_effects, errors);
-            check_expr_effects(end, fn_name, allowed, fn_effects, errors);
+            check_expr_effects(init, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
+            check_expr_effects(start, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
+            check_expr_effects(end, fn_name, allowed, fn_effects, fix_ctx, user_effects, errors);
             // Parallel reduce bodies must be pure (data-race free!)
             let empty = HashSet::new();
-            check_block_effects(body, fn_name, &empty, fn_effects, errors);
+            check_block_effects(body, fn_name, &empty, fn_effects, None, user_effects, errors);
         }
     }
 }

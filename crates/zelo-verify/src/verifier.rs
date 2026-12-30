@@ -25,6 +25,15 @@ pub struct ProofCertificate {
     pub witness: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct UnprovedSite {
+    pub fn_name: String,
+    pub kind: &'static str,
+    pub span: Span,
+    pub target: String,
+    pub counterexample: Option<String>,
+}
+
 /// Unique HIR proof site key: `(fn_name, span.start, span.end)` avoids collisions across
 /// nested left-associative ops (`x / 3 / d`), multi-file modules, and generic monomorphizations!
 pub type ProofKey = (String, usize, usize);
@@ -32,6 +41,7 @@ pub type ProofKey = (String, usize, usize);
 #[derive(Debug, Clone, Default)]
 pub struct ProofReport {
     pub certificates: Vec<ProofCertificate>,
+    pub unproved: Vec<UnprovedSite>,
     pub proved_bounds_spans: HashSet<ProofKey>,
     pub proved_div0_spans: HashSet<ProofKey>,
     pub proved_ensures_spans: HashSet<ProofKey>,
@@ -67,14 +77,31 @@ impl ProofReport {
                 escape_json(&c.witness),
             ));
         }
+        let mut unproved_items = Vec::with_capacity(self.unproved.len());
+        for u in &self.unproved {
+            let cex_json = match &u.counterexample {
+                Some(c) => format!("\"{}\"", escape_json(c)),
+                None => "null".to_string(),
+            };
+            unproved_items.push(format!(
+                "{{\"fn\":\"{}\",\"kind\":\"{}\",\"line\":{},\"col\":{},\"target\":\"{}\",\"counterexample\":{}}}",
+                escape_json(&u.fn_name),
+                u.kind,
+                u.span.line,
+                u.span.col,
+                escape_json(&u.target),
+                cex_json
+            ));
+        }
         format!(
-            "{{\"verify_time_us\":{},\"proved_bounds\":{},\"total_bounds\":{},\"proved_div0\":{},\"total_div\":{},\"certificates\":[{}]}}",
+            "{{\"verify_time_us\":{},\"proved_bounds\":{},\"total_bounds\":{},\"proved_div0\":{},\"total_div\":{},\"certificates\":[{}],\"unproved\":[{}]}}",
             self.verify_time_us,
             self.proved_bounds_count(),
             self.total_bounds_sites,
             self.proved_div0_count(),
             self.total_div_sites,
-            items.join(",")
+            items.join(","),
+            unproved_items.join(",")
         )
     }
 }
@@ -1394,14 +1421,18 @@ impl<'a> FnVerifier<'a> {
             }
             if let Some(len_hi) = oct.upper_bound(&lv) {
                 if c >= len_hi {
-                    self.errors.push(Diagnostic::error(
+                    let mut d = Diagnostic::error(
                         "E0501",
                         format!(
                             "statically proved out-of-bounds index `{}` >= max len `{}` on `{}`",
                             c, len_hi, container
                         ),
                         span,
-                    ));
+                    );
+                    if let Some(cex) = oct.extract_counterexample(&[lv.clone()]) {
+                        d = d.with_counterexample(cex);
+                    }
+                    self.errors.push(d);
                     return;
                 }
             }
@@ -1418,7 +1449,7 @@ impl<'a> FnVerifier<'a> {
             // Check definite negative out-of-bounds
             if let Some(v_hi) = oct.upper_bound(&v) {
                 if v_hi.saturating_add(off) < 0 {
-                    self.errors.push(Diagnostic::error(
+                    let mut d = Diagnostic::error(
                         "E0501",
                         format!(
                             "statically proved negative index: {} + {} <= {} < 0 on `{}`",
@@ -1428,21 +1459,29 @@ impl<'a> FnVerifier<'a> {
                             container
                         ),
                         span,
-                    ));
+                    );
+                    if let Some(cex) = oct.extract_counterexample(&[v.clone(), lv.clone()]) {
+                        d = d.with_counterexample(cex);
+                    }
+                    self.errors.push(d);
                     return;
                 }
             }
             // Check definite upper out-of-bounds: `len - v <= off` <=> `v + off >= len`
             if let Some(d_len_v) = oct.diff_upper(&lv, &v) {
                 if d_len_v <= off {
-                    self.errors.push(Diagnostic::error(
+                    let mut d = Diagnostic::error(
                         "E0501",
                         format!(
                             "statically proved out-of-bounds index: {} + {} >= len({})",
                             v, off, container
                         ),
                         span,
-                    ));
+                    );
+                    if let Some(cex) = oct.extract_counterexample(&[v.clone(), lv.clone()]) {
+                        d = d.with_counterexample(cex);
+                    }
+                    self.errors.push(d);
                     return;
                 }
             }
@@ -1728,14 +1767,20 @@ impl<'a> FnVerifier<'a> {
         for req in reqs {
             let subst = subst_hir_expr(req, &arg_map);
             if self.oct_disproves_cond(&subst, oct) {
-                self.errors.push(
-                    Diagnostic::error(
-                        "E0503",
-                        format!("statically proved precondition violation calling `{}` (`requires` fails)", callee),
-                        call_span,
-                    )
-                    .with_hint(format!("ensure caller satisfies `requires` contract of `{}`", callee)),
-                );
+                let mut d = Diagnostic::error(
+                    "E0503",
+                    format!("statically proved precondition violation calling `{}` (`requires` fails)", callee),
+                    call_span,
+                )
+                .with_hint(format!("ensure caller satisfies `requires` contract of `{}`", callee));
+                let mut vars = Vec::new();
+                collect_expr_vars(&subst, &mut vars);
+                let mut cex_oct = oct.clone();
+                self.assume_cond(&subst, false, &mut cex_oct);
+                if let Some(cex) = cex_oct.extract_counterexample(&vars).or_else(|| oct.extract_counterexample(&vars)) {
+                    d = d.with_counterexample(cex);
+                }
+                self.errors.push(d);
             }
         }
     }
@@ -1749,11 +1794,19 @@ impl<'a> FnVerifier<'a> {
         for ens in self.current_ensures {
             let key = (self.fn_name.clone(), ens.span.start, ens.span.end);
             if self.oct_disproves_cond(ens, &ret_oct) {
-                self.errors.push(Diagnostic::error(
+                let mut d = Diagnostic::error(
                     "E0504",
                     format!("statically proved postcondition violation in `{}` (`ensures` fails)", self.fn_name),
                     ret_span,
-                ));
+                );
+                let mut vars = vec!["result".to_string()];
+                collect_expr_vars(ens, &mut vars);
+                let mut cex_oct = ret_oct.clone();
+                self.assume_cond(ens, false, &mut cex_oct);
+                if let Some(cex) = cex_oct.extract_counterexample(&vars).or_else(|| ret_oct.extract_counterexample(&vars)) {
+                    d = d.with_counterexample(cex);
+                }
+                self.errors.push(d);
             } else if self.oct_proves_cond(ens, &ret_oct) {
                 self.report.proved_ensures_spans.insert(key);
                 self.report.certificates.push(ProofCertificate {
@@ -1764,6 +1817,17 @@ impl<'a> FnVerifier<'a> {
                     witness: "Octagon DBM proved postcondition on return".into(),
                 });
             } else {
+                let mut vars = vec!["result".to_string()];
+                collect_expr_vars(ens, &mut vars);
+                let mut cex_oct = ret_oct.clone();
+                self.assume_cond(ens, false, &mut cex_oct);
+                self.report.unproved.push(UnprovedSite {
+                    fn_name: self.fn_name.clone(),
+                    kind: "ensures",
+                    span: ens.span,
+                    target: "ensures".into(),
+                    counterexample: cex_oct.extract_counterexample(&vars),
+                });
                 self.unproved_ensures_spans.insert(key);
             }
         }
@@ -1876,11 +1940,15 @@ impl<'a> FnVerifier<'a> {
         if let Some((v, off)) = as_linear_var_offset(divisor, self.const_vals) {
             if off == 0 {
                 if oct.is_definitely_zero(&v) {
-                    self.errors.push(Diagnostic::error(
+                    let mut d = Diagnostic::error(
                         "E0502",
                         format!("statically proved division by zero (`{}` == 0)", v),
                         span,
-                    ));
+                    );
+                    if let Some(cex) = oct.extract_counterexample(&[v.clone()]) {
+                        d = d.with_counterexample(cex);
+                    }
+                    self.errors.push(d);
                     return;
                 }
                 if let Some(witness) = oct.is_nonzero(&v) {
@@ -2487,5 +2555,44 @@ fn collect_mutated_vars_expr(
             collect_mutated_vars_expr(init, fn_param_modes, out);
             collect_mutated_vars(body, fn_param_modes, out);
         }
+    }
+}
+
+fn collect_expr_vars(e: &HirExpr, out: &mut Vec<String>) {
+    match &e.kind {
+        HirExprKind::Var(n) => {
+            if !out.contains(n) {
+                out.push(n.clone());
+            }
+        }
+        HirExprKind::VecLen { vec } | HirExprKind::TableLen { table: vec, .. } => {
+            if let HirExprKind::Var(n) = &vec.kind {
+                let lv = len_var(n);
+                if !out.contains(&lv) {
+                    out.push(lv);
+                }
+            }
+        }
+        HirExprKind::Binary { lhs, rhs, .. } => {
+            collect_expr_vars(lhs, out);
+            collect_expr_vars(rhs, out);
+        }
+        HirExprKind::Unary { operand, .. } | HirExprKind::Cast { expr: operand, .. } => {
+            collect_expr_vars(operand, out);
+        }
+        HirExprKind::Call { args, .. } => {
+            for (_, a) in args {
+                collect_expr_vars(a, out);
+            }
+        }
+        HirExprKind::Field { base, field, .. } => {
+            if let HirExprKind::Var(n) = &base.kind {
+                let fv = format!("{}.{}", n, field);
+                if !out.contains(&fv) {
+                    out.push(fv);
+                }
+            }
+        }
+        _ => {}
     }
 }

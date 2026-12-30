@@ -437,6 +437,23 @@ impl<'a> Evaluator<'a> {
                         (Some(Val::Str(a)), Some(Val::Str(b))) => Ok(Val::Bool(a == b)),
                         _ => Ok(Val::Bool(false)),
                     },
+                    "str_byte_at" | "str_byte_unchecked" => match (vals.first(), vals.get(1)) {
+                        (Some(Val::Str(s)), Some(idx)) => {
+                            let i = idx.as_i64();
+                            if i < 0 {
+                                Ok(Val::Int(-1))
+                            } else {
+                                Ok(Val::Int(
+                                    s.as_bytes()
+                                        .get(i as usize)
+                                        .copied()
+                                        .map(|b| b as i64)
+                                        .unwrap_or(-1),
+                                ))
+                            }
+                        }
+                        _ => Ok(Val::Int(-1)),
+                    },
                     "fma" => Ok(Val::Float(vals[0].as_f64().mul_add(vals[1].as_f64(), vals[2].as_f64()))),
                     "sqrt" => Ok(Val::Float(vals[0].as_f64().sqrt())),
                     "exp" | "exp_f32" => Ok(Val::Float(vals[0].as_f64().exp())),

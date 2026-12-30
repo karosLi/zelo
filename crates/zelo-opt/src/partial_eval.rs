@@ -324,6 +324,7 @@ fn specialize_fn(
         is_bench: false,
         package_origin: template.package_origin.clone(),
         allowed_caps: template.allowed_caps.clone(),
+        effect_insert_pos: None,
         body,
         span: template.span,
     }

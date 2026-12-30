@@ -513,6 +513,86 @@ fn matches_var_or_subpath(var: &str, target: &str) -> bool {
     false
 }
 
+impl Octagon {
+    /// Extracts a concrete, relationally consistent integer counterexample assignment for `vars`
+    /// from the closed Miné Octagon DBM. Returns `None` if the DBM is bottom (unsatisfiable).
+    pub fn extract_counterexample(&self, vars: &[String]) -> Option<String> {
+        let mut work = self.clone();
+        work.close();
+        if work.bottom {
+            return None;
+        }
+        let mut seen = HashSet::new();
+        let mut parts = Vec::new();
+        for v in vars {
+            if !seen.insert(v.as_str()) {
+                continue;
+            }
+            if work.var_id(v).is_none() {
+                continue;
+            }
+            let lo = work.lower_bound(v);
+            let hi = work.upper_bound(v);
+            let lo_ok = lo.is_some_and(|l| l > -INF / 2);
+            let hi_ok = hi.is_some_and(|h| h < INF / 2);
+            let val = match (lo_ok, hi_ok, lo, hi) {
+                (true, true, Some(l), Some(h)) => {
+                    if l <= 0 && 0 <= h && !work.nonzero_vars.contains(v) {
+                        0
+                    } else if l <= 1 && 1 <= h {
+                        1
+                    } else if l <= -1 && -1 <= h {
+                        -1
+                    } else {
+                        l
+                    }
+                }
+                (true, false, Some(l), _) => {
+                    if l <= 0 && !work.nonzero_vars.contains(v) {
+                        0
+                    } else if l <= 1 {
+                        1
+                    } else {
+                        l
+                    }
+                }
+                (false, true, _, Some(h)) => {
+                    if 0 <= h && !work.nonzero_vars.contains(v) {
+                        0
+                    } else if -1 <= h {
+                        -1
+                    } else {
+                        h
+                    }
+                }
+                _ => {
+                    if work.nonzero_vars.contains(v) {
+                        1
+                    } else {
+                        0
+                    }
+                }
+            };
+            work.add_eq_const(v, val);
+            work.close();
+            if work.bottom {
+                return None;
+            }
+            let display = if let Some(inner) = v.strip_prefix("$len(").and_then(|s| s.strip_suffix(')')) {
+                format!("{}.len() = {}", inner, val)
+            } else {
+                format!("{} = {}", v, val)
+            };
+            parts.push(display);
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(", "))
+        }
+    }
+}
+
 #[inline]
 fn floor_div2(v: i64) -> i64 {
     if v >= 0 {

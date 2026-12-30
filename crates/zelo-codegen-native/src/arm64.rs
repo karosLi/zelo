@@ -3,6 +3,22 @@ use std::collections::{HashMap, HashSet};
 use zelo_syntax::ast::{AssignOp, BinOp, ExecSpace, ParamMode, UnaryOp};
 use zelo_syntax::hir::*;
 
+/// Target dynamic library owning an imported C symbol for Direct ARM64 Mach-O / `MAP_JIT`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ExternDylib {
+    LibSystem,
+    ZeloRuntime,
+    DylibPath(String),
+    Framework(String),
+}
+
+/// External C symbol bound via `__DATA,__got` + `LC_DYLD_INFO_ONLY` (Mach-O) or `dlsym` (`MAP_JIT`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ExternImport {
+    pub c_symbol: String,
+    pub dylib: ExternDylib,
+}
+
 /// Compiled in-memory AArch64 (Apple Silicon ARM64) code + read-only data bundle.
 #[derive(Debug, Clone)]
 pub struct CompiledArm64 {
@@ -14,6 +30,38 @@ pub struct CompiledArm64 {
     pub instruction_count: usize,
     /// Number of ARM64 NEON 128-bit SIMD loops auto-vectorized directly in native backend.
     pub neon_loops_emitted: usize,
+    /// Dynamic symbol imports requiring GOT slots (empty for pure zero-GOT micro-binaries).
+    pub extern_imports: Vec<ExternImport>,
+    /// `(code_word_idx_of_adrp, got_slot_idx)` pairs to patch once `got_base_vm` is known.
+    pub got_patches: Vec<(usize, usize)>,
+}
+
+/// Patches every `adrp x16, ...; ldr x16, [x16, ...]` sequence emitted by `Arm64Asm::bl_extern`
+/// so it loads `*(got_base_vm + got_slot_idx * 8)`.
+pub fn patch_got_adrp_ldr(
+    code_bytes: &mut [u8],
+    code_start_off: usize,
+    pc_base_vm: u64,
+    got_base_vm: u64,
+    got_patches: &[(usize, usize)],
+) -> Result<(), String> {
+    for &(word_idx, slot_idx) in got_patches {
+        let inst_off = code_start_off + word_idx * 4;
+        let pc_vm = pc_base_vm + (inst_off as u64);
+        let slot_vm = got_base_vm + (slot_idx as u64) * 8;
+        let page_delta = (((slot_vm & !0xfff) as i64) - ((pc_vm & !0xfff) as i64)) >> 12;
+        if !(-(1 << 20)..(1 << 20)).contains(&page_delta) {
+            return Err("ARM64 GOT adrp offset out of ±4 GiB range".into());
+        }
+        let immlo = ((page_delta as u32) & 3) << 29;
+        let immhi = (((page_delta >> 2) as u32) & 0x7ffff) << 5;
+        let adrp = 0x9000_0010 | immlo | immhi;
+        let ldr_imm12 = ((slot_vm & 0xfff) / 8) as u32;
+        let ldr = 0xf940_0210 | (ldr_imm12 << 10);
+        code_bytes[inst_off..inst_off + 4].copy_from_slice(&adrp.to_le_bytes());
+        code_bytes[inst_off + 4..inst_off + 8].copy_from_slice(&ldr.to_le_bytes());
+    }
+    Ok(())
 }
 
 // ARM64 condition codes
@@ -36,6 +84,9 @@ pub struct Arm64Asm {
     labels: HashMap<String, usize>,
     branch_patches: Vec<(usize, String, BranchKind)>,
     rodata_patches: Vec<(usize, usize)>,
+    extern_imports: Vec<ExternImport>,
+    extern_map: HashMap<ExternImport, usize>,
+    got_patches: Vec<(usize, usize)>,
     pub neon_loops_emitted: usize,
 }
 
@@ -56,8 +107,50 @@ impl Arm64Asm {
             labels: HashMap::new(),
             branch_patches: Vec::new(),
             rodata_patches: Vec::new(),
+            extern_imports: Vec::new(),
+            extern_map: HashMap::new(),
+            got_patches: Vec::new(),
             neon_loops_emitted: 0,
         }
+    }
+
+    pub fn bl_extern(&mut self, c_symbol: &str, dylib: ExternDylib) {
+        let key = ExternImport {
+            c_symbol: c_symbol.to_string(),
+            dylib,
+        };
+        let slot_idx = if let Some(&idx) = self.extern_map.get(&key) {
+            idx
+        } else {
+            let idx = self.extern_imports.len();
+            self.extern_imports.push(key.clone());
+            self.extern_map.insert(key, idx);
+            idx
+        };
+        self.got_patches.push((self.code.len(), slot_idx));
+        self.emit(0x9000_0010); // adrp x16, #0 (patched)
+        self.emit(0xf940_0210); // ldr  x16, [x16, #0] (patched)
+        self.emit(0xd63f_0200); // blr  x16
+    }
+
+    pub fn fcvt_s_d(&mut self, sd: u32, dn: u32) {
+        self.emit(0x1e62_4000 | ((dn & 31) << 5) | (sd & 31));
+    }
+
+    pub fn fcvt_d_s(&mut self, dd: u32, sn: u32) {
+        self.emit(0x1e22_c000 | ((sn & 31) << 5) | (dd & 31));
+    }
+
+    pub fn sxtw_x_w(&mut self, xd: u32, wn: u32) {
+        self.emit(0x9340_7c00 | ((wn & 31) << 5) | (xd & 31));
+    }
+
+    pub fn uxtw_x_w(&mut self, xd: u32, wn: u32) {
+        self.emit(0x2a00_03e0 | ((wn & 31) << 16) | (xd & 31));
+    }
+
+    pub fn uxtb_x_w(&mut self, xd: u32, wn: u32) {
+        self.emit(0x5300_1c00 | ((wn & 31) << 5) | (xd & 31));
     }
 
     pub fn emit(&mut self, inst: u32) {
@@ -508,6 +601,8 @@ impl Arm64Asm {
             main_offset: main_idx * 4,
             instruction_count,
             neon_loops_emitted,
+            extern_imports: self.extern_imports,
+            got_patches: self.got_patches,
         })
     }
 }
@@ -1545,14 +1640,233 @@ pub fn compile_program_arm64(prog: &HirProgram) -> Result<CompiledArm64, String>
     compile_program_arm64_with_proofs(prog, &empty, &empty)
 }
 
+fn is_sret_ty(ty: &Ty) -> bool {
+    matches!(ty, Ty::Vec(_) | Ty::Slice(_) | Ty::Struct(_))
+}
+
+fn is_zelo_rt_builtin(name: &str) -> bool {
+    matches!(
+        name,
+        "fs_exists"
+            | "fs_file_size"
+            | "fs_read_str"
+            | "fs_read_str_range"
+            | "fs_read_u64_le"
+            | "fs_read_bytes"
+            | "fs_read_u8_slice"
+            | "fs_read_u8_into"
+            | "fs_read_f16_slice"
+            | "fs_read_f32_slice"
+            | "fs_read_f16_into"
+            | "fs_read_f32_into"
+            | "fs_write_str"
+            | "fs_write_bytes"
+            | "fs_write_f16_vec"
+            | "fs_write_f32_vec"
+            | "json_validate"
+            | "json_count_keys"
+            | "json_get_str"
+            | "json_get_i64"
+            | "json_escape"
+            | "__rt_crc32c_slice"
+            | "__rt_sha256_into"
+            | "__rt_sha256_hex"
+            | "__rt_base64_encode_slice"
+            | "__rt_base64_decode_slice"
+            | "__rt_sort_i64_slice"
+            | "__rt_sort_u32_slice"
+            | "__rt_par_sort_i64_slice"
+            | "__rt_par_sort_u32_slice"
+            | "__rt_json_parse_tape"
+            | "__rt_str_to_u8_vec"
+            | "__rt_empty_u8_slice"
+            | "__rt_json_tape_unescape"
+            | "__rt_json_tape_key_eq"
+            | "__rt_json_tape_i64"
+            | "__rt_json_tape_f64"
+            | "__rt_json_tape_stringify"
+            | "__rt_regex_compile"
+            | "__rt_regex_free"
+            | "__rt_regex_is_match_slice"
+            | "__rt_regex_find_span_slice"
+            | "__rt_regex_count_matches_slice"
+            | "__rt_regex_count_lines_slice"
+            | "__rt_regex_par_count_lines_slice"
+            | "__rt_regex_grep_file_count"
+            | "__rt_json_query_path_str"
+            | "__rt_json_query_path_i64"
+            | "__rt_json_stream_sum_i64"
+            | "__rt_json_stream_sum_f64"
+            | "__rt_json_stream_count_eq_str"
+            | "__rt_json_stream_filter_sum_i64"
+            | "__rt_json_par_ndjson_filter_sum_i64"
+            | "__rt_affine_pow_u64"
+            | "__rt_arith_sum_i64"
+            | "__rt_can_affine_mod_sum"
+            | "__rt_affine_mod_sum"
+            | "http_listen"
+            | "http_local_port"
+            | "http_accept"
+            | "http_req_method"
+            | "http_req_path"
+            | "http_req_body"
+            | "http_respond"
+            | "http_sse_begin"
+            | "http_sse_send"
+            | "http_sse_end"
+            | "http_close"
+            | "http_post_local"
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn probe_dlopen(path: &str) -> bool {
+    unsafe extern "C" {
+        fn dlopen(path: *const core::ffi::c_char, mode: i32) -> *mut core::ffi::c_void;
+    }
+    const RTLD_LAZY: i32 = 0x1;
+    let Ok(cpath) = std::ffi::CString::new(path) else {
+        return false;
+    };
+    unsafe { !dlopen(cpath.as_ptr(), RTLD_LAZY).is_null() }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn probe_dlopen(_path: &str) -> bool {
+    false
+}
+
+fn resolve_extern_dylib(ef: &HirExternFn) -> Result<ExternDylib, String> {
+    if !ef.link_frameworks.is_empty() {
+        if ef.link_frameworks.len() > 1 || !ef.link_libs.is_empty() {
+            return Err("extern fn with multiple link libraries/frameworks defers to LLVM".into());
+        }
+        let fw = &ef.link_frameworks[0];
+        let fp = format!("/System/Library/Frameworks/{}.framework/{}", fw, fw);
+        if probe_dlopen(&fp) {
+            return Ok(ExternDylib::Framework(fw.clone()));
+        }
+        return Err(format!("framework `{}` not directly loadable; deferring to LLVM", fw));
+    }
+    if ef.link_libs.is_empty() {
+        return Ok(ExternDylib::LibSystem);
+    }
+    if ef.link_libs.len() > 1 {
+        return Err("extern fn with multiple @link libraries defers to LLVM".into());
+    }
+    let lib = &ef.link_libs[0];
+    if matches!(lib.as_str(), "c" | "m" | "System") {
+        return Ok(ExternDylib::LibSystem);
+    }
+    let candidates = if lib.starts_with('/') {
+        vec![lib.clone()]
+    } else {
+        vec![
+            format!("/usr/lib/lib{}.dylib", lib),
+            format!("/usr/lib/lib{}.1.dylib", lib),
+            format!("/opt/homebrew/lib/lib{}.dylib", lib),
+            format!("/usr/local/lib/lib{}.dylib", lib),
+        ]
+    };
+    for cand in candidates {
+        if probe_dlopen(&cand) {
+            return Ok(ExternDylib::DylibPath(cand));
+        }
+    }
+    Err(format!("@link(\"{}\") not directly loadable; deferring to LLVM", lib))
+}
+
+fn block_uses_zelo_rt(blk: &HirBlock) -> bool {
+    for s in &blk.stmts {
+        match s {
+            HirStmt::Let { value, .. }
+            | HirStmt::Assign { value, .. }
+            | HirStmt::Assert { cond: value, .. }
+            | HirStmt::Expr(value) => {
+                if expr_uses_zelo_rt(value) {
+                    return true;
+                }
+            }
+            HirStmt::Return { value: Some(v), .. } => {
+                if expr_uses_zelo_rt(v) {
+                    return true;
+                }
+            }
+            HirStmt::If { cond, then_block, else_block, .. } => {
+                if expr_uses_zelo_rt(cond)
+                    || block_uses_zelo_rt(then_block)
+                    || else_block.as_ref().is_some_and(block_uses_zelo_rt)
+                {
+                    return true;
+                }
+            }
+            HirStmt::While { cond, body, .. } => {
+                if expr_uses_zelo_rt(cond) || block_uses_zelo_rt(body) {
+                    return true;
+                }
+            }
+            HirStmt::ForRange { start, end, body, .. } => {
+                if expr_uses_zelo_rt(start) || expr_uses_zelo_rt(end) || block_uses_zelo_rt(body) {
+                    return true;
+                }
+            }
+            HirStmt::Become { callee, args, .. } => {
+                if is_zelo_rt_builtin(callee) || args.iter().any(|(_, a)| expr_uses_zelo_rt(a)) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    blk.tail_expr.as_deref().is_some_and(expr_uses_zelo_rt)
+}
+
+fn expr_uses_zelo_rt(e: &HirExpr) -> bool {
+    match &e.kind {
+        HirExprKind::Call { callee, args } => {
+            is_zelo_rt_builtin(callee) || args.iter().any(|(_, a)| expr_uses_zelo_rt(a))
+        }
+        HirExprKind::Binary { lhs, rhs, .. } => expr_uses_zelo_rt(lhs) || expr_uses_zelo_rt(rhs),
+        HirExprKind::Unary { operand, .. }
+        | HirExprKind::Cast { expr: operand, .. }
+        | HirExprKind::Field { base: operand, .. }
+        | HirExprKind::VecLen { vec: operand }
+        | HirExprKind::TableLen { table: operand, .. }
+        | HirExprKind::StrLen { str_expr: operand } => expr_uses_zelo_rt(operand),
+        HirExprKind::VecPush { vec, value } | HirExprKind::VecIndex { vec, index: value } => {
+            expr_uses_zelo_rt(vec) || expr_uses_zelo_rt(value)
+        }
+        HirExprKind::VecSlice { base, start, end } | HirExprKind::StrSlice { base, start, end } => {
+            expr_uses_zelo_rt(base) || expr_uses_zelo_rt(start) || expr_uses_zelo_rt(end)
+        }
+        HirExprKind::StructLit { fields, .. } => fields.iter().any(|(_, f)| expr_uses_zelo_rt(f)),
+        HirExprKind::EnumLit { payload, .. } => payload.iter().any(expr_uses_zelo_rt),
+        HirExprKind::Match { scrutinee, arms } => {
+            expr_uses_zelo_rt(scrutinee) || arms.iter().any(|a| block_uses_zelo_rt(&a.body))
+        }
+        HirExprKind::StrInterp { parts } => parts
+            .iter()
+            .any(|p| matches!(p, HirInterpPart::Expr(ex) if expr_uses_zelo_rt(ex))),
+        HirExprKind::IfExpr { cond, then_block, else_block } => {
+            expr_uses_zelo_rt(cond)
+                || block_uses_zelo_rt(then_block)
+                || block_uses_zelo_rt(else_block)
+        }
+        HirExprKind::ParReduce { init, start, end, body, .. } => {
+            expr_uses_zelo_rt(init)
+                || expr_uses_zelo_rt(start)
+                || expr_uses_zelo_rt(end)
+                || block_uses_zelo_rt(body)
+        }
+        _ => false,
+    }
+}
+
 pub fn compile_program_arm64_with_proofs(
     prog: &HirProgram,
     proved_bounds: &HashSet<(String, usize, usize)>,
     proved_div0: &HashSet<(String, usize, usize)>,
 ) -> Result<CompiledArm64, String> {
-    if !prog.extern_fns.is_empty() {
-        return Err("program uses `extern \"C\"` FFI; routing to in-process LLVM backend".into());
-    }
     if !prog.functions.iter().any(|f| f.name == "main") {
         return Err("direct ARM64 requires `main` entry point".into());
     }
@@ -1565,6 +1879,37 @@ pub fn compile_program_arm64_with_proofs(
     }) {
         return Err("nested slice/vec struct fields defer to in-process LLVM backend".into());
     }
+    let mut extern_map: HashMap<String, (&HirExternFn, ExternDylib)> = HashMap::new();
+    for ef in &prog.extern_fns {
+        if !reachable_fns.contains(&ef.name) {
+            continue;
+        }
+        if matches!(ef.ret_ty, Ty::Struct(_) | Ty::Vec(_) | Ty::Slice(_))
+            || ef
+                .params
+                .iter()
+                .any(|p| matches!(p.ty, Ty::Struct(_) | Ty::Vec(_) | Ty::Slice(_)))
+        {
+            return Err(format!(
+                "extern \"C\" fn `{}` passes/returns aggregate by value; routing to LLVM backend",
+                ef.name
+            ));
+        }
+        let gpr_cnt = ef.params.iter().filter(|p| !p.ty.is_float()).count();
+        let fpr_cnt = ef.params.iter().filter(|p| p.ty.is_float()).count();
+        if gpr_cnt > 8 || fpr_cnt > 8 {
+            return Err(format!(
+                "extern \"C\" fn `{}` exceeds 8 register args; routing to LLVM backend",
+                ef.name
+            ));
+        }
+        let dylib = resolve_extern_dylib(ef)?;
+        extern_map.insert(ef.name.clone(), (ef, dylib));
+    }
+    let uses_zelo_rt = prog
+        .functions
+        .iter()
+        .any(|f| reachable_fns.contains(&f.name) && block_uses_zelo_rt(&f.body));
     let mut asm = Arm64Asm::new();
     let mut consts = HashMap::new();
     for c in &prog.consts {
@@ -1590,7 +1935,7 @@ pub fn compile_program_arm64_with_proofs(
     }
 
     asm.b("__zelo_entry");
-    emit_entry_helper(&mut asm);
+    emit_entry_helper(&mut asm, uses_zelo_rt);
     emit_arg_str_helper(&mut asm);
     emit_clock_ns_helper(&mut asm);
     emit_trap_helpers(&mut asm);
@@ -1641,6 +1986,8 @@ pub fn compile_program_arm64_with_proofs(
             proved_div0,
             current_ensures: &func.ensures,
             ret_ty: &func.ret_ty,
+            sret_slot: None,
+            extern_map: &extern_map,
         };
         cg.compile_fn(func)?;
     }
@@ -1648,7 +1995,7 @@ pub fn compile_program_arm64_with_proofs(
     asm.finish("__zelo_entry")
 }
 
-fn emit_entry_helper(asm: &mut Arm64Asm) {
+fn emit_entry_helper(asm: &mut Arm64Asm, sync_rt_args: bool) {
     // `__zelo_entry(x0=argc, x1=argv) -> x0`: saves `[argc, argv]` on stack and pins `x28` to it.
     asm.bind_label("__zelo_entry");
     asm.sub_imm(31, 31, 48);
@@ -1659,6 +2006,9 @@ fn emit_entry_helper(asm: &mut Arm64Asm) {
     asm.str_uoff(1, 31, 32);
     asm.mov_reg(29, 31);
     asm.add_imm(28, 31, 24);
+    if sync_rt_args {
+        asm.bl_extern("zelo_set_args", ExternDylib::ZeloRuntime);
+    }
     asm.bl("fn__main");
     asm.ldr_uoff(28, 31, 16);
     asm.ldr_uoff(29, 31, 0);
@@ -2056,6 +2406,8 @@ struct FnCodegen<'a> {
     proved_div0: &'a HashSet<(String, usize, usize)>,
     current_ensures: &'a [HirExpr],
     ret_ty: &'a Ty,
+    sret_slot: Option<u32>,
+    extern_map: &'a HashMap<String, (&'a HirExternFn, ExternDylib)>,
 }
 
 fn arm64_elem_supported(ty: &Ty) -> bool {
@@ -2288,7 +2640,15 @@ impl<'a> FnCodegen<'a> {
             }
             HirExprKind::Call { args, .. } => {
                 let sum_args: u32 = args.iter().map(|(_, a)| self.count_slots_expr(a)).sum();
-                (args.len() as u32) + sum_args + 2
+                let sret_extra = match &e.ty {
+                    Ty::Vec(_) | Ty::Slice(_) => 3,
+                    Ty::Struct(sname) => self.structs.get(sname).map(|f| f.len() as u32).unwrap_or(1).max(1),
+                    _ => 0,
+                };
+                (args.len() as u32) + sum_args + sret_extra + 4
+            }
+            HirExprKind::VecNew { capacity, .. } => {
+                4 + capacity.as_deref().map(|c| self.count_slots_expr(c)).unwrap_or(0)
             }
             HirExprKind::Match { scrutinee, arms } => {
                 let mut peak = 2 + self.count_slots_expr(scrutinee);
@@ -2329,15 +2689,31 @@ impl<'a> FnCodegen<'a> {
         }
     }
 
+    fn copy_sret_from_x0(&mut self) {
+        let Some(sret_off) = self.sret_slot else {
+            return;
+        };
+        let n_slots: u32 = match self.ret_ty {
+            Ty::Vec(_) | Ty::Slice(_) => 3,
+            Ty::Struct(sname) => self
+                .structs
+                .get(sname)
+                .map(|f| f.len() as u32)
+                .unwrap_or(1)
+                .max(1),
+            _ => return,
+        };
+        self.asm.ldr_uoff(11, 31, sret_off);
+        for i in 0..n_slots {
+            self.asm.ldr_uoff(9, 0, i * 8);
+            self.asm.str_uoff(9, 11, i * 8);
+        }
+        self.asm.mov_reg(0, 11);
+    }
+
     fn compile_fn(&mut self, func: &HirFn) -> Result<(), String> {
-        if matches!(
-            func.ret_ty,
-            Ty::Slice(_) | Ty::Struct(_) | Ty::Vec(_) | Ty::Table(_)
-        ) {
-            return Err(format!(
-                "returning `{:?}` by value deferred to LLVM backend",
-                func.ret_ty
-            ));
+        if matches!(func.ret_ty, Ty::Table(_)) {
+            return Err("returning `Table` by value deferred to LLVM backend".into());
         }
         let contract_slots: u32 = func
             .requires
@@ -2359,6 +2735,12 @@ impl<'a> FnCodegen<'a> {
         self.asm.str_uoff(29, 31, 0);
         self.asm.str_uoff(30, 31, 8);
         self.asm.mov_reg(29, 31);
+
+        if is_sret_ty(&func.ret_ty) && func.name != "main" {
+            let sret_off = self.alloc_slots(1);
+            self.asm.str_uoff(8, 31, sret_off);
+            self.sret_slot = Some(sret_off);
+        }
 
         self.asm.bind_label(format!("fn_tail__{}", func.name));
 
@@ -2452,6 +2834,7 @@ impl<'a> FnCodegen<'a> {
         }
 
         self.compile_block(&func.body)?;
+        self.copy_sret_from_x0();
         self.emit_ensures_checks(&func.ret_ty)?;
 
         self.asm.bind_label(format!("fn_ret__{}", func.name));
@@ -2531,30 +2914,35 @@ impl<'a> FnCodegen<'a> {
                 if !arm64_elem_supported(elem_ty) {
                     return Err(format!("Vec<{:?}> element width deferred to LLVM backend", elem_ty));
                 }
-                let HirExprKind::VecNew { capacity, zeroed, .. } = &value.kind else {
-                    return Err("direct ARM64 supports `Vec::new()` / `with_capacity(n)` / `zeroed(n)`".into());
-                };
                 let base_off = self.alloc_slots(3); // [len, cap, data_ptr]
-                match capacity {
-                    Some(cap_expr) => {
-                        self.compile_expr(cap_expr)?;
-                        self.asm.cmp_imm(0, 0);
-                        self.asm.b_cond(COND_LT, "__zelo_trap_alloc");
+                if let HirExprKind::VecNew { capacity, zeroed, .. } = &value.kind {
+                    match capacity {
+                        Some(cap_expr) => {
+                            self.compile_expr(cap_expr)?;
+                            self.asm.cmp_imm(0, 0);
+                            self.asm.b_cond(COND_LT, "__zelo_trap_alloc");
+                        }
+                        None => self.asm.movz(0, 8, 0),
                     }
-                    None => self.asm.movz(0, 8, 0),
-                }
-                self.asm.str_uoff(0, 31, base_off + 8); // cap
-                if *zeroed {
-                    self.asm.str_uoff(0, 31, base_off); // len = cap
+                    self.asm.str_uoff(0, 31, base_off + 8); // cap
+                    if *zeroed {
+                        self.asm.str_uoff(0, 31, base_off); // len = cap
+                    } else {
+                        self.asm.movz(9, 0, 0);
+                        self.asm.str_uoff(9, 31, base_off); // len = 0
+                    }
+                    let esize = elem_ty.byte_size().max(1) as i64;
+                    self.asm.mov_imm64(1, esize);
+                    self.asm.mul_reg(0, 0, 1);
+                    self.asm.bl("__zelo_mmap_zero");
+                    self.asm.str_uoff(0, 31, base_off + 16); // data_ptr
                 } else {
-                    self.asm.movz(9, 0, 0);
-                    self.asm.str_uoff(9, 31, base_off); // len = 0
+                    self.compile_expr(value)?; // x0 = ptr to 24B [len, cap, data_ptr]
+                    for i in 0..3u32 {
+                        self.asm.ldr_uoff(9, 0, i * 8);
+                        self.asm.str_uoff(9, 31, base_off + i * 8);
+                    }
                 }
-                let esize = elem_ty.byte_size().max(1) as i64;
-                self.asm.mov_imm64(1, esize);
-                self.asm.mul_reg(0, 0, 1);
-                self.asm.bl("__zelo_mmap_zero");
-                self.asm.str_uoff(0, 31, base_off + 16); // data_ptr
 
                 self.slice_locals.remove(name);
                 self.vec_locals.insert(
@@ -2572,7 +2960,7 @@ impl<'a> FnCodegen<'a> {
                 }
                 self.slice_locals.insert(name.clone());
                 match &value.kind {
-                    HirExprKind::VecSlice { .. } => {
+                    HirExprKind::VecSlice { .. } | HirExprKind::Field { .. } => {
                         self.compile_expr(value)?; // x0 = ptr to 3-slot slice header
                         let slot_off = self.alloc_slots(1);
                         self.asm.str_uoff(0, 31, slot_off);
@@ -2608,22 +2996,21 @@ impl<'a> FnCodegen<'a> {
                             },
                         );
                     }
-                    HirExprKind::Field { .. } => {
-                        // Captured `Slice<T>` stored as 8-byte header pointer inside closure struct
+                    _ => {
                         self.compile_expr(value)?;
-                        let slot_off = self.alloc_slots(1);
-                        self.asm.str_uoff(0, 31, slot_off);
+                        let base_off = self.alloc_slots(3);
+                        for i in 0..3u32 {
+                            self.asm.ldr_uoff(9, 0, i * 8);
+                            self.asm.str_uoff(9, 31, base_off + i * 8);
+                        }
                         self.vec_locals.insert(
                             name.clone(),
                             VecLocalLayout {
-                                slot_off,
-                                is_ptr: true,
+                                slot_off: base_off,
+                                is_ptr: false,
                                 elem_ty: (**elem_ty).clone(),
                             },
                         );
-                    }
-                    _ => {
-                        return Err("direct ARM64 supports Slice bindings from slice/var/field expressions".into());
                     }
                 }
             }
@@ -2671,7 +3058,13 @@ impl<'a> FnCodegen<'a> {
                                 self.asm.str_uoff(9, 31, base_off + (idx as u32) * 8);
                             }
                         }
-                        _ => return Err("direct ARM64 supports struct literal or copy bindings".into()),
+                        _ => {
+                            self.compile_expr(value)?;
+                            for idx in 0..fields_decl.len() {
+                                self.asm.ldr_uoff(9, 0, (idx as u32) * 8);
+                                self.asm.str_uoff(9, 31, base_off + (idx as u32) * 8);
+                            }
+                        }
                     }
                     self.struct_locals.insert(
                         name.clone(),
@@ -2925,14 +3318,24 @@ impl<'a> FnCodegen<'a> {
             HirStmt::Return { value, .. } => {
                 if let Some(v) = value {
                     self.compile_expr(v)?;
+                    self.copy_sret_from_x0();
                     self.emit_ensures_checks(self.ret_ty)?;
                 }
                 let ret_lbl = format!("fn_ret__{}", self.fn_name);
                 self.asm.b(&ret_lbl);
             }
             HirStmt::Become { callee, args, .. } => {
-                // If function has `ensures` postconditions, lower tail call through checked return path!
-                if callee == self.fn_name && self.current_ensures.is_empty() {
+                // If function has `ensures` postconditions, `sret` return, or aggregate pointer args
+                // (where a second `become` arg could read a stack slice header overwritten by the first),
+                // lower through the call + return path so aliasing is 100% sound!
+                let has_agg_arg = args
+                    .iter()
+                    .any(|(_, a)| matches!(a.ty, Ty::Slice(_) | Ty::Vec(_) | Ty::Struct(_)));
+                if callee == self.fn_name
+                    && self.current_ensures.is_empty()
+                    && self.sret_slot.is_none()
+                    && !has_agg_arg
+                {
                     let base = self.next_slot;
                     let _ = self.alloc_slots(args.len() as u32);
                     let top = self.next_slot;
@@ -3611,10 +4014,18 @@ impl<'a> FnCodegen<'a> {
                     if *to == Ty::U8 {
                         self.asm.mov_imm64(13, 0xff);
                         self.asm.and_reg(0, 0, 13);
+                    } else if *to == Ty::U32 {
+                        self.asm.uxtw_x_w(0, 0);
+                    } else if *to == Ty::I32 {
+                        self.asm.sxtw_x_w(0, 0);
                     }
                 } else if inner.ty == Ty::U8 || *to == Ty::U8 {
                     self.asm.mov_imm64(13, 0xff);
                     self.asm.and_reg(0, 0, 13);
+                } else if *to == Ty::U32 {
+                    self.asm.uxtw_x_w(0, 0);
+                } else if *to == Ty::I32 {
+                    self.asm.sxtw_x_w(0, 0);
                 }
             }
             HirExprKind::Binary { op, lhs, rhs } => {
@@ -3708,8 +4119,9 @@ impl<'a> FnCodegen<'a> {
                         _ => return Err(format!("unsupported float op {:?}", op)),
                     }
                 } else {
-                    if matches!(lhs.ty, Ty::I32 | Ty::U32) || matches!(rhs.ty, Ty::I32 | Ty::U32) {
-                        return Err("32-bit int binary op uses LLVM backend".into());
+                    let is_32 = matches!(lhs.ty, Ty::I32 | Ty::U32) || matches!(rhs.ty, Ty::I32 | Ty::U32);
+                    if is_32 && matches!(op, BinOp::Div | BinOp::Rem | BinOp::Shl | BinOp::Shr) {
+                        return Err("32-bit div/shift uses LLVM backend".into());
                     }
                     let is_u = lhs.ty.is_unsigned();
                     self.asm.mov_reg(1, 0);
@@ -3718,6 +4130,12 @@ impl<'a> FnCodegen<'a> {
                         self.asm.mov_imm64(13, 0xff);
                         self.asm.and_reg(0, 0, 13);
                         self.asm.and_reg(1, 1, 13);
+                    } else if lhs.ty == Ty::U32 {
+                        self.asm.uxtw_x_w(0, 0);
+                        self.asm.uxtw_x_w(1, 1);
+                    } else if lhs.ty == Ty::I32 {
+                        self.asm.sxtw_x_w(0, 0);
+                        self.asm.sxtw_x_w(1, 1);
                     }
                     match op {
                         BinOp::Add => self.asm.add_reg(0, 0, 1),
@@ -3784,6 +4202,20 @@ impl<'a> FnCodegen<'a> {
                     if lhs.ty == Ty::U8 && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl) {
                         self.asm.mov_imm64(13, 0xff);
                         self.asm.and_reg(0, 0, 13);
+                    } else if lhs.ty == Ty::U32
+                        && matches!(
+                            op,
+                            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor
+                        )
+                    {
+                        self.asm.uxtw_x_w(0, 0);
+                    } else if lhs.ty == Ty::I32
+                        && matches!(
+                            op,
+                            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor
+                        )
+                    {
+                        self.asm.sxtw_x_w(0, 0);
                     }
                 }
             }
@@ -4113,8 +4545,34 @@ impl<'a> FnCodegen<'a> {
                 self.locals = saved_locals;
                 self.next_slot = saved_slot;
             }
+            HirExprKind::VecNew { elem_ty, capacity, zeroed } => {
+                if !arm64_elem_supported(elem_ty) {
+                    return Err(format!("Vec<{:?}> element width deferred to LLVM backend", elem_ty));
+                }
+                let base_off = self.alloc_slots(3);
+                match capacity {
+                    Some(cap_expr) => {
+                        self.compile_expr(cap_expr)?;
+                        self.asm.cmp_imm(0, 0);
+                        self.asm.b_cond(COND_LT, "__zelo_trap_alloc");
+                    }
+                    None => self.asm.movz(0, 8, 0),
+                }
+                self.asm.str_uoff(0, 31, base_off + 8);
+                if *zeroed {
+                    self.asm.str_uoff(0, 31, base_off);
+                } else {
+                    self.asm.movz(9, 0, 0);
+                    self.asm.str_uoff(9, 31, base_off);
+                }
+                let esize = elem_ty.byte_size().max(1) as i64;
+                self.asm.mov_imm64(1, esize);
+                self.asm.mul_reg(0, 0, 1);
+                self.asm.bl("__zelo_mmap_zero");
+                self.asm.str_uoff(0, 31, base_off + 16);
+                self.asm.add_imm(0, 31, base_off);
+            }
             HirExprKind::ParReduce { .. }
-            | HirExprKind::VecNew { .. }
             | HirExprKind::TableNew { .. }
             | HirExprKind::TablePush { .. }
             | HirExprKind::SharedIndex { .. } => {
@@ -4220,6 +4678,17 @@ impl<'a> FnCodegen<'a> {
                 self.asm.mov_reg(1, 0);
                 self.asm.ldr_uoff(0, 31, sp);
                 self.asm.bl("__zelo_str_byte_at");
+                return Ok(());
+            }
+            "str_byte_unchecked" if args.len() == 2 => {
+                self.compile_expr(&args[0].1)?;
+                let sp = self.alloc_slots(1);
+                let top = self.next_slot;
+                self.asm.str_uoff(0, 31, sp);
+                self.compile_expr(&args[1].1)?;
+                self.release_slots_if_top(top, 1);
+                self.asm.ldr_uoff(9, 31, sp);
+                self.asm.ldrb_indexed(0, 9, 0);
                 return Ok(());
             }
             "str_from_byte" if args.len() == 1 => {
@@ -4360,49 +4829,499 @@ impl<'a> FnCodegen<'a> {
                 self.compile_expr(&args[1].1)?;
                 return Ok(());
             }
-            "crc32c_bench" | "sha256_bench" | "base64_bench" | "sort_bench" | "map_bench"
-            | "heap_bench" | "json_bench" | "churn_bench" | "sin" | "cos" | "exp"
-            | "exp_f32" | "ln_f32" | "json_validate" | "json_count_keys" | "json_get_str"
-            | "json_get_i64" | "json_escape" | "http_listen" | "http_local_port" | "http_accept"
-            | "http_req_method" | "http_req_path" | "http_req_body" | "http_respond"
-            | "http_sse_begin" | "http_sse_send" | "http_sse_end"
-            | "http_close" | "http_post_local" | "gpu_matmul_f32"
-            | "gpu_matmul_f16" | "gpu_matmul_f16_off" | "gpu_matmul_q8_off" | "gpu_matmul_q4_off"
-            | "gpu_flash_attn_f16kv" | "gpu_flash_attn_f32kv"
-            | "gpu_sync"
-            | "gpu_barrier" | "fs_exists" | "fs_file_size" | "fs_read_str" | "fs_read_str_range"
-            | "fs_read_u64_le" | "fs_read_bytes" | "fs_read_u8_slice" | "fs_read_u8_into"
-            | "fs_read_f16_slice" | "fs_read_f32_slice" | "fs_read_f16_into"
-            | "fs_read_f32_into" | "fs_write_str" | "fs_write_bytes" | "fs_write_f16_vec"
-            | "fs_write_f32_vec" | "__as_ptr" | "__as_mut_ptr" | "__str_as_ptr" | "__ptr_null"
-            | "__ptr_is_null" | "__ptr_addr"
-            | "__rt_crc32c_slice" | "__rt_sha256_into" | "__rt_sha256_hex"
-            | "__rt_base64_encode_slice" | "__rt_base64_decode_slice"
+            "__str_as_ptr" if args.len() == 1 => {
+                self.compile_expr(&args[0].1)?;
+                return Ok(());
+            }
+            "__as_ptr" | "__as_mut_ptr" if args.len() == 1 => {
+                self.compile_expr(&args[0].1)?;
+                self.asm.ldr_uoff(0, 0, 16);
+                return Ok(());
+            }
+            "__ptr_null" if args.is_empty() => {
+                self.asm.movz(0, 0, 0);
+                return Ok(());
+            }
+            "__ptr_is_null" if args.len() == 1 => {
+                self.compile_expr(&args[0].1)?;
+                self.asm.cmp_imm(0, 0);
+                self.asm.cset(0, COND_EQ);
+                return Ok(());
+            }
+            "__ptr_addr" if args.len() == 1 => {
+                self.compile_expr(&args[0].1)?;
+                return Ok(());
+            }
+            "sin" | "cos" | "exp" if args.len() == 1 => {
+                self.compile_expr(&args[0].1)?;
+                self.asm.bl_extern(callee, ExternDylib::LibSystem);
+                return Ok(());
+            }
+            "exp_f32" | "ln_f32" if args.len() == 1 => {
+                self.compile_expr(&args[0].1)?;
+                self.asm.fcvt_s_d(0, 0);
+                let sym = if callee == "exp_f32" { "expf" } else { "logf" };
+                self.asm.bl_extern(sym, ExternDylib::LibSystem);
+                self.asm.fcvt_d_s(0, 0);
+                return Ok(());
+            }
+            // --- libzelo_rt.dylib direct dynamic calls (zero LLVM!) ---
+            "fs_exists" | "json_validate" if args.len() == 1 => {
+                let sym = if callee == "fs_exists" { "zelo_fs_exists" } else { "zelo_json_validate" };
+                self.compile_expr(&args[0].1)?;
+                self.asm.bl_extern(sym, ExternDylib::ZeloRuntime);
+                self.asm.uxtb_x_w(0, 0);
+                self.asm.cmp_imm(0, 0);
+                self.asm.cset(0, COND_NE);
+                return Ok(());
+            }
+            "fs_file_size" | "fs_read_str" | "json_count_keys" | "json_escape"
+            | "__rt_regex_compile" | "__rt_regex_free"
+            | "http_listen" | "http_local_port" | "http_accept"
+            | "http_req_method" | "http_req_path" | "http_req_body"
+            | "http_sse_begin" | "http_sse_end" | "http_close" if args.len() == 1 => {
+                let sym = match callee {
+                    "fs_file_size" => "zelo_fs_file_size",
+                    "fs_read_str" => "zelo_fs_read_str",
+                    "json_count_keys" => "zelo_json_count_keys",
+                    "json_escape" => "zelo_json_escape",
+                    "__rt_regex_compile" => "zelo_regex_compile",
+                    "__rt_regex_free" => "zelo_regex_free",
+                    "http_listen" => "zelo_http_listen",
+                    "http_local_port" => "zelo_http_local_port",
+                    "http_accept" => "zelo_http_accept",
+                    "http_req_method" => "zelo_http_req_method",
+                    "http_req_path" => "zelo_http_req_path",
+                    "http_req_body" => "zelo_http_req_body",
+                    "http_sse_begin" => "zelo_http_sse_begin",
+                    "http_sse_end" => "zelo_http_sse_end",
+                    _ => "zelo_http_close",
+                };
+                self.compile_expr(&args[0].1)?;
+                self.asm.bl_extern(sym, ExternDylib::ZeloRuntime);
+                return Ok(());
+            }
+            "fs_read_u64_le" | "fs_write_str" | "json_get_str"
+            | "__rt_regex_grep_file_count" | "http_sse_send" | "http_post_local" if args.len() == 2 => {
+                let sym = match callee {
+                    "fs_read_u64_le" => "zelo_fs_read_u64_le",
+                    "fs_write_str" => "zelo_fs_write_str",
+                    "json_get_str" => "zelo_json_get_str",
+                    "__rt_regex_grep_file_count" => "zelo_regex_grep_file_count",
+                    "http_sse_send" => "zelo_http_sse_send",
+                    _ => "zelo_http_post_local",
+                };
+                let sp = self.alloc_slots(2);
+                let top = self.next_slot;
+                self.compile_expr(&args[0].1)?;
+                self.asm.str_uoff(0, 31, sp);
+                self.compile_expr(&args[1].1)?;
+                self.asm.str_uoff(0, 31, sp + 8);
+                self.release_slots_if_top(top, 2);
+                self.asm.ldr_uoff(0, 31, sp);
+                self.asm.ldr_uoff(1, 31, sp + 8);
+                self.asm.bl_extern(sym, ExternDylib::ZeloRuntime);
+                return Ok(());
+            }
+            "fs_write_bytes" | "fs_write_f16_vec" | "fs_write_f32_vec" if args.len() == 2 => {
+                let sym = match callee {
+                    "fs_write_bytes" => "zelo_fs_write_bytes",
+                    "fs_write_f16_vec" => "zelo_fs_write_f16_vec",
+                    _ => "zelo_fs_write_f32_vec",
+                };
+                let sp = self.alloc_slots(2);
+                let top = self.next_slot;
+                self.compile_expr(&args[0].1)?;
+                self.asm.str_uoff(0, 31, sp);
+                self.compile_expr(&args[1].1)?;
+                self.asm.str_uoff(0, 31, sp + 8);
+                self.release_slots_if_top(top, 2);
+                self.asm.ldr_uoff(0, 31, sp);
+                self.asm.ldr_uoff(1, 31, sp + 8);
+                self.asm.bl_extern(sym, ExternDylib::ZeloRuntime);
+                return Ok(());
+            }
+            "fs_read_str_range" | "json_get_i64" if args.len() == 3 => {
+                let sym = if callee == "fs_read_str_range" { "zelo_fs_read_str_range" } else { "zelo_json_get_i64" };
+                let sp = self.alloc_slots(3);
+                let top = self.next_slot;
+                for i in 0..3 {
+                    self.compile_expr(&args[i].1)?;
+                    self.asm.str_uoff(0, 31, sp + (i as u32) * 8);
+                }
+                self.release_slots_if_top(top, 3);
+                for i in 0..3u32 {
+                    self.asm.ldr_uoff(i, 31, sp + i * 8);
+                }
+                self.asm.bl_extern(sym, ExternDylib::ZeloRuntime);
+                return Ok(());
+            }
+            "http_respond" | "__rt_affine_pow_u64" | "__rt_arith_sum_i64" if args.len() == 4 => {
+                let sym = match callee {
+                    "http_respond" => "zelo_http_respond",
+                    "__rt_affine_pow_u64" => "zelo_rt_affine_pow_u64",
+                    _ => "zelo_rt_arith_sum_i64",
+                };
+                let sp = self.alloc_slots(4);
+                let top = self.next_slot;
+                for i in 0..4 {
+                    self.compile_expr(&args[i].1)?;
+                    self.asm.str_uoff(0, 31, sp + (i as u32) * 8);
+                }
+                self.release_slots_if_top(top, 4);
+                for i in 0..4u32 {
+                    self.asm.ldr_uoff(i, 31, sp + i * 8);
+                }
+                self.asm.bl_extern(sym, ExternDylib::ZeloRuntime);
+                return Ok(());
+            }
+            "__rt_can_affine_mod_sum" | "__rt_affine_mod_sum" if args.len() == 5 => {
+                let sym = if callee == "__rt_can_affine_mod_sum" {
+                    "zelo_rt_can_affine_mod_sum"
+                } else {
+                    "zelo_rt_affine_mod_sum"
+                };
+                let sp = self.alloc_slots(5);
+                let top = self.next_slot;
+                for i in 0..5 {
+                    self.compile_expr(&args[i].1)?;
+                    self.asm.str_uoff(0, 31, sp + (i as u32) * 8);
+                }
+                self.release_slots_if_top(top, 5);
+                for i in 0..5u32 {
+                    self.asm.ldr_uoff(i, 31, sp + i * 8);
+                }
+                self.asm.bl_extern(sym, ExternDylib::ZeloRuntime);
+                if callee == "__rt_can_affine_mod_sum" {
+                    self.asm.uxtb_x_w(0, 0);
+                    self.asm.cmp_imm(0, 0);
+                    self.asm.cset(0, COND_NE);
+                }
+                return Ok(());
+            }
+            "__rt_empty_u8_slice" if args.is_empty() => {
+                let out_off = self.alloc_slots(3);
+                self.asm.add_imm(0, 31, out_off);
+                self.asm.bl_extern("zelo_empty_u8_slice", ExternDylib::ZeloRuntime);
+                self.asm.add_imm(0, 31, out_off);
+                return Ok(());
+            }
+            "fs_read_bytes" | "__rt_str_to_u8_vec" if args.len() == 1 => {
+                let sym = if callee == "fs_read_bytes" { "zelo_fs_read_bytes" } else { "zelo_str_to_u8_vec" };
+                let out_off = self.alloc_slots(3);
+                self.compile_expr(&args[0].1)?;
+                self.asm.mov_reg(1, 0);
+                self.asm.add_imm(0, 31, out_off);
+                self.asm.bl_extern(sym, ExternDylib::ZeloRuntime);
+                self.asm.add_imm(0, 31, out_off);
+                return Ok(());
+            }
+            "fs_read_u8_slice" | "fs_read_f16_slice" | "fs_read_f32_slice" if args.len() == 3 => {
+                let sym = match callee {
+                    "fs_read_u8_slice" => "zelo_fs_read_u8_slice",
+                    "fs_read_f16_slice" => "zelo_fs_read_f16_slice",
+                    _ => "zelo_fs_read_f32_slice",
+                };
+                let out_off = self.alloc_slots(3);
+                let sp = self.alloc_slots(3);
+                let top = self.next_slot;
+                for i in 0..3 {
+                    self.compile_expr(&args[i].1)?;
+                    self.asm.str_uoff(0, 31, sp + (i as u32) * 8);
+                }
+                self.release_slots_if_top(top, 3);
+                self.asm.add_imm(0, 31, out_off);
+                self.asm.ldr_uoff(1, 31, sp);
+                self.asm.ldr_uoff(2, 31, sp + 8);
+                self.asm.ldr_uoff(3, 31, sp + 16);
+                self.asm.bl_extern(sym, ExternDylib::ZeloRuntime);
+                self.asm.add_imm(0, 31, out_off);
+                return Ok(());
+            }
+            "fs_read_u8_into" | "fs_read_f16_into" | "fs_read_f32_into" if args.len() == 5 => {
+                let sym = match callee {
+                    "fs_read_u8_into" => "zelo_fs_read_u8_into",
+                    "fs_read_f16_into" => "zelo_fs_read_f16_into",
+                    _ => "zelo_fs_read_f32_into",
+                };
+                let sp = self.alloc_slots(5);
+                let top = self.next_slot;
+                for i in 0..5 {
+                    self.compile_expr(&args[i].1)?;
+                    self.asm.str_uoff(0, 31, sp + (i as u32) * 8);
+                }
+                self.release_slots_if_top(top, 5);
+                for i in 0..5u32 {
+                    self.asm.ldr_uoff(i, 31, sp + i * 8);
+                }
+                self.asm.bl_extern(sym, ExternDylib::ZeloRuntime);
+                return Ok(());
+            }
+            "__rt_crc32c_slice" | "__rt_sha256_hex"
             | "__rt_sort_i64_slice" | "__rt_sort_u32_slice"
-            | "__rt_par_sort_i64_slice" | "__rt_par_sort_u32_slice"
-            | "__rt_json_parse_tape"
-            | "__rt_str_to_u8_vec" | "__rt_empty_u8_slice"
-            | "__rt_json_tape_unescape" | "__rt_json_tape_key_eq"
-            | "__rt_json_tape_i64" | "__rt_json_tape_f64"
-            | "__rt_json_tape_stringify"
+            | "__rt_par_sort_i64_slice" | "__rt_par_sort_u32_slice" if args.len() == 1 => {
+                let sym = match callee {
+                    "__rt_crc32c_slice" => "zelo_crc32c_slice",
+                    "__rt_sha256_hex" => "zelo_sha256_hex_slice",
+                    "__rt_sort_i64_slice" => "zelo_sort_i64_slice",
+                    "__rt_sort_u32_slice" => "zelo_sort_u32_slice",
+                    "__rt_par_sort_i64_slice" => "zelo_par_sort_i64_slice",
+                    _ => "zelo_par_sort_u32_slice",
+                };
+                self.compile_expr(&args[0].1)?;
+                self.asm.ldr_uoff(1, 0, 0);  // len
+                self.asm.ldr_uoff(0, 0, 16); // data_ptr
+                self.asm.bl_extern(sym, ExternDylib::ZeloRuntime);
+                if callee == "__rt_crc32c_slice" {
+                    self.asm.uxtw_x_w(0, 0);
+                }
+                return Ok(());
+            }
+            "__rt_base64_encode_slice" | "__rt_base64_decode_slice" | "__rt_json_parse_tape" if args.len() == 1 => {
+                let sym = match callee {
+                    "__rt_base64_encode_slice" => "zelo_base64_encode_slice",
+                    "__rt_base64_decode_slice" => "zelo_base64_decode_slice",
+                    _ => "zelo_json_parse_tape",
+                };
+                let out_off = self.alloc_slots(3);
+                self.compile_expr(&args[0].1)?;
+                self.asm.ldr_uoff(2, 0, 0);  // len
+                self.asm.ldr_uoff(1, 0, 16); // data_ptr
+                self.asm.add_imm(0, 31, out_off);
+                self.asm.bl_extern(sym, ExternDylib::ZeloRuntime);
+                self.asm.add_imm(0, 31, out_off);
+                return Ok(());
+            }
+            "__rt_sha256_into" if args.len() == 2 => {
+                let sp = self.alloc_slots(2);
+                let top = self.next_slot;
+                self.compile_expr(&args[0].1)?;
+                self.asm.str_uoff(0, 31, sp);
+                self.compile_expr(&args[1].1)?;
+                self.asm.str_uoff(0, 31, sp + 8);
+                self.release_slots_if_top(top, 2);
+                self.asm.ldr_uoff(9, 31, sp);
+                self.asm.ldr_uoff(0, 9, 16); // dptr
+                self.asm.ldr_uoff(1, 9, 0);  // dlen
+                self.asm.ldr_uoff(10, 31, sp + 8);
+                self.asm.ldr_uoff(2, 10, 16); // optr
+                self.asm.ldr_uoff(3, 10, 0);  // olen
+                self.asm.bl_extern("zelo_sha256_into_slice", ExternDylib::ZeloRuntime);
+                return Ok(());
+            }
+            "__rt_regex_is_match_slice" | "__rt_regex_find_span_slice"
+            | "__rt_regex_count_matches_slice" | "__rt_regex_count_lines_slice"
+            | "__rt_regex_par_count_lines_slice" if args.len() == 2 => {
+                let sym = match callee {
+                    "__rt_regex_is_match_slice" => "zelo_regex_is_match_slice",
+                    "__rt_regex_find_span_slice" => "zelo_regex_find_span_slice",
+                    "__rt_regex_count_matches_slice" => "zelo_regex_count_matches_slice",
+                    "__rt_regex_count_lines_slice" => "zelo_regex_count_lines_slice",
+                    _ => "zelo_regex_par_count_lines_slice",
+                };
+                let sp = self.alloc_slots(2);
+                let top = self.next_slot;
+                self.compile_expr(&args[0].1)?;
+                self.asm.str_uoff(0, 31, sp);
+                self.compile_expr(&args[1].1)?;
+                self.asm.str_uoff(0, 31, sp + 8);
+                self.release_slots_if_top(top, 2);
+                self.asm.ldr_uoff(0, 31, sp);     // handle
+                self.asm.ldr_uoff(9, 31, sp + 8); // slice hdr
+                self.asm.ldr_uoff(1, 9, 16);      // ptr
+                self.asm.ldr_uoff(2, 9, 0);       // len
+                self.asm.bl_extern(sym, ExternDylib::ZeloRuntime);
+                if callee == "__rt_regex_is_match_slice" {
+                    self.asm.uxtb_x_w(0, 0);
+                    self.asm.cmp_imm(0, 0);
+                    self.asm.cset(0, COND_NE);
+                }
+                return Ok(());
+            }
+            "__rt_json_tape_unescape" | "__rt_json_query_path_str" if args.len() == 2 => {
+                let sym = if callee == "__rt_json_tape_unescape" {
+                    "zelo_json_tape_unescape"
+                } else {
+                    "zelo_json_query_path_str"
+                };
+                let sp = self.alloc_slots(2);
+                let top = self.next_slot;
+                self.compile_expr(&args[0].1)?;
+                self.asm.str_uoff(0, 31, sp);
+                self.compile_expr(&args[1].1)?;
+                self.asm.str_uoff(0, 31, sp + 8);
+                self.release_slots_if_top(top, 2);
+                self.asm.ldr_uoff(9, 31, sp);
+                self.asm.ldr_uoff(0, 9, 16);
+                self.asm.ldr_uoff(1, 9, 0);
+                self.asm.ldr_uoff(2, 31, sp + 8);
+                self.asm.bl_extern(sym, ExternDylib::ZeloRuntime);
+                return Ok(());
+            }
+            "__rt_json_tape_key_eq" | "__rt_json_tape_i64" | "__rt_json_tape_f64"
+            | "__rt_json_query_path_i64" | "__rt_json_stream_sum_i64"
+            | "__rt_json_stream_sum_f64" if args.len() == 3 => {
+                let sym = match callee {
+                    "__rt_json_tape_key_eq" => "zelo_json_tape_key_eq",
+                    "__rt_json_tape_i64" => "zelo_json_tape_i64",
+                    "__rt_json_tape_f64" => "zelo_json_tape_f64",
+                    "__rt_json_query_path_i64" => "zelo_json_query_path_i64",
+                    "__rt_json_stream_sum_i64" => "zelo_json_stream_sum_i64",
+                    _ => "zelo_json_stream_sum_f64",
+                };
+                let sp = self.alloc_slots(3);
+                let top = self.next_slot;
+                for i in 0..3 {
+                    self.compile_expr(&args[i].1)?;
+                    if args[i].1.ty.is_float() {
+                        self.asm.fmov_x_from_d(0, 0);
+                    }
+                    self.asm.str_uoff(0, 31, sp + (i as u32) * 8);
+                }
+                self.release_slots_if_top(top, 3);
+                self.asm.ldr_uoff(9, 31, sp);
+                self.asm.ldr_uoff(0, 9, 16); // ptr
+                self.asm.ldr_uoff(1, 9, 0);  // len
+                self.asm.ldr_uoff(2, 31, sp + 8);
+                if args[2].1.ty.is_float() {
+                    self.asm.ldr_uoff(9, 31, sp + 16);
+                    self.asm.fmov_d_from_x(0, 9);
+                } else {
+                    self.asm.ldr_uoff(3, 31, sp + 16);
+                }
+                self.asm.bl_extern(sym, ExternDylib::ZeloRuntime);
+                if callee == "__rt_json_tape_key_eq" {
+                    self.asm.uxtb_x_w(0, 0);
+                    self.asm.cmp_imm(0, 0);
+                    self.asm.cset(0, COND_NE);
+                }
+                return Ok(());
+            }
+            "__rt_json_stream_count_eq_str" | "__rt_json_par_ndjson_filter_sum_i64" if args.len() == 4 => {
+                let sym = if callee == "__rt_json_stream_count_eq_str" {
+                    "zelo_json_stream_count_eq_str"
+                } else {
+                    "zelo_json_par_ndjson_filter_sum_i64"
+                };
+                let sp = self.alloc_slots(4);
+                let top = self.next_slot;
+                for i in 0..4 {
+                    self.compile_expr(&args[i].1)?;
+                    self.asm.str_uoff(0, 31, sp + (i as u32) * 8);
+                }
+                self.release_slots_if_top(top, 4);
+                self.asm.ldr_uoff(9, 31, sp);
+                self.asm.ldr_uoff(0, 9, 16);
+                self.asm.ldr_uoff(1, 9, 0);
+                self.asm.ldr_uoff(2, 31, sp + 8);
+                self.asm.ldr_uoff(3, 31, sp + 16);
+                self.asm.ldr_uoff(4, 31, sp + 24);
+                self.asm.bl_extern(sym, ExternDylib::ZeloRuntime);
+                return Ok(());
+            }
+            "__rt_json_stream_filter_sum_i64" if args.len() == 5 => {
+                let sp = self.alloc_slots(5);
+                let top = self.next_slot;
+                for i in 0..5 {
+                    self.compile_expr(&args[i].1)?;
+                    self.asm.str_uoff(0, 31, sp + (i as u32) * 8);
+                }
+                self.release_slots_if_top(top, 5);
+                self.asm.ldr_uoff(9, 31, sp);
+                self.asm.ldr_uoff(0, 9, 16);
+                self.asm.ldr_uoff(1, 9, 0);
+                self.asm.ldr_uoff(2, 31, sp + 8);
+                self.asm.ldr_uoff(3, 31, sp + 16);
+                self.asm.ldr_uoff(4, 31, sp + 24);
+                self.asm.ldr_uoff(5, 31, sp + 32);
+                self.asm.bl_extern("zelo_json_stream_filter_sum_i64", ExternDylib::ZeloRuntime);
+                return Ok(());
+            }
+            "crc32c_bench" | "sha256_bench" | "base64_bench" | "sort_bench" | "map_bench"
+            | "heap_bench" | "json_bench" | "churn_bench" | "gpu_matmul_f32"
+            | "gpu_matmul_f16" | "gpu_matmul_f16_off" | "gpu_matmul_q8_off" | "gpu_matmul_q4_off"
+            | "gpu_flash_attn_f16kv" | "gpu_flash_attn_f32kv" | "gpu_sync" | "gpu_barrier"
             | "__map_new_generic" | "__map_clear" | "__map_next_slot"
             | "__map_slot_key" | "__map_slot_val" | "__map_insert_generic"
             | "__map_get_or_generic" | "__map_get_opt"
             | "__map_contains_generic" | "__map_remove_generic"
-            | "__rt_affine_pow_u64" | "__rt_arith_sum_i64"
-            | "__rt_can_affine_mod_sum" | "__rt_affine_mod_sum"
-            | "__rt_regex_compile" | "__rt_regex_free" | "__rt_regex_is_match_slice"
-            | "__rt_regex_find_span_slice" | "__rt_regex_count_matches_slice"
-            | "__rt_regex_count_lines_slice" | "__rt_regex_par_count_lines_slice"
-            | "__rt_regex_grep_file_count" | "__rt_json_query_path_str"
-            | "__rt_json_query_path_i64" | "__rt_json_stream_sum_i64"
-            | "__rt_json_stream_sum_f64" | "__rt_json_stream_count_eq_str"
-            | "__rt_json_stream_filter_sum_i64"
-            | "__rt_json_par_ndjson_filter_sum_i64" => {
-                return Err(format!("builtin `{}` requires C/SIMD/Metal runtime (LLVM backend)", callee));
+            | "__rt_json_tape_stringify"
+            | "gguf_open" | "gguf_close" | "gguf_meta_i64" | "gguf_meta_f64" | "gguf_meta_str"
+            | "gguf_has_tensor" | "gguf_tensor_dim" | "gguf_quant_mode" | "gguf_export_bpe_text"
+            | "gguf_load_1d_f32_into" | "gguf_load_embed_f16_into"
+            | "gguf_load_mat_f16_into" | "gguf_load_mat_q8_into" | "gguf_load_mat_q4_into" => {
+                return Err(format!("builtin `{}` requires Metal/generic-map runtime (LLVM backend)", callee));
             }
             _ => {}
         }
+
+        // Scalar/pointer `extern "C" fn` bound directly via GOT!
+        if let Some((ef, dylib)) = self.extern_map.get(callee).cloned() {
+            let base = self.next_slot;
+            let _ = self.alloc_slots(args.len() as u32);
+            let top = self.next_slot;
+            for (idx, (_, a)) in args.iter().enumerate() {
+                let off = 16 + (base + idx as u32) * 8;
+                self.compile_expr(a)?;
+                if a.ty.is_float() {
+                    self.asm.fmov_x_from_d(0, 0);
+                }
+                self.asm.str_uoff(0, 31, off);
+            }
+            self.release_slots_if_top(top, args.len() as u32);
+            let mut gpr = 0u32;
+            let mut fpr = 0u32;
+            for (idx, p) in ef.params.iter().enumerate() {
+                let off = 16 + (base + idx as u32) * 8;
+                if p.ty.is_float() {
+                    self.asm.ldr_uoff(9, 31, off);
+                    self.asm.fmov_d_from_x(fpr, 9);
+                    if p.ty == Ty::F32 {
+                        self.asm.fcvt_s_d(fpr, fpr);
+                    }
+                    fpr += 1;
+                } else {
+                    self.asm.ldr_uoff(gpr, 31, off);
+                    match p.ty {
+                        Ty::I32 => self.asm.sxtw_x_w(gpr, gpr),
+                        Ty::U32 => self.asm.uxtw_x_w(gpr, gpr),
+                        Ty::U8 | Ty::Bool => self.asm.uxtb_x_w(gpr, gpr),
+                        _ => {}
+                    }
+                    gpr += 1;
+                }
+            }
+            self.asm.bl_extern(&ef.c_symbol, dylib);
+            match ef.ret_ty {
+                Ty::F32 => self.asm.fcvt_d_s(0, 0),
+                Ty::I32 => self.asm.sxtw_x_w(0, 0),
+                Ty::U32 => self.asm.uxtw_x_w(0, 0),
+                Ty::U8 => self.asm.uxtb_x_w(0, 0),
+                Ty::Bool => {
+                    self.asm.uxtb_x_w(0, 0);
+                    self.asm.cmp_imm(0, 0);
+                    self.asm.cset(0, COND_NE);
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
+
+        let sret_ret_off = if is_sret_ty(ret_ty) {
+            let n_slots: u32 = match ret_ty {
+                Ty::Vec(_) | Ty::Slice(_) => 3,
+                Ty::Struct(sname) => self
+                    .structs
+                    .get(sname)
+                    .map(|f| f.len() as u32)
+                    .unwrap_or(1)
+                    .max(1),
+                _ => 0,
+            };
+            Some(self.alloc_slots(n_slots))
+        } else {
+            None
+        };
 
         let base = self.next_slot;
         let _ = self.alloc_slots(args.len() as u32);
@@ -4447,8 +5366,14 @@ impl<'a> FnCodegen<'a> {
             }
         }
 
+        if let Some(roff) = sret_ret_off {
+            self.asm.add_imm(8, 31, roff);
+        }
         let target = format!("fn__{}", callee);
         self.asm.bl(&target);
+        if let Some(roff) = sret_ret_off {
+            self.asm.add_imm(0, 31, roff);
+        }
         Ok(())
     }
 }

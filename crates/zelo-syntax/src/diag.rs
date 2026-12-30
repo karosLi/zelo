@@ -30,6 +30,14 @@ pub enum Severity {
     Note,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixEdit {
+    pub start: usize,
+    pub end: usize,
+    pub replacement: String,
+    pub title: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct Diagnostic {
     pub code: String,
@@ -37,6 +45,8 @@ pub struct Diagnostic {
     pub message: String,
     pub span: Span,
     pub hint: Option<String>,
+    pub counterexample: Option<String>,
+    pub fix: Option<FixEdit>,
 }
 
 impl Diagnostic {
@@ -47,11 +57,23 @@ impl Diagnostic {
             message: message.into(),
             span,
             hint: None,
+            counterexample: None,
+            fix: None,
         }
     }
 
     pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = Some(hint.into());
+        self
+    }
+
+    pub fn with_counterexample(mut self, cex: impl Into<String>) -> Self {
+        self.counterexample = Some(cex.into());
+        self
+    }
+
+    pub fn with_fix(mut self, fix: FixEdit) -> Self {
+        self.fix = Some(fix);
         self
     }
 
@@ -65,8 +87,22 @@ impl Diagnostic {
             Some(h) => format!("\"{}\"", escape_json(h)),
             None => "null".to_string(),
         };
+        let cex_json = match &self.counterexample {
+            Some(c) => format!("\"{}\"", escape_json(c)),
+            None => "null".to_string(),
+        };
+        let fix_json = match &self.fix {
+            Some(fx) => format!(
+                "{{\"start\":{},\"end\":{},\"replacement\":\"{}\",\"title\":\"{}\"}}",
+                fx.start,
+                fx.end,
+                escape_json(&fx.replacement),
+                escape_json(&fx.title)
+            ),
+            None => "null".to_string(),
+        };
         format!(
-            "{{\"code\":\"{}\",\"severity\":\"{}\",\"message\":\"{}\",\"line\":{},\"col\":{},\"start\":{},\"end\":{},\"hint\":{}}}",
+            "{{\"code\":\"{}\",\"severity\":\"{}\",\"message\":\"{}\",\"line\":{},\"col\":{},\"start\":{},\"end\":{},\"hint\":{},\"counterexample\":{},\"fix\":{}}}",
             escape_json(&self.code),
             sev,
             escape_json(&self.message),
@@ -74,7 +110,9 @@ impl Diagnostic {
             self.span.col,
             self.span.start,
             self.span.end,
-            hint_json
+            hint_json,
+            cex_json,
+            fix_json
         )
     }
 }
@@ -91,8 +129,14 @@ impl fmt::Display for Diagnostic {
             "{}[{}] at {}:{}: {}",
             sev, self.code, self.span.line, self.span.col, self.message
         )?;
+        if let Some(c) = &self.counterexample {
+            write!(f, "\n  counterexample: {}", c)?;
+        }
         if let Some(h) = &self.hint {
             write!(f, "\n  hint: {}", h)?;
+        }
+        if let Some(fx) = &self.fix {
+            write!(f, "\n  fix: {} (run `zelo fix`)", fx.title)?;
         }
         Ok(())
     }

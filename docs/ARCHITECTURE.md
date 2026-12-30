@@ -76,8 +76,15 @@ Each integer variable `v` is represented by two signed nodes (`2v` for `+v`, `2v
 - **Matrix Compute Kernels**:
   - **FP16 Prefill GEMM (`gpu_matmul_f16` / `gpu_matmul_f16_off`)**: `128×128` 8-simdgroup `mpp::tensor_ops::matmul2d` leveraging Apple Silicon Metal 4 Neural Accelerators (up to **22.52 TFLOP/s** batched at `2048×2048` on M5 Pro).
   - **FP16 / Q8_0 / Q4_0 Decode GEMV (`M == 1`)**: High-occupancy `Split-K=32` (`N <= 4096`) and barrier-free in-register `simd_shuffle_down` (`N > 4096`) GEMV kernels.
-  - **Q8_0 & Q4_0 Cooperative Simdgroup Prefill GEMM (`gpu_matmul_q8_off`, `gpu_matmul_q4_off`)**: Cooperative on-chip threadgroup SRAM dequantization feeding `simdgroup_float8x8` hardware matrix units (`zl_simdgroup_gemm_q8_32` / `zl_simdgroup_gemm_q4_32`), reaching **7,747–8,189 tok/s** prefill and **316–381 tok/s** decode on `SmolLM2-135M-Instruct` on M5 Pro.
+  - **Q8_0 & Q4_0 Prefill Dequant-GEMM (`gpu_matmul_q8_off`, `gpu_matmul_q4_off`)**: GPU-private FP16 scratchpad + coalesced `zl_dequant_q{8,4}_to_f16` feeding Metal 4 Neural Accelerator `mpp::tensor_ops::matmul2d` (`M >= 16`), reaching **10,944–12,312 tok/s** prefill and **523–598 tok/s** decode on `SmolLM2-135M-Instruct` on M5 Pro.
+  - **Direct Zero-Conversion `.gguf` v2/v3 Loader (`runtime/zelo_rt.c` Section 15)**: `mmap`-backed multi-threaded GGUF loader supporting `F32`, `F16`, `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q8_0`, `Q4_K`, and `Q6_K`, with 32×32 L1-tiled transpose+requantization (converting GGUF split-16 nibbles to Zelo adjacent-pair nibbles) and embedded GPT-2 BPE tokenizer export.
   - **FP32 GEMM (`gpu_matmul_f32`)**: `64×64` 4-simdgroup hardware-accelerated FP32 matmul (**6.15 TFLOP/s** batched at `2048×2048`).
+
+### 3.1 `v1.7.0`–`v1.8.0` Direct ARM64 Dynamic GOT, Static Regex DFAs & Self-Healing Verifier
+
+- **Direct ARM64 `sret` (`x8`) & Dynamic Mach-O/JIT Linkage (`crates/zelo-codegen-native/src/{arm64,macho,jit}.rs`)**: Pure micro-binaries stay 3-segment zero-GOT Mach-Os; programs calling `libzelo_rt.dylib`, `libSystem`, or scalar/pointer `extern "C" fn` emit a 4-segment Mach-O with `__DATA,__got` + `LC_DYLD_INFO_ONLY` bind opcodes (or `dlopen`/`dlsym` patch table under `MAP_JIT`). Internal `Vec`/`Slice`/`Struct` returns use AAPCS64 `x8` (`sret`).
+- **Compile-Time Static Regex DFAs (`crates/zelo-opt/src/static_regex.rs`)**: Compiles constant pattern calls to `std.regex.{is_match, find, count_matches, count_lines}` into subset-constructed pure HIR byte DFAs (`<= 32` states) with contiguous byte-range compression and optional single-byte literal prefilters.
+- **Octagon Counterexamples & `zelo fix`**: `Octagon::extract_counterexample` attaches concrete variable assignments to `E0501`–`E0504` and unproved proof-report sites, while `effects.rs` attaches byte-accurate `FixEdit` patches to `E0401` consumed by the multi-pass `zelo fix` CLI.
 
 ### 4. Runtime Discovery & Content-Addressed Build Cache
 

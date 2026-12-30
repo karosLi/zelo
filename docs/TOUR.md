@@ -290,12 +290,25 @@ zelo pkg std
 
 ```sh
 zelo new my_app                              # Scaffold project with zelo.toml
+zelo fix my_app.zl [--dry-run] [--json]      # Auto-apply compiler E0401 capability patches
 zelo test                                    # Run @test functions in parallel/isolated mode
 zelo bench benches/micro_bench.zl            # Run @bench functions (min/median/p95/ops/s)
 zelo fmt --check examples tests benches      # Comment-preserving canonical formatter
 zelo doc examples --std -o docs/api          # Generate Markdown + searchable HTML API docs
-zelo proofs examples/octagon_generics.zl     # Print Octagon/DBM static proof report
+zelo proofs examples/octagon_generics.zl     # Print Octagon/DBM proof report + counterexamples
 zelo lsp                                     # Start Language Server for VS Code / editors
 ```
+
+---
+
+## 11. Higher-Order Stream Fusion, SIMD/Static Regex & Algebraic Effects (`v1.7.0`–`v1.8.0`)
+
+- **Zero-Alloc Stream Fusion**: Chain `.iter()` / `.bytes()` / `0..n` with `.map`, `.filter`, `.skip`, `.take`, `.enumerate`, `.inspect` into `.fold`, `.sum`, `.count`, `.min_or`, `.max_or`, `.any`, `.all`, `.for_each`, `.collect`, or multi-core `.par_sum`/`.par_count`/`.par_min`/`.par_max`. HIR deforestation eliminates intermediate `Vec` allocations and feeds closed-form loop detection.
+- **NEON SIMD Regex & Compile-Time Static Regex DFAs (`std.regex`)**: Constant regex patterns compile directly at Zelo compile time into pure HIR byte DFAs (`crates/zelo-opt/src/static_regex.rs`) with byte-range compression and single-byte prefilters; dynamic patterns run on ARM64 NEON Teddy/two-byte prefiltered Byte-DFA + parallel `mmap` line scanning.
+- **Zero-Alloc Streaming JSON (`std.json`)**: On-demand RFC 8259 streaming path queries, array aggregation, and multi-core NDJSON filter-sums without DOM allocation.
+- **Zero-Cost Algebraic Effects**: Declare `effect Ask { fn ask() -> i64 }`, invoke `perform Ask.ask()`, and handle via `handle { ... } with Ask { ask() => ... }`. Monomorphized at compile time with zero heap closures or dynamic dispatch.
+- **Direct ARM64 `--dev` / `--jit` Dynamic Runtime & `sret`**: Direct ARM64 supports `x8` (`sret`) aggregate returns (`Vec`/`Slice`/`Struct`) plus `__DATA,__got` + `LC_DYLD_INFO_ONLY` linkage to cached `libzelo_rt.dylib`, `libSystem`, and scalar/pointer `extern "C" fn`.
+- **Self-Healing Diagnostics (`zelo fix`)**: Octagon DBM extracts concrete counterexample variable assignments for `E0501`–`E0504` and unproved sites in `zelo proofs --json`, while `zelo fix` deterministically coalesces and applies `E0401` capability patches.
+- **Zero-Conversion Direct `.gguf` Metal 4 LLM Loader**: `examples/llm/qwen_metal4.zl` and `examples/llm/openai_server.zl` natively load `.gguf` v2/v3 weights (`F32`, `F16`, `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q8_0`, `Q4_K`, `Q6_K`) and embedded GPT-2 BPE tokenizers directly without `convert_hf.py` or `tokenizer.txt`.
 
 Next read: [Architecture & Compiler Internals (`docs/ARCHITECTURE.md`)](ARCHITECTURE.md).

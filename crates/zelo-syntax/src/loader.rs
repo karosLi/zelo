@@ -727,6 +727,7 @@ fn resolve_local_imports(
         }
 
         for mut f in sub.functions {
+            f.effect_insert_pos = None;
             if let Some(new_name) = local_fn_renames.get(&f.name).cloned() {
                 f.name = new_name;
                 f.is_test = false; // imported library helpers are not auto-run as tests of the importer

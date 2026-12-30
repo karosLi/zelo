@@ -16,7 +16,8 @@ use zelo_codegen_llvm::{build_c_library_llvm, build_release_llvm, emit_llvm_ir};
 use zelo_codegen_native::sha256::sha256;
 use zelo_codegen_native::{
     compile_program_arm64_with_proofs, emit_linux_arm64_elf_stdout, emit_linux_x64_elf_stdout,
-    emit_macos_arm64_macho, emit_macos_arm64_supercompiled, emit_wasm32, run_arm64_jit,
+    emit_macos_arm64_macho, emit_macos_arm64_macho_with_rt, emit_macos_arm64_supercompiled,
+    emit_wasm32, ensure_runtime_dylib, run_arm64_jit_with_rt, ExternDylib,
 };
 use zelo_opt::optimize_program;
 use zelo_opt::pure_eval::eval_pure_closed;
@@ -26,7 +27,7 @@ use zelo_syntax::{
 };
 use zelo_verify::verify_program;
 
-const VERSION: &str = "zelo 1.7.0 (stream-fusion, simd-regex-json, algebraic-effects, metal4-dequant-gemm, par-sort, direct-arm64-cpu100, f16-kv-quant-lm-head, flash-attn-m4, json-dom, generic-map-iter, vec-fusion-closed-form, arm64-micro-elf, extern-c-ffi, raii-drop-dwarf, llvm-22-inproc, octagon-dbm)";
+const VERSION: &str = "zelo 1.8.0 (direct-arm64-rt-ffi, static-regex-dfa, zelo-fix-counterexamples, gguf-direct-loader, stream-fusion, simd-regex-json, algebraic-effects, metal4-dequant-gemm, par-sort, direct-arm64-cpu100, f16-kv-quant-lm-head, flash-attn-m4, json-dom, generic-map-iter, vec-fusion-closed-form, arm64-micro-elf, extern-c-ffi, raii-drop-dwarf, llvm-22-inproc, octagon-dbm)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BuildMode {
@@ -58,6 +59,7 @@ fn main() {
     let rest = &args[1..];
     let rc = match cmd {
         "check" => cmd_check(rest),
+        "fix" => cmd_fix(rest),
         "proofs" => cmd_proofs(rest),
         "build" => cmd_build(rest),
         "bench-compile" => cmd_bench_compile(rest),
@@ -85,6 +87,7 @@ fn print_usage() {
         "{}\n\n\
 Usage:\n  \
   zelo check <file.zl> [--diag-format json] [--incremental]\n  \
+  zelo fix <file.zl> [--dry-run] [--json]\n  \
   zelo proofs <file.zl> [--json]\n  \
   zelo build <file.zl> [--dev | --release | --supercompile | --lib] [--header <out.h>] [--emit-python <out.py>] [--emit-swift <dir|out.swift>] [--no-cache] [--target macos-arm64|linux-x64|wasm32] [-o <out>]\n  \
   zelo run <file.zl> [--jit | --dev | --release] [-- <args...>]\n  \
@@ -240,6 +243,183 @@ fn cmd_check(args: &[String]) -> i32 {
         );
     }
     0
+}
+
+fn cmd_fix(args: &[String]) -> i32 {
+    let mut file = None;
+    let mut dry_run = false;
+    let mut json = false;
+    for a in args {
+        match a.as_str() {
+            "--dry-run" => dry_run = true,
+            "--json" => json = true,
+            s if !s.starts_with('-') => file = Some(s.to_string()),
+            _ => {}
+        }
+    }
+    let Some(path) = file else {
+        eprintln!("zelo fix: missing input file");
+        return 2;
+    };
+    let orig_path = PathBuf::from(&path);
+    let mut content = match fs::read_to_string(&orig_path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("zelo fix: failed to read `{}`: {}", path, e);
+            return 1;
+        }
+    };
+
+    let mut total_applied = 0usize;
+    let mut passes = 0usize;
+    let mut remaining_diags: Vec<Diagnostic> = Vec::new();
+    let scratch_path = cache_dir_path().join(format!("zelo_fix_{}.zl", process::id()));
+
+    for pass in 1..=8 {
+        passes = pass;
+        let check_path = if dry_run {
+            let _ = fs::create_dir_all(cache_dir_path());
+            if fs::write(&scratch_path, &content).is_err() {
+                break;
+            }
+            scratch_path.as_path()
+        } else {
+            orig_path.as_path()
+        };
+
+        let ast = match load_program_from_file(check_path) {
+            Ok(p) => p,
+            Err(diags) => {
+                remaining_diags = diags;
+                break;
+            }
+        };
+        let hir = match lower_and_monomorphize(&ast) {
+            Ok(h) => h,
+            Err(diags) => {
+                remaining_diags = diags;
+                break;
+            }
+        };
+        let diags = match verify_program(&hir) {
+            Ok(_) => {
+                remaining_diags.clear();
+                break;
+            }
+            Err(d) => d,
+        };
+
+        // Group same-offset capability insertions so multiple missing effects coalesce cleanly
+        // into a single ` with io, fs.Read` or `, io, fs.Read`.
+        let mut by_span: std::collections::BTreeMap<(usize, usize), (bool, Vec<String>)> =
+            std::collections::BTreeMap::new();
+        let mut unfixable: Vec<Diagnostic> = Vec::new();
+        for d in diags {
+            if let Some(fx) = d.fix.clone() {
+                if fx.start == fx.end && fx.start <= content.len() {
+                    if let Some(cap) = fx.replacement.strip_prefix(" with ") {
+                        let entry = by_span.entry((fx.start, fx.end)).or_insert((false, Vec::new()));
+                        if !entry.1.iter().any(|c| c == cap) {
+                            entry.1.push(cap.to_string());
+                        }
+                        continue;
+                    }
+                    if let Some(cap) = fx.replacement.strip_prefix(", ") {
+                        let entry = by_span.entry((fx.start, fx.end)).or_insert((true, Vec::new()));
+                        entry.0 = true;
+                        if !entry.1.iter().any(|c| c == cap) {
+                            entry.1.push(cap.to_string());
+                        }
+                        continue;
+                    }
+                    let entry = by_span.entry((fx.start, fx.end)).or_insert((false, Vec::new()));
+                    entry.1.push(fx.replacement);
+                    continue;
+                }
+            }
+            unfixable.push(d);
+        }
+
+        if by_span.is_empty() {
+            remaining_diags = unfixable;
+            break;
+        }
+
+        // Apply edits in reverse byte offset order so earlier positions stay valid
+        let mut edits: Vec<((usize, usize), String)> = by_span
+            .into_iter()
+            .map(|(span, (has_with, caps))| {
+                let repl = if caps.iter().all(|c| !c.contains(' ')) {
+                    if has_with {
+                        format!(", {}", caps.join(", "))
+                    } else {
+                        format!(" with {}", caps.join(", "))
+                    }
+                } else {
+                    caps.join("")
+                };
+                (span, repl)
+            })
+            .collect();
+        edits.sort_by(|a, b| b.0 .0.cmp(&a.0 .0));
+        let mut last_start = usize::MAX;
+        let mut applied_this_pass = 0usize;
+        for ((start, end), repl) in edits {
+            if end > last_start || start > content.len() || end > content.len() {
+                continue;
+            }
+            content.replace_range(start..end, &repl);
+            last_start = start;
+            applied_this_pass += 1;
+            total_applied += 1;
+        }
+        if applied_this_pass == 0 {
+            remaining_diags = unfixable;
+            break;
+        }
+        if !dry_run {
+            if let Err(e) = fs::write(&orig_path, &content) {
+                eprintln!("zelo fix: failed to write `{}`: {}", path, e);
+                return 1;
+            }
+        }
+        remaining_diags = unfixable;
+    }
+
+    if dry_run {
+        let _ = fs::remove_file(&scratch_path);
+    }
+
+    let ok = remaining_diags.is_empty();
+    if json {
+        let rem_json: Vec<String> = remaining_diags.iter().map(|d| d.to_json()).collect();
+        println!(
+            "{{\"status\":\"{}\",\"applied_fixes\":{},\"passes\":{},\"dry_run\":{},\"remaining_errors\":{},\"diagnostics\":[{}]}}",
+            if ok { "fixed" } else { "incomplete" },
+            total_applied,
+            passes,
+            dry_run,
+            remaining_diags.len(),
+            rem_json.join(",")
+        );
+    } else if ok {
+        println!(
+            "fixed `{}` ({} edit(s) across {} pass(es){}): 0 errors remaining",
+            path,
+            total_applied,
+            passes,
+            if dry_run { ", dry-run" } else { "" }
+        );
+    } else {
+        println!(
+            "zelo fix `{}` applied {} edit(s), {} error(s) remaining:",
+            path,
+            total_applied,
+            remaining_diags.len()
+        );
+        print_diagnostics(&remaining_diags, false);
+    }
+    if ok { 0 } else { 1 }
 }
 
 fn cmd_proofs(args: &[String]) -> i32 {
@@ -719,18 +899,33 @@ fn cmd_build(args: &[String]) -> i32 {
             &proofs.proved_div0_spans,
         ) {
             Ok(compiled) => {
-                match emit_macos_arm64_macho(&compiled, &out) {
+                let needs_rt = compiled
+                    .extern_imports
+                    .iter()
+                    .any(|i| i.dylib == ExternDylib::ZeloRuntime);
+                let rt_dylib = if needs_rt {
+                    ensure_runtime_dylib(&rt_path, &cache_dir_path()).ok()
+                } else {
+                    None
+                };
+                match emit_macos_arm64_macho_with_rt(&compiled, &out, rt_dylib.as_deref()) {
                     Ok(sz) => {
                         if !no_cache {
                             save_cached_artifact(&out, &artifact_cache_path);
                         }
                         if !quiet {
+                            let imp_note = if compiled.extern_imports.is_empty() {
+                                "zero clang/ld/codesign".to_string()
+                            } else {
+                                format!("{} GOT imports, zero ld/codesign", compiled.extern_imports.len())
+                            };
                             println!(
-                                "built {} (direct ARM64 Mach-O, {} instrs, {} NEON SIMD loops, {} B, zero clang/ld/codesign) in {:.2}ms (elided {} bounds, {} div0)",
+                                "built {} (direct ARM64 Mach-O, {} instrs, {} NEON SIMD loops, {} B, {}) in {:.2}ms (elided {} bounds, {} div0)",
                                 out.display(),
                                 compiled.instruction_count,
                                 compiled.neon_loops_emitted,
                                 sz,
+                                imp_note,
                                 t0.elapsed().as_micros() as f64 / 1000.0,
                                 proofs.proved_bounds_count(),
                                 proofs.proved_div0_count()
@@ -744,7 +939,10 @@ fn cmd_build(args: &[String]) -> i32 {
                     }
                 }
             }
-            Err(_defer_reason) => {
+            Err(defer_reason) => {
+                if env::var("ZELO_TRACE_ARM64").is_ok() {
+                    eprintln!("direct ARM64 deferred: {}", defer_reason);
+                }
                 // Programs using `table` / `Vec` / `par for` / C-runtime seamlessly build via In-Process LLVM 22!
                 let rt = find_runtime_c();
                 match build_release_llvm(&hir, &proofs, &out, &rt, &cache_dir_path(), "default<O1>") {
@@ -871,7 +1069,16 @@ fn cmd_run(args: &[String]) -> i32 {
             &proofs.proved_bounds_spans,
             &proofs.proved_div0_spans,
         ) {
-            match run_arm64_jit(&compiled) {
+            let needs_rt = compiled
+                .extern_imports
+                .iter()
+                .any(|i| i.dylib == ExternDylib::ZeloRuntime);
+            let rt_dylib = if needs_rt {
+                ensure_runtime_dylib(&find_runtime_c(), &cache_dir_path()).ok()
+            } else {
+                None
+            };
+            match run_arm64_jit_with_rt(&compiled, rt_dylib.as_deref()) {
                 Ok(code) => return (code & 0xff) as i32,
                 Err(e) => {
                     eprintln!("zelo jit error: {}", e);
@@ -889,7 +1096,16 @@ fn cmd_run(args: &[String]) -> i32 {
             &proofs.proved_bounds_spans,
             &proofs.proved_div0_spans,
         ) {
-            emit_macos_arm64_macho(&compiled, &tmp_bin).is_ok()
+            let needs_rt = compiled
+                .extern_imports
+                .iter()
+                .any(|i| i.dylib == ExternDylib::ZeloRuntime);
+            let rt_dylib = if needs_rt {
+                ensure_runtime_dylib(&find_runtime_c(), &cache_dir_path()).ok()
+            } else {
+                None
+            };
+            emit_macos_arm64_macho_with_rt(&compiled, &tmp_bin, rt_dylib.as_deref()).is_ok()
         } else {
             false
         }

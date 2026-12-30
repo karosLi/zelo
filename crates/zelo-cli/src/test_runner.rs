@@ -214,6 +214,7 @@ fn run_single_test(
             is_bench: false,
             package_origin: None,
             allowed_caps: None,
+            effect_insert_pos: None,
             body: Block {
                 stmts: vec![Stmt::Expr(Expr {
                     kind: ExprKind::Call {

@@ -921,8 +921,9 @@ impl Parser {
             self.expect(&TokenKind::RParen, "`)`")?;
         }
 
+        let pre_with_end = self.tokens[self.pos.saturating_sub(1)].span.end;
         let mut effects = Vec::new();
-        if self.eat(&TokenKind::With) {
+        let effect_insert_pos = if self.eat(&TokenKind::With) {
             loop {
                 let (eff, _) = self.expect_ident("capability/effect")?;
                 let mut full = eff;
@@ -936,7 +937,10 @@ impl Parser {
                     break;
                 }
             }
-        }
+            Some(self.tokens[self.pos.saturating_sub(1)].span.end)
+        } else {
+            Some(pre_with_end)
+        };
 
         let mut requires = Vec::new();
         let mut ensures = Vec::new();
@@ -968,6 +972,7 @@ impl Parser {
             is_bench,
             package_origin: None,
             allowed_caps: None,
+            effect_insert_pos,
             body,
             span,
         })

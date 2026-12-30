@@ -119,7 +119,7 @@ impl DwarfBuilder {
                 escape_llvm_md_str(&entry_filename),
                 escape_llvm_md_str(&entry_dir)
             ),
-            "distinct !DICompileUnit(language: DW_LANG_C99, file: !5, producer: \"zelo 1.7.0\", isOptimized: true, runtimeVersion: 0, emissionKind: FullDebug, enums: !2)".to_string(),
+            "distinct !DICompileUnit(language: DW_LANG_C99, file: !5, producer: \"zelo 1.8.0\", isOptimized: true, runtimeVersion: 0, emissionKind: FullDebug, enums: !2)".to_string(),
         ];
 
         let mut file_cache = HashMap::new();

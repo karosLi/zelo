@@ -36,16 +36,15 @@ fn hex_decode(hex: str) -> str {
     out
 }
 
-/// Loads vocab (`id_to_tok`, `tok_to_id`) and BPE merges (`merge_rank`, `merge_to`) from `tokenizer.txt`.
+/// Loads vocab (`id_to_tok`, `tok_to_id`) and BPE merges (`merge_rank`, `merge_to`) from in-memory BPE text.
 /// Returns vocabulary size.
-fn tok_load(
-    path: str,
+fn tok_load_str(
+    content: str,
     mut id_to_tok: Vec<str>,
     tok_to_id: Map<str, i64>,
     merge_rank: Map<i64, i64>,
     merge_to: Map<i64, i64>,
-) -> i64 with fs.Read {
-    let content = fs.read_str(path)
+) -> i64 {
     let total = content.len()
     var pos: i64 = 0
     var max_id: i64 = -1
@@ -115,6 +114,16 @@ fn tok_load(
 }
 
 /// Encodes `text` into token IDs via exact minimum-rank iterative Byte-Pair Encoding (BPE).
+fn tok_load(
+    path: str,
+    mut id_to_tok: Vec<str>,
+    tok_to_id: Map<str, i64>,
+    merge_rank: Map<i64, i64>,
+    merge_to: Map<i64, i64>,
+) -> i64 with fs.Read {
+    tok_load_str(fs.read_str(path), mut id_to_tok, tok_to_id, merge_rank, merge_to)
+}
+
 fn bpe_encode(
     text: str,
     tok_to_id: Map<str, i64>,

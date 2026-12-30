@@ -7357,3 +7357,1039 @@ int64_t zelo_json_par_ndjson_filter_sum_i64(const uint8_t *raw, int64_t len,
     for (size_t i = 0; i < tiles; i++) total += ctx.partial[i];
     return total;
 }
+
+/* ============================================================================
+ * Section 15: Zero-Conversion GGUF v2/v3 Direct Loader & Tiled Transposer
+ * Supports ggml_type: F32(0), F16(1), Q4_0(2), Q4_1(3), Q5_0(6), Q5_1(7),
+ *                     Q8_0(8), Q4_K(12), Q6_K(14).
+ * Converts GGUF [ne0=in_dim, ne1=out_dim] (with split-16 Q4 nibbles) into
+ * Zelo Metal 4 [in_dim, out_dim] row-major (with adjacent 2*p/2*p+1 nibbles).
+ * ============================================================================ */
+
+#ifndef ZELO_GGUF_MAX_HANDLES
+#define ZELO_GGUF_MAX_HANDLES 64
+#endif
+
+static inline uint16_t gguf_f32_to_f16(float x) {
+    _Float16 h = (_Float16)x;
+    uint16_t u;
+    memcpy(&u, &h, 2);
+    return u;
+}
+
+static inline float gguf_f16_to_f32(uint16_t u) {
+    _Float16 h;
+    memcpy(&h, &u, 2);
+    return (float)h;
+}
+
+static inline uint32_t gguf_rd_u32(const uint8_t *p) {
+    uint32_t v;
+    memcpy(&v, p, 4);
+    return v;
+}
+
+static inline int32_t gguf_rd_i32(const uint8_t *p) {
+    int32_t v;
+    memcpy(&v, p, 4);
+    return v;
+}
+
+static inline uint64_t gguf_rd_u64(const uint8_t *p) {
+    uint64_t v;
+    memcpy(&v, p, 8);
+    return v;
+}
+
+static inline int64_t gguf_rd_i64(const uint8_t *p) {
+    int64_t v;
+    memcpy(&v, p, 8);
+    return v;
+}
+
+static inline float gguf_rd_f32(const uint8_t *p) {
+    float v;
+    memcpy(&v, p, 4);
+    return v;
+}
+
+static inline double gguf_rd_f64(const uint8_t *p) {
+    double v;
+    memcpy(&v, p, 8);
+    return v;
+}
+
+static inline uint16_t gguf_rd_u16(const uint8_t *p) {
+    uint16_t v;
+    memcpy(&v, p, 2);
+    return v;
+}
+
+typedef struct {
+    char *key;
+    uint32_t vtype;
+    int64_t i_val;
+    double f_val;
+    char *s_val;
+} ZeloGgufKv;
+
+typedef struct {
+    char *name;
+    uint32_t n_dims;
+    uint64_t dims[4];
+    uint32_t ttype;
+    uint64_t offset;
+} ZeloGgufTensor;
+
+typedef struct {
+    int active;
+    uint8_t *base;
+    size_t file_size;
+    size_t data_base;
+    uint32_t version;
+    uint32_t n_kv;
+    ZeloGgufKv *kvs;
+    uint32_t n_tensors;
+    ZeloGgufTensor *tensors;
+    uint32_t n_tokens;
+    const uint8_t **tok_ptrs;
+    uint64_t *tok_lens;
+    int32_t *tok_types;
+    uint32_t n_merges;
+    const uint8_t **merge_ptrs;
+    uint64_t *merge_lens;
+} ZeloGguf;
+
+static pthread_mutex_t g_gguf_mu = PTHREAD_MUTEX_INITIALIZER;
+static ZeloGguf g_gguf_slots[ZELO_GGUF_MAX_HANDLES];
+
+static void gguf_free_struct(ZeloGguf *g) {
+    if (g->kvs) {
+        for (uint32_t i = 0; i < g->n_kv; i++) {
+            free(g->kvs[i].key);
+            free(g->kvs[i].s_val);
+        }
+        free(g->kvs);
+    }
+    if (g->tensors) {
+        for (uint32_t i = 0; i < g->n_tensors; i++) {
+            free(g->tensors[i].name);
+        }
+        free(g->tensors);
+    }
+    free(g->tok_ptrs);
+    free(g->tok_lens);
+    free(g->tok_types);
+    free(g->merge_ptrs);
+    free(g->merge_lens);
+    if (g->base && g->file_size > 0) {
+        munmap(g->base, g->file_size);
+    }
+    memset(g, 0, sizeof(*g));
+}
+
+static size_t gguf_scalar_size(uint32_t t) {
+    switch (t) {
+        case 0: case 1: case 7: return 1;
+        case 2: case 3: return 2;
+        case 4: case 5: case 6: return 4;
+        case 10: case 11: case 12: return 8;
+        default: return 0;
+    }
+}
+
+static int gguf_read_str_ref(const uint8_t *base, size_t fsz, size_t *pos, const uint8_t **out_p, uint64_t *out_n) {
+    if (*pos + 8 > fsz) return 0;
+    uint64_t n = gguf_rd_u64(base + *pos);
+    *pos += 8;
+    if (n > fsz || *pos + (size_t)n > fsz) return 0;
+    *out_p = base + *pos;
+    *out_n = n;
+    *pos += (size_t)n;
+    return 1;
+}
+
+static char *gguf_dup_str(const uint8_t *p, uint64_t n) {
+    char *s = (char *)malloc((size_t)n + 1);
+    if (!s) return NULL;
+    if (n > 0) memcpy(s, p, (size_t)n);
+    s[n] = '\0';
+    return s;
+}
+
+static int gguf_skip_val(const uint8_t *base, size_t fsz, size_t *pos, uint32_t vtype) {
+    size_t sz = gguf_scalar_size(vtype);
+    if (sz > 0) {
+        if (*pos + sz > fsz) return 0;
+        *pos += sz;
+        return 1;
+    }
+    if (vtype == 8) {
+        const uint8_t *p = NULL;
+        uint64_t n = 0;
+        return gguf_read_str_ref(base, fsz, pos, &p, &n);
+    }
+    if (vtype == 9) {
+        if (*pos + 12 > fsz) return 0;
+        uint32_t et = gguf_rd_u32(base + *pos);
+        uint64_t cnt = gguf_rd_u64(base + *pos + 4);
+        *pos += 12;
+        size_t esz = gguf_scalar_size(et);
+        if (esz > 0) {
+            if (cnt > (fsz - *pos) / esz) return 0;
+            *pos += (size_t)cnt * esz;
+            return 1;
+        }
+        for (uint64_t i = 0; i < cnt; i++) {
+            if (!gguf_skip_val(base, fsz, pos, et)) return 0;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+static ZeloGguf *gguf_get(int64_t h) {
+    if (h <= 0 || h > ZELO_GGUF_MAX_HANDLES) return NULL;
+    ZeloGguf *g = &g_gguf_slots[h - 1];
+    return g->active ? g : NULL;
+}
+
+static const ZeloGgufTensor *gguf_find_tensor(const ZeloGguf *g, const char *name) {
+    if (!g || !name) return NULL;
+    for (uint32_t i = 0; i < g->n_tensors; i++) {
+        if (strcmp(g->tensors[i].name, name) == 0) return &g->tensors[i];
+    }
+    return NULL;
+}
+
+static const ZeloGgufKv *gguf_find_kv(const ZeloGguf *g, const char *key) {
+    if (!g || !key) return NULL;
+    for (uint32_t i = 0; i < g->n_kv; i++) {
+        if (strcmp(g->kvs[i].key, key) == 0) return &g->kvs[i];
+    }
+    return NULL;
+}
+
+static size_t gguf_row_bytes(uint32_t ttype, uint64_t ne0) {
+    switch (ttype) {
+        case 0: return (size_t)ne0 * 4;
+        case 1: return (size_t)ne0 * 2;
+        case 2: return (size_t)(ne0 / 32) * 18;
+        case 3: return (size_t)(ne0 / 32) * 20;
+        case 6: return (size_t)(ne0 / 32) * 22;
+        case 7: return (size_t)(ne0 / 32) * 24;
+        case 8: return (size_t)(ne0 / 32) * 34;
+        case 12: return (size_t)(ne0 / 256) * 144;
+        case 14: return (size_t)(ne0 / 256) * 210;
+        default: return 0;
+    }
+}
+
+static inline void gguf_get_scale_min_k4(int j, const uint8_t *q, uint8_t *d, uint8_t *m) {
+    if (j < 4) {
+        *d = q[j] & 63;
+        *m = q[j + 4] & 63;
+    } else {
+        *d = (uint8_t)((q[j + 4] & 0xF) | ((q[j - 4] >> 6) << 4));
+        *m = (uint8_t)((q[j + 4] >> 4) | ((q[j] >> 6) << 4));
+    }
+}
+
+static void gguf_dequant_row(const uint8_t *src, uint32_t ttype, uint64_t ne0, float *dst) {
+    switch (ttype) {
+        case 0: /* F32 */
+            memcpy(dst, src, (size_t)ne0 * 4);
+            return;
+        case 1: /* F16 */
+            for (uint64_t i = 0; i < ne0; i++) {
+                dst[i] = gguf_f16_to_f32(gguf_rd_u16(src + i * 2));
+            }
+            return;
+        case 2: { /* Q4_0: 18 B / 32 elems, split-16 nibbles */
+            uint64_t nb = ne0 / 32;
+            for (uint64_t b = 0; b < nb; b++) {
+                const uint8_t *blk = src + b * 18;
+                float d = gguf_f16_to_f32(gguf_rd_u16(blk));
+                const uint8_t *qs = blk + 2;
+                float *o = dst + b * 32;
+                for (int j = 0; j < 16; j++) {
+                    o[j]      = (float)((int)(qs[j] & 0x0F) - 8) * d;
+                    o[j + 16] = (float)((int)(qs[j] >> 4) - 8) * d;
+                }
+            }
+            return;
+        }
+        case 3: { /* Q4_1: 20 B / 32 elems */
+            uint64_t nb = ne0 / 32;
+            for (uint64_t b = 0; b < nb; b++) {
+                const uint8_t *blk = src + b * 20;
+                float d = gguf_f16_to_f32(gguf_rd_u16(blk));
+                float m = gguf_f16_to_f32(gguf_rd_u16(blk + 2));
+                const uint8_t *qs = blk + 4;
+                float *o = dst + b * 32;
+                for (int j = 0; j < 16; j++) {
+                    o[j]      = (float)(qs[j] & 0x0F) * d + m;
+                    o[j + 16] = (float)(qs[j] >> 4) * d + m;
+                }
+            }
+            return;
+        }
+        case 6: { /* Q5_0: 22 B / 32 elems */
+            uint64_t nb = ne0 / 32;
+            for (uint64_t b = 0; b < nb; b++) {
+                const uint8_t *blk = src + b * 22;
+                float d = gguf_f16_to_f32(gguf_rd_u16(blk));
+                uint32_t qh = gguf_rd_u32(blk + 2);
+                const uint8_t *qs = blk + 6;
+                float *o = dst + b * 32;
+                for (int j = 0; j < 16; j++) {
+                    int xh0 = (int)(((qh >> j) & 1u) << 4);
+                    int xh1 = (int)(((qh >> (j + 16)) & 1u) << 4);
+                    o[j]      = (float)(((int)(qs[j] & 0x0F) | xh0) - 16) * d;
+                    o[j + 16] = (float)(((int)(qs[j] >> 4) | xh1) - 16) * d;
+                }
+            }
+            return;
+        }
+        case 7: { /* Q5_1: 24 B / 32 elems */
+            uint64_t nb = ne0 / 32;
+            for (uint64_t b = 0; b < nb; b++) {
+                const uint8_t *blk = src + b * 24;
+                float d = gguf_f16_to_f32(gguf_rd_u16(blk));
+                float m = gguf_f16_to_f32(gguf_rd_u16(blk + 2));
+                uint32_t qh = gguf_rd_u32(blk + 4);
+                const uint8_t *qs = blk + 8;
+                float *o = dst + b * 32;
+                for (int j = 0; j < 16; j++) {
+                    int xh0 = (int)(((qh >> j) & 1u) << 4);
+                    int xh1 = (int)(((qh >> (j + 16)) & 1u) << 4);
+                    o[j]      = (float)((int)(qs[j] & 0x0F) | xh0) * d + m;
+                    o[j + 16] = (float)((int)(qs[j] >> 4) | xh1) * d + m;
+                }
+            }
+            return;
+        }
+        case 8: { /* Q8_0: 34 B / 32 elems */
+            uint64_t nb = ne0 / 32;
+            for (uint64_t b = 0; b < nb; b++) {
+                const uint8_t *blk = src + b * 34;
+                float d = gguf_f16_to_f32(gguf_rd_u16(blk));
+                const int8_t *qs = (const int8_t *)(blk + 2);
+                float *o = dst + b * 32;
+                for (int j = 0; j < 32; j++) {
+                    o[j] = (float)qs[j] * d;
+                }
+            }
+            return;
+        }
+        case 12: { /* Q4_K: 144 B / 256 elems */
+            uint64_t nb = ne0 / 256;
+            for (uint64_t b = 0; b < nb; b++) {
+                const uint8_t *blk = src + b * 144;
+                float d = gguf_f16_to_f32(gguf_rd_u16(blk));
+                float dmin = gguf_f16_to_f32(gguf_rd_u16(blk + 2));
+                const uint8_t *scales = blk + 4;
+                const uint8_t *q = blk + 16;
+                float *y = dst + b * 256;
+                int is = 0;
+                for (int j = 0; j < 256; j += 64) {
+                    uint8_t sc, m;
+                    gguf_get_scale_min_k4(is + 0, scales, &sc, &m);
+                    float d1 = d * (float)sc;
+                    float m1 = dmin * (float)m;
+                    gguf_get_scale_min_k4(is + 1, scales, &sc, &m);
+                    float d2 = d * (float)sc;
+                    float m2 = dmin * (float)m;
+                    for (int l = 0; l < 32; l++) *y++ = d1 * (float)(q[l] & 0x0F) - m1;
+                    for (int l = 0; l < 32; l++) *y++ = d2 * (float)(q[l] >> 4) - m2;
+                    q += 32;
+                    is += 2;
+                }
+            }
+            return;
+        }
+        case 14: { /* Q6_K: 210 B / 256 elems */
+            uint64_t nb = ne0 / 256;
+            for (uint64_t b = 0; b < nb; b++) {
+                const uint8_t *blk = src + b * 210;
+                const uint8_t *ql = blk;
+                const uint8_t *qh = blk + 128;
+                const int8_t *sc = (const int8_t *)(blk + 192);
+                float d = gguf_f16_to_f32(gguf_rd_u16(blk + 208));
+                float *y = dst + b * 256;
+                for (int n = 0; n < 256; n += 128) {
+                    for (int l = 0; l < 32; l++) {
+                        int is = l / 16;
+                        int q1 = (int)((ql[l +  0] & 0x0F) | (((qh[l] >> 0) & 3) << 4)) - 32;
+                        int q2 = (int)((ql[l + 32] & 0x0F) | (((qh[l] >> 2) & 3) << 4)) - 32;
+                        int q3 = (int)((ql[l +  0] >> 4)   | (((qh[l] >> 4) & 3) << 4)) - 32;
+                        int q4 = (int)((ql[l + 32] >> 4)   | (((qh[l] >> 6) & 3) << 4)) - 32;
+                        y[l +  0] = d * (float)sc[is + 0] * (float)q1;
+                        y[l + 32] = d * (float)sc[is + 2] * (float)q2;
+                        y[l + 64] = d * (float)sc[is + 4] * (float)q3;
+                        y[l + 96] = d * (float)sc[is + 6] * (float)q4;
+                    }
+                    y += 128;
+                    ql += 64;
+                    qh += 32;
+                    sc += 8;
+                }
+            }
+            return;
+        }
+        default:
+            memset(dst, 0, (size_t)ne0 * sizeof(float));
+            return;
+    }
+}
+
+int64_t zelo_gguf_open(const char *path) {
+    if (!path || !*path) return 0;
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return 0;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size < 24) {
+        close(fd);
+        return 0;
+    }
+    size_t fsz = (size_t)st.st_size;
+    uint8_t *base = (uint8_t *)mmap(NULL, fsz, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (base == MAP_FAILED) return 0;
+    if (memcmp(base, "GGUF", 4) != 0) {
+        munmap(base, fsz);
+        return 0;
+    }
+
+    uint32_t ver = gguf_rd_u32(base + 4);
+    if (ver < 2 || ver > 3) {
+        munmap(base, fsz);
+        return 0;
+    }
+    uint64_t n_tensors = gguf_rd_u64(base + 8);
+    uint64_t n_kv = gguf_rd_u64(base + 16);
+    if (n_tensors > 100000 || n_kv > 100000) {
+        munmap(base, fsz);
+        return 0;
+    }
+
+    ZeloGguf g;
+    memset(&g, 0, sizeof(g));
+    g.base = base;
+    g.file_size = fsz;
+    g.version = ver;
+    g.n_kv = (uint32_t)n_kv;
+    g.n_tensors = (uint32_t)n_tensors;
+    if (g.n_kv > 0) g.kvs = (ZeloGgufKv *)calloc(g.n_kv, sizeof(ZeloGgufKv));
+    if (g.n_tensors > 0) g.tensors = (ZeloGgufTensor *)calloc(g.n_tensors, sizeof(ZeloGgufTensor));
+
+    size_t pos = 24;
+    uint64_t alignment = 32;
+
+    for (uint32_t i = 0; i < g.n_kv; i++) {
+        const uint8_t *kp = NULL;
+        uint64_t kn = 0;
+        if (!gguf_read_str_ref(base, fsz, &pos, &kp, &kn) || pos + 4 > fsz) {
+            gguf_free_struct(&g);
+            return 0;
+        }
+        uint32_t vt = gguf_rd_u32(base + pos);
+        pos += 4;
+        g.kvs[i].key = gguf_dup_str(kp, kn);
+        g.kvs[i].vtype = vt;
+        if (!g.kvs[i].key) {
+            gguf_free_struct(&g);
+            return 0;
+        }
+
+        if (vt == 0 && pos + 1 <= fsz) { g.kvs[i].i_val = base[pos]; g.kvs[i].f_val = (double)base[pos]; pos += 1; }
+        else if (vt == 1 && pos + 1 <= fsz) { int8_t v = (int8_t)base[pos]; g.kvs[i].i_val = v; g.kvs[i].f_val = (double)v; pos += 1; }
+        else if (vt == 2 && pos + 2 <= fsz) { uint16_t v = gguf_rd_u16(base + pos); g.kvs[i].i_val = v; g.kvs[i].f_val = (double)v; pos += 2; }
+        else if (vt == 3 && pos + 2 <= fsz) { int16_t v; memcpy(&v, base + pos, 2); g.kvs[i].i_val = v; g.kvs[i].f_val = (double)v; pos += 2; }
+        else if (vt == 4 && pos + 4 <= fsz) { uint32_t v = gguf_rd_u32(base + pos); g.kvs[i].i_val = (int64_t)v; g.kvs[i].f_val = (double)v; pos += 4; }
+        else if (vt == 5 && pos + 4 <= fsz) { int32_t v = gguf_rd_i32(base + pos); g.kvs[i].i_val = v; g.kvs[i].f_val = (double)v; pos += 4; }
+        else if (vt == 6 && pos + 4 <= fsz) { float v = gguf_rd_f32(base + pos); g.kvs[i].f_val = (double)v; g.kvs[i].i_val = (int64_t)v; pos += 4; }
+        else if (vt == 7 && pos + 1 <= fsz) { g.kvs[i].i_val = base[pos] ? 1 : 0; g.kvs[i].f_val = (double)g.kvs[i].i_val; pos += 1; }
+        else if (vt == 10 && pos + 8 <= fsz) { uint64_t v = gguf_rd_u64(base + pos); g.kvs[i].i_val = (int64_t)v; g.kvs[i].f_val = (double)v; pos += 8; }
+        else if (vt == 11 && pos + 8 <= fsz) { int64_t v = gguf_rd_i64(base + pos); g.kvs[i].i_val = v; g.kvs[i].f_val = (double)v; pos += 8; }
+        else if (vt == 12 && pos + 8 <= fsz) { double v = gguf_rd_f64(base + pos); g.kvs[i].f_val = v; g.kvs[i].i_val = (int64_t)v; pos += 8; }
+        else if (vt == 8) {
+            const uint8_t *sp = NULL;
+            uint64_t sn = 0;
+            if (!gguf_read_str_ref(base, fsz, &pos, &sp, &sn)) {
+                gguf_free_struct(&g);
+                return 0;
+            }
+            g.kvs[i].s_val = gguf_dup_str(sp, sn);
+        } else if (vt == 9) {
+            if (strcmp(g.kvs[i].key, "tokenizer.ggml.tokens") == 0 && pos + 12 <= fsz) {
+                uint32_t et = gguf_rd_u32(base + pos);
+                uint64_t cnt = gguf_rd_u64(base + pos + 4);
+                pos += 12;
+                if (et == 8 && cnt <= 2000000) {
+                    g.n_tokens = (uint32_t)cnt;
+                    g.tok_ptrs = (const uint8_t **)calloc((size_t)cnt, sizeof(const uint8_t *));
+                    g.tok_lens = (uint64_t *)calloc((size_t)cnt, sizeof(uint64_t));
+                    for (uint64_t t = 0; t < cnt; t++) {
+                        if (!gguf_read_str_ref(base, fsz, &pos, &g.tok_ptrs[t], &g.tok_lens[t])) {
+                            gguf_free_struct(&g);
+                            return 0;
+                        }
+                    }
+                } else {
+                    for (uint64_t t = 0; t < cnt; t++) {
+                        if (!gguf_skip_val(base, fsz, &pos, et)) { gguf_free_struct(&g); return 0; }
+                    }
+                }
+            } else if (strcmp(g.kvs[i].key, "tokenizer.ggml.merges") == 0 && pos + 12 <= fsz) {
+                uint32_t et = gguf_rd_u32(base + pos);
+                uint64_t cnt = gguf_rd_u64(base + pos + 4);
+                pos += 12;
+                if (et == 8 && cnt <= 2000000) {
+                    g.n_merges = (uint32_t)cnt;
+                    g.merge_ptrs = (const uint8_t **)calloc((size_t)cnt, sizeof(const uint8_t *));
+                    g.merge_lens = (uint64_t *)calloc((size_t)cnt, sizeof(uint64_t));
+                    for (uint64_t t = 0; t < cnt; t++) {
+                        if (!gguf_read_str_ref(base, fsz, &pos, &g.merge_ptrs[t], &g.merge_lens[t])) {
+                            gguf_free_struct(&g);
+                            return 0;
+                        }
+                    }
+                } else {
+                    for (uint64_t t = 0; t < cnt; t++) {
+                        if (!gguf_skip_val(base, fsz, &pos, et)) { gguf_free_struct(&g); return 0; }
+                    }
+                }
+            } else if (strcmp(g.kvs[i].key, "tokenizer.ggml.token_type") == 0 && pos + 12 <= fsz) {
+                uint32_t et = gguf_rd_u32(base + pos);
+                uint64_t cnt = gguf_rd_u64(base + pos + 4);
+                pos += 12;
+                if (et == 5 && cnt <= 2000000 && cnt <= (fsz - pos) / 4) {
+                    g.tok_types = (int32_t *)malloc((size_t)cnt * sizeof(int32_t));
+                    if (g.tok_types && cnt > 0) memcpy(g.tok_types, base + pos, (size_t)cnt * 4);
+                    pos += (size_t)cnt * 4;
+                } else {
+                    size_t esz = gguf_scalar_size(et);
+                    if (esz > 0 && cnt <= (fsz - pos) / esz) pos += (size_t)cnt * esz;
+                    else {
+                        for (uint64_t t = 0; t < cnt; t++) {
+                            if (!gguf_skip_val(base, fsz, &pos, et)) { gguf_free_struct(&g); return 0; }
+                        }
+                    }
+                }
+            } else {
+                if (!gguf_skip_val(base, fsz, &pos, vt)) {
+                    gguf_free_struct(&g);
+                    return 0;
+                }
+            }
+        } else {
+            gguf_free_struct(&g);
+            return 0;
+        }
+
+        if (strcmp(g.kvs[i].key, "general.alignment") == 0 && g.kvs[i].i_val > 0) {
+            alignment = (uint64_t)g.kvs[i].i_val;
+        }
+    }
+
+    for (uint32_t i = 0; i < g.n_tensors; i++) {
+        const uint8_t *np = NULL;
+        uint64_t nn = 0;
+        if (!gguf_read_str_ref(base, fsz, &pos, &np, &nn) || pos + 4 > fsz) {
+            gguf_free_struct(&g);
+            return 0;
+        }
+        g.tensors[i].name = gguf_dup_str(np, nn);
+        uint32_t nd = gguf_rd_u32(base + pos);
+        pos += 4;
+        if (nd > 4 || pos + (size_t)nd * 8 + 12 > fsz) {
+            gguf_free_struct(&g);
+            return 0;
+        }
+        g.tensors[i].n_dims = nd;
+        for (uint32_t d = 0; d < nd; d++) {
+            g.tensors[i].dims[d] = gguf_rd_u64(base + pos);
+            pos += 8;
+        }
+        g.tensors[i].ttype = gguf_rd_u32(base + pos);
+        g.tensors[i].offset = gguf_rd_u64(base + pos + 4);
+        pos += 12;
+    }
+
+    if (alignment == 0) alignment = 32;
+    g.data_base = (pos + (size_t)alignment - 1) & ~((size_t)alignment - 1);
+    g.active = 1;
+
+    pthread_mutex_lock(&g_gguf_mu);
+    int64_t handle = 0;
+    for (int i = 0; i < ZELO_GGUF_MAX_HANDLES; i++) {
+        if (!g_gguf_slots[i].active) {
+            g_gguf_slots[i] = g;
+            handle = i + 1;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_gguf_mu);
+    if (handle == 0) {
+        gguf_free_struct(&g);
+        return 0;
+    }
+    return handle;
+}
+
+void zelo_gguf_close(int64_t h) {
+    if (h <= 0 || h > ZELO_GGUF_MAX_HANDLES) return;
+    pthread_mutex_lock(&g_gguf_mu);
+    if (g_gguf_slots[h - 1].active) {
+        gguf_free_struct(&g_gguf_slots[h - 1]);
+    }
+    pthread_mutex_unlock(&g_gguf_mu);
+}
+
+int64_t zelo_gguf_meta_i64(int64_t h, const char *key, int64_t def_val) {
+    const ZeloGguf *g = gguf_get(h);
+    const ZeloGgufKv *kv = gguf_find_kv(g, key);
+    return kv ? kv->i_val : def_val;
+}
+
+double zelo_gguf_meta_f64(int64_t h, const char *key, double def_val) {
+    const ZeloGguf *g = gguf_get(h);
+    const ZeloGgufKv *kv = gguf_find_kv(g, key);
+    return kv ? kv->f_val : def_val;
+}
+
+const char *zelo_gguf_meta_str(int64_t h, const char *key) {
+    const ZeloGguf *g = gguf_get(h);
+    const ZeloGgufKv *kv = gguf_find_kv(g, key);
+    if (!kv || !kv->s_val) return "";
+    size_t n = strlen(kv->s_val);
+    char *out = (char *)zelo_str_alloc(n + 1);
+    if (!out) return "";
+    memcpy(out, kv->s_val, n + 1);
+    return out;
+}
+
+int8_t zelo_gguf_has_tensor(int64_t h, const char *name) {
+    return gguf_find_tensor(gguf_get(h), name) ? 1 : 0;
+}
+
+int64_t zelo_gguf_tensor_dim(int64_t h, const char *name, int64_t axis) {
+    const ZeloGgufTensor *t = gguf_find_tensor(gguf_get(h), name);
+    if (!t || axis < 0 || axis >= (int64_t)t->n_dims) return 0;
+    return (int64_t)t->dims[axis];
+}
+
+int64_t zelo_gguf_quant_mode(int64_t h) {
+    const ZeloGguf *g = gguf_get(h);
+    const ZeloGgufTensor *t = gguf_find_tensor(g, "blk.0.attn_q.weight");
+    if (!t) return 0;
+    if (t->ttype == 0 || t->ttype == 1) return 0;
+    if (t->ttype == 8) return 8;
+    return 4;
+}
+
+/* GPT-2 unicode codepoint -> raw byte (inverse of gpt2_bytes_to_unicode) */
+static int gguf_gpt2_cp_to_byte(uint32_t cp) {
+    if (cp >= 33 && cp <= 126) return (int)cp;
+    if (cp >= 161 && cp <= 172) return (int)cp;
+    if (cp >= 174 && cp <= 255) return (int)cp;
+    if (cp >= 256 && cp < 256 + 68) {
+        int idx = (int)(cp - 256);
+        int cur = 0;
+        for (int b = 0; b < 256; b++) {
+            if ((b >= 33 && b <= 126) || (b >= 161 && b <= 172) || (b >= 174 && b <= 255)) continue;
+            if (cur == idx) return b;
+            cur++;
+        }
+    }
+    return -1;
+}
+
+static uint32_t gguf_utf8_next(const uint8_t *s, size_t len, size_t *pos) {
+    uint8_t c0 = s[*pos];
+    if (c0 < 0x80) { (*pos)++; return c0; }
+    if ((c0 & 0xE0) == 0xC0 && *pos + 1 < len) {
+        uint32_t cp = ((uint32_t)(c0 & 0x1F) << 6) | (uint32_t)(s[*pos + 1] & 0x3F);
+        *pos += 2;
+        return cp;
+    }
+    if ((c0 & 0xF0) == 0xE0 && *pos + 2 < len) {
+        uint32_t cp = ((uint32_t)(c0 & 0x0F) << 12) | ((uint32_t)(s[*pos + 1] & 0x3F) << 6) | (uint32_t)(s[*pos + 2] & 0x3F);
+        *pos += 3;
+        return cp;
+    }
+    if ((c0 & 0xF8) == 0xF0 && *pos + 3 < len) {
+        uint32_t cp = ((uint32_t)(c0 & 0x07) << 18) | ((uint32_t)(s[*pos + 1] & 0x3F) << 12) | ((uint32_t)(s[*pos + 2] & 0x3F) << 6) | (uint32_t)(s[*pos + 3] & 0x3F);
+        *pos += 4;
+        return cp;
+    }
+    (*pos)++;
+    return c0;
+}
+
+typedef struct {
+    const uint8_t *ptr;
+    uint64_t len;
+    int32_t id;
+} GgufTokMapEntry;
+
+static uint64_t gguf_fnv1a_bytes(const uint8_t *p, uint64_t n) {
+    uint64_t h = 14695981039346656037ULL;
+    for (uint64_t i = 0; i < n; i++) {
+        h ^= (uint64_t)p[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static int32_t gguf_tok_lookup(const GgufTokMapEntry *tbl, size_t mask, const uint8_t *p, uint64_t n) {
+    size_t idx = (size_t)gguf_fnv1a_bytes(p, n) & mask;
+    while (tbl[idx].ptr != NULL) {
+        if (tbl[idx].len == n && (n == 0 || memcmp(tbl[idx].ptr, p, (size_t)n) == 0)) {
+            return tbl[idx].id;
+        }
+        idx = (idx + 1) & mask;
+    }
+    return -1;
+}
+
+const char *zelo_gguf_export_bpe_text(int64_t h) {
+    const ZeloGguf *g = gguf_get(h);
+    if (!g || g->n_tokens == 0) return "";
+    static const char HEX[] = "0123456789abcdef";
+
+    size_t cap = (size_t)g->n_tokens * 24 + (size_t)g->n_merges * 32 + 64;
+    size_t len = 0;
+    char *buf = (char *)malloc(cap);
+    if (!buf) return "";
+
+    /* Build fast raw-token lookup hash table for merge ID resolution */
+    size_t tcap = 16;
+    while (tcap < (size_t)g->n_tokens * 2) tcap <<= 1;
+    size_t tmask = tcap - 1;
+    GgufTokMapEntry *tmap = (GgufTokMapEntry *)calloc(tcap, sizeof(GgufTokMapEntry));
+    if (tmap) {
+        for (uint32_t i = 0; i < g->n_tokens; i++) {
+            size_t idx = (size_t)gguf_fnv1a_bytes(g->tok_ptrs[i], g->tok_lens[i]) & tmask;
+            while (tmap[idx].ptr != NULL) idx = (idx + 1) & tmask;
+            tmap[idx].ptr = g->tok_ptrs[i];
+            tmap[idx].len = g->tok_lens[i];
+            tmap[idx].id = (int32_t)i;
+        }
+    }
+
+    for (uint32_t i = 0; i < g->n_tokens; i++) {
+        const uint8_t *tp = g->tok_ptrs[i];
+        uint64_t tn = g->tok_lens[i];
+        int32_t ttype = g->tok_types ? g->tok_types[i] : 1;
+        size_t need = len + 24 + (size_t)tn * 2;
+        if (need > cap) {
+            cap = need * 2;
+            char *nb = (char *)realloc(buf, cap);
+            if (!nb) { free(buf); free(tmap); return ""; }
+            buf = nb;
+        }
+        len += (size_t)snprintf(buf + len, cap - len, "V %u ", i);
+        if (ttype == 3 || ttype == 4) {
+            /* Control / user-defined special token: keep exact UTF-8 bytes */
+            for (uint64_t j = 0; j < tn; j++) {
+                buf[len++] = HEX[tp[j] >> 4];
+                buf[len++] = HEX[tp[j] & 0x0F];
+            }
+        } else if (ttype == 6 && tn == 6 && tp[0] == '<' && tp[1] == '0' && tp[2] == 'x' && tp[5] == '>') {
+            /* Byte fallback <0xXX> */
+            buf[len++] = (char)tp[3];
+            buf[len++] = (char)tp[4];
+        } else {
+            /* GPT-2 unicode-mapped byte token */
+            size_t p = 0;
+            while (p < (size_t)tn) {
+                size_t prev = p;
+                uint32_t cp = gguf_utf8_next(tp, (size_t)tn, &p);
+                int b = gguf_gpt2_cp_to_byte(cp);
+                if (b >= 0) {
+                    buf[len++] = HEX[(b >> 4) & 0x0F];
+                    buf[len++] = HEX[b & 0x0F];
+                } else {
+                    for (size_t k = prev; k < p; k++) {
+                        buf[len++] = HEX[tp[k] >> 4];
+                        buf[len++] = HEX[tp[k] & 0x0F];
+                    }
+                }
+            }
+        }
+        buf[len++] = '\n';
+    }
+
+    if (tmap && g->n_merges > 0) {
+        uint8_t *tmp_m = (uint8_t *)malloc(4096);
+        size_t tmp_cap = 4096;
+        for (uint32_t r = 0; r < g->n_merges; r++) {
+            const uint8_t *mp = g->merge_ptrs[r];
+            uint64_t mn = g->merge_lens[r];
+            const uint8_t *sp = (const uint8_t *)memchr(mp, ' ', (size_t)mn);
+            if (!sp) continue;
+            uint64_t l_len = (uint64_t)(sp - mp);
+            const uint8_t *rp = sp + 1;
+            uint64_t r_len = mn - l_len - 1;
+            int32_t lid = gguf_tok_lookup(tmap, tmask, mp, l_len);
+            int32_t rid = gguf_tok_lookup(tmap, tmask, rp, r_len);
+            if (lid < 0 || rid < 0) continue;
+            if ((size_t)(l_len + r_len) > tmp_cap) {
+                tmp_cap = (size_t)(l_len + r_len) * 2;
+                uint8_t *nt = (uint8_t *)realloc(tmp_m, tmp_cap);
+                if (!nt) break;
+                tmp_m = nt;
+            }
+            if (l_len > 0) memcpy(tmp_m, mp, (size_t)l_len);
+            if (r_len > 0) memcpy(tmp_m + l_len, rp, (size_t)r_len);
+            int32_t mid = gguf_tok_lookup(tmap, tmask, tmp_m, l_len + r_len);
+            if (mid < 0) continue;
+            if (len + 64 > cap) {
+                cap *= 2;
+                char *nb = (char *)realloc(buf, cap);
+                if (!nb) break;
+                buf = nb;
+            }
+            len += (size_t)snprintf(buf + len, cap - len, "M %u %d %d %d\n", r, lid, rid, mid);
+        }
+        free(tmp_m);
+    }
+    free(tmap);
+
+    char *out = (char *)zelo_str_alloc(len + 1);
+    if (!out) { free(buf); return ""; }
+    memcpy(out, buf, len);
+    out[len] = '\0';
+    free(buf);
+    return out;
+}
+
+int64_t zelo_gguf_load_1d_f32_into(ZeloVecRT *dst, int64_t dst_off, int64_t h, const char *name) {
+    const ZeloGguf *g = gguf_get(h);
+    const ZeloGgufTensor *t = gguf_find_tensor(g, name);
+    if (!g || !t || !dst || !dst->data || dst_off < 0) return 0;
+    uint64_t ne0 = t->dims[0];
+    size_t rb = gguf_row_bytes(t->ttype, ne0);
+    if (rb == 0 || g->data_base + (size_t)t->offset + rb > g->file_size) return 0;
+    if ((uint64_t)dst_off + ne0 > (uint64_t)dst->len) return 0;
+    float *out = ((float *)dst->data) + dst_off;
+    gguf_dequant_row(g->base + g->data_base + (size_t)t->offset, t->ttype, ne0, out);
+    return (int64_t)ne0;
+}
+
+typedef struct {
+    const uint8_t *src_base;
+    size_t row_bytes;
+    uint32_t ttype;
+    uint64_t ne0;
+    uint64_t ne1;
+    uint16_t *dst_f16;
+    uint8_t *dst_q;
+    uint16_t *dst_sc;
+} GgufLoadCtx;
+
+static void gguf_embed_f16_worker(int64_t start, int64_t end, void *arg) {
+    const GgufLoadCtx *c = (const GgufLoadCtx *)arg;
+    float *row_buf = (float *)malloc((size_t)c->ne0 * sizeof(float));
+    if (!row_buf) return;
+    for (int64_t r = start; r < end; r++) {
+        gguf_dequant_row(c->src_base + (size_t)r * c->row_bytes, c->ttype, c->ne0, row_buf);
+        uint16_t *o = c->dst_f16 + (size_t)r * c->ne0;
+        for (uint64_t k = 0; k < c->ne0; k++) {
+            o[k] = gguf_f32_to_f16(row_buf[k]);
+        }
+    }
+    free(row_buf);
+}
+
+int64_t zelo_gguf_load_embed_f16_into(ZeloVecRT *dst, int64_t dst_off, int64_t h, const char *name) {
+    const ZeloGguf *g = gguf_get(h);
+    const ZeloGgufTensor *t = gguf_find_tensor(g, name);
+    if (!g || !t || !dst || !dst->data || dst_off < 0 || t->n_dims < 2) return 0;
+    uint64_t ne0 = t->dims[0];
+    uint64_t ne1 = t->dims[1];
+    size_t rb = gguf_row_bytes(t->ttype, ne0);
+    if (rb == 0 || g->data_base + (size_t)t->offset + rb * (size_t)ne1 > g->file_size) return 0;
+    if ((uint64_t)dst_off + ne0 * ne1 > (uint64_t)dst->len) return 0;
+    GgufLoadCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.src_base = g->base + g->data_base + (size_t)t->offset;
+    ctx.row_bytes = rb;
+    ctx.ttype = t->ttype;
+    ctx.ne0 = ne0;
+    ctx.ne1 = ne1;
+    ctx.dst_f16 = ((uint16_t *)dst->data) + dst_off;
+    zelo_par_for_tiles((int64_t)ne1, 64, gguf_embed_f16_worker, &ctx);
+    return (int64_t)(ne0 * ne1);
+}
+
+/* Parallel 32-col strip transpose + pack: each worker owns a disjoint set of output
+ * column blocks `b = 0..(ne1/32)` (`out[in, b*32 .. b*32+32]`).
+ * Dequantizes the 32 GGUF rows `[b*32 .. b*32+32]` into an L1-friendly scratchpad once,
+ * then writes transposed FP16 / Q8_0 / Q4_0 with zero atomic contention! */
+static void gguf_mat_f16_worker(int64_t start, int64_t end, void *arg) {
+    const GgufLoadCtx *c = (const GgufLoadCtx *)arg;
+    uint64_t K = c->ne0;
+    uint64_t N = c->ne1;
+    float *strip = (float *)malloc((size_t)32 * (size_t)K * sizeof(float));
+    if (!strip) return;
+    for (int64_t b = start; b < end; b++) {
+        uint64_t c0 = (uint64_t)b * 32;
+        uint64_t valid_n = (c0 + 32 <= N) ? 32 : (N - c0);
+        for (uint64_t j = 0; j < valid_n; j++) {
+            gguf_dequant_row(c->src_base + (size_t)(c0 + j) * c->row_bytes, c->ttype, K, strip + j * K);
+        }
+        for (uint64_t k = 0; k < K; k++) {
+            uint16_t *o = c->dst_f16 + k * N + c0;
+            for (uint64_t j = 0; j < valid_n; j++) {
+                o[j] = gguf_f32_to_f16(strip[j * K + k]);
+            }
+        }
+    }
+    free(strip);
+}
+
+static void gguf_mat_q8_worker(int64_t start, int64_t end, void *arg) {
+    const GgufLoadCtx *c = (const GgufLoadCtx *)arg;
+    uint64_t K = c->ne0;
+    uint64_t N = c->ne1;
+    uint64_t nb = N / 32;
+    float *strip = (float *)malloc((size_t)32 * (size_t)K * sizeof(float));
+    if (!strip) return;
+    for (int64_t b = start; b < end; b++) {
+        uint64_t c0 = (uint64_t)b * 32;
+        for (uint64_t j = 0; j < 32; j++) {
+            gguf_dequant_row(c->src_base + (size_t)(c0 + j) * c->row_bytes, c->ttype, K, strip + j * K);
+        }
+        for (uint64_t k = 0; k < K; k++) {
+            float amax = 0.0f;
+            for (uint64_t j = 0; j < 32; j++) {
+                float av = fabsf(strip[j * K + k]);
+                if (av > amax) amax = av;
+            }
+            uint16_t sc16 = amax > 0.0f ? gguf_f32_to_f16(amax / 127.0f) : 0;
+            c->dst_sc[k * nb + (uint64_t)b] = sc16;
+            float sc = gguf_f16_to_f32(sc16);
+            float inv = sc > 0.0f ? (1.0f / sc) : 0.0f;
+            int8_t *qo = (int8_t *)(c->dst_q + k * N + c0);
+            for (uint64_t j = 0; j < 32; j++) {
+                int q = (int)lrintf(strip[j * K + k] * inv);
+                if (q > 127) q = 127;
+                if (q < -127) q = -127;
+                qo[j] = (int8_t)q;
+            }
+        }
+    }
+    free(strip);
+}
+
+static void gguf_mat_q4_worker(int64_t start, int64_t end, void *arg) {
+    const GgufLoadCtx *c = (const GgufLoadCtx *)arg;
+    uint64_t K = c->ne0;
+    uint64_t N = c->ne1;
+    uint64_t nb = N / 32;
+    uint64_t half_n = N / 2;
+    float *strip = (float *)malloc((size_t)32 * (size_t)K * sizeof(float));
+    if (!strip) return;
+    for (int64_t b = start; b < end; b++) {
+        uint64_t c0 = (uint64_t)b * 32;
+        for (uint64_t j = 0; j < 32; j++) {
+            gguf_dequant_row(c->src_base + (size_t)(c0 + j) * c->row_bytes, c->ttype, K, strip + j * K);
+        }
+        for (uint64_t k = 0; k < K; k++) {
+            float amax = 0.0f;
+            for (uint64_t j = 0; j < 32; j++) {
+                float av = fabsf(strip[j * K + k]);
+                if (av > amax) amax = av;
+            }
+            uint16_t sc16 = amax > 0.0f ? gguf_f32_to_f16(amax / 7.0f) : 0;
+            c->dst_sc[k * nb + (uint64_t)b] = sc16;
+            float sc = gguf_f16_to_f32(sc16);
+            float inv = sc > 0.0f ? (1.0f / sc) : 0.0f;
+            uint8_t *qo = c->dst_q + k * half_n + (uint64_t)b * 16;
+            /* Pack adjacent even/odd pairs (2*p in low nibble, 2*p+1 in high nibble) matching Metal 4! */
+            for (uint64_t p = 0; p < 16; p++) {
+                int q0 = (int)lrintf(strip[(2 * p) * K + k] * inv);
+                int q1 = (int)lrintf(strip[(2 * p + 1) * K + k] * inv);
+                if (q0 > 7) q0 = 7;
+                if (q0 < -8) q0 = -8;
+                if (q1 > 7) q1 = 7;
+                if (q1 < -8) q1 = -8;
+                qo[p] = (uint8_t)(((q0 + 8) & 0x0F) | (((q1 + 8) & 0x0F) << 4));
+            }
+        }
+    }
+    free(strip);
+}
+
+int64_t zelo_gguf_load_mat_f16_into(ZeloVecRT *dst, int64_t dst_off, int64_t h, const char *name) {
+    const ZeloGguf *g = gguf_get(h);
+    const ZeloGgufTensor *t = gguf_find_tensor(g, name);
+    if (!g || !t || !dst || !dst->data || dst_off < 0 || t->n_dims < 2) return 0;
+    uint64_t ne0 = t->dims[0];
+    uint64_t ne1 = t->dims[1];
+    size_t rb = gguf_row_bytes(t->ttype, ne0);
+    if (rb == 0 || g->data_base + (size_t)t->offset + rb * (size_t)ne1 > g->file_size) return 0;
+    if ((uint64_t)dst_off + ne0 * ne1 > (uint64_t)dst->len) return 0;
+    GgufLoadCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.src_base = g->base + g->data_base + (size_t)t->offset;
+    ctx.row_bytes = rb;
+    ctx.ttype = t->ttype;
+    ctx.ne0 = ne0;
+    ctx.ne1 = ne1;
+    ctx.dst_f16 = ((uint16_t *)dst->data) + dst_off;
+    int64_t n_blocks = (int64_t)((ne1 + 31) / 32);
+    zelo_par_for_tiles(n_blocks, 1, gguf_mat_f16_worker, &ctx);
+    return (int64_t)(ne0 * ne1);
+}
+
+int64_t zelo_gguf_load_mat_q8_into(ZeloVecRT *dst_q, int64_t q_off, ZeloVecRT *dst_sc, int64_t sc_off, int64_t h, const char *name) {
+    const ZeloGguf *g = gguf_get(h);
+    const ZeloGgufTensor *t = gguf_find_tensor(g, name);
+    if (!g || !t || !dst_q || !dst_q->data || !dst_sc || !dst_sc->data || q_off < 0 || sc_off < 0 || t->n_dims < 2) return 0;
+    uint64_t ne0 = t->dims[0];
+    uint64_t ne1 = t->dims[1];
+    if ((ne1 % 32) != 0) return 0;
+    size_t rb = gguf_row_bytes(t->ttype, ne0);
+    if (rb == 0 || g->data_base + (size_t)t->offset + rb * (size_t)ne1 > g->file_size) return 0;
+    if ((uint64_t)q_off + ne0 * ne1 > (uint64_t)dst_q->len) return 0;
+    if ((uint64_t)sc_off + ne0 * (ne1 / 32) > (uint64_t)dst_sc->len) return 0;
+    GgufLoadCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.src_base = g->base + g->data_base + (size_t)t->offset;
+    ctx.row_bytes = rb;
+    ctx.ttype = t->ttype;
+    ctx.ne0 = ne0;
+    ctx.ne1 = ne1;
+    ctx.dst_q = ((uint8_t *)dst_q->data) + q_off;
+    ctx.dst_sc = ((uint16_t *)dst_sc->data) + sc_off;
+    zelo_par_for_tiles((int64_t)(ne1 / 32), 1, gguf_mat_q8_worker, &ctx);
+    return (int64_t)(ne0 * ne1);
+}
+
+int64_t zelo_gguf_load_mat_q4_into(ZeloVecRT *dst_q, int64_t q_off, ZeloVecRT *dst_sc, int64_t sc_off, int64_t h, const char *name) {
+    const ZeloGguf *g = gguf_get(h);
+    const ZeloGgufTensor *t = gguf_find_tensor(g, name);
+    if (!g || !t || !dst_q || !dst_q->data || !dst_sc || !dst_sc->data || q_off < 0 || sc_off < 0 || t->n_dims < 2) return 0;
+    uint64_t ne0 = t->dims[0];
+    uint64_t ne1 = t->dims[1];
+    if ((ne1 % 32) != 0) return 0;
+    size_t rb = gguf_row_bytes(t->ttype, ne0);
+    if (rb == 0 || g->data_base + (size_t)t->offset + rb * (size_t)ne1 > g->file_size) return 0;
+    if ((uint64_t)q_off + ne0 * (ne1 / 2) > (uint64_t)dst_q->len) return 0;
+    if ((uint64_t)sc_off + ne0 * (ne1 / 32) > (uint64_t)dst_sc->len) return 0;
+    GgufLoadCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.src_base = g->base + g->data_base + (size_t)t->offset;
+    ctx.row_bytes = rb;
+    ctx.ttype = t->ttype;
+    ctx.ne0 = ne0;
+    ctx.ne1 = ne1;
+    ctx.dst_q = ((uint8_t *)dst_q->data) + q_off;
+    ctx.dst_sc = ((uint16_t *)dst_sc->data) + sc_off;
+    zelo_par_for_tiles((int64_t)(ne1 / 32), 1, gguf_mat_q4_worker, &ctx);
+    return (int64_t)(ne0 * ne1);
+}

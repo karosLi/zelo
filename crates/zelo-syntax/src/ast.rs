@@ -155,6 +155,7 @@ pub struct FnDecl {
     pub is_bench: bool,
     pub package_origin: Option<String>,
     pub allowed_caps: Option<Vec<String>>,
+    pub effect_insert_pos: Option<usize>,
     pub body: Block,
     pub span: Span,
 }

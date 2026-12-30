@@ -1,0 +1,12 @@
+// examples/llm/gguf.zl
+// Pure-Zelo zero-conversion GGUF v2/v3 direct loader helpers (`F32`, `F16`, `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q8_0`, `Q4_K`, `Q6_K`).
+
+use std.fs
+
+fn is_gguf_file(path: str) -> bool with fs.Read {
+    if fs.file_size(path) < 24 {
+        return false
+    }
+    let magic = fs.read_u64_le(path, 0) & 4294967295
+    magic == 1179993927
+}

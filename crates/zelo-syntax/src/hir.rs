@@ -153,6 +153,7 @@ pub struct HirFn {
     pub is_bench: bool,
     pub package_origin: Option<String>,
     pub allowed_caps: Option<Vec<String>>,
+    pub effect_insert_pos: Option<usize>,
     pub body: HirBlock,
     pub span: Span,
 }
@@ -638,6 +639,7 @@ pub fn lower_and_monomorphize(prog: &Program) -> Result<HirProgram, Vec<Diagnost
                             is_bench: false,
                             package_origin: tr_decl.package_origin.clone(),
                             allowed_caps: tr_decl.allowed_caps.clone(),
+                            effect_insert_pos: None,
                             body: def_body.clone(),
                             span: tm.span,
                         });
@@ -1122,6 +1124,7 @@ impl<'a> Lowerer<'a> {
                 is_bench: decl.is_bench,
                 package_origin: clean_origin,
                 allowed_caps: decl.allowed_caps.clone(),
+                effect_insert_pos: decl.effect_insert_pos,
                 body,
                 span: decl.span,
             });
@@ -4243,6 +4246,7 @@ impl<'a> Lowerer<'a> {
                 is_bench: false,
                 package_origin: fdecl.package_origin.clone(),
                 allowed_caps: fdecl.allowed_caps.clone(),
+                effect_insert_pos: None,
                 body,
                 span,
             });
@@ -5507,6 +5511,7 @@ impl<'a> Lowerer<'a> {
                 is_bench: false,
                 package_origin: decl.package_origin.clone(),
                 allowed_caps: decl.allowed_caps.clone(),
+                effect_insert_pos: decl.effect_insert_pos,
                 body: hbody,
                 span: decl.span,
             });
@@ -5782,6 +5787,7 @@ impl<'a> Lowerer<'a> {
             is_bench: false,
             package_origin: self.current_fn_origin.clone(),
             allowed_caps: self.current_fn_allowed_caps.clone(),
+            effect_insert_pos: None,
             body: hbody,
             span,
         });
@@ -6218,7 +6224,8 @@ fn hir_builtin_effect(name: &str) -> Option<&'static str> {
         "arg_count" | "arg_i64" | "arg_str" => Some("env"),
         "fs_exists" | "fs_file_size" | "fs_read_str" | "fs_read_str_range" | "fs_read_u64_le"
         | "fs_read_bytes" | "fs_read_u8_slice" | "fs_read_u8_into" | "fs_read_f16_slice"
-        | "fs_read_f32_slice" | "fs_read_f16_into" | "fs_read_f32_into" => Some("fs.Read"),
+        | "fs_read_f32_slice" | "fs_read_f16_into" | "fs_read_f32_into"
+        | "gguf_open" => Some("fs.Read"),
         "fs_write_str" | "fs_write_bytes" | "fs_write_f16_vec" | "fs_write_f32_vec" => Some("fs.Write"),
         "http_listen" | "http_local_port" | "http_accept" | "http_req_method" | "http_req_path"
         | "http_req_body" | "http_respond" | "http_sse_begin" | "http_sse_send"
@@ -6671,14 +6678,21 @@ fn builtin_return_type(name: &str, _args: &[(ParamMode, HirExpr)]) -> Option<Ty>
         | "__rt_par_sort_i64_slice" | "__rt_par_sort_u32_slice" | "__rt_prefetch_vec" => Ty::Void,
         "clock_ns" | "arg_count" | "arg_i64" | "abs_i64" | "min_i64" | "max_i64" | "splitmix64"
         | "crc32c_bench" | "sha256_bench" | "base64_bench" | "sort_bench" | "map_bench" | "heap_bench"
-        | "json_bench" | "churn_bench" | "str_len" | "str_byte_at" | "str_find" | "str_to_i64"
+        | "json_bench" | "churn_bench" | "str_len" | "str_byte_at" | "str_byte_unchecked" | "str_find" | "str_to_i64"
         | "str_hash" | "json_count_keys" | "json_get_i64" | "fs_file_size" | "fs_write_str"
         | "fs_write_bytes" | "fs_read_u64_le" | "fs_read_u8_into" | "fs_read_f16_into"
         | "fs_read_f32_into" | "fs_write_f16_vec" | "fs_write_f32_vec"
         | "http_listen" | "http_local_port" | "http_accept" | "http_respond"
         | "http_sse_begin" | "http_sse_send" | "http_sse_end" | "http_close"
         | "gpu_local_r" | "gpu_local_c" | "gpu_group_r" | "gpu_group_c"
-        | "__rt_sha256_into" => Ty::I64,
+        | "__rt_sha256_into"
+        | "gguf_open" | "gguf_meta_i64" | "gguf_tensor_dim" | "gguf_quant_mode"
+        | "gguf_load_1d_f32_into" | "gguf_load_embed_f16_into"
+        | "gguf_load_mat_f16_into" | "gguf_load_mat_q8_into" | "gguf_load_mat_q4_into" => Ty::I64,
+        "gguf_close" => Ty::Void,
+        "gguf_meta_f64" => Ty::F64,
+        "gguf_meta_str" | "gguf_export_bpe_text" => Ty::Str,
+        "gguf_has_tensor" => Ty::Bool,
         "__rt_crc32c_slice" => Ty::U32,
         "arg_str" | "str_from_byte" | "fs_read_str" | "fs_read_str_range"
         | "json_get_str" | "json_escape" | "http_req_method" | "http_req_path"
@@ -7061,6 +7075,7 @@ impl<'a> Lowerer<'a> {
                 is_bench: false,
                 package_origin: efdecl.package_origin.clone(),
                 allowed_caps: efdecl.allowed_caps.clone(),
+                effect_insert_pos: None,
                 body,
                 span,
             });

@@ -4,6 +4,32 @@ All notable changes to **Zelo** (`kiln-sh/Zelo`) are documented in this file.
 
 ---
 
+## [1.8.0] - 2026-12-30
+
+### Direct ARM64 Dynamic GOT Runtime & `sret`, Compile-Time Static Regex DFAs, Octagon Counterexamples + `zelo fix`, and Zero-Conversion Direct `.gguf` v2/v3 Loader
+
+- **Direct ARM64 (`--dev` / `--jit`) `sret` (`x8`) & Dynamic Mach-O/JIT Linkage (`crates/zelo-codegen-native/src/{arm64,macho,jit,lib}.rs`, `crates/zelo-cli/src/main.rs`)**:
+  - Added AAPCS64 `x8` (`sret`) aggregate returns for internal `Vec<T>`, `Slice<T>`, and `Struct` functions plus relaxed `HirStmt::Let` bindings (e.g. fused `.collect()` and struct-returning functions).
+  - Kept pure micro-binaries as 3-segment zero-GOT Mach-Os; added 4-segment `__DATA,__got` + `LC_DYLD_INFO_ONLY` bind opcodes + `LC_LOAD_DYLIB` (and `dlopen`/`dlsym` patch table in `MAP_JIT`) against cached `libzelo_rt_<hash>.dylib`, `/usr/lib/libSystem.B.dylib`, and scalar/pointer `extern "C" fn`.
+- **Compile-Time Static Regex DFA Codegen (`crates/zelo-opt/src/static_regex.rs`)**:
+  - Added pure-Rust Thompson NFA → subset-constructed byte DFA compiler (`<= 32` states) rewriting constant-pattern `std.regex.{is_match, find, count_matches, count_lines}` calls into pure HIR DFAs with contiguous byte-range compression and optional single-byte literal prefilters (zero runtime regex compile or `libzelo_rt.dylib` dependency!).
+  - Added pure 1-cycle `str_byte_unchecked(s, idx)` intrinsic across `hir.rs`, `arm64.rs`, `ir_gen.rs`, and `pure_eval.rs`.
+- **Octagon DBM Counterexamples, `zelo fix` Self-Healing CLI & LSP Sync (`crates/zelo-syntax/src/{diag,ast,parser,loader,hir}.rs`, `crates/zelo-verify/src/{octagon,verifier,effects}.rs`, `crates/zelo-cli/src/{main,lsp}.rs`, `docs/{TOUR,ARCHITECTURE}.md`)**:
+  - Added `Octagon::extract_counterexample` attaching concrete variable assignments to `E0501`–`E0504` diagnostics and unproved sites in `zelo proofs --json`.
+  - Added structured machine-applicable `FixEdit` patches on `E0401` and multi-pass coalescing `zelo fix <file.zl> [--dry-run] [--json]` CLI subcommand.
+  - Synced `zelo lsp` (keywords, hover, document symbols, and stream fusion completions for `effect`/`perform`/`handle` and `Vec`/`Slice`/`str` pipelines) and updated `docs/TOUR.md` + `docs/ARCHITECTURE.md`.
+- **Pure-Zelo Zero-Conversion `.gguf` v2/v3 Direct Loader & `Qwen2.5-1.5B` Benchmark (`runtime/zelo_rt.c` Section 15, `examples/llm/{gguf,tokenizer,qwen_metal4,openai_server}.zl`)**:
+  - Implemented `mmap`-backed multi-threaded GGUF v2/v3 reader supporting `F32 (0)`, `F16 (1)`, `Q4_0 (2)`, `Q4_1 (3)`, `Q5_0 (6)`, `Q5_1 (7)`, `Q8_0 (8)`, `Q4_K (12)`, and `Q6_K (14)` with 32×32 L1-tiled transpose + Zelo adjacent-nibble requantization and embedded GPT-2 BPE tokenizer export (zero Python, zero `convert_hf.py`, zero `tokenizer.txt`).
+  - Verified on Apple M5 Pro (`pp128`, `tg64`, 5-run median vs `llama-bench -ngl 99`):
+    - **SmolLM2-135M-Instruct F16 (direct `.gguf`)**: Prefill **17,817.6 tok/s** (0.97× `llama.cpp`), Decode **437.6 tok/s** (**1.04×**).
+    - **SmolLM2-135M-Instruct Q8_0 (direct `.gguf`)**: Prefill **15,002.6 tok/s** (0.79×), Decode **520.2 tok/s** (**1.01×**).
+    - **SmolLM2-135M-Instruct Q4_0 (direct `.gguf`)**: Prefill **15,786.6 tok/s** (0.82×), Decode **593.3 tok/s** (**1.00×**).
+    - **Qwen2.5-1.5B-Instruct Q4_0 (1.54B, direct `.gguf`, mixed `Q6_K` `output.weight`)**: Prefill **1,929.9 tok/s** (0.48×), Decode **162.2 tok/s** (**0.81×**).
+  - Synced `examples/llm/openai_server.zl` with direct `.gguf` loading and `v1.7.0` full-layer prefill pre-warm.
+  - Added [`crates/zelo-cli/tests/v18_direct_arm64_rt_fix_static_regex_and_gguf_tests.rs`](crates/zelo-cli/tests/v18_direct_arm64_rt_fix_static_regex_and_gguf_tests.rs).
+
+---
+
 ## [1.7.0] - 2026-12-30
 
 ### Zero-Alloc Higher-Order Stream Fusion, ARM64 NEON SIMD Regex + Streaming JSON Query, Zero-Cost Algebraic Effects & Metal 4 Quantized Prefill Dequant-GEMM
