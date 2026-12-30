@@ -60,6 +60,7 @@ pub fn builtin_effect(name: &str) -> Option<&'static str> {
         | "http_req_body" | "http_respond" | "http_sse_begin" | "http_sse_send"
         | "http_sse_end" | "http_close" => Some("net.Listen"),
         "http_post_local" => Some("net.Connect"),
+        "__ptr_from_addr" | "__ptr_read" | "__ptr_write" => Some("ffi"),
         _ => None,
     }
 }

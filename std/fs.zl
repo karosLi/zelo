@@ -1,0 +1,16 @@
+fn std_fs__exists(path: str) -> bool with fs.Read { fs_exists(path) }
+fn std_fs__file_size(path: str) -> i64 with fs.Read { fs_file_size(path) }
+fn std_fs__read_str(path: str) -> str with fs.Read { fs_read_str(path) }
+fn std_fs__read_str_range(path: str, offset: i64, len: i64) -> str with fs.Read { fs_read_str_range(path, offset, len) }
+fn std_fs__read_u64_le(path: str, offset: i64) -> i64 with fs.Read { fs_read_u64_le(path, offset) }
+fn std_fs__read_bytes(path: str) -> Vec<i64> with fs.Read { fs_read_bytes(path) }
+fn std_fs__read_u8_slice(path: str, byte_offset: i64, count: i64) -> Vec<u8> with fs.Read { fs_read_u8_slice(path, byte_offset, count) }
+fn std_fs__read_u8_into(mut dst: Vec<u8>, dst_offset: i64, path: str, byte_offset: i64, count: i64) -> i64 with fs.Read { fs_read_u8_into(dst, dst_offset, path, byte_offset, count) }
+fn std_fs__read_f16_slice(path: str, byte_offset: i64, count: i64) -> Vec<f16> with fs.Read { fs_read_f16_slice(path, byte_offset, count) }
+fn std_fs__read_f32_slice(path: str, byte_offset: i64, count: i64) -> Vec<f32> with fs.Read { fs_read_f32_slice(path, byte_offset, count) }
+fn std_fs__read_f16_into(mut dst: Vec<f16>, dst_offset: i64, path: str, byte_offset: i64, count: i64) -> i64 with fs.Read { fs_read_f16_into(dst, dst_offset, path, byte_offset, count) }
+fn std_fs__read_f32_into(mut dst: Vec<f32>, dst_offset: i64, path: str, byte_offset: i64, count: i64) -> i64 with fs.Read { fs_read_f32_into(dst, dst_offset, path, byte_offset, count) }
+fn std_fs__write_str(path: str, content: str) -> i64 with fs.Write { fs_write_str(path, content) }
+fn std_fs__write_bytes(path: str, data: Vec<i64>) -> i64 with fs.Write { fs_write_bytes(path, data) }
+fn std_fs__write_f16_vec(path: str, data: Vec<f16>) -> i64 with fs.Write { fs_write_f16_vec(path, data) }
+fn std_fs__write_f32_vec(path: str, data: Vec<f32>) -> i64 with fs.Write { fs_write_f32_vec(path, data) }

@@ -1,0 +1,198 @@
+struct BinaryHeap<T> {
+    data: Vec<T>,
+    size: i64,
+}
+impl<T: Ord> BinaryHeap<T> {
+    fn len(self) -> i64 {
+        self.size
+    }
+    fn is_empty(self) -> bool {
+        self.size <= 0
+    }
+    fn clear(mut self) {
+        self.size = 0
+    }
+    fn push(mut self, val: T) {
+        var idx = self.size
+        if idx < self.data.len() {
+            self.data[idx] = val
+        } else {
+            self.data.push(val)
+        }
+        self.size = idx + 1
+        while idx > 0 {
+            let parent = (idx - 1) >> 2
+            let pv = self.data[parent]
+            if Ord::cmp(val, pv) <= 0 {
+                break
+            }
+            self.data[idx] = pv
+            idx = parent
+        }
+        self.data[idx] = val
+    }
+    fn peek(self) -> Option<T> {
+        if self.size <= 0 {
+            return None
+        }
+        Some(self.data[0])
+    }
+    fn pop_or(mut self, default_val: T) -> T {
+        let dlen = self.data.len()
+        if self.size <= 0 || self.size > dlen {
+            return default_val
+        }
+        let top = self.data[0]
+        let new_len = self.size - 1
+        self.size = new_len
+        if new_len <= 0 {
+            return top
+        }
+        let last = self.data[new_len]
+        var idx: i64 = 0
+        let full_limit = (new_len - 1) >> 2
+        while idx < full_limit {
+            let c0 = (idx << 2) + 1
+            let gc = (c0 << 2) + 1
+            if gc < new_len {
+                __rt_prefetch_vec(self.data, gc)
+                __rt_prefetch_vec(self.data, gc + 8)
+            }
+            let v0 = self.data[c0]
+            let v1 = self.data[c0 + 1]
+            let v2 = self.data[c0 + 2]
+            let v3 = self.data[c0 + 3]
+            let b01 = if Ord::cmp(v1, v0) > 0 { c0 + 1 } else { c0 }
+            let m01 = if Ord::cmp(v1, v0) > 0 { v1 } else { v0 }
+            let b23 = if Ord::cmp(v3, v2) > 0 { c0 + 3 } else { c0 + 2 }
+            let m23 = if Ord::cmp(v3, v2) > 0 { v3 } else { v2 }
+            let best = if Ord::cmp(m23, m01) > 0 { b23 } else { b01 }
+            let best_v = if Ord::cmp(m23, m01) > 0 { m23 } else { m01 }
+            self.data[idx] = best_v
+            idx = best
+        }
+        let c0 = (idx << 2) + 1
+        if c0 < new_len {
+            var best = c0
+            var best_v = self.data[c0]
+            let c1 = c0 + 1
+            if c1 < new_len {
+                let v1 = self.data[c1]
+                if Ord::cmp(v1, best_v) > 0 { best = c1; best_v = v1 }
+                let c2 = c0 + 2
+                if c2 < new_len {
+                    let v2 = self.data[c2]
+                    if Ord::cmp(v2, best_v) > 0 { best = c2; best_v = v2 }
+                }
+            }
+            self.data[idx] = best_v
+            idx = best
+        }
+        while idx > 0 {
+            let parent = (idx - 1) >> 2
+            let pv = self.data[parent]
+            if Ord::cmp(last, pv) <= 0 {
+                break
+            }
+            self.data[idx] = pv
+            idx = parent
+        }
+        self.data[idx] = last
+        top
+    }
+    fn pop(mut self) -> Option<T> {
+        let dlen = self.data.len()
+        if self.size <= 0 || self.size > dlen {
+            return None
+        }
+        let top = self.data[0]
+        let new_len = self.size - 1
+        self.size = new_len
+        if new_len <= 0 {
+            return Some(top)
+        }
+        let last = self.data[new_len]
+        var idx: i64 = 0
+        let full_limit = (new_len - 1) >> 2
+        while idx < full_limit {
+            let c0 = (idx << 2) + 1
+            let gc = (c0 << 2) + 1
+            if gc < new_len {
+                __rt_prefetch_vec(self.data, gc)
+                __rt_prefetch_vec(self.data, gc + 8)
+            }
+            let v0 = self.data[c0]
+            let v1 = self.data[c0 + 1]
+            let v2 = self.data[c0 + 2]
+            let v3 = self.data[c0 + 3]
+            let b01 = if Ord::cmp(v1, v0) > 0 { c0 + 1 } else { c0 }
+            let m01 = if Ord::cmp(v1, v0) > 0 { v1 } else { v0 }
+            let b23 = if Ord::cmp(v3, v2) > 0 { c0 + 3 } else { c0 + 2 }
+            let m23 = if Ord::cmp(v3, v2) > 0 { v3 } else { v2 }
+            let best = if Ord::cmp(m23, m01) > 0 { b23 } else { b01 }
+            let best_v = if Ord::cmp(m23, m01) > 0 { m23 } else { m01 }
+            self.data[idx] = best_v
+            idx = best
+        }
+        let c0 = (idx << 2) + 1
+        if c0 < new_len {
+            var best = c0
+            var best_v = self.data[c0]
+            let c1 = c0 + 1
+            if c1 < new_len {
+                let v1 = self.data[c1]
+                if Ord::cmp(v1, best_v) > 0 { best = c1; best_v = v1 }
+                let c2 = c0 + 2
+                if c2 < new_len {
+                    let v2 = self.data[c2]
+                    if Ord::cmp(v2, best_v) > 0 { best = c2; best_v = v2 }
+                }
+            }
+            self.data[idx] = best_v
+            idx = best
+        }
+        while idx > 0 {
+            let parent = (idx - 1) >> 2
+            let pv = self.data[parent]
+            if Ord::cmp(last, pv) <= 0 {
+                break
+            }
+            self.data[idx] = pv
+            idx = parent
+        }
+        self.data[idx] = last
+        Some(top)
+    }
+}
+fn std_collections__heap_new<T: Ord>() -> BinaryHeap<T> {
+    BinaryHeap<T> { data: Vec<T>::new(), size: 0 }
+}
+fn std_collections__heap_with_capacity<T: Ord>(cap: i64) -> BinaryHeap<T> {
+    BinaryHeap<T> { data: Vec<T>::with_capacity(cap), size: 0 }
+}
+fn std_collections__sum_i64(arr: Vec<i64>) -> i64 {
+    var acc: i64 = 0
+    for i in 0..arr.len() { acc += arr[i] }
+    acc
+}
+fn std_collections__max_i64(arr: Vec<i64>) -> i64 {
+    if arr.len() <= 0 { return 0 }
+    var best = arr[0]
+    for i in 1..arr.len() {
+        if arr[i] > best { best = arr[i] }
+    }
+    best
+}
+fn std_collections__min_i64(arr: Vec<i64>) -> i64 {
+    if arr.len() <= 0 { return 0 }
+    var best = arr[0]
+    for i in 1..arr.len() {
+        if arr[i] < best { best = arr[i] }
+    }
+    best
+}
+fn std_collections__sum_f64(arr: Vec<f64>) -> f64 {
+    var acc: f64 = 0.0
+    for i in 0..arr.len() { acc += arr[i] }
+    acc
+}

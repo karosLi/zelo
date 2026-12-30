@@ -4852,6 +4852,158 @@ impl<'a> FnCodegen<'a> {
                 self.compile_expr(&args[0].1)?;
                 return Ok(());
             }
+            "__ptr_from_addr" | "__ptr_cast" if args.len() == 1 => {
+                self.compile_expr(&args[0].1)?;
+                return Ok(());
+            }
+            "__ptr_offset" if args.len() == 2 => {
+                let elem_ty = match &args[0].1.ty {
+                    Ty::Ptr { inner, .. } => inner.as_ref().clone(),
+                    _ => Ty::U8,
+                };
+                let stride = if elem_ty == Ty::Void {
+                    1usize
+                } else {
+                    elem_ty.byte_size().max(1)
+                };
+                let sp = self.alloc_slots(2);
+                let top = self.next_slot;
+                self.compile_expr(&args[0].1)?;
+                self.asm.str_uoff(0, 31, sp);
+                self.compile_expr(&args[1].1)?;
+                self.asm.str_uoff(0, 31, sp + 8);
+                self.release_slots_if_top(top, 2);
+                self.asm.ldr_uoff(0, 31, sp);
+                self.asm.ldr_uoff(1, 31, sp + 8);
+                match stride {
+                    1 => self.asm.add_reg(0, 0, 1),
+                    2 => self.asm.add_reg_lsl(0, 0, 1, 1),
+                    4 => self.asm.add_reg_lsl(0, 0, 1, 2),
+                    8 => self.asm.add_reg_lsl(0, 0, 1, 3),
+                    s => {
+                        self.asm.mov_imm64(2, s as i64);
+                        self.asm.mul_reg(1, 1, 2);
+                        self.asm.add_reg(0, 0, 1);
+                    }
+                }
+                return Ok(());
+            }
+            "__ptr_read" if args.len() == 2 => {
+                let elem_ty = match &args[0].1.ty {
+                    Ty::Ptr { inner, .. } => inner.as_ref().clone(),
+                    _ => Ty::I64,
+                };
+                let stride = elem_ty.byte_size().max(1);
+                let sp = self.alloc_slots(2);
+                let top = self.next_slot;
+                self.compile_expr(&args[0].1)?;
+                self.asm.str_uoff(0, 31, sp);
+                self.compile_expr(&args[1].1)?;
+                self.asm.str_uoff(0, 31, sp + 8);
+                self.release_slots_if_top(top, 2);
+                self.asm.ldr_uoff(1, 31, sp);
+                self.asm.ldr_uoff(2, 31, sp + 8);
+                match stride {
+                    1 => self.asm.add_reg(1, 1, 2),
+                    2 => self.asm.add_reg_lsl(1, 1, 2, 1),
+                    4 => self.asm.add_reg_lsl(1, 1, 2, 2),
+                    8 => self.asm.add_reg_lsl(1, 1, 2, 3),
+                    s => {
+                        self.asm.mov_imm64(3, s as i64);
+                        self.asm.mul_reg(2, 2, 3);
+                        self.asm.add_reg(1, 1, 2);
+                    }
+                }
+                match elem_ty {
+                    Ty::U8 | Ty::Bool => {
+                        self.asm.ldrb_uoff(0, 1, 0);
+                    }
+                    Ty::I32 => {
+                        // ldrsw x0, [x1]
+                        self.asm.emit(0xb9800000 | (1 << 5) | 0);
+                    }
+                    Ty::U32 => {
+                        // ldr w0, [x1]
+                        self.asm.emit(0xb9400000 | (1 << 5) | 0);
+                    }
+                    Ty::F32 => {
+                        self.asm.ldr_s_uoff(0, 1, 0);
+                        self.asm.fcvt_d_s(0, 0);
+                    }
+                    Ty::F64 => {
+                        self.asm.ldr_uoff(0, 1, 0);
+                        self.asm.fmov_d_from_x(0, 0);
+                    }
+                    Ty::I64 | Ty::U64 | Ty::Ptr { .. } | Ty::Str => {
+                        self.asm.ldr_uoff(0, 1, 0);
+                    }
+                    other => {
+                        return Err(format!(
+                            "direct ARM64 backend does not support Ptr::read for `{}`",
+                            other.mangle()
+                        ));
+                    }
+                }
+                return Ok(());
+            }
+            "__ptr_write" if args.len() == 3 => {
+                let elem_ty = match &args[0].1.ty {
+                    Ty::Ptr { inner, .. } => inner.as_ref().clone(),
+                    _ => args[2].1.ty.clone(),
+                };
+                let stride = elem_ty.byte_size().max(1);
+                let sp = self.alloc_slots(3);
+                let top = self.next_slot;
+                self.compile_expr(&args[0].1)?;
+                self.asm.str_uoff(0, 31, sp);
+                self.compile_expr(&args[1].1)?;
+                self.asm.str_uoff(0, 31, sp + 8);
+                self.compile_expr(&args[2].1)?;
+                if args[2].1.ty.is_float() {
+                    self.asm.fmov_x_from_d(0, 0);
+                }
+                self.asm.str_uoff(0, 31, sp + 16);
+                self.release_slots_if_top(top, 3);
+                self.asm.ldr_uoff(1, 31, sp);
+                self.asm.ldr_uoff(2, 31, sp + 8);
+                match stride {
+                    1 => self.asm.add_reg(1, 1, 2),
+                    2 => self.asm.add_reg_lsl(1, 1, 2, 1),
+                    4 => self.asm.add_reg_lsl(1, 1, 2, 2),
+                    8 => self.asm.add_reg_lsl(1, 1, 2, 3),
+                    s => {
+                        self.asm.mov_imm64(3, s as i64);
+                        self.asm.mul_reg(2, 2, 3);
+                        self.asm.add_reg(1, 1, 2);
+                    }
+                }
+                self.asm.ldr_uoff(2, 31, sp + 16);
+                match elem_ty {
+                    Ty::U8 | Ty::Bool => {
+                        self.asm.strb_uoff(2, 1, 0);
+                    }
+                    Ty::I32 | Ty::U32 => {
+                        // str w2, [x1]
+                        self.asm.emit(0xb9000000 | (1 << 5) | 2);
+                    }
+                    Ty::F32 => {
+                        self.asm.fmov_d_from_x(0, 2);
+                        self.asm.fcvt_s_d(0, 0);
+                        self.asm.str_s_uoff(0, 1, 0);
+                    }
+                    Ty::F64 | Ty::I64 | Ty::U64 | Ty::Ptr { .. } | Ty::Str => {
+                        self.asm.str_uoff(2, 1, 0);
+                    }
+                    other => {
+                        return Err(format!(
+                            "direct ARM64 backend does not support MutPtr::write for `{}`",
+                            other.mangle()
+                        ));
+                    }
+                }
+                self.asm.movz(0, 0, 0);
+                return Ok(());
+            }
             "sin" | "cos" | "exp" if args.len() == 1 => {
                 self.compile_expr(&args[0].1)?;
                 self.asm.bl_extern(callee, ExternDylib::LibSystem);

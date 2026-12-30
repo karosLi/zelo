@@ -1,0 +1,178 @@
+fn std_sort__insertion<T: Ord>(mut s: Slice<T>, lo: i64, hi: i64) {
+    var i = lo + 1
+    while i <= hi {
+        let key = s[i]
+        var j = i - 1
+        while j >= lo && Ord::cmp(s[j], key) > 0 {
+            s[j + 1] = s[j]
+            j -= 1
+        }
+        s[j + 1] = key
+        i += 1
+    }
+}
+fn std_sort__heapsort<T: Ord>(mut s: Slice<T>, lo: i64, hi: i64) {
+    let n = hi - lo + 1
+    if n <= 1 { return }
+    var start = (n - 2) / 2
+    while start >= 0 {
+        var root = start
+        while root * 2 + 1 < n {
+            let left = root * 2 + 1
+            var swap_idx = root
+            if Ord::cmp(s[lo + swap_idx], s[lo + left]) < 0 {
+                swap_idx = left
+            }
+            if left + 1 < n && Ord::cmp(s[lo + swap_idx], s[lo + left + 1]) < 0 {
+                swap_idx = left + 1
+            }
+            if swap_idx == root { break }
+            let tmp = s[lo + root]
+            s[lo + root] = s[lo + swap_idx]
+            s[lo + swap_idx] = tmp
+            root = swap_idx
+        }
+        start -= 1
+    }
+    var end = n - 1
+    while end > 0 {
+        let tmp0 = s[lo]
+        s[lo] = s[lo + end]
+        s[lo + end] = tmp0
+        var root: i64 = 0
+        while root * 2 + 1 < end {
+            let left = root * 2 + 1
+            var swap_idx = root
+            if Ord::cmp(s[lo + swap_idx], s[lo + left]) < 0 {
+                swap_idx = left
+            }
+            if left + 1 < end && Ord::cmp(s[lo + swap_idx], s[lo + left + 1]) < 0 {
+                swap_idx = left + 1
+            }
+            if swap_idx == root { break }
+            let tmp = s[lo + root]
+            s[lo + root] = s[lo + swap_idx]
+            s[lo + swap_idx] = tmp
+            root = swap_idx
+        }
+        end -= 1
+    }
+}
+fn std_sort__median3_idx<T: Ord>(s: Slice<T>, lo: i64, mid: i64, hi: i64) -> i64 {
+    let a = s[lo]
+    let b = s[mid]
+    let c = s[hi]
+    if Ord::cmp(a, b) < 0 {
+        if Ord::cmp(b, c) < 0 { return mid }
+        if Ord::cmp(a, c) < 0 { return hi }
+        return lo
+    } else {
+        if Ord::cmp(a, c) < 0 { return lo }
+        if Ord::cmp(b, c) < 0 { return hi }
+        return mid
+    }
+}
+fn std_sort__introsort<T: Ord>(mut s: Slice<T>, lo0: i64, hi0: i64, depth0: i64) {
+    var lo = lo0
+    var hi = hi0
+    var depth = depth0
+    while hi - lo > 24 {
+        if depth <= 0 {
+            std_sort__heapsort(mut s, lo, hi)
+            return
+        }
+        depth -= 1
+        let mid = lo + ((hi - lo) >> 1)
+        let pidx = std_sort__median3_idx(s, lo, mid, hi)
+        if pidx != mid {
+            let ptmp = s[mid]
+            s[mid] = s[pidx]
+            s[pidx] = ptmp
+        }
+        let pivot = s[mid]
+        var i = lo
+        var j = hi
+        while i <= j {
+            while Ord::cmp(s[i], pivot) < 0 { i += 1 }
+            while Ord::cmp(s[j], pivot) > 0 { j -= 1 }
+            if i <= j {
+                let tmp = s[i]
+                s[i] = s[j]
+                s[j] = tmp
+                i += 1
+                j -= 1
+            }
+        }
+        if j - lo < hi - i {
+            if lo < j { std_sort__introsort(mut s, lo, j, depth) }
+            lo = i
+        } else {
+            if i < hi { std_sort__introsort(mut s, i, hi, depth) }
+            hi = j
+        }
+    }
+    if lo < hi {
+        std_sort__insertion(mut s, lo, hi)
+    }
+}
+fn std_sort__sort_slice<T: Ord>(mut s: Slice<T>) {
+    let n = s.len()
+    if n <= 1 { return }
+    var dlimit: i64 = 0
+    var tmp = n
+    while tmp > 1 {
+        tmp = tmp >> 1
+        dlimit += 2
+    }
+    std_sort__introsort(mut s, 0, n - 1, dlimit)
+}
+fn std_sort__sort_i64(mut s: Slice<i64>) {
+    __rt_sort_i64_slice(mut s)
+}
+fn std_sort__sort_u32(mut s: Slice<u32>) {
+    __rt_sort_u32_slice(mut s)
+}
+fn std_sort__par_sort_i64(mut s: Slice<i64>) {
+    __rt_par_sort_i64_slice(mut s)
+}
+fn std_sort__par_sort_u32(mut s: Slice<u32>) {
+    __rt_par_sort_u32_slice(mut s)
+}
+fn std_sort__binary_search_slice<T: Ord>(s: Slice<T>, target: T) -> i64 {
+    var lo: i64 = 0
+    var hi: i64 = s.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let c = Ord::cmp(s[mid], target)
+        if c == 0 { return mid }
+        if c < 0 { lo = mid + 1 } else { hi = mid }
+    }
+    -1
+}
+fn std_sort__is_sorted_slice<T: Ord>(s: Slice<T>) -> bool {
+    let n = s.len()
+    if n <= 1 { return true }
+    for i in 0..(n - 1) {
+        if Ord::cmp(s[i], s[i + 1]) > 0 { return false }
+    }
+    true
+}
+fn std_sort__binary_search(arr: Vec<i64>, target: i64) -> i64 {
+    var lo: i64 = 0
+    var hi: i64 = arr.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let v = arr[mid]
+        if v == target { return mid }
+        if v < target { lo = mid + 1 } else { hi = mid }
+    }
+    -1
+}
+fn std_sort__is_sorted(arr: Vec<i64>) -> bool {
+    let n = arr.len()
+    if n <= 1 { return true }
+    for i in 0..(n - 1) {
+        if arr[i] > arr[i + 1] { return false }
+    }
+    true
+}

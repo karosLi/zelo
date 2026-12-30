@@ -201,8 +201,9 @@ pub(crate) fn emit_extern_decls(
     out.push('\n');
 }
 
-/// Handles raw pointer extraction intrinsics (`__as_ptr`, `__as_mut_ptr`, `__str_as_ptr`,
-/// `__ptr_null`, `__ptr_is_null`, `__ptr_addr`) and outbound `extern "C"` calls.
+/// Handles raw pointer extraction/manipulation intrinsics (`__as_ptr`, `__as_mut_ptr`,
+/// `__str_as_ptr`, `__ptr_null`, `__ptr_is_null`, `__ptr_addr`, `__ptr_from_addr`,
+/// `__ptr_cast`, `__ptr_offset`, `__ptr_read`, `__ptr_write`) and outbound `extern "C"` calls.
 pub(crate) fn try_emit_ffi_or_ptr_call(
     fg: &mut FnGen<'_, '_>,
     callee: &str,
@@ -238,6 +239,56 @@ pub(crate) fn try_emit_ffi_or_ptr_call(
             let r = fg.fresh_tmp();
             let _ = writeln!(fg.body, "  {} = ptrtoint ptr {} to i64", r, pv);
             return Some(r);
+        }
+        "__ptr_from_addr" if args.len() == 1 => {
+            let av = fg.emit_expr(&args[0].1);
+            let r = fg.fresh_tmp();
+            let _ = writeln!(fg.body, "  {} = inttoptr i64 {} to ptr", r, av);
+            return Some(r);
+        }
+        "__ptr_cast" if args.len() == 1 => {
+            return Some(fg.emit_expr(&args[0].1));
+        }
+        "__ptr_offset" if args.len() == 2 => {
+            let pv = fg.emit_expr(&args[0].1);
+            let idx = fg.emit_expr(&args[1].1);
+            let elem_ty = match &args[0].1.ty {
+                Ty::Ptr { inner, .. } => inner.as_ref(),
+                _ => &Ty::U8,
+            };
+            let lty = if *elem_ty == Ty::Void {
+                "i8".to_string()
+            } else {
+                llvm_ty(elem_ty)
+            };
+            let r = fg.fresh_tmp();
+            let _ = writeln!(fg.body, "  {} = getelementptr {}, ptr {}, i64 {}", r, lty, pv, idx);
+            return Some(r);
+        }
+        "__ptr_read" if args.len() == 2 => {
+            let pv = fg.emit_expr(&args[0].1);
+            let idx = fg.emit_expr(&args[1].1);
+            let lty = llvm_ty(ret_ty);
+            let ep = fg.fresh_tmp();
+            let r = fg.fresh_tmp();
+            let _ = writeln!(fg.body, "  {} = getelementptr {}, ptr {}, i64 {}", ep, lty, pv, idx);
+            let _ = writeln!(fg.body, "  {} = load {}, ptr {}", r, lty, ep);
+            return Some(r);
+        }
+        "__ptr_write" if args.len() == 3 => {
+            let pv = fg.emit_expr(&args[0].1);
+            let idx = fg.emit_expr(&args[1].1);
+            let val_raw = fg.emit_expr(&args[2].1);
+            let elem_ty = match &args[0].1.ty {
+                Ty::Ptr { inner, .. } => inner.clone(),
+                _ => Box::new(args[2].1.ty.clone()),
+            };
+            let val = fg.coerce_val(&val_raw, &args[2].1.ty, &elem_ty);
+            let lty = llvm_ty(&elem_ty);
+            let ep = fg.fresh_tmp();
+            let _ = writeln!(fg.body, "  {} = getelementptr {}, ptr {}, i64 {}", ep, lty, pv, idx);
+            let _ = writeln!(fg.body, "  store {} {}, ptr {}", lty, val, ep);
+            return Some("0".to_string());
         }
         _ => {}
     }

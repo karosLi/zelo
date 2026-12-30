@@ -14,7 +14,8 @@ use zelo_syntax::hir::*;
 use zelo_verify::ProofReport;
 
 pub use ir_gen::{
-    emit_c_header, emit_llvm_ir, emit_llvm_ir_with_source, exported_library_fns,
+    emit_c_header, emit_llvm_ir, emit_llvm_ir_with_metal_source_and_opts,
+    emit_llvm_ir_with_source, exported_library_fns,
 };
 
 pub fn program_uses_gpu(prog: &HirProgram) -> bool {
@@ -93,18 +94,40 @@ pub fn build_release_llvm(
     cache_dir: &Path,
     opt_level: &str,
 ) -> Result<LlvmBuildStats, String> {
+    build_release_llvm_with_opts(prog, proofs, out_path, runtime_c_path, cache_dir, opt_level, false)
+}
+
+pub fn build_release_llvm_with_opts(
+    prog: &HirProgram,
+    proofs: &ProofReport,
+    out_path: &Path,
+    runtime_c_path: &Path,
+    cache_dir: &Path,
+    opt_level: &str,
+    no_c_runtime: bool,
+) -> Result<LlvmBuildStats, String> {
     let uses_gpu = program_uses_gpu(prog);
+    if no_c_runtime && uses_gpu {
+        return Err("`--no-c-runtime` cannot be used with GPU/Metal kernels".to_string());
+    }
     fs::create_dir_all(cache_dir).map_err(|e| e.to_string())?;
     let src_path = dwarf_gen::infer_source_path(Some(out_path));
     let t0 = std::time::Instant::now();
-    let initial = ir_gen::emit_llvm_ir_with_metal_and_source(prog, proofs, None, Some(&src_path));
+    let initial = ir_gen::emit_llvm_ir_with_metal_source_and_opts(
+        prog,
+        proofs,
+        None,
+        Some(&src_path),
+        no_c_runtime,
+    );
     let ir_text = if uses_gpu && !initial.combined_msl.is_empty() {
         if let Ok(metallib_bytes) = compile_aot_metallib(&initial.combined_msl, cache_dir) {
-            ir_gen::emit_llvm_ir_with_metal_and_source(
+            ir_gen::emit_llvm_ir_with_metal_source_and_opts(
                 prog,
                 proofs,
                 Some(&metallib_bytes),
                 Some(&src_path),
+                no_c_runtime,
             )
             .ir
         } else {
@@ -115,8 +138,12 @@ pub fn build_release_llvm(
     };
     let ir_gen_us = t0.elapsed().as_micros() as u64;
 
-    let rt_obj = ensure_runtime_obj(runtime_c_path, cache_dir)?;
-    let metal_obj = if uses_gpu {
+    let rt_obj = if no_c_runtime {
+        None
+    } else {
+        Some(ensure_runtime_obj(runtime_c_path, cache_dir)?)
+    };
+    let metal_obj = if uses_gpu && !no_c_runtime {
         let metal_m = runtime_c_path
             .parent()
             .unwrap_or_else(|| Path::new("runtime"))
@@ -159,7 +186,7 @@ pub fn build_release_llvm(
     let (link_libs, link_frameworks) = ffi_gen::collect_extern_link_flags(prog);
     link_native_binary(
         link_obj,
-        &rt_obj,
+        rt_obj.as_deref(),
         metal_obj.as_deref(),
         &link_libs,
         &link_frameworks,
@@ -505,7 +532,7 @@ fn ensure_metal_obj(metal_m_path: &Path, cache_dir: &Path) -> Result<PathBuf, St
 
 fn link_native_binary(
     obj_path: &Path,
-    rt_obj: &Path,
+    rt_obj: Option<&Path>,
     metal_obj: Option<&Path>,
     link_libs: &[String],
     link_frameworks: &[String],
@@ -527,8 +554,10 @@ fn link_native_binary(
             .arg("-dead_strip")
             .arg("-o")
             .arg(out_path)
-            .arg(obj_path)
-            .arg(rt_obj);
+            .arg(obj_path);
+        if let Some(rt) = rt_obj {
+            cmd.arg(rt);
+        }
         if let Some(mobj) = metal_obj {
             cmd.arg(mobj)
                 .args(["-framework", "Metal", "-framework", "Foundation", "-lobjc"]);
@@ -552,9 +581,11 @@ fn link_native_binary(
     {
         let _ = (metal_obj, link_frameworks);
         let mut cmd = Command::new("cc");
-        cmd.arg(obj_path)
-            .arg(rt_obj)
-            .args(["-O3", "-lpthread", "-lm"]);
+        cmd.arg(obj_path);
+        if let Some(rt) = rt_obj {
+            cmd.arg(rt);
+        }
+        cmd.args(["-O3", "-lpthread", "-lm"]);
         for lib in link_libs {
             cmd.arg(format!("-l{}", lib));
         }

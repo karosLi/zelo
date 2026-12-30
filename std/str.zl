@@ -1,0 +1,15 @@
+fn std_str__len(s: str) -> i64 { str_len(s) }
+fn std_str__eq(a: str, b: str) -> bool { str_eq(a, b) }
+fn std_str__byte_at(s: str, idx: i64) -> i64 { str_byte_at(s, idx) }
+fn std_str__from_byte(b: i64) -> str { str_from_byte(b) }
+fn std_str__copy_bytes(s: str, mut dst: Slice<u8>) -> i64 {
+    let n = str_len(s)
+    if dst.len() < n { return -1 }
+    for i in 0..n {
+        dst[i] = (str_byte_at(s, i) & 255) as u8
+    }
+    n
+}
+fn std_str__find(haystack: str, needle: str, start: i64) -> i64 { str_find(haystack, needle, start) }
+fn std_str__to_i64(s: str) -> i64 { str_to_i64(s) }
+fn std_str__hash(s: str) -> i64 { str_hash(s) }

@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 use std::time::Instant;
 
-use zelo_codegen_llvm::{build_c_library_llvm, build_release_llvm, emit_llvm_ir};
+use zelo_codegen_llvm::{
+    build_c_library_llvm, build_release_llvm_with_opts, emit_llvm_ir_with_metal_source_and_opts,
+};
 use zelo_codegen_native::sha256::sha256;
 use zelo_codegen_native::{
     compile_program_arm64_with_proofs, emit_linux_arm64_elf_stdout, emit_linux_x64_elf_stdout,
@@ -27,7 +29,7 @@ use zelo_syntax::{
 };
 use zelo_verify::verify_program;
 
-const VERSION: &str = "zelo 2.0.0 (direct-arm64-rt-ffi, static-regex-dfa, zelo-fix-counterexamples, gguf-direct-loader, stream-fusion, simd-regex-json, algebraic-effects, metal4-dequant-gemm, par-sort, direct-arm64-cpu100, f16-kv-quant-lm-head, flash-attn-m4, json-dom, generic-map-iter, vec-fusion-closed-form, arm64-micro-elf, extern-c-ffi, raii-drop-dwarf, llvm-22-inproc, octagon-dbm)";
+const VERSION: &str = "zelo 2.1.0 (direct-arm64-rt-ffi, static-regex-dfa, zelo-fix-counterexamples, gguf-direct-loader, stream-fusion, simd-regex-json, algebraic-effects, metal4-dequant-gemm, par-sort, direct-arm64-cpu100, f16-kv-quant-lm-head, flash-attn-m4, json-dom, generic-map-iter, vec-fusion-closed-form, arm64-micro-elf, extern-c-ffi, raii-drop-dwarf, llvm-22-inproc, octagon-dbm)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BuildMode {
@@ -483,6 +485,7 @@ fn cmd_emit_ir(args: &[String]) -> i32 {
     let mut file = None;
     let mut out_path = None;
     let mut no_alg_opt = false;
+    let mut no_c_runtime = false;
     let mut i = 0;
     while i < args.len() {
         if args[i] == "-o" && i + 1 < args.len() {
@@ -490,6 +493,9 @@ fn cmd_emit_ir(args: &[String]) -> i32 {
             i += 2;
         } else if args[i] == "--no-alg-opt" {
             no_alg_opt = true;
+            i += 1;
+        } else if args[i] == "--no-c-runtime" {
+            no_c_runtime = true;
             i += 1;
         } else if !args[i].starts_with('-') {
             file = Some(args[i].clone());
@@ -524,7 +530,7 @@ fn cmd_emit_ir(args: &[String]) -> i32 {
         }
     };
     let _ = optimize_program_with_flags(&mut hir, true, !no_alg_opt);
-    let ir = emit_llvm_ir(&hir, &proofs);
+    let ir = emit_llvm_ir_with_metal_source_and_opts(&hir, &proofs, None, None, no_c_runtime).ir;
     if let Some(op) = out_path {
         if let Err(e) = fs::write(&op, &ir) {
             eprintln!("zelo: {}", e);
@@ -619,6 +625,7 @@ fn cmd_build(args: &[String]) -> i32 {
     let mut no_cache = false;
     let mut no_proof_elision = false;
     let mut no_alg_opt = false;
+    let mut no_c_runtime = false;
     let mut elf_compact = false;
     let mut build_lib = false;
 
@@ -656,6 +663,10 @@ fn cmd_build(args: &[String]) -> i32 {
             }
             "--no-alg-opt" => {
                 no_alg_opt = true;
+                i += 1;
+            }
+            "--no-c-runtime" => {
+                no_c_runtime = true;
                 i += 1;
             }
             "--supercompile" => {
@@ -745,6 +756,7 @@ fn cmd_build(args: &[String]) -> i32 {
         &rt_path,
         no_proof_elision,
         no_alg_opt,
+        no_c_runtime,
         elf_compact,
     );
     if !build_lib && !no_cache && artifact_cache_path.exists() {
@@ -913,10 +925,24 @@ fn cmd_build(args: &[String]) -> i32 {
             &proofs.proved_div0_spans,
         ) {
             Ok(compiled) => {
-                let needs_rt = compiled
-                    .extern_imports
-                    .iter()
-                    .any(|i| i.dylib == ExternDylib::ZeloRuntime);
+                if no_c_runtime {
+                    if let Some(rt_imp) = compiled
+                        .extern_imports
+                        .iter()
+                        .find(|i| i.dylib == ExternDylib::ZeloRuntime)
+                    {
+                        eprintln!(
+                            "zelo build --no-c-runtime error: program requires C runtime symbol `{}`",
+                            rt_imp.c_symbol
+                        );
+                        return 1;
+                    }
+                }
+                let needs_rt = !no_c_runtime
+                    && compiled
+                        .extern_imports
+                        .iter()
+                        .any(|i| i.dylib == ExternDylib::ZeloRuntime);
                 let rt_dylib = if needs_rt {
                     ensure_runtime_dylib(&rt_path, &cache_dir_path()).ok()
                 } else {
@@ -959,7 +985,15 @@ fn cmd_build(args: &[String]) -> i32 {
                 }
                 // Programs using `table` / `Vec` / `par for` / C-runtime seamlessly build via In-Process LLVM 22!
                 let rt = find_runtime_c();
-                match build_release_llvm(&hir, &proofs, &out, &rt, &cache_dir_path(), "default<O1>") {
+                match build_release_llvm_with_opts(
+                    &hir,
+                    &proofs,
+                    &out,
+                    &rt,
+                    &cache_dir_path(),
+                    "default<O1>",
+                    no_c_runtime,
+                ) {
                     Ok(st) => {
                         if !no_cache {
                             save_cached_artifact(&out, &artifact_cache_path);
@@ -989,7 +1023,15 @@ fn cmd_build(args: &[String]) -> i32 {
 
     // Release mode: In-Process LLVM 22 `default<O3>` + `-mcpu=native` + multicore SIMD runtime!
     let rt = find_runtime_c();
-    match build_release_llvm(&hir, &proofs, &out, &rt, &cache_dir_path(), "default<O3>") {
+    match build_release_llvm_with_opts(
+        &hir,
+        &proofs,
+        &out,
+        &rt,
+        &cache_dir_path(),
+        "default<O3>",
+        no_c_runtime,
+    ) {
         Ok(st) => {
             if !no_cache {
                 save_cached_artifact(&out, &artifact_cache_path);
@@ -1024,6 +1066,7 @@ fn cmd_run(args: &[String]) -> i32 {
     let mut release = false;
     let mut no_proof_elision = false;
     let mut no_alg_opt = false;
+    let mut no_c_runtime = false;
     let mut prog_args: Vec<String> = Vec::new();
     let mut after_sep = false;
 
@@ -1039,6 +1082,7 @@ fn cmd_run(args: &[String]) -> i32 {
             "--dev" => use_jit = false,
             "--no-proof-elision" => no_proof_elision = true,
             "--no-alg-opt" => no_alg_opt = true,
+            "--no-c-runtime" => no_c_runtime = true,
             s if !s.starts_with('-') && file.is_none() => file = Some(s.to_string()),
             other => prog_args.push(other.to_string()),
         }
@@ -1112,10 +1156,24 @@ fn cmd_run(args: &[String]) -> i32 {
             &proofs.proved_bounds_spans,
             &proofs.proved_div0_spans,
         ) {
-            let needs_rt = compiled
-                .extern_imports
-                .iter()
-                .any(|i| i.dylib == ExternDylib::ZeloRuntime);
+            if no_c_runtime {
+                if let Some(rt_imp) = compiled
+                    .extern_imports
+                    .iter()
+                    .find(|i| i.dylib == ExternDylib::ZeloRuntime)
+                {
+                    eprintln!(
+                        "zelo run --no-c-runtime error: program requires C runtime symbol `{}`",
+                        rt_imp.c_symbol
+                    );
+                    return 1;
+                }
+            }
+            let needs_rt = !no_c_runtime
+                && compiled
+                    .extern_imports
+                    .iter()
+                    .any(|i| i.dylib == ExternDylib::ZeloRuntime);
             let rt_dylib = if needs_rt {
                 ensure_runtime_dylib(&find_runtime_c(), &cache_dir_path()).ok()
             } else {
@@ -1132,7 +1190,15 @@ fn cmd_run(args: &[String]) -> i32 {
     if !built_ok {
         let rt = find_runtime_c();
         let opt = if release { "default<O3>" } else { "default<O1>" };
-        if let Err(e) = build_release_llvm(&hir, &proofs, &tmp_bin, &rt, &cache_dir_path(), opt) {
+        if let Err(e) = build_release_llvm_with_opts(
+            &hir,
+            &proofs,
+            &tmp_bin,
+            &rt,
+            &cache_dir_path(),
+            opt,
+            no_c_runtime,
+        ) {
             eprintln!("zelo run build error: {}", e);
             return 1;
         }
@@ -1156,6 +1222,7 @@ fn compute_artifact_cache_path(
     rt_path: &Path,
     no_proof_elision: bool,
     no_alg_opt: bool,
+    no_c_runtime: bool,
     elf_compact: bool,
 ) -> PathBuf {
     let mut material = Vec::with_capacity(4096);
@@ -1171,7 +1238,11 @@ fn compute_artifact_cache_path(
         }
     }
     material.extend_from_slice(
-        format!("|{:?}|{:?}|{}|{}|{}|", mode, target, no_proof_elision, no_alg_opt, elf_compact).as_bytes(),
+        format!(
+            "|{:?}|{:?}|{}|{}|{}|{}|",
+            mode, target, no_proof_elision, no_alg_opt, no_c_runtime, elf_compact
+        )
+        .as_bytes(),
     );
     let mut sorted: Vec<&PathBuf> = loaded_files.iter().collect();
     sorted.sort();

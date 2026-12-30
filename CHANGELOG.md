@@ -4,6 +4,35 @@ All notable changes to **Zelo** (`kiln-sh/Zelo`) are documented in this file.
 
 ---
 
+## [2.1.0] - 2026-12-30
+
+### Proof-Driven LLVM `noalias` / `!alias.scope`, `128×128` / `128×64` Fused SRAM-MPP + 16-Lane `K`-Quant GEMV & Pure-Zelo Stage 2 Phase 0 (`--no-c-runtime`, `std/*.zl`, `selfhost/lexer.zl`)
+
+- **Proof-Driven LLVM Lowering (`crates/zelo-codegen-llvm/src/ir_gen.rs`)**:
+  - Marked trap declarations (`@zelo_assert_fail`, `@zelo_bounds_trap`, `@zelo_div0_trap`, `@zelo_contract_trap`, `@zelo_alloc_trap`) as `cold noreturn` and attached `!prof` `branch_weights` (`1:1048575` / `1048575:1`) to unproved `requires`, bounds, div0, table push, and slice checks.
+  - Emitted `ptr noalias nonnull align 8` on by-ref `ParamMode::Mut` parameters of internal functions, added conservative `vec_param_is_header_invariant` pinning + `@llvm.assume` 16-byte alignment, and emitted `@llvm.experimental.noalias.scope.decl` + `!alias.scope` / `!noalias` metadata on invariant `Vec` element loads/stores.
+  - Split `in_outlined_kernel: bool` out from `!pinned_vec_ptrs.is_empty()` so normal internal CPU functions with pinned `Vec` params preserve full RAII drop semantics (`mem_drop_debug_tests`: `before=0 after=0 arena=0`).
+  - Measured on Apple M5 Pro (`matvec_inplace 1024×1024 × 40`, 7 ABBA rounds, exact checksum `-333399`, raw JSON in `v21_bench_results.json`):
+    - `zelo --release --no-alg-opt`: **7.99 ms** (`fmla.2d: True`) vs non-`restrict` `clang -O3 -mcpu=native`: **23.38 ms** (`fmla.2d: False`) — **2.93× faster**.
+- **`128×128` / `128×64` Fused SRAM-MPP Prefill, Split QKV/SwiGLU & 16-Lane `Q4_K`/`Q6_K` GEMV (`runtime/zelo_metal.m`, `examples/llm/qwen_metal4.zl`)**:
+  - Vectorized `zl_dq64_{q4_0,q4_1,q5_0,q5_1}` with `packed_uchar4` and added `128×128` (`N>=4096`) and `128×64` (`8 KiB` SRAM, `execution_simdgroups<4>`, `512<=N<4096`) fused SRAM-MPP kernels across all 9 quantized/BF16 types so `M=122` reads/dequantizes weights only once while keeping high SM occupancy.
+  - Upgraded `zl_gemv_gguf_{q4_k,q6_k}{,_nr4}` to **16 lanes/super-block** (100% lane utilization at `K=1536`, `bpr=6`, removing `Q6_K`'s inner `j` loop), kept zero-barrier single-dispatch float4 GEMV after ABBA profiling proved 2-pass `Q8_1` added write-to-read barriers on M5 Pro, and set `NR=4` threshold to `N >= 1536`.
+  - Added `qkv_split_rope_cache_write{,_f16}` and `swiglu_split_2d_to_f16` in `qwen_metal4.zl` to skip redundant `pack_qkv_act_f32` / `pack_gu_act_f32` prefill DRAM copies when `g_qkv_fused == 0` / `g_gu_fused == 0`.
+  - Measured on Apple M5 Pro (`pp=122`, `tg=64`, 5-run ABBA median vs `/Users/karosli/.local/bin/llama-bench -ngl 99`):
+    - **SmolLM2-135M-Instruct F16**: load **51 ms** | PF **23,309.1** vs 17,022.7 (**1.37×**) | TG **368.8** vs 379.9 (**0.97×**).
+    - **SmolLM2-135M-Instruct Q8_0**: load **34 ms** | PF **17,423.6** vs 16,831.1 (**1.04×**) | TG **521.9** vs 486.4 (**1.07×**).
+    - **SmolLM2-135M-Instruct Q4_0**: load **27 ms** | PF **19,368.2** vs 18,303.8 (**1.06×**) | TG **567.7** vs 557.6 (**1.02×**).
+    - **SmolLM2-135M-Instruct Q4_K_M**: load **28 ms** | PF **15,294.0** vs 16,767.1 (0.91×) | TG **538.2** vs 516.0 (**1.04×**).
+    - **Qwen2.5-1.5B-Instruct Q4_0**: load **190 ms** | PF **3,607.0** vs 3,711.9 (**0.97×**, up from 0.91×) | TG **156.2** vs 179.5 (0.87×).
+    - **Qwen2.5-1.5B-Instruct Q4_K_M**: load **216 ms** | PF **2,770.7** vs 3,313.9 (**0.84×**, up from 0.79×) | TG **125.8** vs 169.3 (0.74×).
+- **Stage 2 Pure-Zelo Phase 0 (`Ptr<T>`/`MutPtr<T>` Intrinsics, `--no-c-runtime`, Physical `std/*.zl`, `std/rt.zl`, `selfhost/lexer.zl`)**:
+  - Added `with ffi`-gated `Ptr<T>::{from_addr,cast,size,align}`, `MutPtr<T>::{from_addr,cast,size,align}`, and instance `.offset`/`.read`/`.write` across `hir.rs`, `effects.rs`, `ffi_gen.rs`, and `arm64.rs`.
+  - Extracted 12 stdlib modules to physical `std/*.zl` with `ZELO_STDLIB_DIR` runtime override (`load_std_module_source`) and `extern_fns` splicing in `hir.rs`.
+  - Added `--no-c-runtime` freestanding mode (`ir_gen.rs`, `lib.rs`, `main.rs`), zero-`zelo_rt.c` `std/rt.zl`, and pure-Zelo `selfhost/lexer.zl` linking **ONLY `/usr/lib/libSystem.B.dylib`** (`nm`: zero `_zelo_` symbols, bit-identical FNV-1a token digests across `--dev` and `--release`).
+  - Added [`crates/zelo-cli/tests/v21_proof_noalias_q8_1_and_stage2_phase0_tests.rs`](crates/zelo-cli/tests/v21_proof_noalias_q8_1_and_stage2_phase0_tests.rs) and bumped `VERSION` to `zelo 2.1.0`.
+
+---
+
 ## [2.0.0] - 2026-12-30
 
 ### Fused On-Chip SRAM-MPP Metal 4 Prefill, Vectorized `NR=4` GEMV, Binary Direct GGUF BPE Loader, Unzeroed Arena & 4-Way Scalar Interleaved `churn`

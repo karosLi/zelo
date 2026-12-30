@@ -456,29 +456,41 @@ pub fn lower_and_monomorphize(prog: &Program) -> Result<HirProgram, Vec<Diagnost
                 let prefix = format!("std_{}", mod_name);
                 module_aliases.insert(alias, prefix);
                 if loaded_std.insert(mod_name.clone()) {
-                    if let Ok(std_prog) = crate::parser::parse_program(spec.source) {
-                        for c in std_prog.consts {
-                            if !merged.consts.iter().any(|x| x.name == c.name) {
-                                merged.consts.push(c);
+                    let std_src = crate::stdlib::load_std_module_source(mod_name)
+                        .unwrap_or_else(|| spec.source.to_string());
+                    match crate::parser::parse_program(&std_src) {
+                        Ok(std_prog) => {
+                            for c in std_prog.consts {
+                                if !merged.consts.iter().any(|x| x.name == c.name) {
+                                    merged.consts.push(c);
+                                }
                             }
-                        }
-                        for s in std_prog.structs {
-                            if !merged.structs.iter().any(|x| x.name == s.name) {
-                                merged.structs.push(s);
+                            for s in std_prog.structs {
+                                if !merged.structs.iter().any(|x| x.name == s.name) {
+                                    merged.structs.push(s);
+                                }
                             }
-                        }
-                        for e in std_prog.enums {
-                            if !merged.enums.iter().any(|x| x.name == e.name) {
-                                merged.enums.push(e);
+                            for e in std_prog.enums {
+                                if !merged.enums.iter().any(|x| x.name == e.name) {
+                                    merged.enums.push(e);
+                                }
                             }
-                        }
-                        for tr in std_prog.traits {
-                            if !merged.traits.iter().any(|x| x.name == tr.name) {
-                                merged.traits.push(tr);
+                            for tr in std_prog.traits {
+                                if !merged.traits.iter().any(|x| x.name == tr.name) {
+                                    merged.traits.push(tr);
+                                }
                             }
+                            for ef in std_prog.extern_fns {
+                                if !merged.extern_fns.iter().any(|x| x.name == ef.name) {
+                                    merged.extern_fns.push(ef);
+                                }
+                            }
+                            merged.impls.extend(std_prog.impls);
+                            merged.functions.extend(std_prog.functions);
                         }
-                        merged.impls.extend(std_prog.impls);
-                        merged.functions.extend(std_prog.functions);
+                        Err(diags) => {
+                            import_errors.extend(diags);
+                        }
                     }
                 }
             } else {
@@ -2353,31 +2365,142 @@ impl<'a> Lowerer<'a> {
                         };
                     }
                 }
-                // 0b. `Ptr<T>::null()` / `MutPtr<T>::null()`
-                if (type_name == "Ptr" || type_name == "MutPtr") && method == "null" {
+                // 0b. `Ptr<T>::{null, from_addr, cast, size, align}` / `MutPtr<T>::{...}`
+                if (type_name == "Ptr" || type_name == "MutPtr")
+                    && matches!(method.as_str(), "null" | "from_addr" | "cast" | "size" | "align")
+                {
                     let is_mut = type_name == "MutPtr";
-                    if !args.is_empty() {
-                        self.errors.push(Diagnostic::error(
-                            "E0204",
-                            format!("`{}::null()` expects 0 arguments, got {}", type_name, args.len()),
-                            span,
-                        ));
-                    }
                     let inner = type_args
                         .first()
                         .map(|t| self.resolve_type(t, subst, span))
                         .unwrap_or(Ty::U8);
-                    return HirExpr {
-                        kind: HirExprKind::Call {
-                            callee: "__ptr_null".to_string(),
-                            args: Vec::new(),
-                        },
-                        ty: Ty::Ptr {
-                            inner: Box::new(inner),
-                            is_mut,
-                        },
-                        span,
+                    let ret_ptr_ty = Ty::Ptr {
+                        inner: Box::new(inner.clone()),
+                        is_mut,
                     };
+                    match method.as_str() {
+                        "null" => {
+                            if !args.is_empty() {
+                                self.errors.push(Diagnostic::error(
+                                    "E0204",
+                                    format!("`{}::null()` expects 0 arguments, got {}", type_name, args.len()),
+                                    span,
+                                ));
+                            }
+                            return HirExpr {
+                                kind: HirExprKind::Call {
+                                    callee: "__ptr_null".to_string(),
+                                    args: Vec::new(),
+                                },
+                                ty: ret_ptr_ty,
+                                span,
+                            };
+                        }
+                        "from_addr" => {
+                            if args.len() != 1 {
+                                self.errors.push(Diagnostic::error(
+                                    "E0204",
+                                    format!("`{}::from_addr(addr)` expects 1 argument, got {}", type_name, args.len()),
+                                    span,
+                                ));
+                            }
+                            let hargs: Vec<(ParamMode, HirExpr)> = args
+                                .iter()
+                                .map(|a| (ParamMode::Read, self.lower_expr(&a.expr, env, subst)))
+                                .collect();
+                            return HirExpr {
+                                kind: HirExprKind::Call {
+                                    callee: "__ptr_from_addr".to_string(),
+                                    args: hargs,
+                                },
+                                ty: ret_ptr_ty,
+                                span,
+                            };
+                        }
+                        "cast" => {
+                            if args.len() != 1 {
+                                self.errors.push(Diagnostic::error(
+                                    "E0204",
+                                    format!("`{}::cast(p)` expects 1 argument, got {}", type_name, args.len()),
+                                    span,
+                                ));
+                            }
+                            let harg = args
+                                .first()
+                                .map(|a| self.lower_expr(&a.expr, env, subst));
+                            if let Some(ref ha) = harg {
+                                match &ha.ty {
+                                    Ty::Ptr { is_mut: src_mut, .. } => {
+                                        if is_mut && !*src_mut {
+                                            self.errors.push(Diagnostic::error(
+                                                "E0204",
+                                                "cannot cast const `Ptr<T>` to mutable `MutPtr<U>`",
+                                                span,
+                                            ));
+                                        }
+                                    }
+                                    other => {
+                                        self.errors.push(Diagnostic::error(
+                                            "E0204",
+                                            format!(
+                                                "`{}::cast` expects a pointer argument, got `{}`",
+                                                type_name,
+                                                other.mangle()
+                                            ),
+                                            span,
+                                        ));
+                                    }
+                                }
+                            }
+                            return HirExpr {
+                                kind: HirExprKind::Call {
+                                    callee: "__ptr_cast".to_string(),
+                                    args: harg.into_iter().map(|e| (ParamMode::Read, e)).collect(),
+                                },
+                                ty: ret_ptr_ty,
+                                span,
+                            };
+                        }
+                        "size" => {
+                            if !args.is_empty() {
+                                self.errors.push(Diagnostic::error(
+                                    "E0204",
+                                    format!("`{}::size()` expects 0 arguments, got {}", type_name, args.len()),
+                                    span,
+                                ));
+                            }
+                            let sz = if inner == Ty::Void {
+                                1
+                            } else {
+                                inner.byte_size().max(1) as i64
+                            };
+                            return HirExpr {
+                                kind: HirExprKind::IntLit(sz),
+                                ty: Ty::I64,
+                                span,
+                            };
+                        }
+                        "align" => {
+                            if !args.is_empty() {
+                                self.errors.push(Diagnostic::error(
+                                    "E0204",
+                                    format!("`{}::align()` expects 0 arguments, got {}", type_name, args.len()),
+                                    span,
+                                ));
+                            }
+                            let al = if inner == Ty::Void {
+                                1
+                            } else {
+                                inner.byte_size().clamp(1, 8) as i64
+                            };
+                            return HirExpr {
+                                kind: HirExprKind::IntLit(al),
+                                ty: Ty::I64,
+                                span,
+                            };
+                        }
+                        _ => unreachable!(),
+                    }
                 }
                 // 1. Generic type parameter static call `T::assoc(...)` inside `<T: Trait>`
                 if let Some(sub_ty) = subst.get(type_name).cloned() {
@@ -2695,9 +2818,9 @@ impl<'a> Lowerer<'a> {
                     (&hrec.ty, method.as_str()),
                     (Ty::Vec(_) | Ty::Slice(_), "as_ptr" | "as_mut_ptr")
                         | (Ty::Str, "as_ptr")
-                        | (Ty::Ptr { .. }, "is_null" | "addr" | "as_const")
+                        | (Ty::Ptr { .. }, "is_null" | "addr" | "as_const" | "offset" | "read" | "write")
                 ) {
-                    if !args.is_empty() {
+                    if !matches!(method.as_str(), "offset" | "read" | "write") && !args.is_empty() {
                         self.errors.push(Diagnostic::error(
                             "E0204",
                             format!("`.{}()` takes 0 arguments, got {}", method, args.len()),
@@ -2762,6 +2885,159 @@ impl<'a> Lowerer<'a> {
                             },
                             span,
                         },
+                        (Ty::Ptr { inner, is_mut }, "offset") => {
+                            if args.len() != 1 {
+                                self.errors.push(Diagnostic::error(
+                                    "E0204",
+                                    format!("`.offset(idx)` takes 1 argument, got {}", args.len()),
+                                    span,
+                                ));
+                            }
+                            let idx = args
+                                .first()
+                                .map(|a| self.lower_expr(&a.expr, env, subst))
+                                .unwrap_or(HirExpr {
+                                    kind: HirExprKind::IntLit(0),
+                                    ty: Ty::I64,
+                                    span,
+                                });
+                            HirExpr {
+                                kind: HirExprKind::Call {
+                                    callee: "__ptr_offset".to_string(),
+                                    args: vec![(ParamMode::Read, hrec), (ParamMode::Read, idx)],
+                                },
+                                ty: Ty::Ptr {
+                                    inner: inner.clone(),
+                                    is_mut: *is_mut,
+                                },
+                                span,
+                            }
+                        }
+                        (Ty::Ptr { inner, .. }, "read") => {
+                            if args.len() != 1 {
+                                self.errors.push(Diagnostic::error(
+                                    "E0204",
+                                    format!("`.read(idx)` takes 1 argument, got {}", args.len()),
+                                    span,
+                                ));
+                            }
+                            let allowed = matches!(
+                                inner.as_ref(),
+                                Ty::I64
+                                    | Ty::U64
+                                    | Ty::I32
+                                    | Ty::U32
+                                    | Ty::U8
+                                    | Ty::Bool
+                                    | Ty::F64
+                                    | Ty::F32
+                                    | Ty::Ptr { .. }
+                            );
+                            if !allowed {
+                                self.errors.push(Diagnostic::error(
+                                    "E0204",
+                                    format!(
+                                        "`Ptr::read` does not support element type `{}` (allowed: i64, u64, i32, u32, u8, bool, f64, f32, Ptr<U>, MutPtr<U>)",
+                                        inner.mangle()
+                                    ),
+                                    span,
+                                ));
+                            }
+                            let idx = args
+                                .first()
+                                .map(|a| self.lower_expr(&a.expr, env, subst))
+                                .unwrap_or(HirExpr {
+                                    kind: HirExprKind::IntLit(0),
+                                    ty: Ty::I64,
+                                    span,
+                                });
+                            HirExpr {
+                                kind: HirExprKind::Call {
+                                    callee: "__ptr_read".to_string(),
+                                    args: vec![(ParamMode::Read, hrec), (ParamMode::Read, idx)],
+                                },
+                                ty: (**inner).clone(),
+                                span,
+                            }
+                        }
+                        (Ty::Ptr { inner, is_mut }, "write") => {
+                            if !*is_mut {
+                                self.errors.push(Diagnostic::error(
+                                    "E0204",
+                                    "cannot call `.write()` on immutable `Ptr<T>`; use `MutPtr<T>`",
+                                    span,
+                                ));
+                            }
+                            if args.len() != 2 {
+                                self.errors.push(Diagnostic::error(
+                                    "E0204",
+                                    format!("`.write(idx, val)` takes 2 arguments, got {}", args.len()),
+                                    span,
+                                ));
+                            }
+                            let allowed = matches!(
+                                inner.as_ref(),
+                                Ty::I64
+                                    | Ty::U64
+                                    | Ty::I32
+                                    | Ty::U32
+                                    | Ty::U8
+                                    | Ty::Bool
+                                    | Ty::F64
+                                    | Ty::F32
+                                    | Ty::Ptr { .. }
+                            );
+                            if !allowed {
+                                self.errors.push(Diagnostic::error(
+                                    "E0204",
+                                    format!(
+                                        "`MutPtr::write` does not support element type `{}` (allowed: i64, u64, i32, u32, u8, bool, f64, f32, Ptr<U>, MutPtr<U>)",
+                                        inner.mangle()
+                                    ),
+                                    span,
+                                ));
+                            }
+                            let idx = args
+                                .first()
+                                .map(|a| self.lower_expr(&a.expr, env, subst))
+                                .unwrap_or(HirExpr {
+                                    kind: HirExprKind::IntLit(0),
+                                    ty: Ty::I64,
+                                    span,
+                                });
+                            let val = args
+                                .get(1)
+                                .map(|a| self.lower_expr(&a.expr, env, subst))
+                                .unwrap_or(HirExpr {
+                                    kind: HirExprKind::IntLit(0),
+                                    ty: (**inner).clone(),
+                                    span,
+                                });
+                            if args.len() >= 2 && val.ty != **inner {
+                                self.errors.push(Diagnostic::error(
+                                    "E0204",
+                                    format!(
+                                        "`MutPtr<{}>::write` value type mismatch: expected `{}`, got `{}`",
+                                        inner.mangle(),
+                                        inner.mangle(),
+                                        val.ty.mangle()
+                                    ),
+                                    val.span,
+                                ));
+                            }
+                            HirExpr {
+                                kind: HirExprKind::Call {
+                                    callee: "__ptr_write".to_string(),
+                                    args: vec![
+                                        (ParamMode::Read, hrec),
+                                        (ParamMode::Read, idx),
+                                        (ParamMode::Read, val),
+                                    ],
+                                },
+                                ty: Ty::Void,
+                                span,
+                            }
+                        }
                         _ => unreachable!(),
                     };
                 }

@@ -246,8 +246,8 @@ fn v20_version_string_is_2_0_0() {
     assert!(out.status.success());
     let s = String::from_utf8_lossy(&out.stdout);
     assert!(
-        s.contains("2.0.0"),
-        "expected zelo --version to report 2.0.0, got: {}",
+        s.contains("zelo 2."),
+        "expected zelo --version to report zelo 2.x, got: {}",
         s
     );
 }

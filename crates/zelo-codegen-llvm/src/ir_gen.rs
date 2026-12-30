@@ -56,7 +56,17 @@ pub fn emit_llvm_ir_with_metal_and_source(
     aot_metallib: Option<&[u8]>,
     source_path: Option<&Path>,
 ) -> EmittedLlvm {
-    let mut ctx = ModuleCtx::new(prog, proofs, false, source_path);
+    emit_llvm_ir_with_metal_source_and_opts(prog, proofs, aot_metallib, source_path, false)
+}
+
+pub fn emit_llvm_ir_with_metal_source_and_opts(
+    prog: &HirProgram,
+    proofs: &ProofReport,
+    aot_metallib: Option<&[u8]>,
+    source_path: Option<&Path>,
+    no_c_runtime: bool,
+) -> EmittedLlvm {
+    let mut ctx = ModuleCtx::new(prog, proofs, false, source_path, no_c_runtime);
     let ir = ctx.emit_module(aot_metallib);
     let combined_msl = ctx.build_combined_msl();
     EmittedLlvm { ir, combined_msl }
@@ -76,7 +86,7 @@ pub fn emit_llvm_ir_for_library_with_source(
     aot_metallib: Option<&[u8]>,
     source_path: Option<&Path>,
 ) -> EmittedLlvm {
-    let mut ctx = ModuleCtx::new(prog, proofs, true, source_path);
+    let mut ctx = ModuleCtx::new(prog, proofs, true, source_path, false);
     let ir = ctx.emit_module(aot_metallib);
     let combined_msl = ctx.build_combined_msl();
     EmittedLlvm { ir, combined_msl }
@@ -486,6 +496,7 @@ pub(crate) struct ModuleCtx<'a> {
     pub(crate) prog: &'a HirProgram,
     proofs: &'a ProofReport,
     is_library: bool,
+    no_c_runtime: bool,
     exported_names: HashSet<String>,
     table_map: HashMap<String, &'a HirTable>,
     pub(crate) struct_map: HashMap<String, &'a HirStruct>,
@@ -503,6 +514,10 @@ pub(crate) struct ModuleCtx<'a> {
     dwarf: DwarfBuilder,
     file_str_globals: HashMap<String, String>,
     msl_kernels: Vec<String>,
+    extra_metadata: Vec<String>,
+    next_md_id: usize,
+    need_assume_decl: bool,
+    need_noalias_scope_decl: bool,
     str_seq: usize,
     par_seq: usize,
     gpu_seq: usize,
@@ -515,6 +530,7 @@ impl<'a> ModuleCtx<'a> {
         proofs: &'a ProofReport,
         is_library: bool,
         source_path: Option<&Path>,
+        no_c_runtime: bool,
     ) -> Self {
         let mut table_map = HashMap::new();
         for t in &prog.tables {
@@ -564,6 +580,7 @@ impl<'a> ModuleCtx<'a> {
             prog,
             proofs,
             is_library,
+            no_c_runtime,
             exported_names,
             table_map,
             struct_map,
@@ -580,6 +597,10 @@ impl<'a> ModuleCtx<'a> {
             dwarf: DwarfBuilder::new(source_path),
             file_str_globals: HashMap::new(),
             msl_kernels: Vec::new(),
+            extra_metadata: Vec::new(),
+            next_md_id: 910000,
+            need_assume_decl: false,
+            need_noalias_scope_decl: false,
             str_seq: 0,
             par_seq: 0,
             gpu_seq: 0,
@@ -760,11 +781,11 @@ declare ptr @zelo_str_slice(ptr, i64, i64)
 declare ptr @zelo_i64_to_str(i64)
 declare ptr @zelo_f64_to_str(double)
 declare ptr @zelo_bool_to_str(i8)
-declare void @zelo_assert_fail(ptr, i64, i64) noreturn
-declare void @zelo_bounds_trap(i64, i64, ptr, i64, i64) noreturn
-declare void @zelo_div0_trap(ptr, i64, i64) noreturn
-declare void @zelo_contract_trap(ptr, i64, i64) noreturn
-declare void @zelo_alloc_trap(ptr, i64, i64) noreturn
+declare void @zelo_assert_fail(ptr, i64, i64) cold noreturn
+declare void @zelo_bounds_trap(i64, i64, ptr, i64, i64) cold noreturn
+declare void @zelo_div0_trap(ptr, i64, i64) cold noreturn
+declare void @zelo_contract_trap(ptr, i64, i64) cold noreturn
+declare void @zelo_alloc_trap(ptr, i64, i64) cold noreturn
 declare i64 @zelo_clock_ns()
 declare noalias align 64 ptr @zelo_alloc_aligned(i64) nounwind
 declare noalias align 64 ptr @zelo_alloc_zeroed(i64) nounwind
@@ -1003,12 +1024,16 @@ entry:
             let mut m_init_dbg = metallib_init.clone();
             let mut m_cur = 0usize;
             attach_dbg_to_new_lines(&mut m_init_dbg, &mut m_cur, entry_loc);
+            let set_args_line = if self.no_c_runtime {
+                String::new()
+            } else {
+                format!("  call void @zelo_set_args(i32 %argc, ptr %argv), !dbg !{}\n", entry_loc)
+            };
             format!(
                 r#"
 define i32 @main(i32 %argc, ptr %argv){main_attrs} !dbg !{sp} {{
 entry:
-  call void @zelo_set_args(i32 %argc, ptr %argv), !dbg !{loc}
-{minit}  %ret = call i64 @zl_main(), !dbg !{loc}
+{set_args}{minit}  %ret = call i64 @zl_main(), !dbg !{loc}
   %code = trunc i64 %ret to i32, !dbg !{loc}
   ret i32 %code, !dbg !{loc}
 }}
@@ -1020,11 +1045,18 @@ entry:
                 },
                 sp = entry_sp,
                 loc = entry_loc,
+                set_args = set_args_line,
                 minit = m_init_dbg
             )
         };
 
         out.push_str(&self.globals);
+        if self.need_assume_decl {
+            out.push_str("declare void @llvm.assume(i1 noundef)\n");
+        }
+        if self.need_noalias_scope_decl {
+            out.push_str("declare void @llvm.experimental.noalias.scope.decl(metadata)\n");
+        }
         out.push_str(&metallib_glob);
         out.push('\n');
         out.push_str(&self.drop_glue.ir);
@@ -1043,7 +1075,23 @@ entry:
             out.push_str("!900001 = !{!\"llvm.loop.vectorize.enable\", i1 false}\n");
             out.push_str("!900002 = !{!\"llvm.loop.unroll.count\", i32 4}\n");
         }
+        if out.contains("!prof !900010") {
+            out.push_str("!900010 = !{!\"branch_weights\", i32 1, i32 1048575}\n");
+        }
+        if out.contains("!prof !900011") {
+            out.push_str("!900011 = !{!\"branch_weights\", i32 1048575, i32 1}\n");
+        }
+        for md in &self.extra_metadata {
+            out.push_str(md);
+            out.push('\n');
+        }
         out
+    }
+
+    fn alloc_md_id(&mut self) -> usize {
+        let id = self.next_md_id;
+        self.next_md_id += 1;
+        id
     }
 
     fn emit_fn(&mut self, func: &HirFn) -> String {
@@ -1053,12 +1101,17 @@ entry:
             format!("zl_{}", func.name)
         };
         let is_tail = self.tail_fns.contains(&func.name);
+        let is_internal_fn = func.name != "main" && !self.exported_names.contains(&func.name);
         let cc = if is_tail && func.name != "main" { "fastcc " } else { "" };
 
         let mut param_strs = Vec::new();
         for p in &func.params {
             let pty = if is_by_ref_param(p) {
-                "ptr".to_string()
+                if is_internal_fn && matches!(p.mode, ParamMode::Mut) {
+                    "ptr noalias nonnull align 8".to_string()
+                } else {
+                    "ptr".to_string()
+                }
             } else {
                 llvm_ty(&p.ty)
             };
@@ -1101,6 +1154,8 @@ entry:
             pinned_table_lens: HashMap::new(),
             pinned_vec_ptrs: HashMap::new(),
             pinned_vec_lens: HashMap::new(),
+            vec_alias_meta: HashMap::new(),
+            in_outlined_kernel: false,
             pinned_scalars: HashMap::new(),
             current_ensures: func.ensures.clone(),
             drop_scopes: Vec::new(),
@@ -1193,12 +1248,117 @@ entry:
             let ok = fg.emit_expr(req);
             let l_ok = fg.fresh_lbl("req_ok");
             let l_fail = fg.fresh_lbl("req_fail");
-            let _ = writeln!(fg.body, "  br i1 {}, label %{}, label %{}", ok, l_ok, l_fail);
+            let _ = writeln!(fg.body, "  br i1 {}, label %{}, label %{}, !prof !900011", ok, l_ok, l_fail);
             let _ = writeln!(fg.body, "{}:", l_fail);
             fg.emit_contract_trap(req.span);
             let _ = writeln!(fg.body, "  unreachable");
             let _ = writeln!(fg.body, "{}:", l_ok);
             fg.pop_debug_span(prev_dbg);
+        }
+
+        // Proof-driven entry pinning & noalias scopes for header-invariant Vec params in internal CPU functions
+        if !fn_has_gpu && !needs_entry_sync && is_internal_fn {
+            let mut inv_mut_vecs: Vec<String> = Vec::new();
+            let mut inv_read_vecs: Vec<String> = Vec::new();
+            for p in &func.params {
+                if matches!(p.ty, Ty::Vec(_))
+                    && matches!(p.mode, ParamMode::Read | ParamMode::Mut)
+                    && vec_param_is_header_invariant(&func.body, &p.name)
+                {
+                    if is_by_ref_param(p) {
+                        let vslot = format!("%arg_{}", p.name);
+                        let len_p = fg.fresh_tmp();
+                        let len_v = fg.fresh_tmp();
+                        let dp_p = fg.fresh_tmp();
+                        let dp_v = fg.fresh_tmp();
+                        let _ = writeln!(
+                            fg.body,
+                            "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 0",
+                            len_p, vslot
+                        );
+                        let _ = writeln!(fg.body, "  {} = load i64, ptr {}", len_v, len_p);
+                        let _ = writeln!(
+                            fg.body,
+                            "  {} = getelementptr inbounds %ZeloVec, ptr {}, i32 0, i32 2",
+                            dp_p, vslot
+                        );
+                        let _ = writeln!(fg.body, "  {} = load ptr, ptr {}", dp_v, dp_p);
+                        let p_int = fg.fresh_tmp();
+                        let rem = fg.fresh_tmp();
+                        let is_al = fg.fresh_tmp();
+                        let _ = writeln!(fg.body, "  {} = ptrtoint ptr {} to i64", p_int, dp_v);
+                        let _ = writeln!(fg.body, "  {} = and i64 {}, 15", rem, p_int);
+                        let _ = writeln!(fg.body, "  {} = icmp eq i64 {}, 0", is_al, rem);
+                        let _ = writeln!(fg.body, "  call void @llvm.assume(i1 {})", is_al);
+                        fg.mctx.need_assume_decl = true;
+                        fg.pinned_vec_lens.insert(p.name.clone(), len_v);
+                        fg.pinned_vec_ptrs.insert(p.name.clone(), dp_v);
+                        if matches!(p.mode, ParamMode::Mut) {
+                            inv_mut_vecs.push(p.name.clone());
+                        } else {
+                            inv_read_vecs.push(p.name.clone());
+                        }
+                    }
+                }
+            }
+            if !inv_mut_vecs.is_empty() {
+                fg.mctx.need_noalias_scope_decl = true;
+                let dom_id = fg.mctx.alloc_md_id();
+                fg.mctx.extra_metadata.push(format!(
+                    "!{} = distinct !{{!{}, !\"zelo_vec_dom_{}\"}}",
+                    dom_id, dom_id, sanitize(&func.name)
+                ));
+                let mut scope_ids: Vec<(String, usize, usize)> = Vec::new();
+                for name in &inv_mut_vecs {
+                    let sc_id = fg.mctx.alloc_md_id();
+                    let set_id = fg.mctx.alloc_md_id();
+                    fg.mctx.extra_metadata.push(format!(
+                        "!{} = distinct !{{!{}, !{}, !\"zelo_vec_{}\"}}",
+                        sc_id, sc_id, dom_id, sanitize(name)
+                    ));
+                    fg.mctx.extra_metadata.push(format!("!{} = !{{!{}}}", set_id, sc_id));
+                    let _ = writeln!(
+                        fg.body,
+                        "  call void @llvm.experimental.noalias.scope.decl(metadata !{})",
+                        set_id
+                    );
+                    scope_ids.push((name.clone(), sc_id, set_id));
+                }
+                let all_mut_set = if scope_ids.len() == 1 {
+                    scope_ids[0].2
+                } else {
+                    let id = fg.mctx.alloc_md_id();
+                    let elems: Vec<String> = scope_ids.iter().map(|(_, sc, _)| format!("!{}", sc)).collect();
+                    fg.mctx.extra_metadata.push(format!("!{} = !{{{}}}", id, elems.join(", ")));
+                    id
+                };
+                for (name, sc_id, self_set) in &scope_ids {
+                    if scope_ids.len() >= 2 {
+                        let others: Vec<String> = scope_ids
+                            .iter()
+                            .filter(|(_, o_sc, _)| o_sc != sc_id)
+                            .map(|(_, o_sc, _)| format!("!{}", o_sc))
+                            .collect();
+                        let other_set = fg.mctx.alloc_md_id();
+                        fg.mctx.extra_metadata.push(format!("!{} = !{{{}}}", other_set, others.join(", ")));
+                        fg.vec_alias_meta.insert(
+                            name.clone(),
+                            format!(", !alias.scope !{}, !noalias !{}", self_set, other_set),
+                        );
+                    } else {
+                        fg.vec_alias_meta.insert(
+                            name.clone(),
+                            format!(", !alias.scope !{}", self_set),
+                        );
+                    }
+                }
+                for name in &inv_read_vecs {
+                    fg.vec_alias_meta.insert(
+                        name.clone(),
+                        format!(", !noalias !{}", all_mut_set),
+                    );
+                }
+            }
         }
 
         let fn_allocs_str = crate::drop_gen::block_allocates_strings_with_fns(
@@ -1334,6 +1494,10 @@ pub(crate) struct FnGen<'a, 'b> {
     pinned_vec_ptrs: HashMap<String, String>,
     /// Maps captured `vec_var -> %len_i64` inside outlined `par` kernels for unproved bounds checks.
     pinned_vec_lens: HashMap<String, String>,
+    /// Proof-driven `!alias.scope` / `!noalias` metadata suffix for header-invariant Vec params.
+    vec_alias_meta: HashMap<String, String>,
+    /// True strictly inside outlined `par for` / `par reduce` SIMD kernels (NOT normal functions with pinned Vec params).
+    in_outlined_kernel: bool,
     /// Read-only scalar captures passed directly by value into SIMD kernels!
     pinned_scalars: HashMap<String, (String, Ty)>,
     current_ensures: Vec<HirExpr>,
@@ -1353,7 +1517,7 @@ pub(crate) struct FnGen<'a, 'b> {
 
 impl<'a, 'b> FnGen<'a, 'b> {
     pub(crate) fn emit_gpu_sync_if_dirty(&mut self) {
-        if self.gpu_dirty && self.pinned_vec_ptrs.is_empty() && self.pinned_table_cols.is_empty() {
+        if self.gpu_dirty && !self.in_outlined_kernel {
             let _ = writeln!(self.body, "  call void @zelo_gpu_sync()");
             if self.in_loop_depth == 0 {
                 self.gpu_dirty = false;
@@ -1462,7 +1626,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
             .any(|s| !s.owned_drops.is_empty() || s.str_mark_slot.is_some())
     }
     fn is_in_outlined_kernel(&self) -> bool {
-        !self.pinned_table_cols.is_empty() || !self.pinned_vec_ptrs.is_empty()
+        self.in_outlined_kernel
     }
 
     fn needs_drop(&self, ty: &Ty) -> bool {
@@ -1835,7 +1999,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
                         let _ = writeln!(self.body, "  {} = icmp ult i64 {}, {}", ok, idx_v, lv);
                         let _ = writeln!(
                             self.body,
-                            "  br i1 {}, label %{}, label %{}",
+                            "  br i1 {}, label %{}, label %{}, !prof !900011",
                             ok, l_ok, l_trap
                         );
                         let _ = writeln!(self.body, "{}:", l_trap);
@@ -2091,7 +2255,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
             let l_ok = self.fresh_lbl("div_nz");
             let l_trap = self.fresh_lbl("div_zero");
             let _ = writeln!(self.body, "  {} = icmp eq {} {}, 0", is_zero, lty, rv);
-            let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}", is_zero, l_trap, l_ok);
+            let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}, !prof !900010", is_zero, l_trap, l_ok);
             let _ = writeln!(self.body, "{}:", l_trap);
             self.emit_div0_trap(span);
             let _ = writeln!(self.body, "  unreachable");
@@ -2110,7 +2274,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
             let _ = writeln!(self.body, "  {} = icmp eq {} {}, -1", is_m1, lty, rv);
             let _ = writeln!(self.body, "  {} = icmp eq {} {}, {}", is_min, lty, lv, min_val);
             let _ = writeln!(self.body, "  {} = and i1 {}, {}", ovf, is_m1, is_min);
-            let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}", ovf, l_trap, l_ok);
+            let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}, !prof !900010", ovf, l_trap, l_ok);
             let _ = writeln!(self.body, "{}:", l_trap);
             self.emit_div0_trap(span);
             let _ = writeln!(self.body, "  unreachable");
@@ -2282,7 +2446,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
                     let _ = writeln!(self.body, "  {} = icmp ult i64 {}, {}", ok, idx_v, len_v);
                     let _ = writeln!(
                         self.body,
-                        "  br i1 {}, label %{}, label %{}",
+                        "  br i1 {}, label %{}, label %{}, !prof !900011",
                         ok, l_ok, l_trap
                     );
                     let _ = writeln!(self.body, "{}:", l_trap);
@@ -2368,7 +2532,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
                     let _ = writeln!(self.body, "  {} = icmp ult i64 {}, {}", ok, idx_v, len_v);
                     let _ = writeln!(
                         self.body,
-                        "  br i1 {}, label %{}, label %{}",
+                        "  br i1 {}, label %{}, label %{}, !prof !900011",
                         ok, l_ok, l_trap
                     );
                     let _ = writeln!(self.body, "{}:", l_trap);
@@ -2474,6 +2638,15 @@ impl<'a, 'b> FnGen<'a, 'b> {
                         let _ = writeln!(self.body, "  store {} {}, ptr {}", llvm_ty(ty), final_v, ptr);
                     }
                     HirLValue::Field { ty, .. } | HirLValue::VecIndex { elem_ty: ty, .. } => {
+                        let alias_sfx = match target {
+                            HirLValue::VecIndex { base, .. } => match base.as_ref() {
+                                HirLValue::Var { name, .. } => {
+                                    self.vec_alias_meta.get(name).cloned().unwrap_or_default()
+                                }
+                                _ => String::new(),
+                            },
+                            _ => String::new(),
+                        };
                         if let Some(elem_ptr) = self.resolve_lvalue_ptr(target) {
                             let final_v = if matches!(op, AssignOp::Assign) {
                                 if move_rhs {
@@ -2482,10 +2655,24 @@ impl<'a, 'b> FnGen<'a, 'b> {
                                 rhs
                             } else {
                                 let cur = self.fresh_tmp();
-                                let _ = writeln!(self.body, "  {} = load {}, ptr {}", cur, llvm_ty(ty), elem_ptr);
+                                let _ = writeln!(
+                                    self.body,
+                                    "  {} = load {}, ptr {}{}",
+                                    cur,
+                                    llvm_ty(ty),
+                                    elem_ptr,
+                                    alias_sfx
+                                );
                                 self.emit_assign_arith(*op, ty, &cur, &rhs, *span)
                             };
-                            let _ = writeln!(self.body, "  store {} {}, ptr {}", llvm_ty(ty), final_v, elem_ptr);
+                            let _ = writeln!(
+                                self.body,
+                                "  store {} {}, ptr {}{}",
+                                llvm_ty(ty),
+                                final_v,
+                                elem_ptr,
+                                alias_sfx
+                            );
                         }
                     }
                     HirLValue::TableColIndex {
@@ -3238,6 +3425,8 @@ impl<'a, 'b> FnGen<'a, 'b> {
             pinned_table_lens: pinned_t_lens,
             pinned_vec_ptrs: pinned_v,
             pinned_vec_lens: pinned_v_lens,
+            vec_alias_meta: HashMap::new(),
+            in_outlined_kernel: true,
             pinned_scalars: pinned_s,
             current_ensures: Vec::new(),
             drop_scopes: Vec::new(),
@@ -3396,6 +3585,8 @@ impl<'a, 'b> FnGen<'a, 'b> {
             pinned_table_lens: pinned_t_lens,
             pinned_vec_ptrs: pinned_v,
             pinned_vec_lens: pinned_v_lens,
+            vec_alias_meta: HashMap::new(),
+            in_outlined_kernel: true,
             pinned_scalars: pinned_s,
             current_ensures: Vec::new(),
             drop_scopes: Vec::new(),
@@ -3800,7 +3991,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
         let l_ok = self.fresh_lbl("bnd_ok");
         let l_trap = self.fresh_lbl("bnd_trap");
         let _ = writeln!(self.body, "  {} = icmp ult i64 {}, {}", ok, idx_v, len_v);
-        let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}", ok, l_ok, l_trap);
+        let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}, !prof !900011", ok, l_ok, l_trap);
         let _ = writeln!(self.body, "{}:", l_trap);
         self.emit_bounds_trap_call(idx_v, &len_v, span);
         self.body.push_str("  unreachable\n");
@@ -3826,7 +4017,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
         let l_ok = self.fresh_lbl("vbnd_ok");
         let l_trap = self.fresh_lbl("vbnd_trap");
         let _ = writeln!(self.body, "  {} = icmp ult i64 {}, {}", ok, idx_v, len_v);
-        let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}", ok, l_ok, l_trap);
+        let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}, !prof !900011", ok, l_ok, l_trap);
         let _ = writeln!(self.body, "{}:", l_trap);
         self.emit_bounds_trap_call(idx_v, &len_v, span);
         self.body.push_str("  unreachable\n");
@@ -4362,7 +4553,15 @@ impl<'a, 'b> FnGen<'a, 'b> {
                         dp,
                         idx_v
                     );
-                    let _ = writeln!(self.body, "  {} = load {}, ptr {}", res, llvm_ty(&expr.ty), ep);
+                    let alias_sfx = self.vec_alias_meta.get(n).cloned().unwrap_or_default();
+                    let _ = writeln!(
+                        self.body,
+                        "  {} = load {}, ptr {}{}",
+                        res,
+                        llvm_ty(&expr.ty),
+                        ep,
+                        alias_sfx
+                    );
                     res
                 } else {
                     let cleanup_rv = !self.is_in_outlined_kernel()
@@ -4387,7 +4586,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
                         let _ = writeln!(self.body, "  {} = icmp slt i64 {}, 0", lt0, idx_v);
                         let _ = writeln!(self.body, "  {} = icmp sge i64 {}, {}", ge_len, idx_v, lv);
                         let _ = writeln!(self.body, "  {} = or i1 {}, {}", oob, lt0, ge_len);
-                        let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}", oob, l_trap, l_ok);
+                        let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}, !prof !900010", oob, l_trap, l_ok);
                         let _ = writeln!(self.body, "{}:", l_trap);
                         self.emit_bounds_trap_call(&idx_v, &lv, expr.span);
                         let _ = writeln!(self.body, "  unreachable");
@@ -4527,7 +4726,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
                     let _ = writeln!(self.body, "  {} = load i64, ptr {}", len_v, len_p);
                     let _ = writeln!(self.body, "  {} = load i64, ptr {}", cap_v, cap_p);
                     let _ = writeln!(self.body, "  {} = icmp sge i64 {}, {}", oob, len_v, cap_v);
-                    let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}", oob, l_trap, l_ok);
+                    let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}, !prof !900010", oob, l_trap, l_ok);
                     let _ = writeln!(self.body, "{}:", l_trap);
                     self.emit_bounds_trap_call(&len_v, &cap_v, expr.span);
                     let _ = writeln!(self.body, "  unreachable");
@@ -4708,7 +4907,7 @@ impl<'a, 'b> FnGen<'a, 'b> {
                     let _ = writeln!(self.body, "  {} = icmp sgt i64 {}, {}", c3, hi, base_len);
                     let _ = writeln!(self.body, "  {} = or i1 {}, {}", o12, c1, c2);
                     let _ = writeln!(self.body, "  {} = or i1 {}, {}", bad, o12, c3);
-                    let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}", bad, l_trap, l_ok);
+                    let _ = writeln!(self.body, "  br i1 {}, label %{}, label %{}, !prof !900010", bad, l_trap, l_ok);
                     let _ = writeln!(self.body, "{}:", l_trap);
                     self.emit_bounds_trap_call(&hi, &base_len, expr.span);
                     let _ = writeln!(self.body, "  unreachable");
@@ -7075,6 +7274,271 @@ fn extract_field_chain(expr: &HirExpr) -> Option<(String, Span, Vec<(String, usi
 fn is_by_ref_param(p: &HirParam) -> bool {
     matches!(p.mode, ParamMode::Mut | ParamMode::Ref)
         || matches!(p.ty, Ty::Table(_) | Ty::Vec(_) | Ty::Slice(_))
+}
+
+/// Conservatively returns `true` only when `var`'s `Vec` header (`len`/`cap`/`data`)
+/// cannot be modified or moved anywhere inside `body`. Element stores `v[i] = x` are allowed.
+fn vec_param_is_header_invariant(body: &HirBlock, var: &str) -> bool {
+    vec_block_is_header_invariant(body, var)
+}
+
+fn vec_block_is_header_invariant(blk: &HirBlock, var: &str) -> bool {
+    for s in &blk.stmts {
+        if !vec_stmt_is_header_invariant(s, var) {
+            return false;
+        }
+    }
+    if let Some(ref e) = blk.tail_expr {
+        if matches!(&e.kind, HirExprKind::Var(n) if n == var) {
+            return false;
+        }
+        if !vec_expr_is_header_invariant(e, var) {
+            return false;
+        }
+    }
+    true
+}
+
+fn vec_stmt_is_header_invariant(stmt: &HirStmt, var: &str) -> bool {
+    match stmt {
+        HirStmt::Let { value, .. } => {
+            if matches!(&value.kind, HirExprKind::Var(n) if n == var) {
+                return false;
+            }
+            vec_expr_is_header_invariant(value, var)
+        }
+        HirStmt::Assign { target, value, .. } => {
+            match target {
+                HirLValue::Var { name, .. } if name == var => return false,
+                HirLValue::VecIndex { index, .. } => {
+                    if !vec_expr_is_header_invariant(index, var) {
+                        return false;
+                    }
+                }
+                HirLValue::Field { base, .. } => {
+                    if lvalue_root_name(base) == Some(var) {
+                        return false;
+                    }
+                }
+                HirLValue::TableColIndex { index, .. } => {
+                    if !vec_expr_is_header_invariant(index, var) {
+                        return false;
+                    }
+                }
+                HirLValue::SharedIndex { row, col, .. } => {
+                    if !vec_expr_is_header_invariant(row, var)
+                        || col.as_ref().is_some_and(|c| !vec_expr_is_header_invariant(c, var))
+                    {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+            if matches!(&value.kind, HirExprKind::Var(n) if n == var) {
+                return false;
+            }
+            vec_expr_is_header_invariant(value, var)
+        }
+        HirStmt::Expr(e) => vec_expr_is_header_invariant(e, var),
+        HirStmt::Return { value: Some(v), .. } => {
+            if matches!(&v.kind, HirExprKind::Var(n) if n == var) {
+                return false;
+            }
+            vec_expr_is_header_invariant(v, var)
+        }
+        HirStmt::Return { value: None, .. } | HirStmt::Break(_) | HirStmt::Continue(_) => true,
+        HirStmt::Become { args, .. } => {
+            for (mode, a) in args {
+                if matches!(mode, ParamMode::Mut | ParamMode::Take)
+                    && matches!(&a.kind, HirExprKind::Var(n) if n == var)
+                {
+                    return false;
+                }
+                if matches!(&a.kind, HirExprKind::Var(n) if n == var) {
+                    continue;
+                }
+                if !vec_expr_is_header_invariant(a, var) {
+                    return false;
+                }
+            }
+            true
+        }
+        HirStmt::If {
+            cond,
+            then_block,
+            else_block,
+            ..
+        } => {
+            vec_expr_is_header_invariant(cond, var)
+                && vec_block_is_header_invariant(then_block, var)
+                && else_block
+                    .as_ref()
+                    .is_none_or(|eb| vec_block_is_header_invariant(eb, var))
+        }
+        HirStmt::ForRange {
+            start, end, body, ..
+        } => {
+            vec_expr_is_header_invariant(start, var)
+                && vec_expr_is_header_invariant(end, var)
+                && vec_block_is_header_invariant(body, var)
+        }
+        HirStmt::While { cond, body, .. } => {
+            vec_expr_is_header_invariant(cond, var) && vec_block_is_header_invariant(body, var)
+        }
+        HirStmt::GpuFor2D {
+            r_start,
+            r_end,
+            c_start,
+            c_end,
+            body,
+            ..
+        } => {
+            vec_expr_is_header_invariant(r_start, var)
+                && vec_expr_is_header_invariant(r_end, var)
+                && vec_expr_is_header_invariant(c_start, var)
+                && vec_expr_is_header_invariant(c_end, var)
+                && vec_block_is_header_invariant(body, var)
+        }
+        HirStmt::SharedTile { .. } => true,
+        HirStmt::Assert { cond, .. } => vec_expr_is_header_invariant(cond, var),
+    }
+}
+
+fn vec_expr_is_header_invariant(e: &HirExpr, var: &str) -> bool {
+    match &e.kind {
+        HirExprKind::VecPush { vec, value } => {
+            if matches!(&vec.kind, HirExprKind::Var(n) if n == var) {
+                return false;
+            }
+            vec_expr_is_header_invariant(vec, var) && vec_expr_is_header_invariant(value, var)
+        }
+        HirExprKind::VecLen { vec } => {
+            matches!(&vec.kind, HirExprKind::Var(n) if n == var)
+                || vec_expr_is_header_invariant(vec, var)
+        }
+        HirExprKind::Call { args, .. } => {
+            for (mode, a) in args {
+                if matches!(mode, ParamMode::Mut | ParamMode::Take)
+                    && matches!(&a.kind, HirExprKind::Var(n) if n == var)
+                {
+                    return false;
+                }
+                if matches!(&a.kind, HirExprKind::Var(n) if n == var) {
+                    continue;
+                }
+                if !vec_expr_is_header_invariant(a, var) {
+                    return false;
+                }
+            }
+            true
+        }
+        HirExprKind::VecIndex { vec, index } => {
+            let base_ok = matches!(&vec.kind, HirExprKind::Var(n) if n == var)
+                || vec_expr_is_header_invariant(vec, var);
+            base_ok && vec_expr_is_header_invariant(index, var)
+        }
+        HirExprKind::VecSlice { base, start, end } => {
+            if matches!(&base.kind, HirExprKind::Var(n) if n == var) {
+                return false;
+            }
+            vec_expr_is_header_invariant(base, var)
+                && vec_expr_is_header_invariant(start, var)
+                && vec_expr_is_header_invariant(end, var)
+        }
+        HirExprKind::Binary { lhs, rhs, .. } => {
+            vec_expr_is_header_invariant(lhs, var) && vec_expr_is_header_invariant(rhs, var)
+        }
+        HirExprKind::Unary { operand, .. } | HirExprKind::Cast { expr: operand, .. } => {
+            vec_expr_is_header_invariant(operand, var)
+        }
+        HirExprKind::Field { base, .. } => {
+            if matches!(&base.kind, HirExprKind::Var(n) if n == var) {
+                return false;
+            }
+            vec_expr_is_header_invariant(base, var)
+        }
+        HirExprKind::IfExpr {
+            cond,
+            then_block,
+            else_block,
+        } => {
+            vec_expr_is_header_invariant(cond, var)
+                && vec_block_is_header_invariant(then_block, var)
+                && vec_block_is_header_invariant(else_block, var)
+        }
+        HirExprKind::StructLit { fields, .. } => {
+            for (_, fv) in fields {
+                if matches!(&fv.kind, HirExprKind::Var(n) if n == var) {
+                    return false;
+                }
+                if !vec_expr_is_header_invariant(fv, var) {
+                    return false;
+                }
+            }
+            true
+        }
+        HirExprKind::EnumLit { payload, .. } => {
+            for fv in payload {
+                if matches!(&fv.kind, HirExprKind::Var(n) if n == var) {
+                    return false;
+                }
+                if !vec_expr_is_header_invariant(fv, var) {
+                    return false;
+                }
+            }
+            true
+        }
+        HirExprKind::VecNew { capacity, .. } => capacity
+            .as_ref()
+            .is_none_or(|c| vec_expr_is_header_invariant(c, var)),
+        HirExprKind::TableNew { capacity, .. } => vec_expr_is_header_invariant(capacity, var),
+        HirExprKind::TableLen { table, .. } => vec_expr_is_header_invariant(table, var),
+        HirExprKind::TableColIndex { table, index, .. } => {
+            vec_expr_is_header_invariant(table, var) && vec_expr_is_header_invariant(index, var)
+        }
+        HirExprKind::TablePush { table, values, .. } => {
+            vec_expr_is_header_invariant(table, var)
+                && values.iter().all(|v| vec_expr_is_header_invariant(v, var))
+        }
+        HirExprKind::ParReduce {
+            init,
+            start,
+            end,
+            body,
+            ..
+        } => {
+            vec_expr_is_header_invariant(init, var)
+                && vec_expr_is_header_invariant(start, var)
+                && vec_expr_is_header_invariant(end, var)
+                && vec_block_is_header_invariant(body, var)
+        }
+        HirExprKind::Var(n) => n != var,
+        HirExprKind::SharedIndex { row, col, .. } => {
+            vec_expr_is_header_invariant(row, var)
+                && col.as_ref().is_none_or(|c| vec_expr_is_header_invariant(c, var))
+        }
+        HirExprKind::Match { scrutinee, arms } => {
+            if matches!(&scrutinee.kind, HirExprKind::Var(n) if n == var) {
+                return false;
+            }
+            vec_expr_is_header_invariant(scrutinee, var)
+                && arms.iter().all(|a| vec_block_is_header_invariant(&a.body, var))
+        }
+        HirExprKind::StrLen { str_expr } => vec_expr_is_header_invariant(str_expr, var),
+        HirExprKind::StrSlice { base, start, end } => {
+            vec_expr_is_header_invariant(base, var)
+                && vec_expr_is_header_invariant(start, var)
+                && vec_expr_is_header_invariant(end, var)
+        }
+        HirExprKind::StrInterp { parts } => parts.iter().all(|p| match p {
+            HirInterpPart::Lit(_) => true,
+            HirInterpPart::Expr(e) => vec_expr_is_header_invariant(e, var),
+        }),
+        HirExprKind::IntLit(_)
+        | HirExprKind::FloatLit(_)
+        | HirExprKind::BoolLit(_)
+        | HirExprKind::StrLit(_) => true,
+    }
 }
 
 fn musttail_compatible(caller: &HirFn, callee: &HirFn) -> bool {
