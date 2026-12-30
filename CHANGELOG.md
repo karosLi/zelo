@@ -8,6 +8,26 @@ All notable changes to **Zelo** (`karosLi/zelo`) are documented in this file.
 
 ---
 
+## [2.7.0] - 2026-12-31
+
+### Compiler RTA (`6.93×`), Multicore `par for`, `std.regex`/`std.csv`/NDJSON, TOML/YAML `cfg_scan64` & Metal 4 NeoX GGUF
+
+- **Track 1 — `std.toml` & `std.yaml` (`cfg_scan64` + 8-Slot Field-Offset Hints)**:
+  - Wired 64-byte ARM64 NEON `@__zl_hw_cfg_scan64` (O(1) double-quoted string + `__tl_fast_dq_arr_64` / `__yl_fast_dq_arr_64` string-array validation) and 8-slot Item-0 field byte-offset hints into `std/toml.zl` and `std/yaml.zl`.
+  - **Apple M5 Pro (`7.16 MiB · 50k`, 7-round ABBA, 12/12 exact)**: TOML **`2.824 ms (2.66 GB/s)`** pure / **`5.171 ms · 9.20 MiB`** strided E2E (**`3.06×`** Grace, **`28.67×`** Rust `toml 0.8`) / **`6.368 ms`** full 50k (**`23.76×`** Rust); YAML **`3.439 ms (2.18 GB/s)`** pure / **`5.714 ms · 9.20 MiB`** `idx0` (**`1.20×`** Sidra, **`2.21×`** Grace) / **`5.770 ms · 9.19 MiB`** strided (**`1.19×`** Sidra, **`3.19×`** Grace) / **`6.704 ms`** full 50k.
+- **Track 2 — Metal 4 GGUF LLM (`std/metal_msl.zl`, `std/metal.zl`)**:
+  - Added 2-SG cooperative contiguous NeoX `zl_gemv_gguf_qkv_rope_neox_f16` (eliminating 28 DRAM round-trips + barriers/token on `Qwen2.5-1.5B`), native `half4` FMA `zl_dq64_q4_k`, hoisted `asum_v` + direct `char` scale reads in `zl_gemv_gguf_q6_k_nr4`, and `Q4_0`-gated 2-SG cooperative `gu_swiglu`.
+  - **Apple M5 Pro vs `llama.cpp` (5-round ABBA)**: **6/6 Prefill wins** (`1.01×–1.35×`, including `Qwen2.5-1.5B-Q4_K_M` `3,531.0` vs `3,500.1`), `SmolLM2-135M-F16` TG **`514.0`** (`1.22×`), `SmolLM2-135M-Q4_0` TG **`702.0`** (`1.17×`).
+- **Track 3 — Pure-Zelo `std.regex`, `std.csv` & Multicore NDJSON (`std/regex.zl`, `std/csv.zl`, `std/json.zl`, `std/runtime.zl`)**:
+  - Added `std/regex.zl` (64B NEON `memchr64` literal + `tbl1` Teddy multi-literal + zero-backtracking Thompson NFA with reusable monotonic-generation workspace) and `std/csv.zl` (64B NEON RFC 4180 `mmap` parser & builder), and implemented multicore `par for` streaming NDJSON filter-sum (`std_json__par_ndjson_filter_sum_i64` + `__rt_json_ndjson_range_filter_sum_i64`).
+  - **Apple M5 Pro (7-round ABBA, exact count/sum parity)**: `std.regex` 64 MiB log literal **`6.255 ms`** (**`1.48×`** `rg`) & Teddy alt **`12.774 ms`** (**`1.09×–1.15×`** `rg`), NFA **`24.543 ms`**; NDJSON 50k **`3.413 ms`** (**`18.95×`** `jq`) & 200k **`5.051 ms`** (**`52.80×`** `jq`); CSV 50k **`11.740 ms · 4.19 MiB`**.
+- **Track 4 — Compiler Cold-Compile RTA & Multicore `par for` (`selfhost/*.zl`, `bootstrap/zeloc_stage2.ll.gz`)**:
+  - Lowered `@zl_*` to `define internal` with `"globaldce,default<O3>"` / `"globaldce,default<O0>"` (**`543.8 ms → 78.433 ms`, `6.93×` faster** cold `--release` build; `60.802 ms` `--dev`).
+  - Added `par for i in lo..hi` lowered to Darwin `libSystem` `dispatch_apply_f` + ARM64 LSE `atomic_add_i64` (`atomicrmw add`): dynamic `argv` Collatz `N=10,000,000` **`113.381 ms`** (`par`) vs **`1,226.069 ms`** (`1c`, **`10.81×` multicore speedup**, **`99.5%` of C11 `1c`**).
+  - Stage-2 == Stage-3 byte-for-byte fixed point verified; **5/5 test suites (21/21 tests)** passing.
+
+---
+
 ## [2.6.0] - 2026-12-31
 
 ### Pure-Zelo `std.toml` (TOML v1.0.0) & `std.yaml` (YAML 1.2) — Faster than Sidra 0.9, Grace 0.2.17 & Rust `toml 0.8`

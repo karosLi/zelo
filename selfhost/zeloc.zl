@@ -379,7 +379,7 @@ fn main() -> i64 with ffi {
         var obj_path = rt.buf_new(128)
         build_temp_obj_path(out_path, mut obj_path)
 
-        let pipeline = if is_dev { "default<O0>".as_ptr() } else { "default<O3>".as_ptr() }
+        let pipeline = if is_dev { "globaldce,default<O0>".as_ptr() } else { "globaldce,default<O3>".as_ptr() }
         let cg_level = if is_dev { 0 } else { 3 }
         let orc = llvm_c.compile_ir_to_obj(
             ir.data.as_const(),

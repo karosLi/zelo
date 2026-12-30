@@ -618,15 +618,51 @@ fn __tl_try_validate_inline_arr(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
 }
 
 @trusted_rt
-fn __tl_try_flat_aot(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<i64>) -> i64 {
+fn __tl_fast_dq_arr_64(rp: Ptr<u8>, vp: i64, le: i64, blk_start: i64, quote_mask: i64) -> i64 {
+    // Returns 1 if [vp..le) is strictly valid ["...", ...] with no escapes inside 64B block, 0 to fall back.
+    if le < vp + 2 || __tl_u8(rp, le - 1) != 93 { return 0 }
+    var p = vp + 1
+    while p < le && __tl_is_ws(__tl_u8(rp, p)) { p = p + 1 }
+    if p == le - 1 { return 1 }
+    var qm = quote_mask
+    while p < le - 1 {
+        if __tl_u8(rp, p) != 34 { return 0 }
+        let bit_open = p - blk_start
+        // Clear bits <= bit_open to find closing quote bit in O(1)
+        let after_mask: i64 = if bit_open >= 63 { 0 } else { (-1) << (bit_open + 1) }
+        qm = qm & after_mask
+        if qm == 0 { return 0 }
+        let bit_close = __zl_hw_ctz64(qm)
+        let close_p = blk_start + bit_close
+        if close_p >= le - 1 { return 0 }
+        qm = qm & (qm - 1)
+        p = close_p + 1
+        if p == le - 1 { return 1 }
+        if p + 2 < le && __tl_u8(rp, p) == 44 && __tl_u8(rp, p + 1) == 32 && __tl_u8(rp, p + 2) == 34 {
+            p = p + 2
+            continue
+        }
+        while p < le && __tl_is_ws(__tl_u8(rp, p)) { p = p + 1 }
+        if p == le - 1 { return 1 }
+        if __tl_u8(rp, p) != 44 { return 0 }
+        p = p + 1
+        while p < le && __tl_is_ws(__tl_u8(rp, p)) { p = p + 1 }
+        if p == le - 1 { return 1 }
+    }
+    if p == le - 1 { 1 } else { 0 }
+}
+
+@trusted_rt
+fn __tl_try_flat_aot(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<i64>, mut hints_out: Vec<i64>) -> i64 {
     if n <= 0 || n > 0x7fffffff { return -2 }
     var pos: i64 = 0
     if n >= 3 && __tl_u8(rp, 0) == 0xEF && __tl_u8(rp, 1) == 0xBB && __tl_u8(rp, 2) == 0xBF {
         pos = 3
     }
-    // Pass 1: 64-byte NEON control-char check + line scan? Single-pass using 64B nl_mask!
-    let ctrl_box = __zl_c_calloc(1 as u64, 8 as u64)
-    let ctrl_p = MutPtr<i64>::cast(ctrl_box)
+    let cfg_box = __zl_c_calloc(7 as u64, 8 as u64)
+    let masks5_p = MutPtr<i64>::cast(cfg_box)
+    let in_str_p = MutPtr<i64>::cast(cfg_box.offset(40))
+    let esc_p = MutPtr<i64>::cast(cfg_box.offset(48))
     let ko_arr = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
     let kl_arr = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
     let kh_arr = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
@@ -656,10 +692,13 @@ fn __tl_try_flat_aot(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
     var ls = pos
     var blk = pos
     var nl_mask: i64 = 0
+    var quote_mask: i64 = 0
+    var bs_mask: i64 = 0
     var cur_blk_start: i64 = pos
+    var have_cfg_blk = false
 
     while ls < n {
-        // Find next line end (`\n` or `\r`) using 64B NEON mask
+        // Find next line end (`\n` or `\r`) using 64B NEON cfg_scan64 mask
         var le: i64 = -1
         while le < 0 {
             if nl_mask != 0 {
@@ -671,13 +710,20 @@ fn __tl_try_flat_aot(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
                 }
             } else if blk + 64 <= n {
                 cur_blk_start = blk
-                nl_mask = __zl_hw_scan_nl_ctrl64(rp.offset(blk), ctrl_p)
+                in_str_p.write(0, 0)
+                esc_p.write(0, 0)
+                __zl_hw_cfg_scan64(rp.offset(blk), in_str_p, esc_p, masks5_p)
+                nl_mask = masks5_p.read(0)
+                quote_mask = masks5_p.read(1)
+                bs_mask = masks5_p.read(2)
+                have_cfg_blk = true
                 blk = blk + 64
-                if ctrl_p.read(0) != 0 {
+                if masks5_p.read(4) != 0 {
                     res = -1
                     break
                 }
             } else {
+                have_cfg_blk = false
                 var p = if blk > ls { blk } else { ls }
                 while p < n {
                     let b = __tl_u8(rp, p)
@@ -713,6 +759,10 @@ fn __tl_try_flat_aot(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
                     let tk = kw_arr.read(ti)
                     if tk == 0 { all_packed = false; break }
                     tpl_kw.write(ti, tk)
+                    if ti < 8 {
+                        hints_out[ti] = tk
+                        hints_out[8 + ti] = ko_arr.read(ti) - item_start
+                    }
                     ti = ti + 1
                 }
                 if all_packed {
@@ -743,20 +793,34 @@ fn __tl_try_flat_aot(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
                 n_keys = n_keys + 1
                 let vc = __tl_u8(rp, vp)
                 var ve: i64 = -1
-                if vc == 91 {
-                    ve = __tl_try_validate_inline_arr(rp, vp, le)
-                } else {
-                    ve = __tl_try_validate_scalar_val(rp, vp, le)
+                if have_cfg_blk && vp >= cur_blk_start && le <= cur_blk_start + 64 && le > vp {
+                    let v_bit = vp - cur_blk_start
+                    let e_bit = le - cur_blk_start
+                    let hi_m: i64 = if e_bit == 64 { -1 } else { (1 << e_bit) - 1 }
+                    let wmask = hi_m & (~((1 << v_bit) - 1))
+                    if vc == 34 && le >= vp + 2 && (bs_mask & wmask) == 0 && __tl_u8(rp, le - 1) == 34
+                        && ((quote_mask & wmask) == ((1 << v_bit) | (1 << (e_bit - 1)))) {
+                        fast_done = true
+                    } else if vc == 91 && (bs_mask & wmask) == 0 && __tl_fast_dq_arr_64(rp, vp, le, cur_blk_start, quote_mask) == 1 {
+                        fast_done = true
+                    }
                 }
-                if ve < 0 {
-                    res = ve
-                    break
+                if !fast_done {
+                    if vc == 91 {
+                        ve = __tl_try_validate_inline_arr(rp, vp, le)
+                    } else {
+                        ve = __tl_try_validate_scalar_val(rp, vp, le)
+                    }
+                    if ve < 0 {
+                        res = ve
+                        break
+                    }
+                    if ve < le && !__tl_check_eol(rp, ve, le) {
+                        res = -1
+                        break
+                    }
+                    fast_done = true
                 }
-                if ve < le && !__tl_check_eol(rp, ve, le) {
-                    res = -1
-                    break
-                }
-                fast_done = true
             } else {
                 var bi: i64 = 0
                 while bi < n_keys {
@@ -824,6 +888,10 @@ fn __tl_try_flat_aot(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
                             let tk = kw_arr.read(ti)
                             if tk == 0 { all_packed = false; break }
                             tpl_kw.write(ti, tk)
+                            if ti < 8 {
+                                hints_out[ti] = tk
+                                hints_out[8 + ti] = ko_arr.read(ti) - item_start
+                            }
                             ti = ti + 1
                         }
                         if all_packed {
@@ -983,28 +1051,13 @@ fn __tl_try_flat_aot(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
     __zl_c_free(MutPtr<u8>::cast(kh_arr))
     __zl_c_free(MutPtr<u8>::cast(kl_arr))
     __zl_c_free(MutPtr<u8>::cast(ko_arr))
-    __zl_c_free(ctrl_box)
+    __zl_c_free(cfg_box)
     res
 }
 
-// Fast zero-alloc field lookup inside a Tier-1 TOML item span `[off .. off + slen)`.
 @trusted_rt
-fn __tl_span_find_val_off(rp: Ptr<u8>, off: i64, slen: i64, key: str) -> i64 {
-    let end = off + slen
-    let kn = str_len(key)
-    let kp = key.as_ptr()
-    let kp0 = if kn > 0 { __tl_u8(kp, 0) } else { 0 }
-    var kword: i64 = 0
-    var kmask: i64 = 0
-    if kn >= 1 && kn <= 7 {
-        kmask = (1 << (kn << 3)) - 1
-        var ki: i64 = 0
-        while ki < kn {
-            kword = kword | (__tl_u8(kp, ki) << (ki << 3))
-            ki = ki + 1
-        }
-    }
-    var p = off
+fn __tl_span_scan_range(rp: Ptr<u8>, start: i64, end: i64, kp: Ptr<u8>, kn: i64, kp0: i64, kword: i64, kmask: i64) -> i64 {
+    var p = start
     while p < end {
         while p < end {
             let b = __tl_u8(rp, p)
@@ -1046,9 +1099,49 @@ fn __tl_span_find_val_off(rp: Ptr<u8>, off: i64, slen: i64, key: str) -> i64 {
     -1
 }
 
+// Fast zero-alloc field lookup inside a Tier-1 TOML item span `[off .. off + slen)`.
 @trusted_rt
-fn __tl_span_i64(rp: Ptr<u8>, off: i64, slen: i64, key: str, def: i64) -> i64 {
-    var p = __tl_span_find_val_off(rp, off, slen, key)
+fn __tl_span_find_val_off(rp: Ptr<u8>, off: i64, slen: i64, hints: Vec<i64>, key: str) -> i64 {
+    let end = off + slen
+    let kn = str_len(key)
+    let kp = key.as_ptr()
+    let kp0 = if kn > 0 { __tl_u8(kp, 0) } else { 0 }
+    var kword: i64 = 0
+    var kmask: i64 = 0
+    if kn >= 1 && kn <= 7 {
+        kmask = (1 << (kn << 3)) - 1
+        var ki: i64 = 0
+        while ki < kn {
+            kword = kword | (__tl_u8(kp, ki) << (ki << 3))
+            ki = ki + 1
+        }
+        if hints.len() == 16 {
+            let qk = (kn << 56) | kword
+            var hi: i64 = 0
+            while hi < 8 {
+                if hints[hi] == qk {
+                    var start = off + hints[8 + hi] - 16
+                    if start > off && start < end {
+                        while start < end && __tl_u8(rp, start) != 10 { start = start + 1 }
+                        if start < end { start = start + 1 }
+                        if start < end {
+                            let r = __tl_span_scan_range(rp, start, end, kp, kn, kp0, kword, kmask)
+                            if r >= 0 { return r }
+                            return __tl_span_scan_range(rp, off, start, kp, kn, kp0, kword, kmask)
+                        }
+                    }
+                    break
+                }
+                hi = hi + 1
+            }
+        }
+    }
+    __tl_span_scan_range(rp, off, end, kp, kn, kp0, kword, kmask)
+}
+
+@trusted_rt
+fn __tl_span_i64(rp: Ptr<u8>, off: i64, slen: i64, hints: Vec<i64>, key: str, def: i64) -> i64 {
+    var p = __tl_span_find_val_off(rp, off, slen, hints, key)
     if p < 0 { return def }
     let end = off + slen
     var neg = false
@@ -1074,8 +1167,8 @@ fn __tl_span_i64(rp: Ptr<u8>, off: i64, slen: i64, key: str, def: i64) -> i64 {
 }
 
 @trusted_rt
-fn __tl_span_bool(rp: Ptr<u8>, off: i64, slen: i64, key: str, def: bool) -> bool {
-    let p = __tl_span_find_val_off(rp, off, slen, key)
+fn __tl_span_bool(rp: Ptr<u8>, off: i64, slen: i64, hints: Vec<i64>, key: str, def: bool) -> bool {
+    let p = __tl_span_find_val_off(rp, off, slen, hints, key)
     if p < 0 { return def }
     let end = off + slen
     if p + 4 <= end && __tl_u8(rp, p) == 116 && __tl_u8(rp, p + 1) == 114 && __tl_u8(rp, p + 2) == 117 && __tl_u8(rp, p + 3) == 101 {
@@ -1088,8 +1181,8 @@ fn __tl_span_bool(rp: Ptr<u8>, off: i64, slen: i64, key: str, def: bool) -> bool
 }
 
 @trusted_rt
-fn __tl_span_f64(rp: Ptr<u8>, off: i64, slen: i64, key: str, def: f64) -> f64 {
-    let p = __tl_span_find_val_off(rp, off, slen, key)
+fn __tl_span_f64(rp: Ptr<u8>, off: i64, slen: i64, hints: Vec<i64>, key: str, def: f64) -> f64 {
+    let p = __tl_span_find_val_off(rp, off, slen, hints, key)
     if p < 0 { return def }
     let end = off + slen
     var e = p
@@ -1099,8 +1192,8 @@ fn __tl_span_f64(rp: Ptr<u8>, off: i64, slen: i64, key: str, def: f64) -> f64 {
 }
 
 @trusted_rt
-fn __tl_span_str(rp: Ptr<u8>, off: i64, slen: i64, key: str) -> str {
-    let p = __tl_span_find_val_off(rp, off, slen, key)
+fn __tl_span_str(rp: Ptr<u8>, off: i64, slen: i64, hints: Vec<i64>, key: str) -> str {
+    let p = __tl_span_find_val_off(rp, off, slen, hints, key)
     if p < 0 { return "" }
     let end = off + slen
     let c = __tl_u8(rp, p)
@@ -2025,6 +2118,7 @@ struct TomlDoc {
     view: Slice<u8>,
     owned: Vec<u8>,
     spans: Vec<i64>,
+    hints: Vec<i64>,
     sec_off: i64,
     sec_len: i64,
     dom: TomlDom,
@@ -2046,13 +2140,15 @@ fn __tl_parse_raw_slice(view: Slice<u8>, owned: Vec<u8>) -> TomlDoc {
     let n = if owned.len() > 0 { owned.len() } else { view.len() }
     var spans = Vec<i64>::with_capacity(if n >= 4096 { n / 128 + 16 } else { 16 })
     var sec_out = Vec<i64>::zeroed(2)
-    let r = __tl_try_flat_aot(rp, n, mut spans, mut sec_out)
+    var hints = Vec<i64>::zeroed(16)
+    let r = __tl_try_flat_aot(rp, n, mut spans, mut sec_out, mut hints)
     if r == 1 {
         return TomlDoc {
             mode: 1,
             view: view,
             owned: owned,
             spans: spans,
+            hints: hints,
             sec_off: sec_out[0],
             sec_len: sec_out[1],
             dom: __tl_dom_new(rp, 0),
@@ -2064,6 +2160,7 @@ fn __tl_parse_raw_slice(view: Slice<u8>, owned: Vec<u8>) -> TomlDoc {
             view: view,
             owned: owned,
             spans: Vec<i64>::new(),
+            hints: Vec<i64>::new(),
             sec_off: 0,
             sec_len: 0,
             dom: __tl_dom_new(rp, 0),
@@ -2076,6 +2173,7 @@ fn __tl_parse_raw_slice(view: Slice<u8>, owned: Vec<u8>) -> TomlDoc {
         view: view,
         owned: owned,
         spans: Vec<i64>::new(),
+        hints: Vec<i64>::new(),
         sec_off: 0,
         sec_len: 0,
         dom: dom,
@@ -2118,7 +2216,7 @@ impl TomlDoc {
             let e = self.spans[idx]
             let off = e & 0xffffffff
             let slen = (e >> 32) & 0x00ffffff
-            return __tl_span_i64(__tl_doc_raw(self), off, slen, key, def)
+            return __tl_span_i64(__tl_doc_raw(self), off, slen, self.hints, key, def)
         }
         if self.mode == 2 && idx >= 0 {
             let arr = self.dom.n_val[0]
@@ -2139,7 +2237,7 @@ impl TomlDoc {
             let e = self.spans[idx]
             let off = e & 0xffffffff
             let slen = (e >> 32) & 0x00ffffff
-            return __tl_span_bool(__tl_doc_raw(self), off, slen, key, def)
+            return __tl_span_bool(__tl_doc_raw(self), off, slen, self.hints, key, def)
         }
         if self.mode == 2 && idx >= 0 {
             let arr = self.dom.n_val[0]
@@ -2160,7 +2258,7 @@ impl TomlDoc {
             let e = self.spans[idx]
             let off = e & 0xffffffff
             let slen = (e >> 32) & 0x00ffffff
-            return __tl_span_f64(__tl_doc_raw(self), off, slen, key, def)
+            return __tl_span_f64(__tl_doc_raw(self), off, slen, self.hints, key, def)
         }
         if self.mode == 2 && idx >= 0 {
             let arr = self.dom.n_val[0]
@@ -2181,7 +2279,7 @@ impl TomlDoc {
             let e = self.spans[idx]
             let off = e & 0xffffffff
             let slen = (e >> 32) & 0x00ffffff
-            return __tl_span_str(__tl_doc_raw(self), off, slen, key)
+            return __tl_span_str(__tl_doc_raw(self), off, slen, self.hints, key)
         }
         if self.mode == 2 && idx >= 0 {
             let arr = self.dom.n_val[0]

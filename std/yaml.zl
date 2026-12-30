@@ -325,14 +325,49 @@ fn __yl_tier1_val_ok(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
 }
 
 @trusted_rt
-fn __yl_try_flat_seq(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<i64>) -> i64 {
+fn __yl_fast_dq_arr_64(rp: Ptr<u8>, vp: i64, le: i64, blk_start: i64, quote_mask: i64) -> i64 {
+    if le < vp + 2 || __yl_u8(rp, le - 1) != 93 { return 0 }
+    var p = vp + 1
+    while p < le && __yl_is_hws(__yl_u8(rp, p)) { p = p + 1 }
+    if p == le - 1 { return 1 }
+    var qm = quote_mask
+    while p < le - 1 {
+        if __yl_u8(rp, p) != 34 { return 0 }
+        let bit_open = p - blk_start
+        let after_mask: i64 = if bit_open >= 63 { 0 } else { (-1) << (bit_open + 1) }
+        qm = qm & after_mask
+        if qm == 0 { return 0 }
+        let bit_close = __zl_hw_ctz64(qm)
+        let close_p = blk_start + bit_close
+        if close_p >= le - 1 { return 0 }
+        qm = qm & (qm - 1)
+        p = close_p + 1
+        if p == le - 1 { return 1 }
+        if p + 2 < le && __yl_u8(rp, p) == 44 && __yl_u8(rp, p + 1) == 32 && __yl_u8(rp, p + 2) == 34 {
+            p = p + 2
+            continue
+        }
+        while p < le && __yl_is_hws(__yl_u8(rp, p)) { p = p + 1 }
+        if p == le - 1 { return 1 }
+        if __yl_u8(rp, p) != 44 { return 0 }
+        p = p + 1
+        while p < le && __yl_is_hws(__yl_u8(rp, p)) { p = p + 1 }
+        if p == le - 1 { return 1 }
+    }
+    if p == le - 1 { 1 } else { 0 }
+}
+
+@trusted_rt
+fn __yl_try_flat_seq(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<i64>, mut hints_out: Vec<i64>) -> i64 {
     if n <= 0 || n > 0x7fffffff { return -2 }
     var pos: i64 = 0
     if n >= 3 && __yl_u8(rp, 0) == 0xEF && __yl_u8(rp, 1) == 0xBB && __yl_u8(rp, 2) == 0xBF {
         pos = 3
     }
-    let ctrl_box = __zl_c_calloc(1 as u64, 8 as u64)
-    let ctrl_p = MutPtr<i64>::cast(ctrl_box)
+    let cfg_box = __zl_c_calloc(7 as u64, 8 as u64)
+    let masks5_p = MutPtr<i64>::cast(cfg_box)
+    let in_str_p = MutPtr<i64>::cast(cfg_box.offset(40))
+    let esc_p = MutPtr<i64>::cast(cfg_box.offset(48))
     let ko_arr = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
     let kl_arr = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
     let kh_arr = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
@@ -361,7 +396,10 @@ fn __yl_try_flat_seq(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
     var ls = pos
     var blk = pos
     var nl_mask: i64 = 0
+    var quote_mask: i64 = 0
+    var bs_mask: i64 = 0
     var cur_blk_start: i64 = pos
+    var have_cfg_blk = false
 
     while ls < n {
         var le: i64 = -1
@@ -373,10 +411,17 @@ fn __yl_try_flat_seq(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
                 if hit >= ls { le = hit }
             } else if blk + 64 <= n {
                 cur_blk_start = blk
-                nl_mask = __zl_hw_scan_nl_ctrl64(rp.offset(blk), ctrl_p)
+                in_str_p.write(0, 0)
+                esc_p.write(0, 0)
+                __zl_hw_cfg_scan64(rp.offset(blk), in_str_p, esc_p, masks5_p)
+                nl_mask = masks5_p.read(0)
+                quote_mask = masks5_p.read(1)
+                bs_mask = masks5_p.read(2)
+                have_cfg_blk = true
                 blk = blk + 64
-                if ctrl_p.read(0) != 0 { res = -1; break }
+                if masks5_p.read(4) != 0 { res = -1; break }
             } else {
+                have_cfg_blk = false
                 var p = if blk > ls { blk } else { ls }
                 while p < n {
                     let b = __yl_u8(rp, p)
@@ -401,8 +446,25 @@ fn __yl_try_flat_seq(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
                 let slen = ls - item_start
                 if slen < 0 || slen > 0x00ffffff { res = -2; break }
                 spans.push(((slen & 0x00ffffff) << 32) | (item_start & 0xffffffff))
-                let vok = __yl_tier1_val_ok(rp, ls + plen0, le)
-                if vok < 0 { res = vok; break }
+                let vp0 = ls + plen0
+                let vc0 = __yl_u8(rp, vp0)
+                var val_ok0 = false
+                if have_cfg_blk && vp0 >= cur_blk_start && le <= cur_blk_start + 64 && le > vp0 {
+                    let v_bit = vp0 - cur_blk_start
+                    let e_bit = le - cur_blk_start
+                    let hi_m: i64 = if e_bit == 64 { -1 } else { (1 << e_bit) - 1 }
+                    let wmask = hi_m & (~((1 << v_bit) - 1))
+                    if vc0 == 34 && le >= vp0 + 2 && (bs_mask & wmask) == 0 && __yl_u8(rp, le - 1) == 34
+                        && ((quote_mask & wmask) == ((1 << v_bit) | (1 << (e_bit - 1)))) {
+                        val_ok0 = true
+                    } else if vc0 == 91 && (bs_mask & wmask) == 0 && __yl_fast_dq_arr_64(rp, vp0, le, cur_blk_start, quote_mask) == 1 {
+                        val_ok0 = true
+                    }
+                }
+                if !val_ok0 {
+                    let vok = __yl_tier1_val_ok(rp, vp0, le)
+                    if vok < 0 { res = vok; break }
+                }
                 item_start = ls + map_indent
                 n_keys = 1
                 schema_ok = true
@@ -413,8 +475,25 @@ fn __yl_try_flat_seq(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
                     && (Ptr<i64>::cast(rp.offset(ls)).read(0) & tpl_pm0.read(n_keys)) == tpl_pw0.read(n_keys)
                     && (plen <= 8 || (Ptr<i64>::cast(rp.offset(ls + 8)).read(0) & tpl_pm1.read(n_keys)) == tpl_pw1.read(n_keys))
                     && !__yl_is_hws(__yl_u8(rp, ls + plen)) {
-                    let vok = __yl_tier1_val_ok(rp, ls + plen, le)
-                    if vok < 0 { res = vok; break }
+                    let vp = ls + plen
+                    let vc = __yl_u8(rp, vp)
+                    var val_ok = false
+                    if have_cfg_blk && vp >= cur_blk_start && le <= cur_blk_start + 64 && le > vp {
+                        let v_bit = vp - cur_blk_start
+                        let e_bit = le - cur_blk_start
+                        let hi_m: i64 = if e_bit == 64 { -1 } else { (1 << e_bit) - 1 }
+                        let wmask = hi_m & (~((1 << v_bit) - 1))
+                        if vc == 34 && le >= vp + 2 && (bs_mask & wmask) == 0 && __yl_u8(rp, le - 1) == 34
+                            && ((quote_mask & wmask) == ((1 << v_bit) | (1 << (e_bit - 1)))) {
+                            val_ok = true
+                        } else if vc == 91 && (bs_mask & wmask) == 0 && __yl_fast_dq_arr_64(rp, vp, le, cur_blk_start, quote_mask) == 1 {
+                            val_ok = true
+                        }
+                    }
+                    if !val_ok {
+                        let vok = __yl_tier1_val_ok(rp, vp, le)
+                        if vok < 0 { res = vok; break }
+                    }
                     n_keys = n_keys + 1
                     fast_done = true
                 } else {
@@ -470,6 +549,10 @@ fn __yl_try_flat_seq(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
                             let tk = kw_arr.read(ti)
                             if tk == 0 { all_packed = false; break }
                             tpl_kw.write(ti, tk)
+                            if ti < 8 {
+                                hints_out[ti] = tk
+                                hints_out[8 + ti] = ko_arr.read(ti) - item_start
+                            }
                             ti = ti + 1
                         }
                         if all_packed {
@@ -664,28 +747,13 @@ fn __yl_try_flat_seq(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
     __zl_c_free(MutPtr<u8>::cast(kh_arr))
     __zl_c_free(MutPtr<u8>::cast(kl_arr))
     __zl_c_free(MutPtr<u8>::cast(ko_arr))
-    __zl_c_free(ctrl_box)
+    __zl_c_free(cfg_box)
     res
 }
 
-// Fast zero-alloc field lookup inside a Tier-1 YAML mapping item span `[off .. off + slen)`.
 @trusted_rt
-fn __yl_span_find_val_off(rp: Ptr<u8>, off: i64, slen: i64, map_indent: i64, key: str) -> i64 {
-    let end = off + slen
-    let kn = str_len(key)
-    let kp = key.as_ptr()
-    let kp0 = if kn > 0 { __yl_u8(kp, 0) } else { 0 }
-    var kword: i64 = 0
-    var kmask: i64 = 0
-    if kn >= 1 && kn <= 7 {
-        kmask = (1 << (kn << 3)) - 1
-        var ki: i64 = 0
-        while ki < kn {
-            kword = kword | (__yl_u8(kp, ki) << (ki << 3))
-            ki = ki + 1
-        }
-    }
-    var p = off
+fn __yl_span_scan_range(rp: Ptr<u8>, start: i64, end: i64, map_indent: i64, kp: Ptr<u8>, kn: i64, kp0: i64, kword: i64, kmask: i64) -> i64 {
+    var p = start
     while p < end {
         if __yl_u8(rp, p) == kp0 && p + kn < end {
             let matched = if kn >= 1 && kn <= 7 && p + 8 <= end {
@@ -727,9 +795,49 @@ fn __yl_span_find_val_off(rp: Ptr<u8>, off: i64, slen: i64, map_indent: i64, key
     -1
 }
 
+// Fast zero-alloc field lookup inside a Tier-1 YAML mapping item span `[off .. off + slen)`.
 @trusted_rt
-fn __yl_span_i64(rp: Ptr<u8>, off: i64, slen: i64, map_indent: i64, key: str, def: i64) -> i64 {
-    var p = __yl_span_find_val_off(rp, off, slen, map_indent, key)
+fn __yl_span_find_val_off(rp: Ptr<u8>, off: i64, slen: i64, map_indent: i64, hints: Vec<i64>, key: str) -> i64 {
+    let end = off + slen
+    let kn = str_len(key)
+    let kp = key.as_ptr()
+    let kp0 = if kn > 0 { __yl_u8(kp, 0) } else { 0 }
+    var kword: i64 = 0
+    var kmask: i64 = 0
+    if kn >= 1 && kn <= 7 {
+        kmask = (1 << (kn << 3)) - 1
+        var ki: i64 = 0
+        while ki < kn {
+            kword = kword | (__yl_u8(kp, ki) << (ki << 3))
+            ki = ki + 1
+        }
+        if hints.len() == 16 {
+            let qk = (kn << 56) | kword
+            var hi: i64 = 0
+            while hi < 8 {
+                if hints[hi] == qk {
+                    var start = off + hints[8 + hi] - 16
+                    if start > off && start < end {
+                        while start < end && __yl_u8(rp, start) != 10 { start = start + 1 }
+                        if start + 1 + map_indent < end {
+                            start = start + 1 + map_indent
+                            let r = __yl_span_scan_range(rp, start, end, map_indent, kp, kn, kp0, kword, kmask)
+                            if r >= 0 { return r }
+                            return __yl_span_scan_range(rp, off, start, map_indent, kp, kn, kp0, kword, kmask)
+                        }
+                    }
+                    break
+                }
+                hi = hi + 1
+            }
+        }
+    }
+    __yl_span_scan_range(rp, off, end, map_indent, kp, kn, kp0, kword, kmask)
+}
+
+@trusted_rt
+fn __yl_span_i64(rp: Ptr<u8>, off: i64, slen: i64, map_indent: i64, hints: Vec<i64>, key: str, def: i64) -> i64 {
+    var p = __yl_span_find_val_off(rp, off, slen, map_indent, hints, key)
     if p < 0 { return def }
     let end = off + slen
     var neg = false
@@ -748,8 +856,8 @@ fn __yl_span_i64(rp: Ptr<u8>, off: i64, slen: i64, map_indent: i64, key: str, de
 }
 
 @trusted_rt
-fn __yl_span_bool(rp: Ptr<u8>, off: i64, slen: i64, map_indent: i64, key: str, def: bool) -> bool {
-    let p = __yl_span_find_val_off(rp, off, slen, map_indent, key)
+fn __yl_span_bool(rp: Ptr<u8>, off: i64, slen: i64, map_indent: i64, hints: Vec<i64>, key: str, def: bool) -> bool {
+    let p = __yl_span_find_val_off(rp, off, slen, map_indent, hints, key)
     if p < 0 { return def }
     let end = off + slen
     if p + 4 <= end && __yl_u8(rp, p) == 116 && __yl_u8(rp, p + 1) == 114 && __yl_u8(rp, p + 2) == 117 && __yl_u8(rp, p + 3) == 101 { return true }
@@ -758,8 +866,8 @@ fn __yl_span_bool(rp: Ptr<u8>, off: i64, slen: i64, map_indent: i64, key: str, d
 }
 
 @trusted_rt
-fn __yl_span_f64(rp: Ptr<u8>, off: i64, slen: i64, map_indent: i64, key: str, def: f64) -> f64 {
-    let p = __yl_span_find_val_off(rp, off, slen, map_indent, key)
+fn __yl_span_f64(rp: Ptr<u8>, off: i64, slen: i64, map_indent: i64, hints: Vec<i64>, key: str, def: f64) -> f64 {
+    let p = __yl_span_find_val_off(rp, off, slen, map_indent, hints, key)
     if p < 0 { return def }
     let end = off + slen
     var e = p
@@ -773,8 +881,8 @@ fn __yl_span_f64(rp: Ptr<u8>, off: i64, slen: i64, map_indent: i64, key: str, de
 }
 
 @trusted_rt
-fn __yl_span_str(rp: Ptr<u8>, off: i64, slen: i64, map_indent: i64, key: str) -> str {
-    let p = __yl_span_find_val_off(rp, off, slen, map_indent, key)
+fn __yl_span_str(rp: Ptr<u8>, off: i64, slen: i64, map_indent: i64, hints: Vec<i64>, key: str) -> str {
+    let p = __yl_span_find_val_off(rp, off, slen, map_indent, hints, key)
     if p < 0 { return "" }
     let end = off + slen
     let c = __yl_u8(rp, p)
@@ -1741,6 +1849,7 @@ struct YamlDoc {
     view: Slice<u8>,
     owned: Vec<u8>,
     spans: Vec<i64>,
+    hints: Vec<i64>,
     root_off: i64,
     root_len: i64,
     map_indent: i64,
@@ -1763,13 +1872,15 @@ fn __yl_parse_raw_slice(view: Slice<u8>, owned: Vec<u8>) -> YamlDoc {
     let n = if owned.len() > 0 { owned.len() } else { view.len() }
     var spans = Vec<i64>::with_capacity(if n >= 4096 { n / 128 + 16 } else { 16 })
     var sec_out = Vec<i64>::zeroed(3)
-    let r = __yl_try_flat_seq(rp, n, mut spans, mut sec_out)
+    var hints = Vec<i64>::zeroed(16)
+    let r = __yl_try_flat_seq(rp, n, mut spans, mut sec_out, mut hints)
     if r == 1 {
         return YamlDoc {
             mode: 1,
             view: view,
             owned: owned,
             spans: spans,
+            hints: hints,
             root_off: sec_out[0],
             root_len: sec_out[1],
             map_indent: sec_out[2],
@@ -1782,6 +1893,7 @@ fn __yl_parse_raw_slice(view: Slice<u8>, owned: Vec<u8>) -> YamlDoc {
             view: view,
             owned: owned,
             spans: Vec<i64>::new(),
+            hints: Vec<i64>::new(),
             root_off: -1,
             root_len: 0,
             map_indent: 0,
@@ -1794,6 +1906,7 @@ fn __yl_parse_raw_slice(view: Slice<u8>, owned: Vec<u8>) -> YamlDoc {
         view: view,
         owned: owned,
         spans: Vec<i64>::new(),
+        hints: Vec<i64>::new(),
         root_off: -1,
         root_len: 0,
         map_indent: 0,
@@ -1836,28 +1949,28 @@ impl YamlDoc {
     fn at_get_i64(self, idx: i64, key: str, def: i64) -> i64 {
         if self.mode == 1 && idx >= 0 && idx < self.spans.len() {
             let e = self.spans[idx]
-            return __yl_span_i64(__yl_doc_raw(self), e & 0xffffffff, (e >> 32) & 0x00ffffff, self.map_indent, key, def)
+            return __yl_span_i64(__yl_doc_raw(self), e & 0xffffffff, (e >> 32) & 0x00ffffff, self.map_indent, self.hints, key, def)
         }
         def
     }
     fn at_get_bool(self, idx: i64, key: str, def: bool) -> bool {
         if self.mode == 1 && idx >= 0 && idx < self.spans.len() {
             let e = self.spans[idx]
-            return __yl_span_bool(__yl_doc_raw(self), e & 0xffffffff, (e >> 32) & 0x00ffffff, self.map_indent, key, def)
+            return __yl_span_bool(__yl_doc_raw(self), e & 0xffffffff, (e >> 32) & 0x00ffffff, self.map_indent, self.hints, key, def)
         }
         def
     }
     fn at_get_f64(self, idx: i64, key: str, def: f64) -> f64 {
         if self.mode == 1 && idx >= 0 && idx < self.spans.len() {
             let e = self.spans[idx]
-            return __yl_span_f64(__yl_doc_raw(self), e & 0xffffffff, (e >> 32) & 0x00ffffff, self.map_indent, key, def)
+            return __yl_span_f64(__yl_doc_raw(self), e & 0xffffffff, (e >> 32) & 0x00ffffff, self.map_indent, self.hints, key, def)
         }
         def
     }
     fn at_get_str(self, idx: i64, key: str) -> str {
         if self.mode == 1 && idx >= 0 && idx < self.spans.len() {
             let e = self.spans[idx]
-            return __yl_span_str(__yl_doc_raw(self), e & 0xffffffff, (e >> 32) & 0x00ffffff, self.map_indent, key)
+            return __yl_span_str(__yl_doc_raw(self), e & 0xffffffff, (e >> 32) & 0x00ffffff, self.map_indent, self.hints, key)
         }
         ""
     }

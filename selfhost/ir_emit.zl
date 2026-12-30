@@ -34,6 +34,9 @@ struct Emitter {
     cur_ret: i64,
     cur_mod: i64,
     next_cstr: i64,
+    par_fns: RtByteBuf,
+    next_par_id: i64,
+    has_par: bool,
 }
 
 fn em_new() -> Emitter with ffi {
@@ -57,6 +60,9 @@ fn em_new() -> Emitter with ffi {
         cur_ret: ast.ty_void(),
         cur_mod: 0,
         next_cstr: 0,
+        par_fns: rt.buf_new(1024),
+        next_par_id: 0,
+        has_par: false,
     }
 }
 
@@ -73,6 +79,7 @@ fn em_free(mut e: Emitter) with ffi {
     rt.ibuf_free(mut e.loc_ty)
     rt.ibuf_free(mut e.loc_ismutp)
     rt.ibuf_free(mut e.loc_depth)
+    rt.buf_free(mut e.par_fns)
 }
 
 fn fresh_tmp(mut e: Emitter) -> i64 {
@@ -2359,7 +2366,7 @@ fn ast_contains_shared(a: ast.Ast, nid: i64) -> bool with ffi {
     if k == ast.nk_while() {
         return ast_contains_shared(a, fb)
     }
-    if k == ast.nk_for() {
+    if k == ast.nk_for() || k == ast.nk_par_for() {
         return ast_contains_shared(a, fd)
     }
     false
@@ -2429,7 +2436,7 @@ fn collect_gpu_names(
         collect_gpu_names(a, e, fb, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
         return
     }
-    if k == ast.nk_for() {
+    if k == ast.nk_for() || k == ast.nk_par_for() {
         collect_gpu_names(a, e, fb, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
         collect_gpu_names(a, e, fc, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
         rt.ibuf_push(mut skip_names, fa)
@@ -2679,7 +2686,428 @@ fn emit_stmt(mut e: Emitter, a: ast.Ast, nid: i64) with ffi {
         emit_bb(mut e, end_bb)
         return
     }
-    if k == ast.nk_for() {
+    if k == ast.nk_par_for() && !ast_contains_shared(a, rt.ibuf_get(a.nd, nid)) {
+        let vname = rt.ibuf_get(a.na, nid)
+        let start_e = rt.ibuf_get(a.nb, nid)
+        let end_e = rt.ibuf_get(a.nc, nid)
+        let body = rt.ibuf_get(a.nd, nid)
+        let sv = emit_expr(mut e, a, start_e)
+        let ev = emit_expr(mut e, a, end_e)
+        let pid = e.next_par_id
+        e.next_par_id = pid + 1
+        e.has_par = true
+
+        let n_locs = e.loc_name.len
+        let nit = fresh_tmp(mut e)
+        let use_par = fresh_tmp(mut e)
+        rt.buf_push_str(mut e.body, "  ")
+        push_tval(mut e.body, nit)
+        rt.buf_push_str(mut e.body, " = sub i64 ")
+        push_tval(mut e.body, ev)
+        rt.buf_push_str(mut e.body, ", ")
+        push_tval(mut e.body, sv)
+        rt.buf_push_str(mut e.body, "\n  ")
+        push_tval(mut e.body, use_par)
+        rt.buf_push_str(mut e.body, " = icmp sge i64 ")
+        push_tval(mut e.body, nit)
+        rt.buf_push_str(mut e.body, ", 2048\n")
+        let par_bb = fresh_bb(mut e)
+        let seq_bb = fresh_bb(mut e)
+        let done_bb = fresh_bb(mut e)
+        rt.buf_push_str(mut e.body, "  br i1 ")
+        push_tval(mut e.body, use_par)
+        rt.buf_push_str(mut e.body, ", label %")
+        push_bb_label(mut e.body, par_bb)
+        rt.buf_push_str(mut e.body, ", label %")
+        push_bb_label(mut e.body, seq_bb)
+        rt.buf_push_str(mut e.body, "\n")
+
+        // Parallel branch via Darwin dispatch_apply_f
+        emit_bb(mut e, par_bb)
+        let ctx_slot = fresh_tmp(mut e)
+        if n_locs > 0 {
+            rt.buf_push_str(mut e.entry, "  ")
+            push_tval(mut e.entry, ctx_slot)
+            rt.buf_push_str(mut e.entry, " = alloca [")
+            rt.buf_push_i64_dec(mut e.entry, n_locs)
+            rt.buf_push_str(mut e.entry, " x ptr], align 8\n")
+            var li: i64 = 0
+            while li < n_locs {
+                let gp = fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                push_tval(mut e.body, gp)
+                rt.buf_push_str(mut e.body, " = getelementptr inbounds ptr, ptr ")
+                push_tval(mut e.body, ctx_slot)
+                rt.buf_push_str(mut e.body, ", i64 ")
+                rt.buf_push_i64_dec(mut e.body, li)
+                rt.buf_push_str(mut e.body, "\n  store ptr ")
+                push_tval(mut e.body, rt.ibuf_get(e.loc_slot, li))
+                rt.buf_push_str(mut e.body, ", ptr ")
+                push_tval(mut e.body, gp)
+                rt.buf_push_str(mut e.body, "\n")
+                li = li + 1
+            }
+        }
+        let g0 = fresh_tmp(mut e)
+        let gbig = fresh_tmp(mut e)
+        let grain = fresh_tmp(mut e)
+        let n1 = fresh_tmp(mut e)
+        let n2 = fresh_tmp(mut e)
+        let nchunks = fresh_tmp(mut e)
+        let hdr = fresh_tmp(mut e)
+        rt.buf_push_str(mut e.entry, "  ")
+        push_tval(mut e.entry, hdr)
+        rt.buf_push_str(mut e.entry, " = alloca { i64, i64, i64, ptr }, align 8\n")
+
+        rt.buf_push_str(mut e.body, "  ")
+        push_tval(mut e.body, g0)
+        rt.buf_push_str(mut e.body, " = sdiv i64 ")
+        push_tval(mut e.body, nit)
+        rt.buf_push_str(mut e.body, ", 64\n  ")
+        push_tval(mut e.body, gbig)
+        rt.buf_push_str(mut e.body, " = icmp sgt i64 ")
+        push_tval(mut e.body, g0)
+        rt.buf_push_str(mut e.body, ", 256\n  ")
+        push_tval(mut e.body, grain)
+        rt.buf_push_str(mut e.body, " = select i1 ")
+        push_tval(mut e.body, gbig)
+        rt.buf_push_str(mut e.body, ", i64 ")
+        push_tval(mut e.body, g0)
+        rt.buf_push_str(mut e.body, ", i64 256\n  ")
+        push_tval(mut e.body, n1)
+        rt.buf_push_str(mut e.body, " = add i64 ")
+        push_tval(mut e.body, nit)
+        rt.buf_push_str(mut e.body, ", ")
+        push_tval(mut e.body, grain)
+        rt.buf_push_str(mut e.body, "\n  ")
+        push_tval(mut e.body, n2)
+        rt.buf_push_str(mut e.body, " = sub i64 ")
+        push_tval(mut e.body, n1)
+        rt.buf_push_str(mut e.body, ", 1\n  ")
+        push_tval(mut e.body, nchunks)
+        rt.buf_push_str(mut e.body, " = sdiv i64 ")
+        push_tval(mut e.body, n2)
+        rt.buf_push_str(mut e.body, ", ")
+        push_tval(mut e.body, grain)
+        rt.buf_push_str(mut e.body, "\n")
+
+        let hp0 = fresh_tmp(mut e)
+        let hp1 = fresh_tmp(mut e)
+        let hp2 = fresh_tmp(mut e)
+        let hp3 = fresh_tmp(mut e)
+        rt.buf_push_str(mut e.body, "  ")
+        push_tval(mut e.body, hp0)
+        rt.buf_push_str(mut e.body, " = getelementptr inbounds { i64, i64, i64, ptr }, ptr ")
+        push_tval(mut e.body, hdr)
+        rt.buf_push_str(mut e.body, ", i32 0, i32 0\n  store i64 ")
+        push_tval(mut e.body, sv)
+        rt.buf_push_str(mut e.body, ", ptr ")
+        push_tval(mut e.body, hp0)
+        rt.buf_push_str(mut e.body, "\n  ")
+        push_tval(mut e.body, hp1)
+        rt.buf_push_str(mut e.body, " = getelementptr inbounds { i64, i64, i64, ptr }, ptr ")
+        push_tval(mut e.body, hdr)
+        rt.buf_push_str(mut e.body, ", i32 0, i32 1\n  store i64 ")
+        push_tval(mut e.body, ev)
+        rt.buf_push_str(mut e.body, ", ptr ")
+        push_tval(mut e.body, hp1)
+        rt.buf_push_str(mut e.body, "\n  ")
+        push_tval(mut e.body, hp2)
+        rt.buf_push_str(mut e.body, " = getelementptr inbounds { i64, i64, i64, ptr }, ptr ")
+        push_tval(mut e.body, hdr)
+        rt.buf_push_str(mut e.body, ", i32 0, i32 2\n  store i64 ")
+        push_tval(mut e.body, grain)
+        rt.buf_push_str(mut e.body, ", ptr ")
+        push_tval(mut e.body, hp2)
+        rt.buf_push_str(mut e.body, "\n  ")
+        push_tval(mut e.body, hp3)
+        rt.buf_push_str(mut e.body, " = getelementptr inbounds { i64, i64, i64, ptr }, ptr ")
+        push_tval(mut e.body, hdr)
+        rt.buf_push_str(mut e.body, ", i32 0, i32 3\n  store ptr ")
+        if n_locs > 0 { push_tval(mut e.body, ctx_slot) } else { rt.buf_push_str(mut e.body, "null") }
+        rt.buf_push_str(mut e.body, ", ptr ")
+        push_tval(mut e.body, hp3)
+        rt.buf_push_str(mut e.body, "\n  call void @dispatch_apply_f(i64 ")
+        push_tval(mut e.body, nchunks)
+        rt.buf_push_str(mut e.body, ", ptr null, ptr ")
+        push_tval(mut e.body, hdr)
+        rt.buf_push_str(mut e.body, ", ptr @__zl_par_w_")
+        rt.buf_push_i64_dec(mut e.body, pid)
+        rt.buf_push_str(mut e.body, ")\n  br label %")
+        push_bb_label(mut e.body, done_bb)
+        rt.buf_push_str(mut e.body, "\n")
+
+        // Emit worker function @__zl_par_w_<pid>(ptr %hdr, i64 %cid) #0
+        var saved_entry = e.entry
+        var saved_body = e.body
+        let saved_next_tmp = e.next_tmp
+        let saved_next_bb = e.next_bb
+        let saved_term = e.terminated
+        let saved_depth = e.depth
+        let saved_ret = e.cur_ret
+        var saved_ln = rt.ibuf_new(n_locs + 1)
+        var saved_ls = rt.ibuf_new(n_locs + 1)
+        var saved_lt = rt.ibuf_new(n_locs + 1)
+        var saved_lm = rt.ibuf_new(n_locs + 1)
+        var saved_ld = rt.ibuf_new(n_locs + 1)
+        var si: i64 = 0
+        while si < n_locs {
+            rt.ibuf_push(mut saved_ln, rt.ibuf_get(e.loc_name, si))
+            rt.ibuf_push(mut saved_ls, rt.ibuf_get(e.loc_slot, si))
+            rt.ibuf_push(mut saved_lt, rt.ibuf_get(e.loc_ty, si))
+            rt.ibuf_push(mut saved_lm, rt.ibuf_get(e.loc_ismutp, si))
+            rt.ibuf_push(mut saved_ld, rt.ibuf_get(e.loc_depth, si))
+            si = si + 1
+        }
+        e.entry = rt.buf_new(512)
+        e.body = rt.buf_new(1024)
+        e.next_tmp = 1
+        e.next_bb = 1
+        e.terminated = false
+        e.depth = 0
+        e.cur_ret = ast.ty_void()
+        e.loc_name.len = 0
+        e.loc_slot.len = 0
+        e.loc_ty.len = 0
+        e.loc_ismutp.len = 0
+        e.loc_depth.len = 0
+
+        rt.buf_push_str(mut e.par_fns, "define internal void @__zl_par_w_")
+        rt.buf_push_i64_dec(mut e.par_fns, pid)
+        rt.buf_push_str(mut e.par_fns, "(ptr %hdr, i64 %cid) #0 {\nentry:\n")
+        let wp0 = fresh_tmp(mut e)
+        let wsv = fresh_tmp(mut e)
+        let wp1 = fresh_tmp(mut e)
+        let wev = fresh_tmp(mut e)
+        let wp2 = fresh_tmp(mut e)
+        let wgr = fresh_tmp(mut e)
+        let wp3 = fresh_tmp(mut e)
+        let wctx = fresh_tmp(mut e)
+        let wmul = fresh_tmp(mut e)
+        let wclo = fresh_tmp(mut e)
+        let wchir = fresh_tmp(mut e)
+        let wlt = fresh_tmp(mut e)
+        let wchi = fresh_tmp(mut e)
+        rt.buf_push_str(mut e.entry, "  ")
+        push_tval(mut e.entry, wp0)
+        rt.buf_push_str(mut e.entry, " = getelementptr inbounds { i64, i64, i64, ptr }, ptr %hdr, i32 0, i32 0\n  ")
+        push_tval(mut e.entry, wsv)
+        rt.buf_push_str(mut e.entry, " = load i64, ptr ")
+        push_tval(mut e.entry, wp0)
+        rt.buf_push_str(mut e.entry, "\n  ")
+        push_tval(mut e.entry, wp1)
+        rt.buf_push_str(mut e.entry, " = getelementptr inbounds { i64, i64, i64, ptr }, ptr %hdr, i32 0, i32 1\n  ")
+        push_tval(mut e.entry, wev)
+        rt.buf_push_str(mut e.entry, " = load i64, ptr ")
+        push_tval(mut e.entry, wp1)
+        rt.buf_push_str(mut e.entry, "\n  ")
+        push_tval(mut e.entry, wp2)
+        rt.buf_push_str(mut e.entry, " = getelementptr inbounds { i64, i64, i64, ptr }, ptr %hdr, i32 0, i32 2\n  ")
+        push_tval(mut e.entry, wgr)
+        rt.buf_push_str(mut e.entry, " = load i64, ptr ")
+        push_tval(mut e.entry, wp2)
+        rt.buf_push_str(mut e.entry, "\n  ")
+        push_tval(mut e.entry, wp3)
+        rt.buf_push_str(mut e.entry, " = getelementptr inbounds { i64, i64, i64, ptr }, ptr %hdr, i32 0, i32 3\n  ")
+        push_tval(mut e.entry, wctx)
+        rt.buf_push_str(mut e.entry, " = load ptr, ptr ")
+        push_tval(mut e.entry, wp3)
+        rt.buf_push_str(mut e.entry, "\n  ")
+        push_tval(mut e.entry, wmul)
+        rt.buf_push_str(mut e.entry, " = mul i64 %cid, ")
+        push_tval(mut e.entry, wgr)
+        rt.buf_push_str(mut e.entry, "\n  ")
+        push_tval(mut e.entry, wclo)
+        rt.buf_push_str(mut e.entry, " = add i64 ")
+        push_tval(mut e.entry, wsv)
+        rt.buf_push_str(mut e.entry, ", ")
+        push_tval(mut e.entry, wmul)
+        rt.buf_push_str(mut e.entry, "\n  ")
+        push_tval(mut e.entry, wchir)
+        rt.buf_push_str(mut e.entry, " = add i64 ")
+        push_tval(mut e.entry, wclo)
+        rt.buf_push_str(mut e.entry, ", ")
+        push_tval(mut e.entry, wgr)
+        rt.buf_push_str(mut e.entry, "\n  ")
+        push_tval(mut e.entry, wlt)
+        rt.buf_push_str(mut e.entry, " = icmp slt i64 ")
+        push_tval(mut e.entry, wchir)
+        rt.buf_push_str(mut e.entry, ", ")
+        push_tval(mut e.entry, wev)
+        rt.buf_push_str(mut e.entry, "\n  ")
+        push_tval(mut e.entry, wchi)
+        rt.buf_push_str(mut e.entry, " = select i1 ")
+        push_tval(mut e.entry, wlt)
+        rt.buf_push_str(mut e.entry, ", i64 ")
+        push_tval(mut e.entry, wchir)
+        rt.buf_push_str(mut e.entry, ", i64 ")
+        push_tval(mut e.entry, wev)
+        rt.buf_push_str(mut e.entry, "\n")
+
+        var wi: i64 = 0
+        while wi < n_locs {
+            let wgp = fresh_tmp(mut e)
+            let wlp = fresh_tmp(mut e)
+            rt.buf_push_str(mut e.entry, "  ")
+            push_tval(mut e.entry, wgp)
+            rt.buf_push_str(mut e.entry, " = getelementptr inbounds ptr, ptr ")
+            push_tval(mut e.entry, wctx)
+            rt.buf_push_str(mut e.entry, ", i64 ")
+            rt.buf_push_i64_dec(mut e.entry, wi)
+            rt.buf_push_str(mut e.entry, "\n  ")
+            push_tval(mut e.entry, wlp)
+            rt.buf_push_str(mut e.entry, " = load ptr, ptr ")
+            push_tval(mut e.entry, wgp)
+            rt.buf_push_str(mut e.entry, "\n")
+            em_add_local(mut e, rt.ibuf_get(saved_ln, wi), wlp, rt.ibuf_get(saved_lt, wi), 1)
+            wi = wi + 1
+        }
+        let wiv = emit_alloca(mut e, a, ast.ty_i64())
+        emit_store_val(mut e, a, ast.ty_i64(), wclo, wiv)
+        let wcond_bb = fresh_bb(mut e)
+        let wbody_bb = fresh_bb(mut e)
+        let wstep_bb = fresh_bb(mut e)
+        let wend_bb = fresh_bb(mut e)
+        rt.buf_push_str(mut e.body, "  br label %")
+        push_bb_label(mut e.body, wcond_bb)
+        rt.buf_push_str(mut e.body, "\n")
+        emit_bb(mut e, wcond_bb)
+        let wcur = emit_load_val(mut e, a, ast.ty_i64(), wiv)
+        let wcmp = fresh_tmp(mut e)
+        rt.buf_push_str(mut e.body, "  ")
+        push_tval(mut e.body, wcmp)
+        rt.buf_push_str(mut e.body, " = icmp slt i64 ")
+        push_tval(mut e.body, wcur)
+        rt.buf_push_str(mut e.body, ", ")
+        push_tval(mut e.body, wchi)
+        rt.buf_push_str(mut e.body, "\n  br i1 ")
+        push_tval(mut e.body, wcmp)
+        rt.buf_push_str(mut e.body, ", label %")
+        push_bb_label(mut e.body, wbody_bb)
+        rt.buf_push_str(mut e.body, ", label %")
+        push_bb_label(mut e.body, wend_bb)
+        rt.buf_push_str(mut e.body, "\n")
+        e.depth = e.depth + 1
+        em_add_local(mut e, vname, wiv, ast.ty_i64(), 0)
+        rt.ibuf_push(mut e.loop_break, wend_bb)
+        rt.ibuf_push(mut e.loop_cont, wstep_bb)
+        emit_bb(mut e, wbody_bb)
+        let _ = emit_block(mut e, a, body)
+        if !e.terminated {
+            rt.buf_push_str(mut e.body, "  br label %")
+            push_bb_label(mut e.body, wstep_bb)
+            rt.buf_push_str(mut e.body, "\n")
+        }
+        e.loop_break.len = e.loop_break.len - 1
+        e.loop_cont.len = e.loop_cont.len - 1
+        em_pop_scope(mut e)
+        emit_bb(mut e, wstep_bb)
+        let wcur2 = emit_load_val(mut e, a, ast.ty_i64(), wiv)
+        let winc = fresh_tmp(mut e)
+        rt.buf_push_str(mut e.body, "  ")
+        push_tval(mut e.body, winc)
+        rt.buf_push_str(mut e.body, " = add i64 ")
+        push_tval(mut e.body, wcur2)
+        rt.buf_push_str(mut e.body, ", 1\n")
+        emit_store_val(mut e, a, ast.ty_i64(), winc, wiv)
+        rt.buf_push_str(mut e.body, "  br label %")
+        push_bb_label(mut e.body, wcond_bb)
+        rt.buf_push_str(mut e.body, "\n")
+        emit_bb(mut e, wend_bb)
+        rt.buf_push_str(mut e.body, "  ret void\n}\n\n")
+
+        rt.buf_reserve(mut e.par_fns, e.entry.len + e.body.len + 4)
+        var pk1: i64 = 0
+        while pk1 < e.entry.len { rt.buf_push_u8(mut e.par_fns, rt.buf_get_u8(e.entry, pk1)); pk1 = pk1 + 1 }
+        var pk2: i64 = 0
+        while pk2 < e.body.len { rt.buf_push_u8(mut e.par_fns, rt.buf_get_u8(e.body, pk2)); pk2 = pk2 + 1 }
+        rt.buf_free(mut e.entry)
+        rt.buf_free(mut e.body)
+
+        // Restore outer function emitter state
+        e.entry = saved_entry
+        e.body = saved_body
+        e.next_tmp = saved_next_tmp
+        e.next_bb = saved_next_bb
+        e.terminated = saved_term
+        e.depth = saved_depth
+        e.cur_ret = saved_ret
+        e.loc_name.len = 0
+        e.loc_slot.len = 0
+        e.loc_ty.len = 0
+        e.loc_ismutp.len = 0
+        e.loc_depth.len = 0
+        var ri: i64 = 0
+        while ri < n_locs {
+            rt.ibuf_push(mut e.loc_name, rt.ibuf_get(saved_ln, ri))
+            rt.ibuf_push(mut e.loc_slot, rt.ibuf_get(saved_ls, ri))
+            rt.ibuf_push(mut e.loc_ty, rt.ibuf_get(saved_lt, ri))
+            rt.ibuf_push(mut e.loc_ismutp, rt.ibuf_get(saved_lm, ri))
+            rt.ibuf_push(mut e.loc_depth, rt.ibuf_get(saved_ld, ri))
+            ri = ri + 1
+        }
+        rt.ibuf_free(mut saved_ln)
+        rt.ibuf_free(mut saved_ls)
+        rt.ibuf_free(mut saved_lt)
+        rt.ibuf_free(mut saved_lm)
+        rt.ibuf_free(mut saved_ld)
+
+        // Sequential fallback branch
+        emit_bb(mut e, seq_bb)
+        let iv_slot = emit_alloca(mut e, a, ast.ty_i64())
+        emit_store_val(mut e, a, ast.ty_i64(), sv, iv_slot)
+        let cond_bb = fresh_bb(mut e)
+        let body_bb = fresh_bb(mut e)
+        let step_bb = fresh_bb(mut e)
+        rt.buf_push_str(mut e.body, "  br label %")
+        push_bb_label(mut e.body, cond_bb)
+        rt.buf_push_str(mut e.body, "\n")
+        emit_bb(mut e, cond_bb)
+        let cur = emit_load_val(mut e, a, ast.ty_i64(), iv_slot)
+        let cmp = fresh_tmp(mut e)
+        rt.buf_push_str(mut e.body, "  ")
+        push_tval(mut e.body, cmp)
+        rt.buf_push_str(mut e.body, " = icmp slt i64 ")
+        push_tval(mut e.body, cur)
+        rt.buf_push_str(mut e.body, ", ")
+        push_tval(mut e.body, ev)
+        rt.buf_push_str(mut e.body, "\n  br i1 ")
+        push_tval(mut e.body, cmp)
+        rt.buf_push_str(mut e.body, ", label %")
+        push_bb_label(mut e.body, body_bb)
+        rt.buf_push_str(mut e.body, ", label %")
+        push_bb_label(mut e.body, done_bb)
+        rt.buf_push_str(mut e.body, "\n")
+        e.depth = e.depth + 1
+        em_add_local(mut e, vname, iv_slot, ast.ty_i64(), 0)
+        rt.ibuf_push(mut e.loop_break, done_bb)
+        rt.ibuf_push(mut e.loop_cont, step_bb)
+        emit_bb(mut e, body_bb)
+        let _ = emit_block(mut e, a, body)
+        if !e.terminated {
+            rt.buf_push_str(mut e.body, "  br label %")
+            push_bb_label(mut e.body, step_bb)
+            rt.buf_push_str(mut e.body, "\n")
+        }
+        e.loop_break.len = e.loop_break.len - 1
+        e.loop_cont.len = e.loop_cont.len - 1
+        em_pop_scope(mut e)
+        emit_bb(mut e, step_bb)
+        let cur2 = emit_load_val(mut e, a, ast.ty_i64(), iv_slot)
+        let inc = fresh_tmp(mut e)
+        rt.buf_push_str(mut e.body, "  ")
+        push_tval(mut e.body, inc)
+        rt.buf_push_str(mut e.body, " = add i64 ")
+        push_tval(mut e.body, cur2)
+        rt.buf_push_str(mut e.body, ", 1\n")
+        emit_store_val(mut e, a, ast.ty_i64(), inc, iv_slot)
+        rt.buf_push_str(mut e.body, "  br label %")
+        push_bb_label(mut e.body, cond_bb)
+        rt.buf_push_str(mut e.body, "\n")
+        emit_bb(mut e, done_bb)
+        return
+    }
+    if k == ast.nk_for() || k == ast.nk_par_for() {
         let vname = rt.ibuf_get(a.na, nid)
         let start_e = rt.ibuf_get(a.nb, nid)
         let end_e = rt.ibuf_get(a.nc, nid)
@@ -3255,7 +3683,7 @@ fn emit_module_ir(a: ast.Ast, mut out: RtByteBuf) with ffi {
 
         let pstart = rt.ibuf_get(a.fn_pstart, fi)
         let plen = rt.ibuf_get(a.fn_plen, fi)
-        rt.buf_push_str(mut e.fns, "define ")
+        rt.buf_push_str(mut e.fns, "define internal ")
         push_ty(mut e.fns, a, e.cur_ret)
         rt.buf_push_str(mut e.fns, " @zl_")
         tok.buf_push_sid(mut e.fns, a.pool, rt.ibuf_get(a.fn_name, fi))
@@ -3332,6 +3760,13 @@ fn emit_module_ir(a: ast.Ast, mut out: RtByteBuf) with ffi {
         simd_ir.emit_simd_runtime_ir(mut e.fns)
         rt.buf_push_str(mut e.fns, "define internal void @__zl_vec_with_capacity(ptr %slot, i64 %cap, i64 %esz) #0 {\nentry:\n  %c = icmp sgt i64 %cap, 0\n  %n = select i1 %c, i64 %cap, i64 0\n  %bytes = mul i64 %n, %esz\n  %p = call ptr @zl___zl_vec_alloc(i64 %bytes)\n  %p0 = insertvalue { ptr, i64, i64 } zeroinitializer, ptr %p, 0\n  %p1 = insertvalue { ptr, i64, i64 } %p0, i64 %n, 2\n  store { ptr, i64, i64 } %p1, ptr %slot\n  ret void\n}\n\n")
         rt.buf_push_str(mut e.fns, "define internal void @__zl_vec_zeroed(ptr %slot, i64 %len, i64 %esz) #0 {\nentry:\n  %c = icmp sgt i64 %len, 0\n  %n = select i1 %c, i64 %len, i64 0\n  %bytes = mul i64 %n, %esz\n  %p = call ptr @zl___zl_vec_alloc(i64 %bytes)\n  %nz = icmp sgt i64 %bytes, 0\n  br i1 %nz, label %doz, label %done\ndoz:\n  %zm = call ptr @memset(ptr %p, i32 0, i64 %bytes)\n  br label %done\ndone:\n  %p0 = insertvalue { ptr, i64, i64 } zeroinitializer, ptr %p, 0\n  %p1 = insertvalue { ptr, i64, i64 } %p0, i64 %n, 1\n  %p2 = insertvalue { ptr, i64, i64 } %p1, i64 %n, 2\n  store { ptr, i64, i64 } %p2, ptr %slot\n  ret void\n}\n\n")
+    }
+
+    if e.has_par {
+        rt.buf_push_str(mut e.globals, "declare void @dispatch_apply_f(i64, ptr, ptr, ptr)\n\n")
+        rt.buf_reserve(mut e.fns, e.par_fns.len + 2)
+        var pf_i: i64 = 0
+        while pf_i < e.par_fns.len { rt.buf_push_u8(mut e.fns, rt.buf_get_u8(e.par_fns, pf_i)); pf_i = pf_i + 1 }
     }
 
     // Entry point @main

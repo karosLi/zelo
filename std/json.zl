@@ -568,4 +568,21 @@ fn std_json__stream_sum_i64(data: Slice<u8>, array_path: str, sum_key: str) -> i
 fn std_json__stream_sum_f64(data: Slice<u8>, array_path: str, sum_key: str) -> f64 { __rt_json_stream_sum_f64(data, array_path, sum_key) }
 fn std_json__stream_count_eq(data: Slice<u8>, array_path: str, filter_key: str, filter_val: str) -> i64 { __rt_json_stream_count_eq_str(data, array_path, filter_key, filter_val) }
 fn std_json__stream_filter_sum_i64(data: Slice<u8>, array_path: str, filter_key: str, filter_val: str, sum_key: str) -> i64 { __rt_json_stream_filter_sum_i64(data, array_path, filter_key, filter_val, sum_key) }
-fn std_json__par_ndjson_filter_sum_i64(data: Slice<u8>, filter_key: str, filter_val: str, sum_key: str) -> i64 { __rt_json_par_ndjson_filter_sum_i64(data, filter_key, filter_val, sum_key) }
+fn std_json__par_ndjson_filter_sum_i64(data: Slice<u8>, filter_key: str, filter_val: str, sum_key: str) -> i64 {
+    let n = data.len()
+    if n < 524288 {
+        return __rt_json_ndjson_range_filter_sum_i64(data, 0, n, filter_key, filter_val, sum_key)
+    }
+    var sum_box = Vec<i64>::zeroed(1)
+    let sum_p = sum_box.as_mut_ptr()
+    let slices: i64 = 4096
+    par for si in 0..slices {
+        let h0 = (n * si) / slices
+        let h1 = (n * (si + 1)) / slices
+        let part = __rt_json_ndjson_range_filter_sum_i64(data, h0, h1, filter_key, filter_val, sum_key)
+        if part != 0 {
+            let _ = atomic_add_i64(sum_p, part)
+        }
+    }
+    sum_box[0]
+}

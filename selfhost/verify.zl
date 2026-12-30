@@ -766,7 +766,7 @@ fn collect_mutated_vars(a: ast.Ast, nid: i64, mut out_sids: RtI64Buf) with ffi {
         collect_mutated_vars(a, rt.ibuf_get(a.nb, nid), mut out_sids)
         return
     }
-    if k == ast.nk_for() {
+    if k == ast.nk_for() || k == ast.nk_par_for() {
         rt.ibuf_push(mut out_sids, rt.ibuf_get(a.na, nid))
         collect_mutated_vars(a, rt.ibuf_get(a.nd, nid), mut out_sids)
         return
@@ -1011,7 +1011,7 @@ fn verify_node(mut a: ast.Ast, mut o: Oct, cur_fi: i64, nid: i64) with ffi {
         oct_assume_cond(mut o, a, cond, true)
         return
     }
-    if k == ast.nk_for() {
+    if k == ast.nk_for() || k == ast.nk_par_for() {
         let vname = rt.ibuf_get(a.na, nid)
         let start_e = rt.ibuf_get(a.nb, nid)
         let end_e = rt.ibuf_get(a.nc, nid)
@@ -1225,7 +1225,7 @@ fn collect_direct_calls(a: ast.Ast, nid: i64, mut callees: RtI64Buf, mut direct_
         collect_direct_calls(a, rt.ibuf_get(a.nb, nid), mut callees, mut direct_caps, fid)
         return
     }
-    if k == ast.nk_for() {
+    if k == ast.nk_for() || k == ast.nk_par_for() {
         collect_direct_calls(a, rt.ibuf_get(a.nb, nid), mut callees, mut direct_caps, fid)
         collect_direct_calls(a, rt.ibuf_get(a.nc, nid), mut callees, mut direct_caps, fid)
         collect_direct_calls(a, rt.ibuf_get(a.nd, nid), mut callees, mut direct_caps, fid)

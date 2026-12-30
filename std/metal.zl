@@ -1468,7 +1468,7 @@ fn gpu_matmul_gguf_qkv_rope_f16(
         && (tk == 1 || tk == 2 || tk == 6 || tk == 8 || tk == 12 || tk == 14)
         && (tv == 1 || tv == 2 || tv == 6 || tv == 8 || tv == 12 || tv == 14)
     let aligned = ((wq_off & 15) == 0) && ((wk_off & 15) == 0) && ((wv_off & 15) == 0)
-    if rope_neox == 0 && ok_t && aligned && ((head_dim & 3) == 0) && ((d_model % head_dim) == 0) && ((kv_dim % head_dim) == 0) {
+    if ((rope_neox == 0 && (head_dim & 3) == 0) || (rope_neox == 1 && (head_dim & 7) == 0)) && ok_t && aligned && ((d_model % head_dim) == 0) && ((kv_dim % head_dim) == 0) {
         let tmp = __zl_mtl_malloc(16 as u64)
         let bs_p = MutPtr<i64>::cast(tmp)
         let bb_p = MutPtr<i64>::cast(tmp.offset(8))
@@ -1482,7 +1482,8 @@ fn gpu_matmul_gguf_qkv_rope_f16(
         if ok0 && ok1 && ok2 && ((d_model % bs0) == 0) && ((d_model % bs1) == 0) && ((d_model % bs2) == 0) {
             let st = __zl_mtl_get_state()
             if !__zl_mtl_has_device(st) { return }
-            let pso = __zl_mtl_get_pso_ex(st, __zl_msl_gguf(), "zl_gemv_gguf_qkv_rope_f16".as_ptr(), 0)
+            let kname = if rope_neox == 1 { "zl_gemv_gguf_qkv_rope_neox_f16".as_ptr() } else { "zl_gemv_gguf_qkv_rope_f16".as_ptr() }
+            let pso = __zl_mtl_get_pso_ex(st, __zl_msl_gguf(), kname, 0)
             if !pso.is_null() {
                 let bpr0 = d_model / bs0; let rb0 = bpr0 * bb0
                 let bpr1 = d_model / bs1; let rb1 = bpr1 * bb1

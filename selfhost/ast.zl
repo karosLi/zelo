@@ -57,6 +57,7 @@ fn nk_while() -> i64 { 6 }
 fn nk_for() -> i64 { 7 }
 fn nk_expr_stmt() -> i64 { 8 }
 fn nk_become() -> i64 { 9 }
+fn nk_par_for() -> i64 { 10 }
 
 // Node kinds: Expressions
 fn nk_block() -> i64 { 20 }

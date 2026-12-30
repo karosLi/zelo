@@ -1,0 +1,99 @@
+// tests/regex_csv_jq_test.zl — Pure-Zelo NEON std.regex, std.csv & NDJSON jq tests
+// Run: ./build/zeloc test tests/regex_csv_jq_test.zl
+
+use std.regex as regex
+use std.csv as csv
+use std.json as json
+
+fn test_regex_literals_and_teddy() {
+    let re_lit = regex.compile("CRITICAL_AUTH_BYPASS")
+    assert(re_lit.is_valid())
+    assert(re_lit.is_match("2026-12-31 INFO ok\n2026-12-31 CRITICAL_AUTH_BYPASS uid=1\n"))
+    assert(!re_lit.is_match("2026-12-31 INFO ok\n"))
+    assert(re_lit.count_matching_lines("a CRITICAL_AUTH_BYPASS b CRITICAL_AUTH_BYPASS\nnone\nCRITICAL_AUTH_BYPASS\n") == 2)
+
+    let re_multi = regex.compile("ERROR|FATAL|CRITICAL|PANIC")
+    assert(re_multi.is_valid())
+    assert(re_multi.is_match("ok\nFATAL: boom\nok\n"))
+    assert(!re_multi.is_match("ok\nINFO: fine\nWARN: minor\n"))
+    assert(re_multi.count_matches("ERROR 1 FATAL 2 PANIC 3 CRITICAL 4") == 4)
+    assert(re_multi.count_matching_lines("ERROR FATAL\nINFO ok\nPANIC!\n") == 2)
+}
+
+fn test_regex_nfa_features_and_redos_immunity() {
+    let re_email = regex.compile("user_[0-9]{4,6}@[a-z]+\\.internal")
+    assert(re_email.is_valid())
+    assert(re_email.is_match("login user_12345@auth.internal ok"))
+    assert(!re_email.is_match("login user_123@auth.internal ok"))
+    assert(!re_email.is_match("login user_12345@authXinternal ok"))
+
+    let re_anc = regex.compile("^hello[ \t]+world$")
+    assert(re_anc.is_valid())
+    assert(re_anc.is_match("hello   world"))
+    assert(!re_anc.is_match("x hello world"))
+    assert(!re_anc.is_match("hello world y"))
+
+    let re_esc = regex.compile("\\d+-\\w+")
+    assert(re_esc.is_valid())
+    assert(re_esc.find("abc 42-zelo end") == 4)
+    assert(re_esc.replace_all("a 1-x b 2-y", "TAG") == "a TAG b TAG")
+
+    // ReDoS immunity: Thompson NFA guarantees O(N * states), never exponential backtracking!
+    let re_evil = regex.compile("(a+)+b")
+    assert(re_evil.is_valid())
+    let a40 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    assert(!re_evil.is_match(a40))
+    assert(re_evil.is_match(a40 + "b"))
+}
+
+fn test_csv_neon_rfc4180() {
+    let src = "name,port,note\n" +
+        "\"api,v1\",8080,\"says \"\"hello\"\"\"\n" +
+        "worker,9090,\"multi\nline\"\n" +
+        "edge,443,plain\n"
+    let doc = csv.parse(src)
+    assert(doc.is_valid())
+    assert(doc.col_count() == 3)
+    assert(doc.row_count() == 4)
+    assert(doc.get_str(1, 0) == "api,v1")
+    assert(doc.get_i64(1, 1, 0) == 8080)
+    assert(doc.get_str(1, 2) == "says \"hello\"")
+    assert(doc.get_str(2, 2) == "multi\nline")
+    assert(doc.get_i64(3, 1, 0) == 443)
+    assert(doc.sum_col_i64(1) == 17613)
+
+    var b = csv.builder()
+    b.field_str("svc,1")
+    b.field_i64(77)
+    b.end_row()
+    let doc2 = csv.parse(b.finish())
+    assert(doc2.is_valid())
+    assert(doc2.get_str(0, 0) == "svc,1")
+    assert(doc2.get_i64(0, 1, 0) == 77)
+}
+
+@trusted_rt
+fn __append_rep_str(mut buf: Vec<u8>, s: str, reps: i64) {
+    let rp = s.as_ptr()
+    let rn = str_len(s)
+    var rep: i64 = 0
+    while rep < reps {
+        var i: i64 = 0
+        while i < rn { buf.push(rp.read(i)); i = i + 1 }
+        rep = rep + 1
+    }
+}
+
+fn test_json_ndjson_filter_sum() {
+    let nd = "{\"status\":\"ok\",\"latency\":12}\n" +
+        "{\"status\":\"err\",\"latency\":999}\n" +
+        "{\"status\":\"ok\",\"latency\":30}\n" +
+        "{\"status\":\"ok\",\"latency\":58}\n"
+    let nd_vec = __rt_str_to_u8_vec(nd)
+    assert(json.par_ndjson_filter_sum_i64(nd_vec.as_slice(), "status", "ok", "latency") == 100)
+
+    // Multi-chunk (>= 512 KiB) parallel boundary parity check
+    var big = Vec<u8>::with_capacity(600000)
+    __append_rep_str(mut big, "{\"status\":\"ok\",\"latency\":7}\n{\"status\":\"err\",\"latency\":9}\n", 11000)
+    assert(json.par_ndjson_filter_sum_i64(big.as_slice(), "status", "ok", "latency") == 77000)
+}

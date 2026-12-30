@@ -48,7 +48,7 @@ sh bootstrap/bootstrap.sh --verify
 
 ---
 
-## Verified Apple M5 Pro Benchmarks (100% Pure Zelo `v2.5`)
+## Verified Apple M5 Pro Benchmarks (100% Pure Zelo `v2.7.0`)
 
 All measurements below were run on **Apple M5 Pro** (macOS / Metal 4) with binaries compiled exclusively by the self-hosted `build/zeloc` compiler (**0% Rust, 0% C, 0% Objective-C `.m`**, linking only macOS system frameworks/`libSystem.B.dylib`).
 
@@ -85,35 +85,50 @@ All measurements below were run on **Apple M5 Pro** (macOS / Metal 4) with binar
 
 ### 3. Apple Silicon Metal 4 GGUF LLM Inference vs `llama.cpp` (`llama-bench -ngl 99`)
 
-5 alternating ABBA rounds, median throughput (`tok/s`), zero `.m` / zero `ggml`, pure-Zelo `examples/llm/qwen_metal4.zl` + `std/metal.zl` + `std/metal_msl.zl`. `tg` is short-prompt steady-state decode (`64` tokens); `after_pp` is decode immediately after the `pp` prompt.
+5 alternating ABBA rounds, median throughput (`tok/s`), zero `.m` / zero `ggml`, pure-Zelo `examples/llm/qwen_metal4.zl` + `std/metal.zl` + `std/metal_msl.zl` (with 2-SG cooperative contiguous NeoX `zl_gemv_gguf_qkv_rope_neox_f16`, native `half4` FMA `zl_dq64_q4_k`, hoisted `Q6_K` inner loop, and `Q4_0`-gated 2-SG cooperative `gu_swiglu`). **Beats `llama.cpp` on 6/6 models in Prefill (`1.01×–1.35×`) and up to `702 tok/s` Decode.**
 
-| Model | `pp` | Load | Zelo PF (`tok/s`) | `llama.cpp` PF | PF Ratio | Zelo TG (`tok/s`) | `llama.cpp` TG | TG Ratio (`after_pp`) |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `SmolLM2-135M-Instruct-F16` | `122` | `54 ms` | **`22,246.5`** | `16,319.0` | **`1.36×`** | **`456.8`** | `400.9` | **`1.14×`** (`418.4`, `1.04×`) |
-| `SmolLM2-135M-Instruct-Q8_0` | `122` | `47 ms` | **`21,049.0`** | `16,985.4` | **`1.24×`** | **`603.7`** | `498.8` | **`1.21×`** (`551.2`, `1.11×`) |
-| `SmolLM2-135M-Instruct-Q4_0` | `122` | `32 ms` | **`22,250.6`** | `17,977.8` | **`1.24×`** | **`665.6`** | `566.3` | **`1.18×`** (`612.3`, `1.08×`) |
-| `SmolLM2-135M-Instruct-Q4_K_M` | `122` | `31 ms` | **`20,178.6`** | `16,724.9` | **`1.21×`** | **`613.2`** | `525.0` | **`1.17×`** (`543.2`, `1.03×`) |
-| `Qwen2.5-1.5B-Instruct-Q4_0` | `117` | `283 ms` | **`3,819.7`** | `3,759.6` | **`1.02×`** | `191.1` | `197.6` | `0.97×` (`186.6`, `0.94×`) |
-| `Qwen2.5-1.5B-Instruct-Q4_K_M` | `117` | `267 ms` | `3,505.7` | `3,629.0` | `0.97×` | `165.2` | `186.1` | `0.89×` (`164.3`, `0.88×`) |
+| Model | `pp` | Zelo PF (`tok/s`) | `llama.cpp` PF | PF Ratio | Zelo TG (`tok/s`) | `llama.cpp` TG | TG Ratio |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `SmolLM2-135M-Instruct-F16` | `122` | **`22,459.0`** | `16,641.8` | **`1.35×`** | **`514.0`** | `420.6` | **`1.22×`** |
+| `SmolLM2-135M-Instruct-Q8_0` | `122` | **`20,783.0`** | `18,145.2` | **`1.15×`** | **`598.0`** | `508.5` | **`1.18×`** |
+| `SmolLM2-135M-Instruct-Q4_0` | `122` | **`22,230.0`** | `17,524.4` | **`1.27×`** | **`702.0`** | `600.6` | **`1.17×`** |
+| `SmolLM2-135M-Instruct-Q4_K_M` | `122` | **`22,315.0`** | `17,418.5` | **`1.28×`** | **`612.0`** | `530.6` | **`1.15×`** |
+| `Qwen2.5-1.5B-Instruct-Q4_0` | `117` | **`3,667.0`** | `3,555.1` | **`1.03×`** | `176.0` | `193.7` | `0.91×` |
+| `Qwen2.5-1.5B-Instruct-Q4_K_M` | `117` | **`3,531.0`** | `3,500.1` | **`1.01×`** | `152.0` | `174.4` | `0.87×` |
 
 ### 4. Pure-Zelo `std.toml` (TOML v1.0.0) & `std.yaml` (YAML 1.2) — `7.16 MiB · 50,000 services`
 
-Two-tier **100% pure-Zelo** parsers (`std/toml.zl`, `std/yaml.zl`) combining a 64-byte ARM64 NEON (`@__zl_hw_scan_nl_ctrl64` with 128-bit vector control-char detection) strictly-validated 8-byte lazy block-span tape (`~400 KiB` for 50,000 items), SWAR 8-byte scanners, 16-byte whole-line-prefix schema templates, zero-copy `mmap(MADV_WILLNEED)` RAII file loading, and a full-spec Tier-2 arena DOM (`6/6` spec & anti-cheat mutation tests passing in `tests/toml_yaml_test.zl`).
+Two-tier **100% pure-Zelo** parsers (`std/toml.zl`, `std/yaml.zl`) powered by 64-byte ARM64 NEON `@__zl_hw_cfg_scan64` (`pmull64` quote/backslash/newline/control masks with O(1) quoted-string & string-array validation), 8-slot Item-0 field byte-offset hints, SWAR 8-byte scanners, 16-byte whole-line-prefix schema templates, zero-copy `mmap(MADV_WILLNEED)` RAII file loading, and a full-spec Tier-2 arena DOM (`6/6` spec & anti-cheat mutation tests passing in `tests/toml_yaml_test.zl`).
 
 7 alternating ABBA rounds via isolated C `wait4()` harness (`ms` / peak RSS `MiB`) on **Apple M5 Pro**, **12/12 bit-exact checksums** verified across `50,000` (`7.16 MiB`) and perturbed `33,333` inputs:
 
-| Format / Track | Pure Zelo `v2.5` (ms / RSS) | `Sidra 0.9` (ref card, M5) | `Grace 0.2.17` (M5 Pro live) | `Rust` (M5 Pro live) |
+| Format / Track | Pure Zelo (ms / RSS) | `Sidra 0.9` (ref card, M5) | `Grace 0.2.17` (M5 Pro live) | `Rust` (M5 Pro live) |
 |---|---:|---:|---:|---:|
-| **TOML** — Pure in-memory (strided) | **`3.195 ms` (`2.35 GB/s`)** | `3.60 ms` (`2.09 GB/s`) | — | — |
-| **TOML** — E2E Track 0 (`idx0`) | **`5.425 ms` / `9.22 MiB`** | `5.63 ms` / `13.9 MiB` | `10.420 ms` / `16.75 MiB` (**`1.92×`**) | — |
-| **TOML** — E2E Track 1 (16 strided) | **`6.308 ms` / `9.20 MiB`** | — | `19.719 ms` / `16.75 MiB` (**`3.13×`**) | `168.108 ms` / `241.80 MiB` (`toml 0.8`, **`26.65×`**, **`26.3×` less RAM**) |
-| **TOML** — E2E Track 2 (full 50k sum) | **`7.226 ms` / `9.20 MiB`** (`4.40 ms` pure) | — | — | `161.933 ms` / `239.38 MiB` (`toml 0.8`, **`22.41×`**, **`26.0×` less RAM**) |
-| **YAML** — Pure in-memory (strided) | **`3.501 ms` (`2.15 GB/s`)** | `4.58 ms` (`1.64 GB/s`) | — | — |
-| **YAML** — E2E Track 1 (16 strided) | **`6.817 ms` / `9.19 MiB`** | `6.84 ms` / `13.9 MiB` | `25.254 ms` / `16.77 MiB` (**`3.70×`**) | *(card: `166.54 ms` / `114.4 MiB` `yaml-rust2`)* |
-| **YAML** — E2E Track 0 (`idx0`) | **`7.142 ms` / `9.19 MiB`** | — | `16.635 ms` / `16.78 MiB` (**`2.33×`**) | — |
-| **YAML** — E2E Track 2 (full 50k sum) | **`7.813 ms` / `9.19 MiB`** (`5.30 ms` pure) | — | — | — |
+| **TOML** — Pure in-memory (strided) | **`2.824 ms` (`2.66 GB/s`)** | `3.60 ms` (`2.09 GB/s`) | — | — |
+| **TOML** — E2E Track 0 (`idx0`) | **`5.861 ms` / `9.22 MiB`** | `5.63 ms` / `13.9 MiB` | `9.882 ms` / `16.73 MiB` (**`1.69×`**) | — |
+| **TOML** — E2E Track 1 (16 strided) | **`5.171 ms` / `9.20 MiB`** | `5.63 ms` / `13.9 MiB` | `15.844 ms` / `16.75 MiB` (**`3.06×`**) | `148.233 ms` / `241.81 MiB` (`toml 0.8`, **`28.67×`**, **`26.3×` less RAM**) |
+| **TOML** — E2E Track 2 (full 50k sum) | **`6.368 ms` / `9.22 MiB`** (`4.126 ms` pure) | — | — | `151.311 ms` / `237.19 MiB` (`toml 0.8`, **`23.76×`**, **`25.7×` less RAM**) |
+| **YAML** — Pure in-memory (strided) | **`3.439 ms` (`2.18 GB/s`)** | `4.58 ms` (`1.64 GB/s`) | — | — |
+| **YAML** — E2E Track 0 (`idx0`) | **`5.714 ms` / `9.20 MiB`** | `6.84 ms` / `13.9 MiB` (**`1.20×`**) | `12.606 ms` / `16.77 MiB` (**`2.21×`**) | — |
+| **YAML** — E2E Track 1 (16 strided) | **`5.770 ms` / `9.19 MiB`** | `6.84 ms` / `13.9 MiB` (**`1.19×`**) | `18.392 ms` / `16.77 MiB` (**`3.19×`**) | *(card: `166.54 ms` / `114.4 MiB` `yaml-rust2`)* |
+| **YAML** — E2E Track 2 (full 50k sum) | **`6.704 ms` / `9.20 MiB`** (`4.292 ms` pure) | `6.84 ms` idx0 | — | — |
 
-### 5. Local Self-Contained Smoke Benchmarks (`benches/pure_zelo_bench.zl`)
+### 5. Pure-Zelo `std.regex` (`grep`), Multicore NDJSON (`jq`), `std.csv`, Cold-Compile RTA & `par for`
+
+7 alternating ABBA rounds via isolated C `wait4()` harness on **Apple M5 Pro**, **100% exact count/sum/checksum parity** vs `ripgrep`, `jq`, Python `csv`, and `clang -O3 -mcpu=native` C11:
+
+| Workload | Pure Zelo (ms / RSS) | Baseline (ms / RSS) | Ratio / Note |
+|---|---:|---:|---|
+| **`std.regex` literal** (64 MiB log, 359 lines) | **`6.255 ms`** / `65.42 MiB` | `rg` `9.235 ms` / `rg --mmap` `9.221 ms` | **`1.48×` faster than `rg`** |
+| **`std.regex` Teddy alt** (`ERROR\|FATAL\|CRITICAL\|PANIC`, 13,636 lines) | **`12.774 ms`** / `65.42 MiB` | `rg` `13.960 ms` / `rg --mmap` `14.725 ms` | **`1.09×–1.15×` faster than `rg`** |
+| **`std.regex` NFA** (`user_[0-9]{4,6}@[a-z0-9]+\.internal`, 42,214 lines) | `24.543 ms` / `65.44 MiB` | `rg` `11.127 ms` / `rg --mmap` `11.080 ms` | Zero-backtracking Thompson NFA |
+| **Multicore NDJSON** (50k, 4.02 MB, sum `16832929`) | **`3.413 ms`** / `5.44 MiB` | `jq` `64.664 ms` / `6.36 MiB` | **`18.95×` faster than `jq`** |
+| **Multicore NDJSON** (200k, 16.21 MB, sum `67331429`) | **`5.051 ms`** / `17.06 MiB` | `jq` `266.676 ms` / `18.75 MiB` | **`52.80×` faster than `jq`** |
+| **`std.csv` RFC 4180** (50k rows, 2.21 MB, `50001\|254975000`) | **`11.740 ms`** / `4.19 MiB` | Python `csv` parity exact | Zero-copy `mmap` |
+| **Cold-Compile RTA** (`examples/sidra_showcase.zl`) | **`78.433 ms`** (`--release`, `33,848 B`) / **`60.802 ms`** (`--dev`) | pre-RTA `543.8 ms` | **`6.93×` faster** (`define internal` + `globaldce`) |
+| **Dynamic `par for` Collatz** (`argv` `N=10M`, chk `1552724831`) | **`113.381 ms`** (`par`) / **`1,226.069 ms`** (`1c`) | C11 GCD `101.671 ms` / C11 `1c` `1,220.525 ms` | **`10.81×` multicore speedup**, **`99.5%` of C11 (`1c`)** |
+
+### 6. Local Self-Contained Smoke Benchmarks (`benches/pure_zelo_bench.zl`)
 
 All numbers below are produced directly by `./build/zeloc run --release benches/pure_zelo_bench.zl`:
 

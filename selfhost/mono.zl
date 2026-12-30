@@ -264,7 +264,7 @@ fn clone_node(mut a: ast.Ast, nid: i64, tp_start: i64, tp_len: i64, targs: RtI64
         fc = clone_node(mut a, fc, tp_start, tp_len, targs)
         return ast.ast_add_node(mut a, k, fa, fb, fc, fd, line)
     }
-    if k == ast.nk_for() {
+    if k == ast.nk_for() || k == ast.nk_par_for() {
         fb = clone_node(mut a, fb, tp_start, tp_len, targs)
         fc = clone_node(mut a, fc, tp_start, tp_len, targs)
         fd = clone_node(mut a, fd, tp_start, tp_len, targs)
@@ -553,7 +553,7 @@ fn subst_eff_calls_in_node(mut a: ast.Ast, nid: i64, arms_start: i64, arms_count
         subst_eff_calls_in_node(mut a, fc, arms_start, arms_count, empty_targs)
         return
     }
-    if k == ast.nk_for() {
+    if k == ast.nk_for() || k == ast.nk_par_for() {
         subst_eff_calls_in_node(mut a, fb, arms_start, arms_count, empty_targs)
         subst_eff_calls_in_node(mut a, fc, arms_start, arms_count, empty_targs)
         subst_eff_calls_in_node(mut a, fd, arms_start, arms_count, empty_targs)
@@ -672,7 +672,7 @@ fn rewrite_handles_in_node(mut a: ast.Ast, nid: i64, empty_targs: RtI64Buf) with
         rewrite_handles_in_node(mut a, fc, empty_targs)
         return
     }
-    if k == ast.nk_for() {
+    if k == ast.nk_for() || k == ast.nk_par_for() {
         rewrite_handles_in_node(mut a, fb, empty_targs)
         rewrite_handles_in_node(mut a, fc, empty_targs)
         rewrite_handles_in_node(mut a, fd, empty_targs)
@@ -798,7 +798,7 @@ fn vf_node_uses_var(a: ast.Ast, nid: i64, vsid: i64, depth: i64) -> bool with ff
         return vf_node_uses_var(a, rt.ibuf_get(a.na, nid), vsid, depth + 1)
             || vf_node_uses_var(a, rt.ibuf_get(a.nb, nid), vsid, depth + 1)
     }
-    if k == ast.nk_for() {
+    if k == ast.nk_for() || k == ast.nk_par_for() {
         return vf_node_uses_var(a, rt.ibuf_get(a.nb, nid), vsid, depth + 1)
             || vf_node_uses_var(a, rt.ibuf_get(a.nc, nid), vsid, depth + 1)
             || vf_node_uses_var(a, rt.ibuf_get(a.nd, nid), vsid, depth + 1)
@@ -961,7 +961,7 @@ fn vf_check_consumer(
         return vf_check_consumer(a, rt.ibuf_get(a.na, nid), vsid, p_var, c_var, lo, hi, prod_expr, depth + 1)
             && vf_check_consumer(a, rt.ibuf_get(a.nb, nid), vsid, p_var, c_var, lo, hi, prod_expr, depth + 1)
     }
-    if k == ast.nk_for() {
+    if k == ast.nk_for() || k == ast.nk_par_for() {
         return vf_check_consumer(a, rt.ibuf_get(a.nb, nid), vsid, p_var, c_var, lo, hi, prod_expr, depth + 1)
             && vf_check_consumer(a, rt.ibuf_get(a.nc, nid), vsid, p_var, c_var, lo, hi, prod_expr, depth + 1)
             && vf_check_consumer(a, rt.ibuf_get(a.nd, nid), vsid, p_var, c_var, lo, hi, prod_expr, depth + 1)

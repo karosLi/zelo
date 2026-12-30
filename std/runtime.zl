@@ -193,6 +193,26 @@ extern "C" fn __zl_hw_scan_sq32(p: Ptr<u8>) -> i64
 @link_name("__zl_hw_scan_yaml32")
 extern "C" fn __zl_hw_scan_yaml32(p: Ptr<u8>) -> i64
 
+@link_name("__zl_hw_cfg_scan64")
+extern "C" fn __zl_hw_cfg_scan64(src64: Ptr<u8>, inout_in_str: MutPtr<i64>, inout_esc: MutPtr<i64>, out_masks5: MutPtr<i64>)
+
+@link_name("__zl_hw_memchr64")
+extern "C" fn __zl_hw_memchr64(p: Ptr<u8>, needle: i64) -> i64
+
+@link_name("__zl_hw_memchr2_64")
+extern "C" fn __zl_hw_memchr2_64(p: Ptr<u8>, b0: i64, b1: i64) -> i64
+
+@link_name("__zl_hw_teddy64")
+extern "C" fn __zl_hw_teddy64(p: Ptr<u8>, lo_tbl16: Ptr<u8>, hi_tbl16: Ptr<u8>) -> i64
+
+@link_name("__zl_hw_atomic_add_i64")
+extern "C" fn __zl_hw_atomic_add_i64(p: MutPtr<i64>, v: i64) -> i64
+
+@trusted_rt
+fn atomic_add_i64(p: MutPtr<i64>, v: i64) -> i64 {
+    __zl_hw_atomic_add_i64(p, v)
+}
+
 // ============================================================================
 // 1. Hashing & O(1)-Header Strings (ZL_STR_MAGIC = 6505509120415863329)
 //    Layout: [magic: i64 (offset -16)][len: i64 (offset -8)][utf8 bytes... '\0']
@@ -2477,12 +2497,141 @@ fn __rt_json_stream_filter_sum_i64(data: Slice<u8>, array_path: str, filter_key:
 }
 
 @trusted_rt
+fn __rt_ndjson_find_key_val(rp: Ptr<u8>, ls: i64, le: i64, kp: Ptr<u8>, kn: i64) -> i64 {
+    // Returns start offset right after ':' (skipping whitespace) for top-level `"key": value` in [ls..le), or -1.
+    var p = ls
+    while p < le {
+        // Find opening quote of key using memchr64 if span is large
+        var q: i64 = -1
+        while p + 64 <= le {
+            let m = __zl_hw_memchr64(rp.offset(p), 34)
+            if m != 0 { q = p + __zl_hw_ctz64(m); break }
+            p = p + 64
+        }
+        if q < 0 {
+            while p < le {
+                if ((rp.read(p) as i64) & 255) == 34 { q = p; break }
+                p = p + 1
+            }
+        }
+        if q < 0 { return -1 }
+        let ks = q + 1
+        // Match key if exact length fits before closing quote
+        if ks + kn < le && ((rp.read(ks + kn) as i64) & 255) == 34
+            && (kn == 0 || __zl_c_memcmp(rp.offset(ks), kp, kn as u64) == (0 as i32)) {
+            var cp = ks + kn + 1
+            while cp < le {
+                let b = (rp.read(cp) as i64) & 255
+                if b == 32 || b == 9 { cp = cp + 1 } else { break }
+            }
+            if cp < le && ((rp.read(cp) as i64) & 255) == 58 {
+                cp = cp + 1
+                while cp < le {
+                    let b = (rp.read(cp) as i64) & 255
+                    if b == 32 || b == 9 { cp = cp + 1 } else { break }
+                }
+                return cp
+            }
+        }
+        // Advance past closing quote of this string (respecting \" escapes)
+        p = ks
+        while p < le {
+            let b = (rp.read(p) as i64) & 255
+            if b == 92 { p = p + 2 }
+            else if b == 34 { p = p + 1; break }
+            else { p = p + 1 }
+        }
+    }
+    -1
+}
+
+@trusted_rt
+fn __rt_ndjson_line_boundary(rp: Ptr<u8>, n: i64, hint: i64) -> i64 {
+    if hint <= 0 { return 0 }
+    if hint >= n { return n }
+    var p = hint
+    while p + 64 <= n {
+        let m = __zl_hw_memchr64(rp.offset(p), 10)
+        if m != 0 { return p + __zl_hw_ctz64(m) + 1 }
+        p = p + 64
+    }
+    while p < n {
+        if ((rp.read(p) as i64) & 255) == 10 { return p + 1 }
+        p = p + 1
+    }
+    n
+}
+
+@trusted_rt
+fn __rt_json_ndjson_range_filter_sum_i64(data: Slice<u8>, start_hint: i64, end_hint: i64, filter_key: str, filter_val: str, sum_key: str) -> i64 {
+    let rp = data.as_ptr()
+    let n = data.len()
+    if n <= 0 || start_hint >= n || start_hint >= end_hint { return 0 }
+    let b0 = __rt_ndjson_line_boundary(rp, n, start_hint)
+    let b1 = __rt_ndjson_line_boundary(rp, n, end_hint)
+    if b0 >= b1 { return 0 }
+    let fkp = filter_key.as_ptr()
+    let fkn = str_len(filter_key)
+    let fvp = filter_val.as_ptr()
+    let fvn = str_len(filter_val)
+    let skp = sum_key.as_ptr()
+    let skn = str_len(sum_key)
+    var sum: i64 = 0
+    var ls: i64 = b0
+    var nl_mask: i64 = 0
+    var blk_start: i64 = b0
+    var blk: i64 = b0
+    while ls < b1 {
+        var le: i64 = -1
+        while le < 0 {
+            if nl_mask != 0 {
+                let hit = blk_start + __zl_hw_ctz64(nl_mask)
+                nl_mask = nl_mask & (nl_mask - 1)
+                if hit >= ls { le = hit }
+            } else if blk + 64 <= b1 {
+                blk_start = blk
+                nl_mask = __zl_hw_memchr64(rp.offset(blk), 10)
+                blk = blk + 64
+            } else {
+                var p = if blk > ls { blk } else { ls }
+                while p < b1 {
+                    if ((rp.read(p) as i64) & 255) == 10 { le = p; blk = p + 1; break }
+                    p = p + 1
+                }
+                if le < 0 { le = b1; blk = b1 }
+            }
+        }
+        if le > ls {
+            let vp = __rt_ndjson_find_key_val(rp, ls, le, fkp, fkn)
+            if vp >= 0 && vp + fvn + 2 <= le && ((rp.read(vp) as i64) & 255) == 34
+                && ((rp.read(vp + 1 + fvn) as i64) & 255) == 34
+                && (fvn == 0 || __zl_c_memcmp(rp.offset(vp + 1), fvp, fvn as u64) == (0 as i32)) {
+                var sp = __rt_ndjson_find_key_val(rp, ls, le, skp, skn)
+                if sp >= 0 && sp < le {
+                    var neg = false
+                    let c0 = (rp.read(sp) as i64) & 255
+                    if c0 == 45 { neg = true; sp = sp + 1 }
+                    var acc: i64 = 0
+                    var seen = false
+                    while sp < le {
+                        let d = (rp.read(sp) as i64) & 255
+                        if d >= 48 && d <= 57 { acc = acc * 10 + (d - 48); seen = true; sp = sp + 1 }
+                        else { break }
+                    }
+                    if seen {
+                        sum = sum + (if neg { 0 - acc } else { acc })
+                    }
+                }
+            }
+        }
+        ls = le + 1
+    }
+    sum
+}
+
+@trusted_rt
 fn __rt_json_par_ndjson_filter_sum_i64(data: Slice<u8>, filter_key: str, filter_val: str, sum_key: str) -> i64 {
-    let _ = data
-    let _ = filter_key
-    let _ = filter_val
-    let _ = sum_key
-    0
+    __rt_json_ndjson_range_filter_sum_i64(data, 0, data.len(), filter_key, filter_val, sum_key)
 }
 
 // ============================================================================

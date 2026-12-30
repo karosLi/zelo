@@ -1496,7 +1496,8 @@ fn parse_block(mut p: Parser, mut a: ast.Ast) -> i64 with ffi {
             continue
         }
         if k == tok.tok_kw_for() || (k == tok.tok_kw_par() && p_peek_kind(p, 1) == tok.tok_kw_for()) {
-            if k == tok.tok_kw_par() { p.pos = p.pos + 1 }
+            let is_par = k == tok.tok_kw_par()
+            if is_par { p.pos = p.pos + 1 }
             p.pos = p.pos + 1
             let var_sid = p_intern_cur(mut p, mut a)
             let _ = p_expect(mut p, mut a, tok.tok_kw_in(), "expected 'in' in for loop".as_ptr())
@@ -1510,7 +1511,8 @@ fn parse_block(mut p: Parser, mut a: ast.Ast) -> i64 with ffi {
                 end_e = ast.ast_add_node(mut a, ast.nk_binary(), ast.bop_add(), end_e, one_n, 0, sline)
             }
             let body = parse_block(mut p, mut a)
-            let nid = ast.ast_add_node(mut a, ast.nk_for(), var_sid, start_e, end_e, body, sline)
+            let fkind = if is_par { ast.nk_par_for() } else { ast.nk_for() }
+            let nid = ast.ast_add_node(mut a, fkind, var_sid, start_e, end_e, body, sline)
             rt.ibuf_push(mut stmts, nid)
             continue
         }

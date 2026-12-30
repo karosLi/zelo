@@ -774,7 +774,7 @@ fn sema_node(mut a: ast.Ast, mut s: Sema, nid: i64) -> i64 with ffi {
         let _ = sema_node(mut a, mut s, rt.ibuf_get(a.na, nid))
         let _ = sema_node(mut a, mut s, rt.ibuf_get(a.nb, nid))
         out_ty = ast.ty_void()
-    } else if k == ast.nk_for() {
+    } else if k == ast.nk_for() || k == ast.nk_par_for() {
         let vname = rt.ibuf_get(a.na, nid)
         let _ = sema_node(mut a, mut s, rt.ibuf_get(a.nb, nid))
         let _ = sema_node(mut a, mut s, rt.ibuf_get(a.nc, nid))
