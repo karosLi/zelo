@@ -802,6 +802,35 @@ fn emit_ir_finalize(mut e: Emitter, a: ast.Ast, emit_main: bool, mut out: RtByte
         rt.buf_push_str(mut e.fns, "  %r = call i64 @zl_main()\n")
         rt.buf_push_str(mut e.fns, "  %rc = trunc i64 %r to i32\n")
         rt.buf_push_str(mut e.fns, "  ret i32 %rc\n}\n\n")
+    } else if a.is_lib != 0 {
+        var has_calloc = false
+        var has_free = false
+        var xi: i64 = 0
+        while xi < a.ex_csym.len {
+            let cs = rt.ibuf_get(a.ex_csym, xi)
+            if tok.str_eq_cstr(a.pool, cs, "calloc".as_ptr()) { has_calloc = true }
+            if tok.str_eq_cstr(a.pool, cs, "free".as_ptr()) { has_free = true }
+            xi = xi + 1
+        }
+        if a.needs_std_runtime == 0 && !has_calloc {
+            rt.buf_push_str(mut e.globals, "declare ptr @calloc(i64, i64)\n")
+        }
+        if !has_free {
+            rt.buf_push_str(mut e.globals, "declare void @free(ptr)\n")
+        }
+        rt.buf_push_str(mut e.fns, "define void @zelo_lib_init() #0 {\nentry:\n  ret void\n}\n\n")
+        rt.buf_push_str(mut e.fns, "define ptr @zelo_alloc_unified(i64 %bytes) #0 {\nentry:\n")
+        if a.needs_std_runtime != 0 {
+            rt.buf_push_str(mut e.fns, "  %p = call ptr @zl___zl_vec_alloc_zeroed(i64 %bytes)\n  ret ptr %p\n}\n\n")
+        } else {
+            rt.buf_push_str(mut e.fns, "  %p = call ptr @calloc(i64 1, i64 %bytes)\n  ret ptr %p\n}\n\n")
+        }
+        rt.buf_push_str(mut e.fns, "define void @zelo_free_unified(ptr %p) #0 {\nentry:\n  call void @free(ptr %p)\n  ret void\n}\n\n")
+        rt.buf_push_str(mut e.fns, "define void @zelo_gpu_sync() #0 {\nentry:\n")
+        if a.needs_metal != 0 {
+            rt.buf_push_str(mut e.fns, "  call void @zl_gpu_sync()\n")
+        }
+        rt.buf_push_str(mut e.fns, "  ret void\n}\n\n")
     }
     if a.target_os == 0 && a.target_arch == 0 {
         rt.buf_push_str(mut e.fns, "attributes #0 = { nounwind \"target-cpu\"=\"apple-m4\" \"target-features\"=\"+neon,+crc,+sha2,+aes,+lse,+fullfp16,+dotprod\" }\n")

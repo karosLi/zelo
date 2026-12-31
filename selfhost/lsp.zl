@@ -1028,7 +1028,7 @@ fn lsp_emit_vscode_ext(dir: Ptr<u8>) -> i64 with ffi {
     rt.buf_push_cstr(mut p_pkg, dir)
     rt.buf_push_str(mut p_pkg, "/package.json")
     rt.buf_push_u8(mut p_pkg, 0 as u8)
-    let pkg_json = "{\n  \"name\": \"zelo-lsp\",\n  \"displayName\": \"Zelo Language Server\",\n  \"version\": \"0.4.0\",\n  \"engines\": { \"vscode\": \"^1.85.0\" },\n  \"activationEvents\": [\"onLanguage:zelo\"],\n  \"main\": \"./extension.js\",\n  \"contributes\": {\n    \"languages\": [{ \"id\": \"zelo\", \"extensions\": [\".zl\"] }]\n  }\n}\n"
+    let pkg_json = "{\n  \"name\": \"zelo-lsp\",\n  \"displayName\": \"Zelo Language Server\",\n  \"version\": \"0.5.0\",\n  \"engines\": { \"vscode\": \"^1.85.0\" },\n  \"activationEvents\": [\"onLanguage:zelo\"],\n  \"main\": \"./extension.js\",\n  \"contributes\": {\n    \"languages\": [{ \"id\": \"zelo\", \"extensions\": [\".zl\"] }]\n  }\n}\n"
     let _ = rt.write_file(p_pkg.data.as_const(), pkg_json.as_ptr(), rt.cstr_len(pkg_json.as_ptr()))
     rt.buf_free(mut p_pkg)
 
@@ -1107,7 +1107,7 @@ fn run_lsp_cli() -> i64 with ffi {
             rt.buf_push_str(mut resp, "{\"jsonrpc\":\"2.0\",\"id\":")
             var k: i64 = 0
             while k < id_raw.len { rt.buf_push_u8(mut resp, rt.buf_get_u8(id_raw, k)); k = k + 1 }
-            rt.buf_push_str(mut resp, ",\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"documentSymbolProvider\":true,\"inlayHintProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\",\":\"]}},\"serverInfo\":{\"name\":\"zeloc-lsp\",\"version\":\"0.4.0\"}}}")
+            rt.buf_push_str(mut resp, ",\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"documentSymbolProvider\":true,\"inlayHintProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\",\":\"]}},\"serverInfo\":{\"name\":\"zeloc-lsp\",\"version\":\"0.5.0\"}}}")
             lsp_emit_frame(resp, mut out_all, !is_batch)
             rt.buf_free(mut resp)
         } else if lsp_buf_eq_cstr(method, "textDocument/didOpen".as_ptr()) {

@@ -448,6 +448,7 @@ fn instantiate_fn(mut a: ast.Ast, tmpl_fi: i64, msid: i64, targs: RtI64Buf) -> i
     rt.ibuf_push(mut a.fn_ret, new_ret)
     rt.ibuf_push(mut a.fn_ffi, rt.ibuf_get(a.fn_ffi, tmpl_fi))
     rt.ibuf_push(mut a.fn_trusted_rt, rt.ibuf_get(a.fn_trusted_rt, tmpl_fi))
+    rt.ibuf_push(mut a.fn_pub, 0)
     rt.ibuf_push(mut a.fn_caps, rt.ibuf_get(a.fn_caps, tmpl_fi))
     rt.ibuf_push(mut a.fn_body, new_body)
     rt.ibuf_push(mut a.fn_req_start, 0)

@@ -25,6 +25,8 @@ find_llvm_lib() {
             /usr/lib/x86_64-linux-gnu/libLLVM-22.so.1 \
             /usr/lib/x86_64-linux-gnu/libLLVM-21.so.1 \
             /usr/lib/x86_64-linux-gnu/libLLVM-20.so.1 \
+            /usr/lib/x86_64-linux-gnu/libLLVM-19.so.1 \
+            /usr/lib/x86_64-linux-gnu/libLLVM-18.so.1 \
             /usr/lib/aarch64-linux-gnu/libLLVM-22.so.1 \
             /usr/lib/aarch64-linux-gnu/libLLVM-21.so.1 \
             /usr/lib/aarch64-linux-gnu/libLLVM-20.so.1 \

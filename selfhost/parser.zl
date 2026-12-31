@@ -1670,7 +1670,7 @@ fn parse_use_decl(mut p: Parser, mut a: ast.Ast) with ffi {
     ast.ast_err(mut a, line, "E0113".as_ptr(), "unsupported use declaration".as_ptr())
 }
 
-fn parse_fn_decl(mut p: Parser, mut a: ast.Ast, trusted_rt: i64, impl_type_sid: i64, impl_self_ty: i64, impl_tp_start: i64, impl_tp_len: i64) with ffi {
+fn parse_fn_decl(mut p: Parser, mut a: ast.Ast, trusted_rt: i64, is_pub: i64, impl_type_sid: i64, impl_self_ty: i64, impl_tp_start: i64, impl_tp_len: i64) with ffi {
     let _ = p_expect(mut p, mut a, tok.tok_kw_fn(), "expected 'fn'".as_ptr())
     let orig_sid = p_intern_cur(mut p, mut a)
     let saved_tp = p.tparams.len
@@ -1745,6 +1745,7 @@ fn parse_fn_decl(mut p: Parser, mut a: ast.Ast, trusted_rt: i64, impl_type_sid: 
     rt.ibuf_push(mut a.fn_ret, ret)
     rt.ibuf_push(mut a.fn_ffi, has_ffi)
     rt.ibuf_push(mut a.fn_trusted_rt, trusted_rt)
+    rt.ibuf_push(mut a.fn_pub, if impl_type_sid == 0 { is_pub } else { 0 })
     rt.ibuf_push(mut a.fn_caps, cap_mask)
     rt.ibuf_push(mut a.fn_body, body)
     rt.ibuf_push(mut a.fn_req_start, req_start)
@@ -1781,7 +1782,7 @@ fn parse_top_items(mut p: Parser, mut a: ast.Ast) with ffi {
             }
         }
 
-        let _ = p_eat(mut p, tok.tok_kw_pub())
+        let is_pub: i64 = if p_eat(mut p, tok.tok_kw_pub()) { 1 } else { 0 }
         let k = p_kind(p)
 
         if k == tok.tok_kw_effect() {
@@ -1825,6 +1826,7 @@ fn parse_top_items(mut p: Parser, mut a: ast.Ast) with ffi {
                         rt.ibuf_push(mut a.fn_ret, ret)
                         rt.ibuf_push(mut a.fn_ffi, 0)
                         rt.ibuf_push(mut a.fn_trusted_rt, 0)
+                        rt.ibuf_push(mut a.fn_pub, 0)
                         rt.ibuf_push(mut a.fn_caps, 0)
                         rt.ibuf_push(mut a.fn_body, body)
                         rt.ibuf_push(mut a.fn_req_start, 0)
@@ -1966,6 +1968,7 @@ fn parse_top_items(mut p: Parser, mut a: ast.Ast) with ffi {
             rt.ibuf_push(mut a.fn_ret, tbl_ty)
             rt.ibuf_push(mut a.fn_ffi, 0)
             rt.ibuf_push(mut a.fn_trusted_rt, 0)
+            rt.ibuf_push(mut a.fn_pub, 0)
             rt.ibuf_push(mut a.fn_caps, 0)
             rt.ibuf_push(mut a.fn_body, z_body)
             rt.ibuf_push(mut a.fn_req_start, 0)
@@ -1994,6 +1997,7 @@ fn parse_top_items(mut p: Parser, mut a: ast.Ast) with ffi {
             rt.ibuf_push(mut a.fn_ret, ast.ty_i64())
             rt.ibuf_push(mut a.fn_ffi, 0)
             rt.ibuf_push(mut a.fn_trusted_rt, 0)
+            rt.ibuf_push(mut a.fn_pub, 0)
             rt.ibuf_push(mut a.fn_caps, 0)
             rt.ibuf_push(mut a.fn_body, l_body)
             rt.ibuf_push(mut a.fn_req_start, 0)
@@ -2110,7 +2114,7 @@ fn parse_top_items(mut p: Parser, mut a: ast.Ast) with ffi {
                 }
                 let _ = p_eat(mut p, tok.tok_kw_pub())
                 if p_kind(p) == tok.tok_kw_fn() {
-                    parse_fn_decl(mut p, mut a, m_trusted, type_sid, self_ty, tp_start, tp_len)
+                    parse_fn_decl(mut p, mut a, m_trusted, 0, type_sid, self_ty, tp_start, tp_len)
                 } else {
                     ast.ast_err(mut a, p_line(p), "E0104".as_ptr(), "expected 'fn' inside impl block".as_ptr())
                     p.pos = p.pos + 1
@@ -2137,7 +2141,7 @@ fn parse_top_items(mut p: Parser, mut a: ast.Ast) with ffi {
             continue
         }
         if k == tok.tok_kw_fn() {
-            parse_fn_decl(mut p, mut a, trusted_rt, 0, -1, 0, 0)
+            parse_fn_decl(mut p, mut a, trusted_rt, is_pub, 0, -1, 0, 0)
             continue
         }
 

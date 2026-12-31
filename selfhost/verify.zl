@@ -1698,12 +1698,17 @@ fn compute_reachable_fns(mut a: ast.Ast) with ffi {
         if rt.ibuf_get(a.fn_tparam_len, s) == 0 {
             let fmod = rt.ibuf_get(a.fn_mod, s)
             let nsid = rt.ibuf_get(a.fn_name, s)
-            if fmod == 0
-                || tok.str_eq_cstr(a.pool, nsid, "main".as_ptr())
+            let is_root_mod0 = if a.is_lib != 0 {
+                fmod == 0 && rt.ibuf_get(a.fn_pub, s) != 0
+            } else {
+                fmod == 0 || tok.str_eq_cstr(a.pool, nsid, "main".as_ptr())
+            }
+            if is_root_mod0
                 || tok.str_eq_cstr(a.pool, nsid, "str_len".as_ptr())
                 || tok.str_eq_cstr(a.pool, nsid, "str_eq".as_ptr())
                 || tok.str_eq_cstr(a.pool, nsid, "str_cmp".as_ptr())
                 || tok.str_eq_cstr(a.pool, nsid, "str_concat".as_ptr())
+                || (a.is_lib != 0 && a.needs_std_runtime != 0 && tok.str_eq_cstr(a.pool, nsid, "__zl_vec_alloc_zeroed".as_ptr()))
                 || (a.needs_metal != 0 && tok.str_eq_cstr(a.pool, nsid, "gpu_sync".as_ptr()))
                 || sid_starts_with_zl_rt(a, nsid) {
                 mark_fn_reach(mut a, s, mut work)

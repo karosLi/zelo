@@ -52,6 +52,14 @@ sh bootstrap/bootstrap.sh --verify
 # 6. Pure-Zelo Language Server (stdio LSP 3.17) & Linux cross-target ELF64 object emit
 ./build/zeloc lsp --emit-vscode /tmp/zelo-vscode-lsp
 ./build/zeloc build --release --emit-obj --target linux-x64 examples/tail_lcg.zl -o /tmp/tail_lcg_x64.o
+
+# 7. Zero-config project workflow (zelo.toml)
+./build/zeloc init hello_zelo && cd hello_zelo
+../build/zeloc check && ../build/zeloc test && ../build/zeloc build && ../build/zeloc run
+
+# 8. C ABI shared library export + auto-generated C99 header & C# P/Invoke bindings
+./build/zeloc build --lib --release examples/c_abi_embed/kernel.zl \
+  -o /tmp/libkernel.dylib --emit-header /tmp/libkernel.h --emit-csharp /tmp/libkernel.cs
 ```
 
 ---

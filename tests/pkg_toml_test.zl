@@ -1,0 +1,63 @@
+// tests/pkg_toml_test.zl
+// End-to-end test for `zelo.toml` zero-config project workflow (`init`, `check`, `test`, `build`, `run`).
+
+use std.str
+
+@link_name("system")
+extern "C" fn sys_run(cmd: Ptr<u8>) -> i32
+
+@link_name("access")
+extern "C" fn c_access(path: Ptr<u8>, mode: i32) -> i32
+
+@trusted_rt
+fn run_sh(cmd: str) -> i32 {
+    sys_run(cmd.as_ptr())
+}
+
+@trusted_rt
+fn path_exists(p: str) -> bool {
+    c_access(p.as_ptr(), 0 as i32) == (0 as i32)
+}
+
+@trusted_rt
+fn t_read_all(path: str) -> str {
+    let fd = __zl_c_open(path.as_ptr(), 0 as i32)
+    if fd < (0 as i32) { return "" }
+    let sz = __zl_c_lseek(fd, 0, 2 as i32)
+    let _ = __zl_c_lseek(fd, 0, 0 as i32)
+    if sz <= 0 { let _ = __zl_c_close(fd); return "" }
+    let out = __zl_str_alloc_with_len(sz)
+    let n = __zl_c_read(fd, out, sz as u64)
+    let _ = __zl_c_close(fd)
+    out.write(if n > 0 { n } else { 0 }, 0 as u8)
+    str_from_ptr(out.as_const())
+}
+
+fn test_zelo_toml_bin_and_lib() {
+    let app_dir = "/tmp/zelo_pkg_demo_app"
+    let lib_dir = "/tmp/zelo_pkg_demo_lib"
+    let _ = run_sh(f"rm -rf {app_dir} {lib_dir}")
+
+    assert(run_sh(f"./build/zeloc init {app_dir}") == (0 as i32))
+    assert(path_exists(f"{app_dir}/zelo.toml"))
+    assert(path_exists(f"{app_dir}/src/main.zl"))
+    assert(path_exists(f"{app_dir}/tests/basic_test.zl"))
+
+    let wf_cmd = f"Z=$(pwd)/build/zeloc && cd {app_dir} && $Z check && $Z test --no-cache && $Z build --no-cache && ./build/zelo_pkg_demo_app > /tmp/zelo_pkg_out.txt && $Z run --no-cache > /tmp/zelo_pkg_run.txt"
+    assert(run_sh(wf_cmd) == (0 as i32))
+    let out1 = t_read_all("/tmp/zelo_pkg_out.txt")
+    let out2 = t_read_all("/tmp/zelo_pkg_run.txt")
+    assert(str.find(out1, "hello from zelo", 0) >= 0)
+    assert(str.find(out2, "hello from zelo", 0) >= 0)
+
+    assert(run_sh(f"./build/zeloc init --lib {lib_dir}") == (0 as i32))
+    assert(path_exists(f"{lib_dir}/zelo.toml"))
+    assert(path_exists(f"{lib_dir}/src/lib.zl"))
+    let lib_cmd = f"Z=$(pwd)/build/zeloc && cd {lib_dir} && $Z check && $Z test --no-cache && $Z build --no-cache"
+    assert(run_sh(lib_cmd) == (0 as i32))
+    let has_so = path_exists(f"{lib_dir}/build/libzelo_pkg_demo_lib.so")
+    let has_dylib = path_exists(f"{lib_dir}/build/libzelo_pkg_demo_lib.dylib")
+    assert(has_so || has_dylib)
+
+    let _ = run_sh(f"rm -rf {app_dir} {lib_dir} /tmp/zelo_pkg_out.txt /tmp/zelo_pkg_run.txt")
+}

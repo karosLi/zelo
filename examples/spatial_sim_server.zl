@@ -172,7 +172,7 @@ fn build_index_html() -> str {
     + "button.on{background:#163b52;border-color:#53d8fb;color:#7df9ff}"
     + "canvas{border:1px solid #233252;border-radius:8px;box-shadow:0 0 32px rgba(32,128,255,.18);cursor:crosshair}"
     + "#hud{background:#0d1424;border:1px solid #1f2d4a;border-radius:6px;padding:6px 12px;color:#9fc2f8}</style></head>"
-    + "<body><h1>ZELO v0.4.0 &middot; 100,000-UNIT SPATIAL WASM (ZERO-LLVM)</h1>"
+    + "<body><h1>ZELO v0.5.0 &middot; 100,000-UNIT SPATIAL WASM (ZERO-LLVM)</h1>"
     + "<div class='row'>"
     + "<button id='u25'>25k</button><button id='u50'>50k</button><button id='u100' class='on'>100k</button>"
     + "<button id='m0' class='on'>Target Lock</button><button id='m1'>Vortex</button><button id='m2'>Shockwave</button>"

@@ -217,6 +217,7 @@ struct Ast {
     fn_ret: RtI64Buf,
     fn_ffi: RtI64Buf,
     fn_trusted_rt: RtI64Buf,
+    fn_pub: RtI64Buf,
     fn_caps: RtI64Buf,
     fn_body: RtI64Buf,
     fn_req_start: RtI64Buf,
@@ -243,6 +244,7 @@ struct Ast {
     needs_std_runtime: i64,
     needs_metal: i64,
     uses_std_rt: i64,
+    is_lib: i64,
     exe_path: i64,
 
     // Target platform (os: 0=macos, 1=linux, -1=portable; arch: 0=arm64, 1=x86_64)
@@ -359,6 +361,7 @@ fn ast_new() -> Ast with ffi {
         fn_ret: rt.ibuf_new(256),
         fn_ffi: rt.ibuf_new(256),
         fn_trusted_rt: rt.ibuf_new(256),
+        fn_pub: rt.ibuf_new(256),
         fn_caps: rt.ibuf_new(256),
         fn_body: rt.ibuf_new(256),
         fn_req_start: rt.ibuf_new(256),
@@ -377,6 +380,7 @@ fn ast_new() -> Ast with ffi {
         needs_std_runtime: 0,
         needs_metal: 0,
         uses_std_rt: 0,
+        is_lib: 0,
         exe_path: 0,
         target_os: 0,
         target_arch: 0,
@@ -500,6 +504,7 @@ fn ast_free(mut a: Ast) with ffi {
     rt.ibuf_free(mut a.fn_ret)
     rt.ibuf_free(mut a.fn_ffi)
     rt.ibuf_free(mut a.fn_trusted_rt)
+    rt.ibuf_free(mut a.fn_pub)
     rt.ibuf_free(mut a.fn_caps)
     rt.ibuf_free(mut a.fn_body)
     rt.ibuf_free(mut a.fn_req_start)

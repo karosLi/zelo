@@ -4166,10 +4166,11 @@ fn emit_module_ir(a: ast.Ast, mut out: RtByteBuf) with ffi {
             fi = fi + 1
             continue
         }
-        emit_fn_def(mut e, a, fi, "define internal ")
+        let is_export = a.is_lib != 0 && rt.ibuf_get(a.fn_mod, fi) == 0 && rt.ibuf_get(a.fn_pub, fi) != 0
+        emit_fn_def(mut e, a, fi, if is_export { "define " } else { "define internal " })
         fi = fi + 1
     }
-    irb.emit_ir_finalize(mut e, a, true, mut out)
+    irb.emit_ir_finalize(mut e, a, a.is_lib == 0, mut out)
     irb.em_free(mut e)
 }
 

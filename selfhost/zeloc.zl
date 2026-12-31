@@ -13,7 +13,7 @@ use ./tools as tools
 use ./arch as arch
 use ./lsp as lsp
 
-// Stage 2 Pure-Zelo Self-Hosting Compiler CLI (`zeloc` v0.4.0).
+// Stage 2 Pure-Zelo Self-Hosting Compiler CLI (`zeloc` v0.5.0).
 // Features:
 //   - Large-struct const-ptr ABI & dead-function reachability pruning
 //   - 2-tier stat-manifest + content-addressed artifact cache (APFS clonefile)
@@ -60,6 +60,9 @@ fn link_object_files_multi(
         let cc_prog = if !cc_env.is_null() && rt.cstr_len(cc_env) > 0 { cc_env } else { "/usr/bin/cc".as_ptr() }
         var argv_buf = rt.buf_new(512 + obj_ptrs.len * 8 + a.link_libs.len * 16)
         argv_push(mut argv_buf, cc_prog)
+        if a.is_lib != 0 {
+            argv_push(mut argv_buf, "-shared".as_ptr())
+        }
         argv_push(mut argv_buf, "-Wl,--gc-sections".as_ptr())
         argv_push(mut argv_buf, "-Wl,--build-id=sha1".as_ptr())
         argv_push(mut argv_buf, "-s".as_ptr())
@@ -136,6 +139,9 @@ fn link_object_files_multi(
     argv_push(mut argv_buf, "26.0.0".as_ptr())
     argv_push(mut argv_buf, "-syslibroot".as_ptr())
     argv_push(mut argv_buf, sdk)
+    if a.is_lib != 0 {
+        argv_push(mut argv_buf, "-dylib".as_ptr())
+    }
     argv_push(mut argv_buf, "-dead_strip".as_ptr())
     argv_push(mut argv_buf, "-S".as_ptr())
     argv_push(mut argv_buf, "-o".as_ptr())
@@ -237,7 +243,7 @@ fn is_env_no_cache() -> bool with ffi {
 
 fn hash_compiler_fingerprint(st4: MutPtr<u64>, mode_tag: i64) with ffi {
     rt.hash256_init(st4)
-    let ver = "zeloc-v0.4.0-xplat-lsp-wasm".as_ptr()
+    let ver = "zeloc-v0.5.0-cabi-pkg-llm".as_ptr()
     rt.hash256_update(st4, ver, rt.cstr_len(ver))
     rt.hash256_u64(st4, mode_tag as u64)
     var st_info = rt.buf_new(32)
@@ -714,14 +720,15 @@ fn print_usage() with ffi {
     rt.println_s("Usage:")
     rt.println_s("  zeloc --version")
     rt.println_s("  zeloc arch [--enforce]")
-    rt.println_s("  zeloc check <input.zl>")
-    rt.println_s("  zeloc proofs <input.zl>")
+    rt.println_s("  zeloc init [dir] [--lib]")
+    rt.println_s("  zeloc check [input.zl]")
+    rt.println_s("  zeloc proofs [input.zl]")
     rt.println_s("  zeloc fmt [--check] <file.zl>")
     rt.println_s("  zeloc lsp [--batch <in> -o <out> | --emit-vscode <dir>]")
-    rt.println_s("  zeloc test [--dev|--release] [--no-cache] [--backend auto|arm64|llvm] <file_or_dir> [...]")
+    rt.println_s("  zeloc test [--dev|--release] [--no-cache] [--backend auto|arm64|llvm] [file_or_dir ...]")
     rt.println_s("  zeloc emit-ir [--portable] [--target host|macos-arm64|linux-x64|linux-arm64] <input.zl> [-o <out.ll>]")
-    rt.println_s("  zeloc build [--release|--dev] [--no-cache] [--lto] [--emit-obj] [--no-c-runtime] [--target host|macos-arm64|linux-x64|linux-arm64|wasm32] <input.zl> -o <out>")
-    rt.println_s("  zeloc run [--release|--dev] [--no-cache] [--backend auto|arm64|llvm] <input.zl> [--] [args...]")
+    rt.println_s("  zeloc build [--release|--dev] [--lib] [--emit-header <h>] [--emit-csharp <cs>] [--no-cache] [--lto] [--emit-obj] [--no-c-runtime] [--target host|macos-arm64|linux-x64|linux-arm64|wasm32] [input.zl] [-o <out>]")
+    rt.println_s("  zeloc run [--release|--dev] [--no-cache] [--backend auto|arm64|llvm] [input.zl] [--] [args...]")
 }
 
 fn target_triple_for(os_id: i64, arch_id: i64) -> Ptr<u8> with ffi {
@@ -790,7 +797,7 @@ fn main() -> i64 with ffi {
     }
     let cmd = rt.argv_cstr(1)
     if cstr_eq(cmd, "--version".as_ptr()) || cstr_eq(cmd, "-V".as_ptr()) {
-        rt.println_s("zeloc 0.4.0 (stage2 pure-zelo 5-ring clean-arch, lsp-3.17, linux-x64-arm64, std-spatial-2d, arm64-map-jit, lazy-dfa-regex, strict-ieee754-simd, metal4-q8_1-msl, octagon-dbm, llvm-22, wasm32)")
+        rt.println_s("zeloc 0.5.0 (stage2 pure-zelo 5-ring clean-arch, cabi-lib, zelo-toml, lsp-3.17, linux-x64-arm64, std-spatial-2d, arm64-map-jit, lazy-dfa-regex, strict-ieee754-simd, metal4-q8_1-msl, octagon-dbm, llvm-22, wasm32)")
         return 0
     }
     if cstr_eq(cmd, "arch".as_ptr()) {
@@ -802,6 +809,21 @@ fn main() -> i64 with ffi {
     }
     if cstr_eq(cmd, "lsp".as_ptr()) {
         return lsp.run_lsp_cli()
+    }
+    if cstr_eq(cmd, "init".as_ptr()) {
+        var init_dir = Ptr<u8>::null()
+        var init_lib = false
+        var ii: i64 = 2
+        while ii < argc {
+            let arg = rt.argv_cstr(ii)
+            if cstr_eq(arg, "--lib".as_ptr()) {
+                init_lib = true
+            } else if init_dir.is_null() {
+                init_dir = arg
+            }
+            ii = ii + 1
+        }
+        return tools.tool_init_project(init_dir, init_lib)
     }
 
     if cstr_eq(cmd, "fmt".as_ptr()) {
@@ -853,10 +875,18 @@ fn main() -> i64 with ffi {
             }
             ti = ti + 1
         }
+        var man_t = tools.tool_load_manifest("zelo.toml".as_ptr())
         if target_ptrs.len == 0 {
-            rt.ibuf_free(mut target_ptrs)
-            print_usage()
-            return 1
+            if man_t.found {
+                rt.ibuf_push(mut target_ptrs, man_t.test_dir.data.addr())
+            } else if rt.is_dir("tests".as_ptr()) {
+                rt.ibuf_push(mut target_ptrs, "tests".as_ptr().addr())
+            } else {
+                tools.tool_manifest_free(mut man_t)
+                rt.ibuf_free(mut target_ptrs)
+                print_usage()
+                return 1
+            }
         }
         var overall_rc: i64 = 0
         var i: i64 = 0
@@ -884,33 +914,40 @@ fn main() -> i64 with ffi {
             i = i + 1
         }
         rt.ibuf_free(mut target_ptrs)
+        tools.tool_manifest_free(mut man_t)
         return overall_rc
     }
 
     if cstr_eq(cmd, "check".as_ptr()) {
-        if argc < 3 {
+        var man_c = tools.tool_load_manifest("zelo.toml".as_ptr())
+        var input_path = if argc >= 3 { rt.argv_cstr(2) } else if man_c.found { man_c.entry.data.as_const() } else { Ptr<u8>::null() }
+        if input_path.is_null() {
+            tools.tool_manifest_free(mut man_c)
             print_usage()
             return 1
         }
-        let input_path = rt.argv_cstr(2)
         var a = ast.ast_new()
         let rc = compile_frontend(input_path, mut a, false, false)
         ast.ast_free(mut a)
+        tools.tool_manifest_free(mut man_c)
         return rc
     }
 
     if cstr_eq(cmd, "proofs".as_ptr()) {
-        if argc < 3 {
+        var man_p = tools.tool_load_manifest("zelo.toml".as_ptr())
+        var input_path = if argc >= 3 { rt.argv_cstr(2) } else if man_p.found { man_p.entry.data.as_const() } else { Ptr<u8>::null() }
+        if input_path.is_null() {
+            tools.tool_manifest_free(mut man_p)
             print_usage()
             return 1
         }
-        let input_path = rt.argv_cstr(2)
         var a = ast.ast_new()
         let rc = compile_frontend(input_path, mut a, false, false)
         if rc == 0 {
             print_proofs_summary(a)
         }
         ast.ast_free(mut a)
+        tools.tool_manifest_free(mut man_p)
         return rc
     }
 
@@ -978,8 +1015,11 @@ fn main() -> i64 with ffi {
 
     if cstr_eq(cmd, "build".as_ptr()) || cstr_eq(cmd, "run".as_ptr()) {
         let is_run = cstr_eq(cmd, "run".as_ptr())
+        var man = tools.tool_load_manifest("zelo.toml".as_ptr())
         var is_dev = false
+        var mode_explicit = false
         var is_wasm = false
+        var is_lib = false
         var no_c_rt = false
         var no_cache = is_env_no_cache()
         var single_tu = false
@@ -989,14 +1029,22 @@ fn main() -> i64 with ffi {
         var backend_mode: i64 = 0 // 0=auto, 1=arm64, 2=llvm
         var input_path = Ptr<u8>::null()
         var out_path = Ptr<u8>::null()
+        var emit_header_path = Ptr<u8>::null()
+        var emit_csharp_path = Ptr<u8>::null()
         var prog_args = rt.buf_new(64)
         var prog_argc: i64 = 0
         var after_sep = false
         var i: i64 = 2
         while i < argc {
             let arg = rt.argv_cstr(i)
+            if is_run && after_sep {
+                argv_push(mut prog_args, arg)
+                prog_argc = prog_argc + 1
+                i = i + 1
+                continue
+            }
             if is_run && !input_path.is_null() {
-                if !after_sep && cstr_eq(arg, "--".as_ptr()) {
+                if cstr_eq(arg, "--".as_ptr()) {
                     after_sep = true
                     i = i + 1
                     continue
@@ -1006,10 +1054,27 @@ fn main() -> i64 with ffi {
                 i = i + 1
                 continue
             }
-            if cstr_eq(arg, "--release".as_ptr()) { is_dev = false; i = i + 1; continue }
-            if cstr_eq(arg, "--dev".as_ptr()) { is_dev = true; i = i + 1; continue }
+            if is_run && input_path.is_null() && cstr_eq(arg, "--".as_ptr()) {
+                if man.found { input_path = man.entry.data.as_const() }
+                after_sep = true
+                i = i + 1
+                continue
+            }
+            if cstr_eq(arg, "--release".as_ptr()) { is_dev = false; mode_explicit = true; i = i + 1; continue }
+            if cstr_eq(arg, "--dev".as_ptr()) { is_dev = true; mode_explicit = true; i = i + 1; continue }
+            if cstr_eq(arg, "--lib".as_ptr()) { is_lib = true; i = i + 1; continue }
             if cstr_eq(arg, "--no-cache".as_ptr()) { no_cache = true; i = i + 1; continue }
             if cstr_eq(arg, "--emit-obj".as_ptr()) { emit_obj = true; i = i + 1; continue }
+            if cstr_eq(arg, "--emit-header".as_ptr()) && i + 1 < argc {
+                emit_header_path = rt.argv_cstr(i + 1)
+                i = i + 2
+                continue
+            }
+            if cstr_eq(arg, "--emit-csharp".as_ptr()) && i + 1 < argc {
+                emit_csharp_path = rt.argv_cstr(i + 1)
+                i = i + 2
+                continue
+            }
             if cstr_eq(arg, "--lto".as_ptr()) || cstr_eq(arg, "--single-tu".as_ptr()) {
                 single_tu = true
                 i = i + 1
@@ -1048,15 +1113,37 @@ fn main() -> i64 with ffi {
             }
             i = i + 1
         }
+        if input_path.is_null() && man.found {
+            input_path = man.entry.data.as_const()
+            if !is_run && !is_lib && man.is_lib { is_lib = true }
+            if !mode_explicit { is_dev = !man.is_release }
+            if !is_run && out_path.is_null() {
+                out_path = man.out.data.as_const()
+                tools.tool_ensure_parent_dir(out_path)
+            }
+            if emit_header_path.is_null() && man.emit_header.len > 1 {
+                emit_header_path = man.emit_header.data.as_const()
+                tools.tool_ensure_parent_dir(emit_header_path)
+            }
+            if emit_csharp_path.is_null() && man.emit_csharp.len > 1 {
+                emit_csharp_path = man.emit_csharp.data.as_const()
+                tools.tool_ensure_parent_dir(emit_csharp_path)
+            }
+        }
         if input_path.is_null() {
+            tools.tool_manifest_free(mut man)
             rt.buf_free(mut prog_args)
             print_usage()
             return 1
         }
         if !is_run && out_path.is_null() {
+            tools.tool_manifest_free(mut man)
             rt.buf_free(mut prog_args)
             rt.println_s("zeloc: missing -o <out_bin>")
             return 1
+        }
+        if is_lib {
+            single_tu = true
         }
 
         let pipeline = if is_dev { "globaldce,default<O0>".as_ptr() } else { "globaldce,default<O3>".as_ptr() }
@@ -1068,6 +1155,7 @@ fn main() -> i64 with ffi {
         if backend_mode == 1 { mode_tag = mode_tag + 160 }
         if backend_mode == 2 { mode_tag = mode_tag + 320 }
         if emit_obj { mode_tag = mode_tag + 640 }
+        if is_lib { mode_tag = mode_tag + 1280 }
         mode_tag = mode_tag + (req_os * 2048) + (req_arch * 4096)
 
         var mkey_hex = rt.buf_new(72)
@@ -1075,7 +1163,7 @@ fn main() -> i64 with ffi {
         var art_hex = rt.buf_new(72)
 
         // Tier-0 Stat-Manifest Fast Path (< 2 ms warm build / ~3 ms warm JIT run!)
-        if !is_wasm && !emit_obj && !no_cache {
+        if !is_wasm && !emit_obj && !no_cache && emit_header_path.is_null() && emit_csharp_path.is_null() {
             build_manifest_key_hex(input_path, mode_tag, mut mkey_hex)
             build_cache_path(if is_run { "man_r_" } else { "man_b_" }, mkey_hex, ".txt", mut man_path)
             if check_stat_manifest(man_path.data.as_const(), mut art_hex, is_run) {
@@ -1136,13 +1224,27 @@ fn main() -> i64 with ffi {
         var a = ast.ast_new()
         a.target_os = req_os
         a.target_arch = req_arch
+        a.is_lib = if is_lib { 1 } else { 0 }
         if compile_frontend(input_path, mut a, is_wasm, no_c_rt) != 0 {
             ast.ast_free(mut a)
+            tools.tool_manifest_free(mut man)
             rt.buf_free(mut art_hex)
             rt.buf_free(mut man_path)
             rt.buf_free(mut mkey_hex)
             rt.buf_free(mut prog_args)
             return 1
+        }
+        if !emit_header_path.is_null() {
+            var hbuf = rt.buf_new(2048)
+            tools.tool_emit_c_header(a, mut hbuf)
+            let _ = rt.write_file(emit_header_path, hbuf.data.as_const(), hbuf.len)
+            rt.buf_free(mut hbuf)
+        }
+        if !emit_csharp_path.is_null() {
+            var csbuf = rt.buf_new(2048)
+            tools.tool_emit_csharp_bindings(a, out_path, mut csbuf)
+            let _ = rt.write_file(emit_csharp_path, csbuf.data.as_const(), csbuf.len)
+            rt.buf_free(mut csbuf)
         }
 
         if is_wasm {

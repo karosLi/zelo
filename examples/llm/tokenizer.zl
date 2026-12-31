@@ -254,6 +254,43 @@ fn bpe_encode_chat(
     bpe_encode_gpt2(user_prompt, tok_to_id, merge_rank, merge_to, mut out_ids)
 }
 
+/// Encodes a multi-turn conversation using ChatML when supported, else readable Role: Content turns.
+fn bpe_encode_messages(
+    roles: Vec<str>,
+    contents: Vec<str>,
+    tok_to_id: Map<str, i64>,
+    merge_rank: Map<i64, i64>,
+    merge_to: Map<i64, i64>,
+    bos_id: i64,
+    mut out_ids: Vec<i64>,
+) -> i64 {
+    let im_start = tok_to_id.get_or("<|im_start|>", -1)
+    let im_end = tok_to_id.get_or("<|im_end|>", -1)
+    let n = roles.len()
+    if im_start >= 0 && im_end >= 0 {
+        var i: i64 = 0
+        while i < n {
+            out_ids.push(im_start)
+            let _ = bpe_encode_gpt2(f"{roles[i]}\n{contents[i]}", tok_to_id, merge_rank, merge_to, mut out_ids)
+            out_ids.push(im_end)
+            let _ = bpe_encode_gpt2("\n", tok_to_id, merge_rank, merge_to, mut out_ids)
+            i += 1
+        }
+        out_ids.push(im_start)
+        let _ = bpe_encode_gpt2("assistant\n", tok_to_id, merge_rank, merge_to, mut out_ids)
+        return out_ids.len()
+    }
+    var joined = ""
+    var i: i64 = 0
+    while i < n {
+        if i > 0 { joined = joined + "\n" }
+        joined = joined + f"{roles[i]}: {contents[i]}"
+        i += 1
+    }
+    joined = joined + "\nassistant: "
+    bpe_encode(joined, tok_to_id, merge_rank, merge_to, bos_id, mut out_ids)
+}
+
 /// Decodes a sequence of token IDs back into UTF-8 text.
 fn bpe_decode(ids: Vec<i64>, start_idx: i64, id_to_tok: Vec<str>) -> str {
     var out = ""

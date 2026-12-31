@@ -10,6 +10,25 @@ Zelo follows clean `0.x` milestone versioning while evolving before `1.0`. Earli
 
 ---
 
+## [0.5.0] - 2027-01-01
+
+### C ABI Shared Library Export (`--lib`), `zelo.toml` Project Workflow, Metal 4 LLM Prefix KV-Cache & Web UI, and Pure-Zelo Docs
+
+- **C ABI Shared Library Export (`zeloc build --lib`, `--emit-header`, `--emit-csharp`)**:
+  - Tracked top-level `pub fn` visibility in `selfhost/ast.zl`, `selfhost/parser.zl`, and `selfhost/mono.zl`; updated reachability (`selfhost/verify.zl`) and linkage (`selfhost/ir_emit.zl`, `selfhost/ir_builder.zl`) to export `@zl_<name>` symbols alongside `zelo_lib_init`, `zelo_alloc_unified`, `zelo_free_unified`, and `zelo_gpu_sync` without `@main`.
+  - Added C99/C++ header (`--emit-header`) and C# `[DllImport]` (`--emit-csharp`) generators in `selfhost/tools.zl`, linked via `-dylib` (macOS) / `-shared` (Linux) in `selfhost/zeloc.zl`.
+  - Added `tests/c_abi_lib_test.zl` verifying real `cc` C99 host compile/link/run against the generated `.h` and `.dylib`/`.so` (with CPU-only kernel path on Linux).
+- **Zero-Config Project Workflow (`zelo.toml` + `zeloc init [--lib]`)**:
+  - Implemented Ring-1 `zelo.toml` manifest parser and `tool_init_project` in `selfhost/tools.zl` (zero Ring-3 imports).
+  - Enabled zero-argument `zeloc check`, `zeloc proofs`, `zeloc test`, `zeloc build`, and `zeloc run` inside directories containing `zelo.toml`; added `tests/pkg_toml_test.zl`.
+- **Metal 4 Local AI Server Upgrade (`examples/llm/{tokenizer,engine,openai_server}.zl`)**:
+  - Added multi-turn `bpe_encode_messages`, Prefix KV-Cache reuse (`engine_prefill_ex`, `engine_decode_step_ex`, `engine_reset_cache`), `apply_repetition_penalty`, configurable `temperature` / `top_p` / `repetition_penalty` / `seed` / `cache_prompt`, `POST /v1/cache/clear`, and `usage.prompt_tokens_details.cached_tokens`.
+  - Embedded a zero-dependency dark-mode streaming SSE Web Chat UI on `GET /`, verified against `/tmp/zelo_tiny.safetensors` with live Headless Chrome.
+- **Full Pure-Zelo Documentation Alignment & Linux Bootstrap Fallback**:
+  - Rewrote `docs/TOUR.md`, `docs/ARCHITECTURE.md`, and `docs/SPEC.md` for 100% pure-Zelo `zeloc`; updated `README.md`, added Linux `libLLVM-18/19.so.1` lookup paths in `bootstrap/bootstrap.sh`, and tightened `selfhost/arch.zl` ceilings (`zl_lines <= 45500`, `zl_bytes <= 2000000`).
+
+---
+
 ## [0.4.0] - 2026-12-31
 
 ### Pure-Zelo LSP 3.17 Server, Linux x86-64/ARM64 Portable Self-Hosting & CI, and 100k-Unit Spatial Wasm32 Demo

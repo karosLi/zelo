@@ -1,0 +1,122 @@
+// tests/c_abi_lib_test.zl
+// End-to-end test for `zeloc build --lib --emit-header --emit-csharp`.
+// Verifies shared library symbols, generated C99 header & C# P/Invoke bindings,
+// and compiles+runs a temporary C99 host in /tmp against the generated .h & .dylib/.so.
+
+use std.str
+
+@link_name("system")
+extern "C" fn sys_run(cmd: Ptr<u8>) -> i32
+
+@link_name("access")
+extern "C" fn c_access(path: Ptr<u8>, mode: i32) -> i32
+
+@trusted_rt
+fn run_sh(cmd: str) -> i32 {
+    sys_run(cmd.as_ptr())
+}
+
+@trusted_rt
+fn path_exists(p: str) -> bool {
+    c_access(p.as_ptr(), 0 as i32) == (0 as i32)
+}
+
+@trusted_rt
+fn t_write_str(path: str, s: str) -> bool {
+    let fd = __zl_c_creat(path.as_ptr(), 420 as u32)
+    if fd < (0 as i32) { return false }
+    let _ = __zl_c_write(fd, s.as_ptr(), str_len(s) as u64)
+    let _ = __zl_c_close(fd)
+    true
+}
+
+@trusted_rt
+fn t_read_all(path: str) -> str {
+    let fd = __zl_c_open(path.as_ptr(), 0 as i32)
+    if fd < (0 as i32) { return "" }
+    let sz = __zl_c_lseek(fd, 0, 2 as i32)
+    let _ = __zl_c_lseek(fd, 0, 0 as i32)
+    if sz <= 0 { let _ = __zl_c_close(fd); return "" }
+    let out = __zl_str_alloc_with_len(sz)
+    let n = __zl_c_read(fd, out, sz as u64)
+    let _ = __zl_c_close(fd)
+    out.write(if n > 0 { n } else { 0 }, 0 as u8)
+    str_from_ptr(out.as_const())
+}
+
+fn test_c_abi_shared_library() {
+    let is_lin = path_exists("/proc/self/stat")
+    let lib_path = if is_lin { "/tmp/libzelo_cabi_test.so" } else { "/tmp/libzelo_cabi_test.dylib" }
+    let hdr_path = "/tmp/libzelo_cabi_test.h"
+    let cs_path = "/tmp/libzelo_cabi_test.cs"
+    let host_c = "/tmp/zelo_cabi_host.c"
+    let host_bin = "/tmp/zelo_cabi_host"
+    let lin_src = "/tmp/zelo_cabi_cpu_kernel.zl"
+    var kernel_src = "examples/c_abi_embed/kernel.zl"
+    if is_lin {
+        var ksrc = "table Particles {\n    x: f32,\n    y: f32,\n    vx: f32,\n    vy: f32,\n}\n\n"
+        ksrc = ksrc + "pub fn step_particles_cpu(mut p: Particles, dt: f32) -> i64 {\n"
+        ksrc = ksrc + "    let n = p.len()\n"
+        ksrc = ksrc + "    for i in 0..n {\n        p.x[i] += p.vx[i] * dt\n        p.y[i] += p.vy[i] * dt\n    }\n    n\n}\n\n"
+        ksrc = ksrc + "pub fn dot_slice_cpu(a: Slice<f32>, b: Slice<f32>) -> f32\n    requires a.len() == b.len()\n{\n"
+        ksrc = ksrc + "    let n = a.len()\n    var acc: f32 = 0.0\n    for i in 0..n {\n        acc += a[i] * b[i]\n    }\n    acc\n}\n"
+        assert(t_write_str(lin_src, ksrc))
+        kernel_src = lin_src
+    }
+
+    let bcmd = f"./build/zeloc build --lib --release --no-cache {kernel_src} -o {lib_path} --emit-header {hdr_path} --emit-csharp {cs_path}"
+    assert(run_sh(bcmd) == (0 as i32))
+    assert(path_exists(lib_path))
+    assert(path_exists(hdr_path))
+    assert(path_exists(cs_path))
+
+    let hdr = t_read_all(hdr_path)
+    assert(str.find(hdr, "ZeloSlice_f32", 0) >= 0)
+    assert(str.find(hdr, "ZeloTable_Particles", 0) >= 0)
+    assert(str.find(hdr, "zl_step_particles_cpu", 0) >= 0)
+    assert(str.find(hdr, "zl_dot_slice_cpu", 0) >= 0)
+    if !is_lin {
+        assert(str.find(hdr, "zl_saxpy_gpu", 0) >= 0)
+    }
+    assert(str.find(hdr, "zelo_alloc_unified", 0) >= 0)
+
+    let cs = t_read_all(cs_path)
+    assert(str.find(cs, "DllImport", 0) >= 0)
+    assert(str.find(cs, "zl_dot_slice_cpu", 0) >= 0)
+    assert(str.find(cs, "zl_step_particles_cpu", 0) >= 0)
+
+    var csrc = "#include <stdio.h>\n#include <math.h>\n#include \"libzelo_cabi_test.h\"\n"
+    csrc = csrc + "int main(void) {\n"
+    csrc = csrc + "    zelo_lib_init();\n"
+    csrc = csrc + "    float a[4] = {1.0f, 2.0f, 3.0f, 4.0f};\n"
+    csrc = csrc + "    float b[4] = {2.0f, 3.0f, 4.0f, 5.0f};\n"
+    csrc = csrc + "    ZeloSlice_f32 sa = { a, 4 };\n"
+    csrc = csrc + "    ZeloSlice_f32 sb = { b, 4 };\n"
+    csrc = csrc + "    float d = zl_dot_slice_cpu(sa, sb);\n"
+    csrc = csrc + "    if (fabsf(d - 40.0f) > 1e-4f) { fprintf(stderr, \"dot=%f\\n\", d); return 1; }\n"
+    csrc = csrc + "    ZeloTable_Particles p;\n"
+    csrc = csrc + "    p.len = 2;\n"
+    csrc = csrc + "    p.x.data = (float*)zelo_alloc_unified(8); p.x.len = 2; p.x.cap = 2;\n"
+    csrc = csrc + "    p.y.data = (float*)zelo_alloc_unified(8); p.y.len = 2; p.y.cap = 2;\n"
+    csrc = csrc + "    p.vx.data = (float*)zelo_alloc_unified(8); p.vx.len = 2; p.vx.cap = 2;\n"
+    csrc = csrc + "    p.vy.data = (float*)zelo_alloc_unified(8); p.vy.len = 2; p.vy.cap = 2;\n"
+    csrc = csrc + "    p.x.data[0] = 1.0f; p.vx.data[0] = 2.0f;\n"
+    csrc = csrc + "    p.y.data[1] = 3.0f; p.vy.data[1] = 4.0f;\n"
+    csrc = csrc + "    int64_t n = zl_step_particles_cpu(&p, 0.5f);\n"
+    csrc = csrc + "    if (n != 2) return 2;\n"
+    csrc = csrc + "    if (fabsf(p.x.data[0] - 2.0f) > 1e-4f) return 3;\n"
+    csrc = csrc + "    if (fabsf(p.y.data[1] - 5.0f) > 1e-4f) return 4;\n"
+    csrc = csrc + "    zelo_free_unified(p.x.data); zelo_free_unified(p.y.data);\n"
+    csrc = csrc + "    zelo_free_unified(p.vx.data); zelo_free_unified(p.vy.data);\n"
+    csrc = csrc + "    return 0;\n}\n"
+    assert(t_write_str(host_c, csrc))
+
+    let ccmd = if is_lin {
+        f"cc -O2 -I/tmp {host_c} -L/tmp -lzelo_cabi_test -Wl,-rpath,/tmp -lm -o {host_bin} && {host_bin}"
+    } else {
+        f"cc -O2 -I/tmp {host_c} -L/tmp -lzelo_cabi_test -Wl,-rpath,/tmp -o {host_bin} && {host_bin}"
+    }
+    let crc = run_sh(ccmd)
+    let _ = run_sh(f"rm -f {lib_path} {hdr_path} {cs_path} {host_c} {host_bin} {lin_src}")
+    assert(crc == (0 as i32))
+}
