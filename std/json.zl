@@ -287,6 +287,80 @@ fn __zl_j_validate_strict_ptr(rp: Ptr<u8>, p0: i64, n: i64) -> i64 {
 }
 
 @trusted_rt
+fn __zl_j_next_idx_vec(tape: Vec<i64>, idx: i64) -> i64 {
+    if idx < 0 || idx >= tape.len() { return tape.len() }
+    let e = tape[idx]
+    let t = (e >> 56) & 255
+    if t == 1 || t == 2 || t == 8 { (e >> 28) & 0x0fffffff } else { idx + 1 }
+}
+@trusted_rt
+fn __zl_j_fnv_key_str(s: str) -> i64 {
+    let n = str_len(s); let p = s.as_ptr(); var h: i64 = 0x811c9dc5; var i: i64 = 0
+    while i < n { h = ((h ^ ((p.read(i) as i64) & 255)) * 0x01000193) & 0x7fffffff; i += 1 }
+    h & 0x3fffffff
+}
+@trusted_rt
+fn __zl_j_fnv_key_raw(rp: Ptr<u8>, n: i64, off: i64) -> i64 {
+    if off < 0 || off >= n || ((rp.read(off) as i64) & 255) != 34 { return -1 }
+    var h: i64 = 0x811c9dc5; var p = off + 1
+    while p < n {
+        let c = (rp.read(p) as i64) & 255
+        if c == 34 { return h & 0x3fffffff }
+        if c == 92 { return -1 }
+        h = ((h ^ c) * 0x01000193) & 0x7fffffff; p += 1
+    }
+    -1
+}
+@trusted_rt
+fn __zl_j_raw_keys_eq(rp: Ptr<u8>, n: i64, a: i64, b: i64) -> bool {
+    var pa = a + 1; var pb = b + 1
+    while pa < n && pb < n {
+        let ca = (rp.read(pa) as i64) & 255
+        if ca != ((rp.read(pb) as i64) & 255) { return false }
+        if ca == 34 { return true }
+        pa += 1; pb += 1
+    }
+    false
+}
+@trusted_rt
+fn __zl_j_finalize_arr(mut tape: Vec<i64>, hidx: i64, cnt: i64, arr_tag: i64) {
+    let ce = tape.len()
+    if arr_tag == 1 && cnt >= 32 && ce > hidx + 1 + cnt && ce + cnt + 1 < 0x0fffffff {
+        var cur = hidx + 1; var i: i64 = 0
+        while i < cnt { tape.push(cur); cur = __zl_j_next_idx_vec(tape, cur); i = i + 1 }
+        tape.push((0x4a534149 << 32) | (ce & 0xffffffff))
+    }
+    tape[hidx] = (arr_tag << 56) | ((tape.len() & 0x0fffffff) << 28) | (cnt & 0x0fffffff)
+}
+@trusted_rt
+fn __zl_j_finalize_obj(rp: Ptr<u8>, n: i64, mut tape: Vec<i64>, hidx: i64, cnt: i64) {
+    let ce = tape.len()
+    if cnt >= 32 && ce + cnt * 4 + 2 < 0x0fffffff {
+        var hcap: i64 = 64
+        while hcap < cnt * 2 { hcap = hcap * 2 }
+        let mask = hcap - 1; var z: i64 = 0
+        while z < hcap { tape.push(0); z = z + 1 }
+        var cur = hidx + 1; var i: i64 = 0; var ok = true
+        while i < cnt && cur + 1 < ce {
+            let koff = tape[cur] & 0x00ffffffffffffff
+            let h30 = __zl_j_fnv_key_raw(rp, n, koff)
+            if h30 < 0 { ok = false; break }
+            let vi = cur + 1; let want = h30 | 0x40000000; var slot = h30 & mask
+            while true {
+                let ent = tape[ce + slot]
+                if ent == 0 { tape[ce + slot] = (want << 32) | (vi & 0xffffffff); break }
+                if ((ent >> 32) & 0xffffffff) == want && (ent & 0xffffffff) > 0
+                    && __zl_j_raw_keys_eq(rp, n, koff, tape[(ent & 0xffffffff) - 1] & 0x00ffffffffffffff) { break }
+                slot = (slot + 1) & mask
+            }
+            cur = __zl_j_next_idx_vec(tape, vi); i = i + 1
+        }
+        if ok { tape.push(hcap); tape.push((0x4a534f49 << 32) | (ce & 0xffffffff)) } else { tape.set_len(ce) }
+    }
+    tape[hidx] = (2 << 56) | ((tape.len() & 0x0fffffff) << 28) | (cnt & 0x0fffffff)
+}
+
+@trusted_rt
 fn __zl_j_parse_node(raw: Slice<u8>, p0: i64, n: i64, mut tape: Vec<i64>) -> i64 {
     let rp = raw.as_ptr()
     var p = __zl_j_ws_ptr(rp, p0, n)
@@ -353,9 +427,8 @@ fn __zl_j_parse_node(raw: Slice<u8>, p0: i64, n: i64, mut tape: Vec<i64>) -> i64
             if p < n && ((rp.read(p) as i64) & 255) == 44 {
                 p = p + 1
             } else if p < n && ((rp.read(p) as i64) & 255) == 93 {
-                let end_idx = tape.len()
                 let arr_tag: i64 = if all_flat { 8 } else { 1 }
-                tape[hdr_idx] = (arr_tag << 56) | ((end_idx & 0x0fffffff) << 28) | (cnt & 0x0fffffff)
+                __zl_j_finalize_arr(mut tape, hdr_idx, cnt, arr_tag)
                 return p + 1
             } else {
                 return -1
@@ -386,8 +459,7 @@ fn __zl_j_parse_node(raw: Slice<u8>, p0: i64, n: i64, mut tape: Vec<i64>) -> i64
             if p < n && ((rp.read(p) as i64) & 255) == 44 {
                 p = __zl_j_ws_ptr(rp, p + 1, n)
             } else if p < n && ((rp.read(p) as i64) & 255) == 125 {
-                let end_idx = tape.len()
-                tape[hdr_idx] = (2 << 56) | ((end_idx & 0x0fffffff) << 28) | (cnt & 0x0fffffff)
+                __zl_j_finalize_obj(rp, n, mut tape, hdr_idx, cnt)
                 return p + 1
             } else {
                 return -1
@@ -792,7 +864,7 @@ fn __zl_j_parse_simd_general(rp: Ptr<u8>, p0: i64, n: i64, mut tape: Vec<i64>) -
                 depth = depth - 1
                 let hidx = stk_hdr.read(depth)
                 let cnt = stk_cnt.read(depth)
-                tape[hidx] = (2 << 56) | ((tape.len() & 0x0fffffff) << 28) | (cnt & 0x0fffffff)
+                __zl_j_finalize_obj(rp, n, mut tape, hidx, cnt)
                 if depth == 0 { end_pos = tp + 1; state = 7; break }
                 state = 2
             } else if ch == 93 {
@@ -801,7 +873,7 @@ fn __zl_j_parse_simd_general(rp: Ptr<u8>, p0: i64, n: i64, mut tape: Vec<i64>) -
                 depth = depth - 1
                 let hidx = stk_hdr.read(depth)
                 let cnt = stk_cnt.read(depth)
-                tape[hidx] = (1 << 56) | ((tape.len() & 0x0fffffff) << 28) | (cnt & 0x0fffffff)
+                __zl_j_finalize_arr(mut tape, hidx, cnt, 1)
                 if depth == 0 { end_pos = tp + 1; state = 7; break }
                 state = 2
             } else {
@@ -1687,15 +1759,16 @@ impl JsonVal {
             }
             return JsonVal { tape: self.tape, raw: self.raw, idx: -2, inline_entry: child }
         }
-        if t != 1 || target >= (entry & 0x0fffffff) {
-            return JsonVal { tape: self.tape, raw: self.raw, idx: -1, inline_entry: 0 }
+        let end_idx = (entry >> 28) & 0x0fffffff
+        let cnt = entry & 0x0fffffff
+        if t != 1 || target >= cnt { return JsonVal { tape: self.tape, raw: self.raw, idx: -1, inline_entry: 0 } }
+        if end_idx == self.idx + 1 + cnt { return JsonVal { tape: self.tape, raw: self.raw, idx: self.idx + 1 + target, inline_entry: 0 } }
+        if cnt >= 32 && end_idx > self.idx + 1 + cnt && end_idx <= self.tape.len() && ((self.tape[end_idx - 1] >> 32) & 0xffffffff) == 0x4a534149 {
+            let jb = self.tape[end_idx - 1] & 0xffffffff
+            if jb + target < end_idx - 1 { return JsonVal { tape: self.tape, raw: self.raw, idx: self.tape[jb + target], inline_entry: 0 } }
         }
-        var cur = self.idx + 1
-        var i: i64 = 0
-        while i < target {
-            cur = std_json__next_idx(self.tape, cur)
-            i += 1
-        }
+        var cur = self.idx + 1; var i: i64 = 0
+        while i < target { cur = std_json__next_idx(self.tape, cur); i += 1 }
         JsonVal { tape: self.tape, raw: self.raw, idx: cur, inline_entry: 0 }
     }
     fn get(self, key: str) -> JsonVal {
@@ -1716,6 +1789,26 @@ impl JsonVal {
         let n = if t == 2 { entry & 0x0fffffff } else { 0 }
         if t != 2 || n <= 0 {
             return JsonVal { tape: self.tape, raw: self.raw, idx: -1, inline_entry: 0 }
+        }
+        let end_idx = (entry >> 28) & 0x0fffffff
+        if n >= 32 && end_idx > self.idx + 2 && end_idx <= self.tape.len() && ((self.tape[end_idx - 1] >> 32) & 0xffffffff) == 0x4a534f49 {
+            let tb = self.tape[end_idx - 1] & 0xffffffff; let hc = self.tape[end_idx - 2]
+            if hc >= 64 && tb + hc == end_idx - 2 {
+                let h30 = __zl_j_fnv_key_str(key); let want = h30 | 0x40000000; let mask = hc - 1
+                var slot = h30 & mask; var pr: i64 = 0
+                while pr < hc {
+                    let ent = self.tape[tb + slot]
+                    if ent == 0 { return JsonVal { tape: self.tape, raw: self.raw, idx: -1, inline_entry: 0 } }
+                    if ((ent >> 32) & 0xffffffff) == want {
+                        let vi = ent & 0xffffffff
+                        if vi > 0 && vi < self.tape.len() && __rt_json_tape_key_eq(self.raw, self.tape[vi - 1] & 0x00ffffffffffffff, key) {
+                            return JsonVal { tape: self.tape, raw: self.raw, idx: vi, inline_entry: 0 }
+                        }
+                    }
+                    slot = (slot + 1) & mask; pr = pr + 1
+                }
+                return JsonVal { tape: self.tape, raw: self.raw, idx: -1, inline_entry: 0 }
+            }
         }
         var cur = self.idx + 1
         var i: i64 = 0

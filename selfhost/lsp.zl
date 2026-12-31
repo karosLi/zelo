@@ -6,9 +6,7 @@ use ./mono as mono
 use ./sema as sema
 use ./verify as verify
 
-// Pure-Zelo Language Server Protocol (LSP) stdio server (`zeloc lsp`).
-// Supports live diagnostics, hover (signatures + Octagon DBM proofs),
-// Go-to-Definition, documentSymbol, inlayHint, completion, --batch, and --emit-vscode.
+// Pure-Zelo LSP 3.17 stdio server (`zeloc lsp`).
 
 fn lsp_cstr_eq(a: Ptr<u8>, b: Ptr<u8>) -> bool with ffi {
     let na = rt.cstr_len(a)
@@ -35,15 +33,52 @@ fn lsp_buf_eq_cstr(b: RtByteBuf, lit: Ptr<u8>) -> bool with ffi {
     true
 }
 
-fn lsp_buf_copy(mut dst: RtByteBuf, src: RtByteBuf) with ffi {
-    dst.len = 0
-    if src.len <= 0 { return }
-    rt.buf_reserve(mut dst, src.len)
+fn lsp_begin_resp(id_raw: RtByteBuf, cap: i64) -> RtByteBuf with ffi {
+    var r = rt.buf_new(cap)
+    rt.buf_push_str(mut r, "{\"jsonrpc\":\"2.0\",\"id\":")
+    rt.buf_reserve(mut r, id_raw.len)
+    var k: i64 = 0
+    while k < id_raw.len { rt.buf_push_u8(mut r, rt.buf_get_u8(id_raw, k)); k += 1 }
+    r
+}
+
+fn lsp_build_line_offs(src: RtByteBuf, mut offs: RtI64Buf) with ffi {
+    offs.len = 0
+    rt.ibuf_push(mut offs, 0)
     var i: i64 = 0
     while i < src.len {
-        rt.buf_push_u8(mut dst, rt.buf_get_u8(src, i))
+        if ((rt.buf_get_u8(src, i) as i64) & 255) == 10 {
+            rt.ibuf_push(mut offs, i + 1)
+        }
         i = i + 1
     }
+}
+
+fn lsp_line_off_fast(offs: RtI64Buf, line0: i64) -> i64 with ffi {
+    if line0 <= 0 { return 0 }
+    if line0 < offs.len { return rt.ibuf_get(offs, line0) }
+    if offs.len > 0 { return rt.ibuf_get(offs, offs.len - 1) }
+    0
+}
+
+fn lsp_extract_use_stub(src: RtByteBuf, mut stub: RtByteBuf) -> i64 with ffi {
+    stub.len = 0; var h: i64 = 0xcbf29ce484222325; var i: i64 = 0
+    while i < src.len {
+        var ls = i
+        while ls < src.len && ((rt.buf_get_u8(src, ls) as i64) & 255) == 32 { ls = ls + 1 }
+        var le = ls
+        while le < src.len && ((rt.buf_get_u8(src, le) as i64) & 255) != 10 { le = le + 1 }
+        if ls + 4 <= le && ((rt.buf_get_u8(src, ls) as i64) & 255) == 117
+            && ((rt.buf_get_u8(src, ls + 1) as i64) & 255) == 115
+            && ((rt.buf_get_u8(src, ls + 2) as i64) & 255) == 101
+            && ((rt.buf_get_u8(src, ls + 3) as i64) & 255) == 32 {
+            var j = ls
+            while j < le { let b = rt.buf_get_u8(src, j); rt.buf_push_u8(mut stub, b); h = (h ^ ((b as i64) & 255)) * 0x100000001b3; j = j + 1 }
+            rt.buf_push_u8(mut stub, 10 as u8); h = (h ^ 10) * 0x100000001b3
+        }
+        i = le + 1
+    }
+    h
 }
 
 fn lsp_json_push_esc(mut out: RtByteBuf, ptr: Ptr<u8>, len: i64) with ffi {
@@ -395,38 +430,49 @@ fn lsp_read_batch_msg(all: RtByteBuf, mut cursor: RtI64Buf, mut out_msg: RtByteB
     true
 }
 
-fn lsp_analyze_doc(path_cstr: Ptr<u8>, src_buf: RtByteBuf, mut a: ast.Ast) with ffi {
+fn lsp_analyze_deps(path_cstr: Ptr<u8>, stub_src: RtByteBuf, mut a: ast.Ast, mut snap: RtI64Buf) with ffi {
     a.diag_mode = 1
     a.cur_diag_mod = 0
     a.exe_path = tok.str_intern_cstr(mut a.pool, rt.argv_cstr(0))
     let path_sid = tok.str_intern_cstr(mut a.pool, path_cstr)
     a.has_ovr = 1
     a.ovr_path = path_sid
-    lsp_buf_copy(mut a.ovr_buf, src_buf)
-
+    rt.buf_copy_bytes(mut a.ovr_buf, stub_src.data.as_const(), stub_src.len)
     parser.parse_program_entry(mut a, path_cstr)
-    if a.uses_std_rt == 0 {
-        a.needs_std_runtime = 1
-    }
+    if a.uses_std_rt == 0 { a.needs_std_runtime = 1 }
     if a.needs_std_runtime != 0 {
         let entry_dir = parser.dirname_sid(mut a, path_sid)
         let rt_sid = tok.str_intern_cstr(mut a.pool, "runtime".as_ptr())
         let rt_path = parser.locate_std_file(mut a, entry_dir, rt_sid)
-        if rt_path >= 0 {
-            parser.parse_file_recursive(mut a, rt_path, entry_dir, 0)
-        }
+        if rt_path >= 0 { parser.parse_file_recursive(mut a, rt_path, entry_dir, 0) }
     }
     ast.ast_rebuild_fn_index(mut a)
     if a.err_count == 0 {
         mono.monomorphize(mut a)
         ast.ast_rebuild_fn_index(mut a)
     }
+    if a.err_count == 0 { sema.sema_check(mut a) }
+    ast.ast_snap_save(a, mut snap)
+}
+
+fn lsp_analyze_mod0(path_cstr: Ptr<u8>, src_buf: RtByteBuf, mut a: ast.Ast, snap: RtI64Buf) with ffi {
+    let gty_s = rt.ibuf_get(snap, 5)
+    let nk_s = rt.ibuf_get(snap, 1)
+    let fn_s = rt.ibuf_get(snap, 12)
+    let cn_s = rt.ibuf_get(snap, 10)
+    ast.ast_snap_restore(mut a, snap)
+    a.diag_mode = 1
+    a.cur_diag_mod = 0
+    a.exe_path = tok.str_intern_cstr(mut a.pool, rt.argv_cstr(0))
+    let path_sid = tok.str_intern_cstr(mut a.pool, path_cstr)
+    parser.parse_mod0_overlay(mut a, path_sid, src_buf)
+    ast.ast_rebuild_fn_index(mut a)
     if a.err_count == 0 {
-        sema.sema_check(mut a)
+        mono.monomorphize_from(mut a, gty_s, nk_s, fn_s)
+        ast.ast_rebuild_fn_index(mut a)
     }
-    if a.err_count == 0 {
-        verify.verify_module(mut a)
-    }
+    if a.err_count == 0 { sema.sema_check_from(mut a, fn_s, cn_s) }
+    if a.err_count == 0 { verify.verify_lsp_mod0(mut a, fn_s) }
 }
 
 fn lsp_emit_diagnostics(uri_buf: RtByteBuf, a: ast.Ast, mut out_all: RtByteBuf, use_stdout: bool) with ffi {
@@ -727,10 +773,7 @@ fn lsp_handle_hover(
         lsp_append_proof_label(mut md, pmask)
     }
 
-    var resp = rt.buf_new(md.len + 128)
-    rt.buf_push_str(mut resp, "{\"jsonrpc\":\"2.0\",\"id\":")
-    var k: i64 = 0
-    while k < id_raw.len { rt.buf_push_u8(mut resp, rt.buf_get_u8(id_raw, k)); k = k + 1 }
+    var resp = lsp_begin_resp(id_raw, md.len + 128)
     if md.len > 0 {
         rt.buf_push_str(mut resp, ",\"result\":{\"contents\":{\"kind\":\"markdown\",\"value\":")
         lsp_json_push_esc(mut resp, md.data.as_const(), md.len)
@@ -788,10 +831,7 @@ fn lsp_handle_definition(
         }
     }
 
-    var resp = rt.buf_new(256)
-    rt.buf_push_str(mut resp, "{\"jsonrpc\":\"2.0\",\"id\":")
-    var k: i64 = 0
-    while k < id_raw.len { rt.buf_push_u8(mut resp, rt.buf_get_u8(id_raw, k)); k = k + 1 }
+    var resp = lsp_begin_resp(id_raw, 256)
     if found {
         rt.buf_push_str(mut resp, ",\"result\":{\"uri\":")
         lsp_push_path_uri(mut resp, target_path)
@@ -817,6 +857,7 @@ fn lsp_handle_definition(
 fn lsp_handle_doc_symbols(
     id_raw: RtByteBuf,
     doc_src: RtByteBuf,
+    line_offs: RtI64Buf,
     mut out_all: RtByteBuf,
     use_stdout: bool,
 ) with ffi {
@@ -826,10 +867,7 @@ fn lsp_handle_doc_symbols(
     var lines = rt.ibuf_new(256)
     let _ = tok.lex_all(doc_src, mut kinds, mut starts, mut lens, mut lines)
 
-    var resp = rt.buf_new(512)
-    rt.buf_push_str(mut resp, "{\"jsonrpc\":\"2.0\",\"id\":")
-    var k: i64 = 0
-    while k < id_raw.len { rt.buf_push_u8(mut resp, rt.buf_get_u8(id_raw, k)); k = k + 1 }
+    var resp = lsp_begin_resp(id_raw, 512)
     rt.buf_push_str(mut resp, ",\"result\":[")
     var emitted: i64 = 0
     var i: i64 = 0
@@ -846,7 +884,7 @@ fn lsp_handle_doc_symbols(
             let ns = rt.ibuf_get(starts, i + 1)
             let nl = rt.ibuf_get(lens, i + 1)
             let l0 = if rt.ibuf_get(lines, i + 1) > 0 { rt.ibuf_get(lines, i + 1) - 1 } else { 0 }
-            let c0 = ns - lsp_line_offset(doc_src, l0)
+            let c0 = ns - lsp_line_off_fast(line_offs, l0)
             rt.buf_push_str(mut resp, "{\"name\":")
             lsp_json_push_esc(mut resp, doc_src.data.as_const().offset(ns), nl)
             rt.buf_push_str(mut resp, ",\"kind\":")
@@ -910,36 +948,14 @@ fn lsp_collect_inlay_node(
             rt.ibuf_set(mut emitted, 0, ec + 1)
         }
     }
-    let k = rt.ibuf_get(a.nk, nid)
-    let fa = rt.ibuf_get(a.na, nid)
-    let fb = rt.ibuf_get(a.nb, nid)
-    let fc = rt.ibuf_get(a.nc, nid)
-    let fd = rt.ibuf_get(a.nd, nid)
-    if k == ast.nk_block() {
-        var i: i64 = 0
-        while i < fb {
-            lsp_collect_inlay_node(a, rt.ibuf_get(a.list_items, fa + i), mut seen_lines, mut resp, mut emitted)
-            i = i + 1
-        }
-        lsp_collect_inlay_node(a, fc, mut seen_lines, mut resp, mut emitted)
-    } else if k == ast.nk_let() || k == ast.nk_if() {
-        lsp_collect_inlay_node(a, fa, mut seen_lines, mut resp, mut emitted)
-        lsp_collect_inlay_node(a, fb, mut seen_lines, mut resp, mut emitted)
-        lsp_collect_inlay_node(a, fc, mut seen_lines, mut resp, mut emitted)
-    } else if k == ast.nk_while() || k == ast.nk_assign() || k == ast.nk_binary() {
-        lsp_collect_inlay_node(a, fa, mut seen_lines, mut resp, mut emitted)
-        lsp_collect_inlay_node(a, fb, mut seen_lines, mut resp, mut emitted)
-        lsp_collect_inlay_node(a, fc, mut seen_lines, mut resp, mut emitted)
-    } else if k == ast.nk_for() || k == ast.nk_par_for() {
-        lsp_collect_inlay_node(a, fb, mut seen_lines, mut resp, mut emitted)
-        lsp_collect_inlay_node(a, fc, mut seen_lines, mut resp, mut emitted)
-        lsp_collect_inlay_node(a, fd, mut seen_lines, mut resp, mut emitted)
-    } else if k == ast.nk_expr_stmt() || k == ast.nk_return() {
-        lsp_collect_inlay_node(a, fa, mut seen_lines, mut resp, mut emitted)
-    } else if k == ast.nk_index() {
-        lsp_collect_inlay_node(a, fa, mut seen_lines, mut resp, mut emitted)
-        lsp_collect_inlay_node(a, fb, mut seen_lines, mut resp, mut emitted)
+    var kids = rt.ibuf_new(8)
+    verify.verify_push_children(a, nid, mut kids)
+    var ki: i64 = 0
+    while ki < kids.len {
+        lsp_collect_inlay_node(a, rt.ibuf_get(kids, ki), mut seen_lines, mut resp, mut emitted)
+        ki = ki + 1
     }
+    rt.ibuf_free(mut kids)
 }
 
 fn lsp_handle_inlay(
@@ -948,10 +964,7 @@ fn lsp_handle_inlay(
     mut out_all: RtByteBuf,
     use_stdout: bool,
 ) with ffi {
-    var resp = rt.buf_new(256)
-    rt.buf_push_str(mut resp, "{\"jsonrpc\":\"2.0\",\"id\":")
-    var k: i64 = 0
-    while k < id_raw.len { rt.buf_push_u8(mut resp, rt.buf_get_u8(id_raw, k)); k = k + 1 }
+    var resp = lsp_begin_resp(id_raw, 256)
     rt.buf_push_str(mut resp, ",\"result\":[")
     var seen_lines = rt.ibuf_new(32)
     var emitted = rt.ibuf_new(1)
@@ -987,10 +1000,7 @@ fn lsp_handle_completion(
     mut out_all: RtByteBuf,
     use_stdout: bool,
 ) with ffi {
-    var resp = rt.buf_new(512)
-    rt.buf_push_str(mut resp, "{\"jsonrpc\":\"2.0\",\"id\":")
-    var k: i64 = 0
-    while k < id_raw.len { rt.buf_push_u8(mut resp, rt.buf_get_u8(id_raw, k)); k = k + 1 }
+    var resp = lsp_begin_resp(id_raw, 512)
     rt.buf_push_str(mut resp, ",\"result\":[")
     var emitted = rt.ibuf_new(1)
     rt.ibuf_push(mut emitted, 0)
@@ -1028,7 +1038,7 @@ fn lsp_emit_vscode_ext(dir: Ptr<u8>) -> i64 with ffi {
     rt.buf_push_cstr(mut p_pkg, dir)
     rt.buf_push_str(mut p_pkg, "/package.json")
     rt.buf_push_u8(mut p_pkg, 0 as u8)
-    let pkg_json = "{\n  \"name\": \"zelo-lsp\",\n  \"displayName\": \"Zelo Language Server\",\n  \"version\": \"0.5.1\",\n  \"engines\": { \"vscode\": \"^1.85.0\" },\n  \"activationEvents\": [\"onLanguage:zelo\"],\n  \"main\": \"./extension.js\",\n  \"contributes\": {\n    \"languages\": [{ \"id\": \"zelo\", \"extensions\": [\".zl\"] }]\n  }\n}\n"
+    let pkg_json = "{\n  \"name\": \"zelo-lsp\",\n  \"displayName\": \"Zelo Language Server\",\n  \"version\": \"0.5.2\",\n  \"engines\": { \"vscode\": \"^1.85.0\" },\n  \"activationEvents\": [\"onLanguage:zelo\"],\n  \"main\": \"./extension.js\",\n  \"contributes\": {\n    \"languages\": [{ \"id\": \"zelo\", \"extensions\": [\".zl\"] }]\n  }\n}\n"
     let _ = rt.write_file(p_pkg.data.as_const(), pkg_json.as_ptr(), rt.cstr_len(pkg_json.as_ptr()))
     rt.buf_free(mut p_pkg)
 
@@ -1085,6 +1095,12 @@ fn run_lsp_cli() -> i64 with ffi {
     var uri = rt.buf_new(256)
     var doc_path = rt.buf_new(256)
     var doc_src = rt.buf_new(4096)
+    var stub_src = rt.buf_new(512)
+    var snap_path = rt.buf_new(256)
+    var snap = rt.ibuf_new(24)
+    var line_offs = rt.ibuf_new(256)
+    var has_snap = false
+    var snap_use_hash: i64 = 0
     var has_doc = false
     var a = ast.ast_new()
     var has_ast = false
@@ -1100,42 +1116,27 @@ fn run_lsp_cli() -> i64 with ffi {
         method.len = 0
         id_raw.len = 0
         let _ = lsp_json_get_str(msg, "method".as_ptr(), mut method)
-        let _ = lsp_json_get_raw_id(msg, mut id_raw)
 
         if lsp_buf_eq_cstr(method, "initialize".as_ptr()) {
-            var resp = rt.buf_new(512)
-            rt.buf_push_str(mut resp, "{\"jsonrpc\":\"2.0\",\"id\":")
-            var k: i64 = 0
-            while k < id_raw.len { rt.buf_push_u8(mut resp, rt.buf_get_u8(id_raw, k)); k = k + 1 }
-            rt.buf_push_str(mut resp, ",\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"documentSymbolProvider\":true,\"inlayHintProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\",\":\"]}},\"serverInfo\":{\"name\":\"zeloc-lsp\",\"version\":\"0.5.1\"}}}")
+            let _ = lsp_json_get_raw_id(msg, mut id_raw)
+            var resp = lsp_begin_resp(id_raw, 512)
+            rt.buf_push_str(mut resp, ",\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"documentSymbolProvider\":true,\"inlayHintProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\",\":\"]}},\"serverInfo\":{\"name\":\"zeloc-lsp\",\"version\":\"0.5.2\"}}}")
             lsp_emit_frame(resp, mut out_all, !is_batch)
             rt.buf_free(mut resp)
-        } else if lsp_buf_eq_cstr(method, "textDocument/didOpen".as_ptr()) {
-            if lsp_json_get_str(msg, "uri".as_ptr(), mut uri) && lsp_json_get_str(msg, "text".as_ptr(), mut doc_src) {
-                lsp_uri_to_path(uri, mut doc_path)
-                has_doc = true
-                if has_ast { ast.ast_free(mut a) }
-                a = ast.ast_new()
-                lsp_analyze_doc(doc_path.data.as_const(), doc_src, mut a)
-                has_ast = true
-                lsp_emit_diagnostics(uri, a, mut out_all, !is_batch)
+        } else if lsp_buf_eq_cstr(method, "textDocument/didOpen".as_ptr()) || lsp_buf_eq_cstr(method, "textDocument/didChange".as_ptr()) || (lsp_buf_eq_cstr(method, "textDocument/didSave".as_ptr()) && has_doc) {
+            let is_save = lsp_buf_eq_cstr(method, "textDocument/didSave".as_ptr())
+            if !is_save {
+                let _ = lsp_json_get_str(msg, "uri".as_ptr(), mut uri)
+                if !lsp_json_get_str(msg, "text".as_ptr(), mut doc_src) || uri.len <= 0 { continue }
+                lsp_uri_to_path(uri, mut doc_path); lsp_build_line_offs(doc_src, mut line_offs); has_doc = true
             }
-        } else if lsp_buf_eq_cstr(method, "textDocument/didChange".as_ptr()) {
-            let _ = lsp_json_get_str(msg, "uri".as_ptr(), mut uri)
-            if lsp_json_get_str(msg, "text".as_ptr(), mut doc_src) && uri.len > 0 {
-                lsp_uri_to_path(uri, mut doc_path)
-                has_doc = true
+            let uh = lsp_extract_use_stub(doc_src, mut stub_src)
+            if !has_snap || uh != snap_use_hash || !lsp_buf_eq_cstr(snap_path, doc_path.data.as_const()) {
                 if has_ast { ast.ast_free(mut a) }
-                a = ast.ast_new()
-                lsp_analyze_doc(doc_path.data.as_const(), doc_src, mut a)
-                has_ast = true
-                lsp_emit_diagnostics(uri, a, mut out_all, !is_batch)
+                a = ast.ast_new(); lsp_analyze_deps(doc_path.data.as_const(), stub_src, mut a, mut snap)
+                rt.buf_copy_bytes(mut snap_path, doc_path.data.as_const(), doc_path.len); snap_use_hash = uh; has_snap = true; has_ast = true
             }
-        } else if lsp_buf_eq_cstr(method, "textDocument/didSave".as_ptr()) && has_doc {
-            if has_ast { ast.ast_free(mut a) }
-            a = ast.ast_new()
-            lsp_analyze_doc(doc_path.data.as_const(), doc_src, mut a)
-            has_ast = true
+            lsp_analyze_mod0(doc_path.data.as_const(), doc_src, mut a, snap)
             lsp_emit_diagnostics(uri, a, mut out_all, !is_batch)
         } else if lsp_buf_eq_cstr(method, "textDocument/didClose".as_ptr()) {
             let _ = lsp_json_get_str(msg, "uri".as_ptr(), mut uri)
@@ -1147,26 +1148,29 @@ fn run_lsp_cli() -> i64 with ffi {
             rt.buf_free(mut empty_resp)
             has_doc = false
         } else if lsp_buf_eq_cstr(method, "textDocument/hover".as_ptr()) && has_ast {
+            let _ = lsp_json_get_raw_id(msg, mut id_raw)
             let ppos = lsp_json_find_key(msg, 0, msg.len, "position".as_ptr())
             let l0 = lsp_json_get_int_from(msg, if ppos >= 0 { ppos } else { 0 }, "line".as_ptr(), 0)
             let c0 = lsp_json_get_int_from(msg, if ppos >= 0 { ppos } else { 0 }, "character".as_ptr(), 0)
             lsp_handle_hover(id_raw, a, doc_src, l0, c0, mut out_all, !is_batch)
         } else if lsp_buf_eq_cstr(method, "textDocument/definition".as_ptr()) && has_ast {
+            let _ = lsp_json_get_raw_id(msg, mut id_raw)
             let ppos = lsp_json_find_key(msg, 0, msg.len, "position".as_ptr())
             let l0 = lsp_json_get_int_from(msg, if ppos >= 0 { ppos } else { 0 }, "line".as_ptr(), 0)
             let c0 = lsp_json_get_int_from(msg, if ppos >= 0 { ppos } else { 0 }, "character".as_ptr(), 0)
             lsp_handle_definition(id_raw, a, doc_src, doc_path.data.as_const(), l0, c0, mut out_all, !is_batch)
         } else if lsp_buf_eq_cstr(method, "textDocument/documentSymbol".as_ptr()) && has_doc {
-            lsp_handle_doc_symbols(id_raw, doc_src, mut out_all, !is_batch)
+            let _ = lsp_json_get_raw_id(msg, mut id_raw)
+            lsp_handle_doc_symbols(id_raw, doc_src, line_offs, mut out_all, !is_batch)
         } else if lsp_buf_eq_cstr(method, "textDocument/inlayHint".as_ptr()) && has_ast {
+            let _ = lsp_json_get_raw_id(msg, mut id_raw)
             lsp_handle_inlay(id_raw, a, mut out_all, !is_batch)
         } else if lsp_buf_eq_cstr(method, "textDocument/completion".as_ptr()) && has_ast {
+            let _ = lsp_json_get_raw_id(msg, mut id_raw)
             lsp_handle_completion(id_raw, a, mut out_all, !is_batch)
         } else if lsp_buf_eq_cstr(method, "shutdown".as_ptr()) {
-            var resp = rt.buf_new(96)
-            rt.buf_push_str(mut resp, "{\"jsonrpc\":\"2.0\",\"id\":")
-            var k: i64 = 0
-            while k < id_raw.len { rt.buf_push_u8(mut resp, rt.buf_get_u8(id_raw, k)); k = k + 1 }
+            let _ = lsp_json_get_raw_id(msg, mut id_raw)
+            var resp = lsp_begin_resp(id_raw, 96)
             rt.buf_push_str(mut resp, ",\"result\":null}")
             lsp_emit_frame(resp, mut out_all, !is_batch)
             rt.buf_free(mut resp)
@@ -1179,6 +1183,10 @@ fn run_lsp_cli() -> i64 with ffi {
         let _ = rt.write_file(batch_out, out_all.data.as_const(), out_all.len)
     }
     ast.ast_free(mut a)
+    rt.ibuf_free(mut line_offs)
+    rt.ibuf_free(mut snap)
+    rt.buf_free(mut snap_path)
+    rt.buf_free(mut stub_src)
     rt.buf_free(mut doc_src)
     rt.buf_free(mut doc_path)
     rt.buf_free(mut uri)

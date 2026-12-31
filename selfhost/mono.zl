@@ -562,6 +562,10 @@ fn subst_eff_calls_in_node(mut a: ast.Ast, nid: i64, arms_start: i64, arms_count
     }
 }
 
+fn monomorphize(mut a: ast.Ast) with ffi {
+    monomorphize_from(mut a, 0, 0, 0)
+}
+
 fn rewrite_handles_in_node(mut a: ast.Ast, nid: i64, empty_targs: RtI64Buf) with ffi {
     if nid < 0 || nid >= a.nk.len { return }
     let k = rt.ibuf_get(a.nk, nid)
@@ -679,6 +683,10 @@ fn rewrite_handles_in_node(mut a: ast.Ast, nid: i64, empty_targs: RtI64Buf) with
         rewrite_handles_in_node(mut a, fd, empty_targs)
         return
     }
+}
+
+fn monomorphize(mut a: ast.Ast) with ffi {
+    monomorphize_from(mut a, 0, 0, 0)
 }
 
 fn specialize_handles(mut a: ast.Ast) with ffi {
@@ -1036,6 +1044,10 @@ fn vf_rewrite_v_idx(mut a: ast.Ast, nid: i64, vsid: i64, c_var: i64, val_sid: i6
     }
 }
 
+fn monomorphize(mut a: ast.Ast) with ffi {
+    monomorphize_from(mut a, 0, 0, 0)
+}
+
 fn vf_fuse_block(mut a: ast.Ast, blk_id: i64, push_sid: i64, len_sid: i64, mut uid: RtI64Buf, depth: i64) with ffi {
     if blk_id < 0 || depth > 64 { return }
     let bk = rt.ibuf_get(a.nk, blk_id)
@@ -1224,12 +1236,12 @@ fn vf_fuse_block(mut a: ast.Ast, blk_id: i64, push_sid: i64, len_sid: i64, mut u
     rt.ibuf_free(mut out_stmts)
 }
 
-fn fuse_local_vecs(mut a: ast.Ast) with ffi {
+fn fuse_local_vecs_from(mut a: ast.Ast, fn_start: i64) with ffi {
     let push_sid = tok.str_intern_cstr(mut a.pool, "push".as_ptr())
     let len_sid = tok.str_intern_cstr(mut a.pool, "len".as_ptr())
     var uid = rt.ibuf_new(1)
     rt.ibuf_push(mut uid, 0)
-    var fi: i64 = 0
+    var fi = fn_start
     while fi < a.fn_name.len {
         if rt.ibuf_get(a.fn_tparam_len, fi) == 0 && rt.ibuf_get(a.fn_trusted_rt, fi) == 0 {
             let body = rt.ibuf_get(a.fn_body, fi)
@@ -1242,9 +1254,9 @@ fn fuse_local_vecs(mut a: ast.Ast) with ffi {
     rt.ibuf_free(mut uid)
 }
 
-fn monomorphize(mut a: ast.Ast) with ffi {
+fn monomorphize_from(mut a: ast.Ast, gty_start: i64, nk_start: i64, fn_start: i64) with ffi {
     specialize_handles(mut a)
-    fuse_local_vecs(mut a)
+    fuse_local_vecs_from(mut a, fn_start)
     if !has_any_generic_activity(a) {
         return
     }
@@ -1256,7 +1268,7 @@ fn monomorphize(mut a: ast.Ast) with ffi {
 
         // 1. Instantiate all generic type references (structs/enums)
         let n_gty = a.gty_ty_id.len
-        var gi: i64 = 0
+        var gi = gty_start
         while gi < n_gty {
             let tmpl_sid = rt.ibuf_get(a.gty_tmpl_sid, gi)
             let gs = rt.ibuf_get(a.gty_tstart, gi)
@@ -1299,7 +1311,7 @@ fn monomorphize(mut a: ast.Ast) with ffi {
 
         // 2. Instantiate turbofish generic calls, struct literals, and enum vals
         let n_nodes = a.nk.len
-        var ni: i64 = 0
+        var ni = nk_start
         while ni < n_nodes {
             let tl = rt.ibuf_get(a.node_tlen, ni)
             if tl > 0 {
@@ -1367,4 +1379,8 @@ fn monomorphize(mut a: ast.Ast) with ffi {
             ni = ni + 1
         }
     }
+}
+
+fn monomorphize(mut a: ast.Ast) with ffi {
+    monomorphize_from(mut a, 0, 0, 0)
 }

@@ -1,5 +1,4 @@
-// std/gguf_rt.zl — 100% Pure-Zelo GGUF v2/v3 Binary Loader (zero C runtime).
-// Uses POSIX open / lseek / mmap / munmap / close directly on Darwin arm64.
+// std/gguf.zl — Pure-Zelo GGUF v2/v3 Binary Loader (mmap, zero C runtime).
 // Note: Zelo `i64 >> k` is arithmetic shift; all unsigned shifts mask explicitly.
 
 @link_name("mmap")
@@ -8,10 +7,6 @@ extern "C" fn __zl_g_mmap(addr: MutPtr<u8>, len: u64, prot: i32, flags: i32, fd:
 @link_name("munmap")
 extern "C" fn __zl_g_munmap(addr: MutPtr<u8>, len: u64) -> i32
 
-// Global 8-slot GGUF table stored in a lazily allocated heap buffer (each slot = 16 i64 words = 128 bytes):
-// [0]=active, [1]=base_ptr, [2]=file_size, [3]=version, [4]=n_tensors, [5]=n_kv,
-// [6]=data_offset, [7]=kv_array_ptr, [8]=kv_count, [9]=tensor_array_ptr, [10]=tensor_count,
-// [11]=tok_ptr_arr, [12]=tok_len_arr, [13]=n_tokens, [14]=merge_ptr_arr, [15]=merge_len_arr/n_merges
 struct ZlGgufCtx {
     slots: MutPtr<i64>,
 }
@@ -105,45 +100,8 @@ fn __zl_g_make_str(src: Ptr<u8>, n: i64) -> str {
 }
 
 @trusted_rt
-fn __zl_g_f16_to_f32(h_in: i64) -> f32 {
-    let h = h_in & 65535
-    let sign = (h >> 15) & 1
-    let exp = (h >> 10) & 31
-    let mant = h & 1023
-    var bits: i32 = 0
-    if exp == 0 {
-        if mant == 0 {
-            bits = (sign << 31) as i32
-        } else {
-            var m = mant
-            var e: i64 = -14
-            while (m & 1024) == 0 {
-                m = m << 1
-                e = e - 1
-            }
-            m = m & 1023
-            bits = ((sign << 31) | ((e + 127) << 23) | (m << 13)) as i32
-        }
-    } else if exp == 31 {
-        bits = ((sign << 31) | (255 << 23) | (mant << 13)) as i32
-    } else {
-        bits = ((sign << 31) | ((exp + 112) << 23) | (mant << 13)) as i32
-    }
-    let tmp = __zl_c_malloc(4 as u64)
-    MutPtr<i32>::cast(tmp).write(0, bits)
-    let f = Ptr<f32>::cast(tmp.as_const()).read(0)
-    __zl_c_free(tmp)
-    f
-}
-
-@trusted_rt
-fn __zl_g_bf16_to_f32(b_in: i64) -> f32 {
-    let bits = ((b_in & 65535) << 16) as i32
-    let tmp = __zl_c_malloc(4 as u64)
-    MutPtr<i32>::cast(tmp).write(0, bits)
-    let f = Ptr<f32>::cast(tmp.as_const()).read(0)
-    __zl_c_free(tmp)
-    f
+fn __zl_g_r_f16_f32(base: Ptr<u8>, off: i64) -> f32 {
+    Ptr<f16>::cast(base.offset(off)).read(0) as f32
 }
 
 @trusted_rt
@@ -541,7 +499,7 @@ fn gguf_load_1d_f32_into(dst: Vec<f32>, dst_off: i64, h: i64, name: str) -> i64 
     if ttype == 1 {
         var i: i64 = 0
         while i < d0 {
-            out.write(i, __zl_g_f16_to_f32(__zl_g_r_u16(src, i * 2)))
+            out.write(i, __zl_g_r_f16_f32(src, i * 2))
             i = i + 1
         }
         return d0
@@ -578,11 +536,16 @@ fn gguf_load_embed_f16_into(dst: Vec<f16>, dst_off: i64, h: i64, name: str) -> i
         return ne
     }
     if ttype == 30 {
+        let tmp = __zl_c_malloc(4 as u64)
+        let ti = MutPtr<i32>::cast(tmp)
+        let tf = Ptr<f32>::cast(tmp.as_const())
         var i: i64 = 0
         while i < ne {
-            out.write(i, __zl_g_bf16_to_f32(__zl_g_r_u16(src, i * 2)) as f16)
+            ti.write(0, ((__zl_g_r_u16(src, i * 2) & 65535) << 16) as i32)
+            out.write(i, tf.read(0) as f16)
             i = i + 1
         }
+        __zl_c_free(tmp)
         return ne
     }
     if ttype == 8 {
@@ -590,7 +553,7 @@ fn gguf_load_embed_f16_into(dst: Vec<f16>, dst_off: i64, h: i64, name: str) -> i
         var b: i64 = 0
         while b < nb {
             let boff = b * 34
-            let d = __zl_g_f16_to_f32(__zl_g_r_u16(src, boff))
+            let d = __zl_g_r_f16_f32(src, boff)
             var j: i64 = 0
             while j < 32 {
                 let q = __zl_g_r_i8(src, boff + 2 + j)
@@ -606,7 +569,7 @@ fn gguf_load_embed_f16_into(dst: Vec<f16>, dst_off: i64, h: i64, name: str) -> i
         var b: i64 = 0
         while b < nb {
             let boff = b * 18
-            let d = __zl_g_f16_to_f32(__zl_g_r_u16(src, boff))
+            let d = __zl_g_r_f16_f32(src, boff)
             var j: i64 = 0
             while j < 16 {
                 let byte = __zl_g_r_u8(src, boff + 2 + j)
@@ -625,8 +588,8 @@ fn gguf_load_embed_f16_into(dst: Vec<f16>, dst_off: i64, h: i64, name: str) -> i
         var b: i64 = 0
         while b < nb {
             let boff = b * 20
-            let d = __zl_g_f16_to_f32(__zl_g_r_u16(src, boff))
-            let m = __zl_g_f16_to_f32(__zl_g_r_u16(src, boff + 2))
+            let d = __zl_g_r_f16_f32(src, boff)
+            let m = __zl_g_r_f16_f32(src, boff + 2)
             var j: i64 = 0
             while j < 16 {
                 let byte = __zl_g_r_u8(src, boff + 4 + j)
@@ -643,7 +606,7 @@ fn gguf_load_embed_f16_into(dst: Vec<f16>, dst_off: i64, h: i64, name: str) -> i
         var b: i64 = 0
         while b < nb {
             let boff = b * 22
-            let d = __zl_g_f16_to_f32(__zl_g_r_u16(src, boff))
+            let d = __zl_g_r_f16_f32(src, boff)
             let qh = __zl_g_r_u32(src, boff + 2)
             var j: i64 = 0
             while j < 16 {
@@ -666,8 +629,8 @@ fn gguf_load_embed_f16_into(dst: Vec<f16>, dst_off: i64, h: i64, name: str) -> i
         var b: i64 = 0
         while b < nb {
             let boff = b * 144
-            let d = __zl_g_f16_to_f32(__zl_g_r_u16(src, boff))
-            let dmin = __zl_g_f16_to_f32(__zl_g_r_u16(src, boff + 2))
+            let d = __zl_g_r_f16_f32(src, boff)
+            let dmin = __zl_g_r_f16_f32(src, boff + 2)
             let sc_off = boff + 4
             let qs_off = boff + 16
             var j: i64 = 0
@@ -715,7 +678,7 @@ fn gguf_load_embed_f16_into(dst: Vec<f16>, dst_off: i64, h: i64, name: str) -> i
         var b: i64 = 0
         while b < nb {
             let boff = b * 210
-            let d = __zl_g_f16_to_f32(__zl_g_r_u16(src, boff + 208))
+            let d = __zl_g_r_f16_f32(src, boff + 208)
             var n128: i64 = 0
             while n128 < 2 {
                 let ql_off = boff + n128 * 64

@@ -85,7 +85,7 @@ fn lsp_frame(json_body: str) -> str {
 fn test_lsp_batch_protocol() {
     let m_init = lsp_frame("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}")
     let m_bad = lsp_frame("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/zl_lsp_doc.zl\",\"text\":\"fn bad() -> i64 { unknown_fn() }\\n\"}}}")
-    let m_good = lsp_frame("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/zl_lsp_doc.zl\"},\"contentChanges\":[{\"text\":\"fn sum_arr(a: Slice<i64>) -> i64 {\\n  var s: i64 = 0\\n  for i in 0..a.len() {\\n    s = s + a[i]\\n  }\\n  s\\n}\\n\"}]}}")
+    let m_good = lsp_frame("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/zl_lsp_doc.zl\"},\"contentChanges\":[{\"text\":\"fn sum_arr(a: Slice<i64>) -> i64 {\\n  var s: i64 = 0\\n  for i in 0..a.len() {\\n    s = s + a[i]\\n  }\\n  var k: i64 = 0\\n  while k < 2 { k = k + 1 }\\n  s\\n}\\n\"}]}}")
     let m_hov = lsp_frame("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/hover\",\"params\":{\"position\":{\"line\":0,\"character\":4}}}")
     let m_def = lsp_frame("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/definition\",\"params\":{\"position\":{\"line\":0,\"character\":4}}}")
     let m_sym = lsp_frame("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"textDocument/documentSymbol\",\"params\":{}}")

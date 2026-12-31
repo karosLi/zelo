@@ -13,7 +13,7 @@ use ./tools as tools
 use ./arch as arch
 use ./lsp as lsp
 
-// Stage 2 Pure-Zelo Self-Hosting Compiler CLI (`zeloc` v0.5.1).
+// Stage 2 Pure-Zelo Self-Hosting Compiler CLI (`zeloc` v0.5.2).
 // Features:
 //   - Large-struct const-ptr ABI & dead-function reachability pruning
 //   - 2-tier stat-manifest + content-addressed artifact cache (APFS clonefile)
@@ -243,7 +243,7 @@ fn is_env_no_cache() -> bool with ffi {
 
 fn hash_compiler_fingerprint(st4: MutPtr<u64>, mode_tag: i64) with ffi {
     rt.hash256_init(st4)
-    let ver = "zeloc-v0.5.1-x64simd-stdlib".as_ptr()
+    let ver = "zeloc-v0.5.2-x64simd-stdlib".as_ptr()
     rt.hash256_update(st4, ver, rt.cstr_len(ver))
     rt.hash256_u64(st4, mode_tag as u64)
     var st_info = rt.buf_new(32)
@@ -797,7 +797,7 @@ fn main() -> i64 with ffi {
     }
     let cmd = rt.argv_cstr(1)
     if cstr_eq(cmd, "--version".as_ptr()) || cstr_eq(cmd, "-V".as_ptr()) {
-        rt.println_s("zeloc 0.5.1 (stage2 pure-zelo 5-ring clean-arch, cabi-lib, zelo-toml, lsp-3.17, linux-x64-arm64, std-spatial-2d, arm64-map-jit, lazy-dfa-regex, strict-ieee754-simd, metal4-q8_1-msl, octagon-dbm, llvm-22, wasm32)")
+        rt.println_s("zeloc 0.5.2 (stage2 pure-zelo 5-ring clean-arch, cabi-lib, zelo-toml, lsp-3.17, linux-x64-arm64, std-spatial-2d, arm64-map-jit, lazy-dfa-regex, strict-ieee754-simd, metal4-q8_1-msl, octagon-dbm, llvm-22, wasm32)")
         return 0
     }
     if cstr_eq(cmd, "arch".as_ptr()) {

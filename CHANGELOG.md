@@ -10,6 +10,25 @@ Zelo follows clean `0.x` milestone versioning while evolving before `1.0`. Earli
 
 ---
 
+## [0.5.2] - 2027-01-01
+
+### Real-World Complexity Eliminations (863× FFI Strings, 80× Min-Heap BPE, 108×/76× O(1) JSON DOM Indexes, Incremental LSP Snapshots)
+
+- **`O(1)` Header-Guaranteed Strings & 64B SIMD `str_find` (`std/runtime.zl`, `std/str.zl`)**:
+  - Updated `str_from_ptr` to copy headerless external C strings once with the 16-byte magic/length header, eliminating `O(N^2)` `strlen` degeneration across `str_len` / `str_byte_at` / `str_find` (**64 KB raw/FFI `byte_at` + `find`: `69,911 µs → 81 µs`, `863.1×`**).
+  - Upgraded `str_find` to 64-byte `__zl_hw_memchr64` first/last-byte SIMD filtering, switched `std_str__copy_bytes` to `memcpy`, and added `std_str__from_bytes`.
+- **`O(N log N)` Min-Heap BPE Tokenizer & Zero-Alloc Hardware GGUF Loading (`examples/llm/tokenizer.zl`, `std/gguf.zl`)**:
+  - Replaced `O(N^2)` full-array BPE rescans and per-byte `str.from_byte` allocations with a 256-entry `byte_id` table, doubly-linked span list, and `(rank << 28) | left_pos` binary min-heap (**32 KB unsplit prompt: `123,306 µs → 1,537 µs`, `80.2×`, `19,626` tokens bit-exact**); eliminated slicing/concat in `tok_load_str` (**32k vocab + 32k merges: `12,332 µs → 5,125 µs`, `2.41×`**).
+  - Replaced per-element `malloc(4)`/`free` software `f16`/`bf16` decoders in `std/gguf.zl` with hardware `Ptr<f16>` loads and a single hoisted `bf16` scratch word.
+- **`O(1)` Large JSON Object Hash Index & Nested Array Jump Table (`std/json.zl`)**:
+  - Kept `JsonDoc`/`JsonVal` layouts unchanged with zero overhead for `< 32`-element containers; appended `JSAI` jump tables to large nested arrays (**5,000 elems `.at(i)`: `7,816 µs → 72 µs`, `108.6×`**) and `JSOI` 30-bit FNV-1a open-addressing hash tables to large objects (**5,000 keys `.get(key)`: `60,818 µs → 795 µs`, `76.5×`**).
+- **LSP `inlayHint` `SIGSEGV` Fix & Incremental Dependency `Ast` Snapshots (`selfhost/{ast,parser,mono,sema,verify,lsp}.zl`, `std/rt.zl`)**:
+  - Switched `lsp_collect_inlay_node` to `verify.verify_push_children`, fixing the infinite recursion `SIGSEGV` on `while`/`let` in `selfhost/zeloc.zl`.
+  - Added `ast_snap_save` / `ast_snap_restore`, `parse_mod0_overlay`, `monomorphize_from`, `sema_check_from`, `verify_lsp_mod0`, `line_offs` `O(1)` line lookup, and shared `lsp_begin_resp` (**20 keystrokes on `openai_server.zl`: `454.85 ms → 126.80 ms`, `3.59×`; `selfhost/zeloc.zl`: `SIGSEGV → 296.60 ms` clean**).
+- **Regression Tests**: Extended `tests/codegen_opt_soundness_test.zl` and `tests/lsp_test.zl` (44/44 pass in both dev and release).
+
+---
+
 ## [0.5.1] - 2027-01-01
 
 ### Linux `x86-64` Hardware SIMD & LLVM 18 Compat, Single-Slab SwissTable, 64B SIMD JSON, Faster Dev Builds, and Refreshed M5 Pro Posters

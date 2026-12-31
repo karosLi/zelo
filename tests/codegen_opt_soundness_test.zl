@@ -168,5 +168,21 @@ fn test_linear_hex_and_json_string_builders() -> i64 {
     let ser = doc.stringify()
     let reparsed = json.parse(ser)
     if !reparsed.is_valid() || reparsed.get_str("msg") != "a\"b\ncA" || reparsed.get_i64("n") != 42 { return 7 }
+
+    // 4. Raw C-string str_from_ptr + 64B SIMD str_find across chunk boundary
+    var hay = Vec<u8>::zeroed(200)
+    for i in 0..199 { hay[i] = 97 as u8 }
+    hay[131] = 120 as u8; hay[132] = 121 as u8; hay[133] = 122 as u8; hay[199] = 0 as u8
+    let hs = str_from_ptr(hay.as_ptr())
+    if str_len(hs) != 199 || str_find(hs, "xyz", 0) != 131 || str_find(hs, "x", 64) != 131 || str_find(hs, "zz", 0) != -1 { return 8 }
+    // 5. Large JSON object hash index (dup keys + miss) & nested array jump table
+    var bo = "{"
+    for i in 0..64 { if i > 0 { bo = bo + "," }; bo = bo + f"\"k{i}\":{i}" }
+    let d_obj = json.parse(bo + ",\"k0\":999}")
+    if !d_obj.is_valid() || d_obj.get_i64("k0", -1) != 0 || d_obj.get_i64("k63", -1) != 63 || d_obj.get_i64("miss", -1) != -1 { return 9 }
+    var ba = "["
+    for i in 0..48 { if i > 0 { ba = ba + "," }; ba = ba + f"[{i},{i + 1}]" }
+    let d_arr = json.parse(ba + "]")
+    if !d_arr.is_valid() || d_arr.at(0).at(0).as_i64_or(-1) != 0 || d_arr.at(47).at(1).as_i64_or(-1) != 48 { return 10 }
     0
 }

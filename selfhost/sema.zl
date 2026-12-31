@@ -792,13 +792,13 @@ fn sema_node(mut a: ast.Ast, mut s: Sema, nid: i64) -> i64 with ffi {
     out_ty
 }
 
-fn sema_check(mut a: ast.Ast) with ffi {
+fn sema_check_from(mut a: ast.Ast, fn_start: i64, cn_start: i64) with ffi {
     resolve_struct_types(mut a)
 
     var s = sema_new()
 
     // Check const initializers
-    var ci: i64 = 0
+    var ci = cn_start
     while ci < a.cn_name.len {
         s.cur_mod = rt.ibuf_get(a.cn_mod, ci)
         a.cur_diag_mod = s.cur_mod
@@ -812,7 +812,7 @@ fn sema_check(mut a: ast.Ast) with ffi {
     }
 
     // Check all non-template functions
-    var fi: i64 = 0
+    var fi = fn_start
     while fi < a.fn_name.len {
         if rt.ibuf_get(a.fn_tparam_len, fi) > 0 {
             fi = fi + 1
@@ -866,4 +866,8 @@ fn sema_check(mut a: ast.Ast) with ffi {
     }
 
     sema_free(mut s)
+}
+
+fn sema_check(mut a: ast.Ast) with ffi {
+    sema_check_from(mut a, 0, 0)
 }

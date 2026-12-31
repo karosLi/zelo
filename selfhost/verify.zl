@@ -1813,3 +1813,57 @@ fn verify_module(mut a: ast.Ast) with ffi {
         fi = fi + 1
     }
 }
+
+fn verify_lsp_mod0(mut a: ast.Ast, fn_start: i64) with ffi {
+    let nf = a.fn_name.len
+    if fn_start >= nf { return }
+    var eff = rt.ibuf_new(nf + 1)
+    var fi: i64 = 0
+    while fi < nf {
+        var c = rt.ibuf_get(a.fn_caps, fi)
+        if fi < fn_start && rt.ibuf_get(a.fn_trusted_rt, fi) != 0 { c = c & (~ast.cap_ffi()) }
+        rt.ibuf_push(mut eff, c); fi = fi + 1
+    }
+    var edges = rt.ibuf_new(64)
+    var i = fn_start
+    while i < nf {
+        if rt.ibuf_get(a.fn_tparam_len, i) == 0 && rt.ibuf_get(a.fn_trusted_rt, i) == 0 {
+            edges.len = 0
+            collect_direct_calls(a, rt.ibuf_get(a.fn_body, i), mut edges, mut eff, i)
+            var req = rt.ibuf_get(eff, i)
+            var ei: i64 = 0
+            while ei < edges.len {
+                let cal = rt.ibuf_get(edges, ei)
+                if cal >= 0 && cal < nf {
+                    var cc = rt.ibuf_get(eff, cal)
+                    if rt.ibuf_get(a.fn_trusted_rt, cal) != 0 { cc = cc & (~ast.cap_ffi()) }
+                    req = req | cc
+                }
+                ei = ei + 1
+            }
+            if (req & (~rt.ibuf_get(a.fn_caps, i))) != 0 {
+                ast.ast_err(mut a, rt.ibuf_get(a.nline, rt.ibuf_get(a.fn_body, i)), "E0402".as_ptr(), "function calls capability-bearing function without declaring required `with <cap>`".as_ptr())
+            }
+        }
+        i = i + 1
+    }
+    rt.ibuf_free(mut edges); rt.ibuf_free(mut eff)
+    var vi = fn_start
+    while vi < nf {
+        if rt.ibuf_get(a.fn_tparam_len, vi) == 0 && rt.ibuf_get(a.fn_mod, vi) == 0 && fn_needs_octagon(a, vi) {
+            a.cur_diag_mod = 0
+            var o = oct_new()
+            let rs = rt.ibuf_get(a.fn_req_start, vi); let rl = rt.ibuf_get(a.fn_req_len, vi)
+            var ri: i64 = 0
+            while ri < rl { oct_assume_cond(mut o, a, rt.ibuf_get(a.req_exprs, rs + ri), false); ri = ri + 1 }
+            let body = rt.ibuf_get(a.fn_body, vi)
+            verify_node(mut a, mut o, vi, body)
+            if rt.ibuf_get(a.nk, body) == ast.nk_block() {
+                let tail = rt.ibuf_get(a.nc, body)
+                if tail >= 0 && o.is_bot == 0 { check_ensures_for_expr(mut a, o, vi, tail, rt.ibuf_get(a.nline, tail)) }
+            }
+            oct_free(mut o)
+        }
+        vi = vi + 1
+    }
+}

@@ -530,6 +530,42 @@ fn ast_free(mut a: Ast) with ffi {
     rt.ibuf_free(mut a.fn_hash_vals)
 }
 
+fn ast_snap_save(a: Ast, mut s: RtI64Buf) with ffi {
+    s.len = 0
+    rt.ibuf_push(mut s, a.ty_kind.len); rt.ibuf_push(mut s, a.nk.len); rt.ibuf_push(mut s, a.list_items.len)
+    rt.ibuf_push(mut s, a.targs_items.len); rt.ibuf_push(mut s, a.tparam_sids.len); rt.ibuf_push(mut s, a.gty_ty_id.len)
+    rt.ibuf_push(mut s, a.st_name.len); rt.ibuf_push(mut s, a.st_field_items.len); rt.ibuf_push(mut s, a.en_name.len)
+    rt.ibuf_push(mut s, a.en_var_items.len); rt.ibuf_push(mut s, a.cn_name.len); rt.ibuf_push(mut s, a.ex_name.len)
+    rt.ibuf_push(mut s, a.fn_name.len); rt.ibuf_push(mut s, a.req_exprs.len); rt.ibuf_push(mut s, a.ens_exprs.len)
+    rt.ibuf_push(mut s, a.param_items.len); rt.ibuf_push(mut s, a.mod_path.len); rt.ibuf_push(mut s, a.alias_mod.len)
+    rt.ibuf_push(mut s, a.link_libs.len); rt.ibuf_push(mut s, a.needs_std_runtime)
+    rt.ibuf_push(mut s, a.needs_metal); rt.ibuf_push(mut s, a.uses_std_rt)
+}
+
+fn ast_snap_restore(mut a: Ast, s: RtI64Buf) with ffi {
+    let tl = rt.ibuf_get(s, 0); a.ty_kind.len = tl; a.ty_elem.len = tl; a.ty_aux.len = tl; a.ty_name.len = tl
+    let nl = rt.ibuf_get(s, 1); a.nk.len = nl; a.na.len = nl; a.nb.len = nl; a.nc.len = nl; a.nd.len = nl
+    a.ntype.len = nl; a.nline.len = nl; a.nproved.len = nl; a.node_tstart.len = nl; a.node_tlen.len = nl
+    a.list_items.len = rt.ibuf_get(s, 2); a.targs_items.len = rt.ibuf_get(s, 3); a.tparam_sids.len = rt.ibuf_get(s, 4)
+    let gl = rt.ibuf_get(s, 5); a.gty_tmpl_sid.len = gl; a.gty_tstart.len = gl; a.gty_tlen.len = gl; a.gty_ty_id.len = gl
+    let sl = rt.ibuf_get(s, 6); a.st_name.len = sl; a.st_fstart.len = sl; a.st_flen.len = sl; a.st_tparam_start.len = sl; a.st_tparam_len.len = sl
+    a.st_field_items.len = rt.ibuf_get(s, 7)
+    let el = rt.ibuf_get(s, 8); a.en_name.len = el; a.en_vstart.len = el; a.en_vlen.len = el; a.en_tparam_start.len = el; a.en_tparam_len.len = el
+    a.en_var_items.len = rt.ibuf_get(s, 9)
+    let cl = rt.ibuf_get(s, 10); a.cn_name.len = cl; a.cn_ty.len = cl; a.cn_expr.len = cl; a.cn_mod.len = cl
+    let xl = rt.ibuf_get(s, 11); a.ex_name.len = xl; a.ex_csym.len = xl; a.ex_link.len = xl; a.ex_pstart.len = xl; a.ex_plen.len = xl; a.ex_ret.len = xl
+    let fl = rt.ibuf_get(s, 12); a.fn_name.len = fl; a.fn_orig.len = fl; a.fn_mod.len = fl; a.fn_pstart.len = fl; a.fn_plen.len = fl
+    a.fn_tparam_start.len = fl; a.fn_tparam_len.len = fl; a.fn_ret.len = fl; a.fn_ffi.len = fl; a.fn_trusted_rt.len = fl
+    a.fn_pub.len = fl; a.fn_caps.len = fl; a.fn_body.len = fl; a.fn_req_start.len = fl; a.fn_req_len.len = fl; a.fn_ens_start.len = fl; a.fn_ens_len.len = fl
+    a.req_exprs.len = rt.ibuf_get(s, 13); a.ens_exprs.len = rt.ibuf_get(s, 14); a.param_items.len = rt.ibuf_get(s, 15)
+    let ml = rt.ibuf_get(s, 16); a.mod_path.len = ml; a.mod_prefix.len = ml
+    let al = rt.ibuf_get(s, 17); a.alias_mod.len = al; a.alias_name.len = al; a.alias_prefix.len = al
+    a.link_libs.len = rt.ibuf_get(s, 18); a.needs_std_runtime = rt.ibuf_get(s, 19)
+    a.needs_metal = rt.ibuf_get(s, 20); a.uses_std_rt = rt.ibuf_get(s, 21)
+    a.diag_mod.len = 0; a.diag_line.len = 0; a.diag_code.len = 0; a.diag_msg.len = 0
+    a.proved_div0 = 0; a.proved_nonneg_div = 0; a.proved_bounds = 0; a.fn_reach.len = 0; a.fn_hash_indexed = 0; a.err_count = 0
+}
+
 fn ast_add_node(mut a: Ast, kind: i64, fa: i64, fb: i64, fc: i64, fd: i64, line: i64) -> i64 with ffi {
     let id = a.nk.len
     rt.ibuf_push(mut a.nk, kind)

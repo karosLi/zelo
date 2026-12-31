@@ -308,7 +308,14 @@ fn str_from_byte(b: i64) -> str {
 
 @trusted_rt
 fn str_from_ptr(p: Ptr<u8>) -> str {
-    p
+    if p.is_null() { return "" }
+    if (p.addr() & (7 as u64)) == (0 as u64) && (p.addr() & (4095 as u64)) >= (16 as u64) {
+        if Ptr<i64>::cast(p.offset(-16)).read(0) == 6505509120415863329 { return p }
+    }
+    let n = __zl_c_strlen(p) as i64
+    let dst = __zl_str_alloc_with_len(n)
+    if n > 0 { let _ = __zl_c_memcpy(dst, p, n as u64) }
+    dst.as_const()
 }
 
 @trusted_rt
@@ -330,18 +337,28 @@ fn str_find(haystack: Ptr<u8>, needle: Ptr<u8>, start: i64) -> i64 {
     let hn = str_len(haystack)
     let nn = str_len(needle)
     let s0 = if start < 0 { 0 } else { start }
-    if nn == 0 {
-        return if s0 <= hn { s0 } else { -1 }
-    }
+    if nn == 0 { return if s0 <= hn { s0 } else { -1 } }
     if s0 + nn > hn { return -1 }
     var i = s0
     let limit = hn - nn
     let first = needle.read(0)
-    while i <= limit {
-        if haystack.read(i) == first {
-            if nn == 1 || __zl_c_memcmp(haystack.offset(i), needle, nn as u64) == (0 as i32) {
-                return i
+    let fb = (first as i64) & 255
+    let lb = (needle.read(nn - 1) as i64) & 255
+    while i + 64 + nn - 1 <= hn {
+        var m = __zl_hw_memchr64(haystack.offset(i), fb)
+        if nn >= 2 { m = m & __zl_hw_memchr64(haystack.offset(i + nn - 1), lb) }
+        while m != 0 {
+            let off = __zl_hw_ctz64(m)
+            if nn <= 2 || __zl_c_memcmp(haystack.offset(i + off + 1), needle.offset(1), (nn - 2) as u64) == (0 as i32) {
+                return i + off
             }
+            m = m & (m - 1)
+        }
+        i = i + 64
+    }
+    while i <= limit {
+        if haystack.read(i) == first && (nn == 1 || __zl_c_memcmp(haystack.offset(i), needle, nn as u64) == (0 as i32)) {
+            return i
         }
         i = i + 1
     }
@@ -556,8 +573,7 @@ fn println_bool(v: bool) with io {
 }
 
 // ============================================================================
-// 2. Zero-GC Vec Allocator (16 KiB-aligned for >= 16 KiB -> zero-copy Metal 4)
-//    4-slot size-classed scratch cache metadata ready for <= 4096 B fast paths.
+// 2. Zero-GC Vec Allocator (16 KiB-aligned >= 16 KiB, 7-slot TLS vcache).
 // ============================================================================
 
 @trusted_rt
@@ -1042,46 +1058,32 @@ fn clock_ns() -> i64 {
 
 @trusted_rt
 fn sqrt(x: f64) -> f64 { __zl_m_sqrt(x) }
-
 @trusted_rt
 fn sin(x: f64) -> f64 { __zl_m_sin(x) }
-
 @trusted_rt
 fn cos(x: f64) -> f64 { __zl_m_cos(x) }
-
 @trusted_rt
 fn exp(x: f64) -> f64 { __zl_m_exp(x) }
-
 @trusted_rt
 fn fma(a: f64, b: f64, c: f64) -> f64 { __zl_m_fma(a, b, c) }
-
 @trusted_rt
 fn abs_f64(x: f64) -> f64 { if x < 0.0 { -x } else { x } }
-
 @trusted_rt
 fn min_f64(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
-
 @trusted_rt
 fn max_f64(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
-
 @trusted_rt
 fn abs_i64(x: i64) -> i64 { if x < 0 { -x } else { x } }
-
 @trusted_rt
 fn min_i64(a: i64, b: i64) -> i64 { if a < b { a } else { b } }
-
 @trusted_rt
 fn max_i64(a: i64, b: i64) -> i64 { if a > b { a } else { b } }
-
 @trusted_rt
 fn sqrt_f32(x: f32) -> f32 { __zl_m_sqrtf(x) }
-
 @trusted_rt
 fn exp_f32(x: f32) -> f32 { __zl_m_expf(x) }
-
 @trusted_rt
 fn ln_f32(x: f32) -> f32 { __zl_m_logf(x) }
-
 @trusted_rt
 fn fma_f32(a: f32, b: f32, c: f32) -> f32 { __zl_m_fmaf(a, b, c) }
 

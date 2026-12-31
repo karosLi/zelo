@@ -162,6 +162,14 @@ fn std_rt__buf_reserve(mut b: RtByteBuf, extra: i64) with ffi {
     b.cap = new_cap
 }
 
+fn std_rt__buf_copy_bytes(mut dst: RtByteBuf, src: Ptr<u8>, n: i64) with ffi {
+    dst.len = 0
+    if n <= 0 { return }
+    std_rt__buf_reserve(mut dst, n)
+    let _ = __zl_rt_memcpy(dst.data, src, n as u64)
+    dst.len = n
+}
+
 fn std_rt__buf_push_u8(mut b: RtByteBuf, v: u8) with ffi {
     std_rt__buf_reserve(mut b, 1)
     b.data.write(b.len, v)

@@ -15,7 +15,7 @@ Repository: [`https://github.com/karosLi/zelo`](https://github.com/karosLi/zelo)
   - Acyclic DAG-enforced compiler pipeline: `tok.zl`, `ast.zl`, `parser.zl`, `sema.zl`, generics monomorphizer (`mono.zl`), Antoine Miné Octagon DBM static verifier (`verify.zl`), `simd_ir.zl`, `msl_emit.zl`, typed IR builder primitives (`ir_builder.zl`), vector/escape-loop matchers (`ir_loop_match.zl`), LLVM 22 IR emitter (`ir_emit.zl`), direct Wasm32 emitter (`wasm_emit.zl`), direct ARM64 `MAP_JIT` fast runner (`arm64_emit.zl`, `--backend auto|arm64|llvm`), `tools.zl`, and mechanical architecture gate (`arch.zl`).
   - Verified **three-stage byte-for-byte fixed point**: `Stage-2 (build/zeloc) == Stage-3 (build/s3/zeloc)`.
 - **Ring 2–3 — Zero-C CPU Runtime & Domain Stdlib (`std/*.zl`)**:
-  - De-monolithed `std/runtime.zl` (`1,087 L`, `-70.4%`) plus dedicated modules for HTTP/1.1 + SSE, crypto (CRC32C/SHA-256/Base64), JSON tape, radix sort, POSIX fs, `std/cfg_core.zl` (shared DOM/builder/UTF-8/FNV-1a core for `std/toml.zl` & `std/yaml.zl`), `std/regex.zl`, `std/csv.zl`, and `std/spatial.zl`.
+  - De-monolithed `std/runtime.zl` (`1,089 L`, `-70.4%`) plus dedicated modules for HTTP/1.1 + SSE, crypto (CRC32C/SHA-256/Base64), JSON tape, radix sort, POSIX fs, `std/cfg_core.zl` (shared DOM/builder/UTF-8/FNV-1a core for `std/toml.zl` & `std/yaml.zl`), `std/regex.zl`, `std/csv.zl`, and `std/spatial.zl`.
 - **Ring 4 — Zero-`.m` Apple Silicon Metal 4 GPU & GGUF (`std/metal.zl`, `std/metal_msl.zl`, `std/gguf*.zl`)**:
   - Direct Objective-C runtime ABI with 16-slot `MTLLibrary` cache, 256-slot PSO cache, persistent command/encoder batching, 64-slot zero-copy 16 KiB `newBufferWithBytesNoCopy:` cache, and deduplicated Metal 4 MSL kernels (`204 KB`, `-30.7%`, `zl_dot4_t*` `always_inline` helpers, `mpp::matmul2d`, fused SRAM-MPP GGUF prefill, FlashAttention GQA, quantized GEMV, RMSNorm, RoPE, SwiGLU, Argmax).
   - Unified LLM inference engine `examples/llm/engine.zl` powering thin `qwen_metal4.zl` and `openai_server.zl` frontends (`1,443 L`, `-45.2%`).
@@ -198,3 +198,15 @@ All numbers below are produced directly by `./build/zeloc run --release benches/
 | `metal4_gemm_f16(1024×1024 ×10)` | **`4 ms`** (`0.4 ms/call`) | Metal 4 `mpp::matmul2d` |
 | `examples/gpu_gemm_2d.zl` | `2.27 ms` | `checksum=251920384` (exact match) |
 | `examples/llm/qwen_metal4.zl` (tiny F16) | `pf 3699 tok/s`, `dec 1341 tok/s` | `gen_text=AAYSSY` (rc=0) |
+
+### 8. `v0.5.2` Real-World Complexity Eliminations (Zero Benchmark Tricks, Apple M5 Pro)
+
+| Real-World Path | Before | After (`v0.5.2`) | Speedup / Parity |
+|---|---:|---:|---|
+| 64 KB raw/FFI string `byte_at` loop + `find` | `69,911 µs` | **`81 µs`** | **`863.1×`** (`O(1)` header guarantee + 64B SIMD `str_find`) |
+| 5,000-elem nested JSON array `.at(i)` | `7,816 µs` | **`72 µs`** | **`108.6×`** (`JSAI` jump table, zero overhead for `< 32`) |
+| 32 KB unsplit prompt `bpe_encode_gpt2` | `123,306 µs` | **`1,537 µs`** | **`80.2×`** (`19,626` tokens bit-exact vs greedy) |
+| 5,000-key JSON object `.get(key)` | `60,818 µs` | **`795 µs`** | **`76.5×`** (`JSOI` open-addressing hash, first-key parity) |
+| `tok_load` (32k vocab + 32k merges) | `12,332 µs` | **`5,125 µs`** | **`2.41×`** (zero-slice offset scan + `str.from_bytes`) |
+| LSP 20 keystrokes (`openai_server.zl`) | `454.85 ms` (`22.74 ms/key`) | **`126.80 ms` (`6.34 ms/key`)** | **`3.59×`** (incremental dep `Ast` snapshot) |
+| LSP 20 keystrokes (`selfhost/zeloc.zl` 45K L) | `SIGSEGV` crash | **`296.60 ms` (`14.83 ms/key`)** | Fixed (`inlayHint` uses `verify_push_children`) |
