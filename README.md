@@ -11,7 +11,7 @@ Repository: [`https://github.com/karosLi/zelo`](https://github.com/karosLi/zelo)
 ## Pure-Zelo Architecture
 
 - **Self-Hosted Compiler (`selfhost/*.zl`)**:
-  - Lexer, parser, generics monomorphizer (`mono.zl`), semantic checker (`sema.zl`), Antoine Miné Octagon DBM static bounds/contract verifier (`verify.zl`), LLVM 22 IR emitter (`ir_emit.zl`), ARM64 NEON/Crypto/CRC32C intrinsic emitter (`simd_ir.zl`), MSL kernel emitter (`msl_emit.zl`), direct Wasm32 binary emitter (`wasm_emit.zl`), and `zeloc fmt`/`test` (`tools.zl`).
+  - Lexer, parser, generics monomorphizer (`mono.zl`), semantic checker (`sema.zl`), Antoine Miné Octagon DBM static bounds/contract verifier (`verify.zl`), LLVM 22 IR emitter (`ir_emit.zl`), ARM64 NEON/Crypto/CRC32C intrinsic emitter (`simd_ir.zl`), MSL kernel emitter (`msl_emit.zl`), direct Wasm32 binary emitter (`wasm_emit.zl`), direct ARM64 `MAP_JIT` fast runner (`arm64_emit.zl`, `--backend auto|arm64|llvm`), and `zeloc fmt`/`test` (`tools.zl`).
   - Verified **three-stage byte-for-byte fixed point**: `Stage-2 (build/zeloc) == Stage-3 (build/s3/zeloc)`.
 - **Zero-C CPU Runtime & Stdlib (`std/*.zl`)**:
   - Hardware-accelerated pure-Zelo `std/runtime.zl` (16 KiB VM-page-aligned allocator, O(1)-header `str`, 16B-aligned NEON SwissTable `Map`, CRC32C, SHA-256, RFC 4648 Base64, JSON tape parser, sort, POSIX fs, CLI `arg_*`, `clock_gettime`, `-lm` math prelude, and Darwin POSIX socket HTTP/1.1 + SSE server/client).
@@ -48,67 +48,73 @@ sh bootstrap/bootstrap.sh --verify
 
 ---
 
-## Verified Apple M5 Pro Benchmarks (100% Pure Zelo `v2.8.0`)
+## Verified Apple M5 Pro Benchmarks (100% Pure Zelo `v2.9.0`)
 
 All measurements below were run on **Apple M5 Pro** (macOS / Metal 4) with binaries compiled exclusively by the self-hosted `build/zeloc` compiler (**0% Rust, 0% C, 0% Objective-C `.m`**, linking only macOS system frameworks/`libSystem.B.dylib`).
 
 ### 1. CPU Track 2 — Standard Library Suite vs `Ichor 0.3.2`
 
-7 alternating ABBA rounds, median wall-clock latency (`ms`), peak RSS (`MiB`), **9/9 bit-exact checksums**. **Track 2 Geomean (8 standard workloads): `3.14×` faster than `Ichor 0.3.2`.**
+7 timed rounds after 1 AMFI warmup, median wall-clock latency (`ms`), peak RSS (`MiB`), **9/9 bit-exact checksums**. **Track 2 Geomean (8 standard workloads): `2.85×` faster than `Ichor 0.3.2`.**
 
-| Workload | Pure Zelo `v2.5` (ms / RSS) | `Ichor 0.3.2` (ms / RSS) | Speedup | Checksum |
+| Workload | Pure Zelo `v2.9` (ms / RSS) | `Ichor 0.3.2` (ms / RSS) | Speedup | Checksum |
 |---|---:|---:|---:|---|
-| `crc32c` (100M B) | **`10.80 ms`** / `96.81 MiB` | `15.83 ms` / `96.81 MiB` | **`1.47×`** | `2380675165` |
-| `sha256` (64 MiB) | **`25.72 ms`** / `65.44 MiB` | `513.74 ms` / `65.44 MiB` | **`19.97×`** | `c46af5af…dde43fc11` |
-| `base64` (32 MiB roundtrip) | **`17.45 ms`** / `108.12 MiB` | `77.28 ms` / `108.19 MiB` | **`4.43×`** | `33595392` |
-| `sort` (2M `i64`) | **`18.46 ms`** / `16.83 MiB` | `25.61 ms` / `16.86 MiB` | **`1.39×`** | `529663518` |
-| `mapint` (1M SwissTable) | **`20.51 ms`** / `18.47 MiB` | `32.03 ms` / `19.97 MiB` | **`1.56×`** | `1500006000000` |
-| `heap` (1M `BinaryHeap`) | **`31.31 ms`** / `9.08 MiB` | `169.46 ms` / `9.09 MiB` | **`5.41×`** | `1701327552` |
-| `json` (100k-obj tape) | **`7.54 ms`** / `9.69 MiB` | `11.96 ms` / `9.80 MiB` | **`1.59×`** | `100000` |
-| `churn` (500 × 1M `Vec`) | **`180.30 ms`** / **`1.39 MiB`** | `703.45 ms` / `9.11 MiB` | **`3.90×`** | `248999187750` |
-| *Geomean (8 stdlib)* | — | — | **`3.14×`** | **8/8 exact** |
-| `json_strict` (100k field sum) | **`9.77 ms`** / `9.69 MiB` | `16.83 ms` / `9.80 MiB` | **`1.72×`** | `499950000` |
+| `crc32c` (100M B) | **`13.31 ms`** / `96.80 MiB` | `15.83 ms` / `96.81 MiB` | **`1.19×`** | `2380675165` |
+| `sha256` (64 MiB) | **`26.03 ms`** / `65.42 MiB` | `513.74 ms` / `65.44 MiB` | **`19.74×`** | `c46af5af…dde43fc11` |
+| `base64` (32 MiB roundtrip) | **`15.50 ms`** / `108.14 MiB` | `77.28 ms` / `108.19 MiB` | **`4.99×`** | `33595392` |
+| `sort` (2M `i64`) | **`19.04 ms`** / `16.81 MiB` | `25.61 ms` / `16.86 MiB` | **`1.35×`** | `529663518` |
+| `mapint` (1M SwissTable) | **`23.32 ms`** / `18.48 MiB` | `32.03 ms` / `19.97 MiB` | **`1.37×`** | `1500006000000` |
+| `heap` (1M `BinaryHeap`) | **`32.62 ms`** / `9.06 MiB` | `169.46 ms` / `9.09 MiB` | **`5.19×`** | `1701327552` |
+| `json` (100k-obj tape) | `12.01 ms` / `9.66 MiB` | `11.96 ms` / `9.80 MiB` | `1.00×` | `100000` |
+| `churn` (500 × 1M `Vec`) | **`178.82 ms`** / **`1.39 MiB`** | `703.45 ms` / `9.11 MiB` | **`3.93×`** | `248999187750` |
+| *Geomean (8 stdlib)* | — | — | **`2.85×`** | **8/8 exact** |
+| `json_strict` (100k field sum) | **`13.80 ms`** / `9.66 MiB` | `16.83 ms` / `9.80 MiB` | **`1.22×`** | `499950000` |
 
-### 2. CPU Track 1 — Pure Scalar Codegen & Static Proofs vs `Ichor 0.3.2`
+### 2. CPU Track 1 — Pure Scalar Codegen, Strict IEEE-754 SIMD & Game Compute
 
-7 alternating ABBA rounds, median wall-clock latency (`ms`), peak RSS (`MiB`), **6/6 bit-exact checksums**. **Track 1 Geomean (5 scalar workloads): `2.27×` faster than `Ichor 0.3.2`.**
+7 timed rounds after 1 AMFI warmup, median wall-clock latency (`ms`), peak RSS (`MiB`), **11/11 bit-exact checksums**. **Track 1 Geomean (5 scalar workloads): `2.20×` faster than `Ichor 0.3.2`.**
 
-| Workload | Pure Zelo `v2.5` (ms / RSS) | `Ichor 0.3.2` (ms / RSS) | Speedup | Checksum |
+| Workload | Pure Zelo `v2.9` (ms / RSS) | `Ichor 0.3.2` (ms / RSS) | Speedup | Checksum |
 |---|---:|---:|---:|---|
-| `collatz` (1M) | **`93.35 ms`** / `1.39 MiB` | `169.05 ms` / `1.41 MiB` | **`1.81×`** | `131434424` |
-| `vec_sum` (500 × 1M) | **`39.31 ms`** / `9.08 MiB` | `236.43 ms` / `9.08 MiB` | **`6.01×`** | `248998078500` |
-| `sieve_50m` (50M) | **`133.43 ms`** / `49.11 MiB` | `179.75 ms` / `49.11 MiB` | **`1.35×`** | `72619546875435` |
-| `quicksort_2m` (2M `i64`) | **`106.45 ms`** / `16.70 MiB` | `225.85 ms` / `16.69 MiB` | **`2.12×`** | `529663518` |
-| `tail_lcg` (50M `become`) | **`60.99 ms`** / `1.38 MiB` | `118.50 ms` / `1.39 MiB` | **`1.94×`** | `1042931114` |
-| *Geomean (5 scalar)* | — | — | **`2.27×`** | **5/5 exact** |
-| `sum_proved` (100M fused) | **`12.18 ms`** / **`1.38 MiB`** | `204.97 ms` / `764.39 MiB` | **`16.83×`** | `12750000000` |
+| `collatz` (1M) | **`94.45 ms`** / `1.39 MiB` | `169.05 ms` / `1.41 MiB` | **`1.79×`** | `131434424` |
+| `vec_sum` (500 × 1M) | **`41.06 ms`** / `9.06 MiB` | `236.43 ms` / `9.08 MiB` | **`5.76×`** | `248998078500` |
+| `sieve_50m` (50M) | **`163.43 ms`** / `49.11 MiB` | `179.75 ms` / `49.11 MiB` | **`1.10×`** | `72619546875435` |
+| `quicksort_2m` (2M `i64`) | **`101.72 ms`** / `16.70 MiB` | `225.85 ms` / `16.69 MiB` | **`2.22×`** | `529663518` |
+| `tail_lcg` (50M `become`) | **`57.33 ms`** / `1.39 MiB` | `118.50 ms` / `1.39 MiB` | **`2.07×`** | `1042931114` |
+| *Geomean (5 scalar)* | — | — | **`2.20×`** | **5/5 exact** |
+| `sum_proved` (100M fused) | **`15.43 ms`** / **`1.39 MiB`** | `204.97 ms` / `764.39 MiB` | **`13.28×`** | `12750000000` |
+| `mandelbrot` (2000×2000, 200 iters, strict IEEE-754) | **`123.84 ms`** / `1.39 MiB` | *(ref M6 I0.12 `143.20 ms` / G0.3.9 `156.38 ms`)* | **`3.66×` vs `v2.8`** | `329048732` |
+| `nbody` (5M f64 steps, AoS) | **`155.43 ms`** / `1.42 MiB` | *(ref M6 I0.12 `133.64 ms` / G0.3.9 `155.88 ms`)* | **`1.59×` vs `v2.8`** | `-33815829` |
+| `spectral_norm` (2000×10) | **`97.41 ms`** / `1.45 MiB` | *(ref M6 I0.12 `88.26 ms` / G0.3.9 `96.89 ms`)* | — | `1274224152` |
+| `target_search` (100k × 128, auto-SIMD `argmin`) | **`9.01 ms`** / `2,240 KiB` | `Rust -O3` `22.89 ms` / `2,384 KiB` (M5 Pro) | **`2.54×` vs Rust** | `195776900` |
+| `obj_pool` (100k pool, 1M ops) | `3.70 ms` / **`2,640 KiB`** | `Rust -O3` `3.47 ms` / `2,800 KiB` (M5 Pro) | `-5.7%` RSS | `32774307521` |
 
 ### 3. Apple Silicon Metal 4 GGUF LLM Inference vs `llama.cpp` (`llama-bench -ngl 99`)
 
-5 alternating ABBA rounds, median throughput (`tok/s`), zero `.m` / zero `ggml`, pure-Zelo `examples/llm/qwen_metal4.zl` + `std/metal.zl` + `std/metal_msl.zl` (with 2-SG cooperative contiguous NeoX `zl_gemv_gguf_qkv_rope_neox_f16`, native `half4` FMA `zl_dq64_q4_k`, hoisted `Q6_K` inner loop, and `Q4_0`-gated 2-SG cooperative `gu_swiglu`). **Beats `llama.cpp` on 6/6 models in Prefill (`1.01×–1.35×`) and up to `702 tok/s` Decode.**
+5 alternating ABBA rounds, median throughput (`tok/s`), zero `.m` / zero `ggml`, pure-Zelo `examples/llm/qwen_metal4.zl` + `std/metal.zl` + `std/metal_msl.zl` (with cached `Q8_1` integer dot-product GEMV, 16 KiB zero-copy vector alignment fix, persistent `stbl` `MTLBuffer` reuse, 2-SG cooperative `Q4_K` `gu_swiglu`, and 2-stage parallel `argmax`). **`SmolLM2-135M` sweeps 4/4 in both Prefill & Decode (`1.23×–1.39×` PF, `1.01×–1.26×` TG), and `Qwen2.5-1.5B-Q4_0` hits `1.00×` Decode parity (`198.7` vs `199.3 tok/s`, standalone peak `210 tok/s`).**
 
 | Model | `pp` | Zelo PF (`tok/s`) | `llama.cpp` PF | PF Ratio | Zelo TG (`tok/s`) | `llama.cpp` TG | TG Ratio |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `SmolLM2-135M-Instruct-F16` | `122` | **`22,459.0`** | `16,641.8` | **`1.35×`** | **`514.0`** | `420.6` | **`1.22×`** |
-| `SmolLM2-135M-Instruct-Q8_0` | `122` | **`20,783.0`** | `18,145.2` | **`1.15×`** | **`598.0`** | `508.5` | **`1.18×`** |
-| `SmolLM2-135M-Instruct-Q4_0` | `122` | **`22,230.0`** | `17,524.4` | **`1.27×`** | **`702.0`** | `600.6` | **`1.17×`** |
-| `SmolLM2-135M-Instruct-Q4_K_M` | `122` | **`22,315.0`** | `17,418.5` | **`1.28×`** | **`612.0`** | `530.6` | **`1.15×`** |
-| `Qwen2.5-1.5B-Instruct-Q4_0` | `117` | **`3,667.0`** | `3,555.1` | **`1.03×`** | `176.0` | `193.7` | `0.91×` |
-| `Qwen2.5-1.5B-Instruct-Q4_K_M` | `117` | **`3,531.0`** | `3,500.1` | **`1.01×`** | `152.0` | `174.4` | `0.87×` |
+| `SmolLM2-135M-Instruct-F16` | `122` | **`22,488.5`** | `16,174.7` | **`1.39×`** | **`397.6`** | `392.2` | **`1.01×`** |
+| `SmolLM2-135M-Instruct-Q8_0` | `122` | **`21,070.8`** | `17,129.6` | **`1.23×`** | **`636.6`** | `506.7` | **`1.26×`** |
+| `SmolLM2-135M-Instruct-Q4_0` | `122` | **`22,471.9`** | `17,721.6` | **`1.27×`** | **`647.6`** | `588.0` | **`1.10×`** |
+| `SmolLM2-135M-Instruct-Q4_K_M` | `122` | **`20,102.2`** | `16,140.6` | **`1.25×`** | **`619.1`** | `529.0` | **`1.17×`** |
+| `Qwen2.5-1.5B-Instruct-Q4_0` | `117` | `3,722.8` | `3,777.2` | `0.99×` | **`198.7`** | `199.3` | **`1.00×`** |
+| `Qwen2.5-1.5B-Instruct-Q4_K_M` | `117` | `3,327.4` | `3,685.5` | `0.90×` | `157.5` | `190.1` | `0.83×` |
 
-### 5. `v2.8.0` Engineering Iteration Engine (Zero Functionality / Runtime Regression)
+### 5. `v2.9.0` Engineering Iteration Engine & Zero-LLVM ARM64 `MAP_JIT`
 
-Apple M5 Pro (`build/zeloc`, 100% Pure Zelo): large immutable non-RAII struct `ptr readonly nonnull align 8` ABI (**`load %struct.Ast`: `823 → 3`, `-99.64%`**), AST reachability pruning + Octagon skip + `O(1)` `ast_find_fn` index, parallel per-module incremental LLVM 22 `.o` cache (`dispatch_apply_f` + `available_externally` cross-module inlining), 2-tier stat-manifest + content-addressed artifact cache (APFS `clonefile`), and in-process `LLVMOrcLLJIT` for `zeloc run` & multi-file/directory `zeloc test`.
+Apple M5 Pro (`build/zeloc`, 100% Pure Zelo): large immutable non-RAII struct `ptr readonly nonnull align 8` ABI (**`load %struct.Ast`: `823 → 3`, `-99.64%`**), AST reachability pruning + Octagon skip + `O(1)` `ast_find_fn` index, parallel per-module incremental LLVM 22 `.o` cache (`dispatch_apply_f` + `available_externally` cross-module inlining), 2-tier stat-manifest + content-addressed artifact cache (APFS `clonefile`), in-process `LLVMOrcLLJIT` for `zeloc run` & multi-file/directory `zeloc test`, and direct pure-Zelo ARM64 `MAP_JIT` fast backend (`--backend auto|arm64|llvm`).
 
-| Iteration Workflow | `v2.7.0` (ms) | `v2.8.0` (ms) | Speedup |
+| Iteration Workflow | `v2.7.0` (ms) | `v2.9.0` (ms) | Speedup |
 |---|---:|---:|---:|
 | `zeloc build --release selfhost/zeloc.zl` (WARM) | `21,109.69` | **`8.01`** | **`2,635.72×`** |
 | `zeloc build --release selfhost/zeloc.zl` (1-mod code edit) | `21,109.69` | **`81.95`** | **`257.58×`** |
 | `zeloc build --release selfhost/zeloc.zl` (COLD `--no-cache`) | `21,109.69` | **`412.39`** | **`51.19×`** |
 | `zeloc build --release examples/llm/qwen_metal4.zl` (WARM) | `1,544.80` | **`9.38`** | **`164.67×`** |
 | `zeloc build --release examples/llm/qwen_metal4.zl` (COLD) | `1,544.80` | **`550.31`** | **`2.81×`** |
-| `zeloc test tests/` (6 suites, 25 tests, WARM JIT) | `5,280.96` | **`62.87`** | **`84.00×`** |
-| `zeloc test --no-cache tests/` (6 suites, 25 tests, COLD) | `5,280.96` | **`301.26`** | **`17.53×`** |
+| `zeloc test tests/` (7 suites, 27 tests, WARM JIT) | `5,280.96` | **`62.87`** | **`84.00×`** |
+| `zeloc test --no-cache tests/` (7 suites, 27 tests, COLD) | `5,280.96` | **`301.26`** | **`17.53×`** |
+| `zeloc run --dev --no-cache --backend arm64` (`fib(20)`) | `472.86` | **`11.72`** | **`1.64×` vs LLJIT (`19.17 ms`)** |
 | `zeloc run --dev examples/sidra_showcase.zl` (WARM JIT) | `472.86` | **`8.89`** | **`53.18×`** |
 | `zeloc run --dev --no-cache examples/sidra_showcase.zl` (COLD) | `472.86` | **`20.03`** | **`23.61×`** |
 | `zeloc check selfhost/zeloc.zl` | `577.00` | **`20.13`** | **`28.66×`** |
@@ -137,14 +143,14 @@ Two-tier **100% pure-Zelo** parsers (`std/toml.zl`, `std/yaml.zl`) powered by 64
 
 | Workload | Pure Zelo (ms / RSS) | Baseline (ms / RSS) | Ratio / Note |
 |---|---:|---:|---|
-| **`std.regex` literal** (64 MiB log, 359 lines) | **`6.255 ms`** / `65.42 MiB` | `rg` `9.235 ms` / `rg --mmap` `9.221 ms` | **`1.48×` faster than `rg`** |
-| **`std.regex` Teddy alt** (`ERROR\|FATAL\|CRITICAL\|PANIC`, 13,636 lines) | **`12.774 ms`** / `65.42 MiB` | `rg` `13.960 ms` / `rg --mmap` `14.725 ms` | **`1.09×–1.15×` faster than `rg`** |
-| **`std.regex` NFA** (`user_[0-9]{4,6}@[a-z0-9]+\.internal`, 42,214 lines) | `24.543 ms` / `65.44 MiB` | `rg` `11.127 ms` / `rg --mmap` `11.080 ms` | Zero-backtracking Thompson NFA |
-| **Multicore NDJSON** (50k, 4.02 MB, sum `16832929`) | **`3.413 ms`** / `5.44 MiB` | `jq` `64.664 ms` / `6.36 MiB` | **`18.95×` faster than `jq`** |
-| **Multicore NDJSON** (200k, 16.21 MB, sum `67331429`) | **`5.051 ms`** / `17.06 MiB` | `jq` `266.676 ms` / `18.75 MiB` | **`52.80×` faster than `jq`** |
-| **`std.csv` RFC 4180** (50k rows, 2.21 MB, `50001\|254975000`) | **`11.740 ms`** / `4.19 MiB` | Python `csv` parity exact | Zero-copy `mmap` |
-| **Cold-Compile RTA** (`examples/sidra_showcase.zl`) | **`78.433 ms`** (`--release`, `33,848 B`) / **`60.802 ms`** (`--dev`) | pre-RTA `543.8 ms` | **`6.93×` faster** (`define internal` + `globaldce`) |
-| **Dynamic `par for` Collatz** (`argv` `N=10M`, chk `1552724831`) | **`113.381 ms`** (`par`) / **`1,226.069 ms`** (`1c`) | C11 GCD `101.671 ms` / C11 `1c` `1,220.525 ms` | **`10.81×` multicore speedup**, **`99.5%` of C11 (`1c`)** |
+| **`std.regex` literal** (64 MiB log, 359 lines) | **`7.135 ms`** / **`3.42 MiB`** | `rg` `8.456 ms` / `5.00 MiB` (`rg --mmap` `8.463 ms`) | **`1.19×` faster than `rg`, `-32%` RAM** |
+| **`std.regex` Teddy alt** (`ERROR\|FATAL\|CRITICAL\|PANIC`, 13,636 lines) | `14.408 ms` / **`3.45 MiB`** | `rg` `13.403 ms` / `5.09 MiB` (`rg --mmap` `13.306 ms`) | **`-32%` RAM** (2 MiB streaming) |
+| **`std.regex` lazy Byte-DFA** (`user_[0-9]{4,6}@[a-z0-9]+\.internal`, 42,214 lines) | **`8.380 ms`** / **`3.62 MiB`** | `rg` `10.269 ms` / `5.23 MiB` (`rg --mmap` `10.201 ms`) | **`1.23×` faster than `rg`, `-31%` RAM** |
+| **Multicore NDJSON** (50k, 4.02 MB, sum `16832929`) | **`2.879 ms`** / `5.42 MiB` | `jq` `59.527 ms` / `6.34 MiB` | **`20.68×` faster than `jq`** |
+| **Multicore NDJSON** (200k, 16.21 MB, sum `67331429`) | **`4.169 ms`** / `17.05 MiB` | `jq` `241.362 ms` / `18.72 MiB` | **`57.89×` faster than `jq`** |
+| **`std.csv` RFC 4180** (50k rows, 2.21 MB, `50001\|254975000`) | **`9.272 ms`** / `4.17 MiB` | Python `csv` parity exact | Zero-copy `mmap` |
+| **Cold-Compile RTA** (`examples/sidra_showcase.zl`) | **`8.428 ms`** (`--release`, `33,848 B`) / **`8.613 ms`** (`--dev`) | pre-RTA `543.8 ms` | `define internal` + `globaldce` + cache |
+| **Dynamic `par for` Collatz** (`argv` `N=10M`, chk `1552724831`) | **`109.946 ms`** (`par`) / **`1,148.374 ms`** (`1c`) | C11 GCD `97.452 ms` / C11 `1c` `1,130.627 ms` | **`10.44×` multicore speedup**, **`98.5%` of C11 (`1c`)** |
 
 ### 6. Local Self-Contained Smoke Benchmarks (`benches/pure_zelo_bench.zl`)
 

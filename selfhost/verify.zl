@@ -809,6 +809,204 @@ fn oct_expr_is_nonneg(o: Oct, a: ast.Ast, nid: i64) -> bool with ffi {
     false
 }
 
+fn oct_var_u31_max(o: Oct, sid: i64) -> i64 with ffi {
+    let vi = oct_find_var(o, sid)
+    if vi < 0 { return -1 }
+    let m_lb = oct_get(o, vi * 2 + 1, vi * 2)
+    if m_lb > 0 { return -1 }
+    let m_ub = oct_get(o, vi * 2, vi * 2 + 1)
+    if m_ub >= oct_inf() { return -1 }
+    let hi = oct_floor_div2(m_ub)
+    if hi < 0 || hi > 2147483647 { return -1 }
+    hi
+}
+
+fn oct_expr_u31_max(o: Oct, a: ast.Ast, nid: i64, depth: i64) -> i64 with ffi {
+    if nid < 0 || depth > 16 { return -1 }
+    let k = rt.ibuf_get(a.nk, nid)
+    if k == ast.nk_int() {
+        let v = rt.ibuf_get(a.na, nid)
+        return if v >= 0 && v <= 2147483647 { v } else { -1 }
+    }
+    if k == ast.nk_var() {
+        let ty = rt.ibuf_get(a.ntype, nid)
+        if ty == ast.ty_u8() { return 255 }
+        return oct_var_u31_max(o, rt.ibuf_get(a.na, nid))
+    }
+    if k == ast.nk_cast() {
+        let tgt = rt.ibuf_get(a.nb, nid)
+        if tgt == ast.ty_u8() { return 255 }
+        let sub = rt.ibuf_get(a.na, nid)
+        let sty = rt.ibuf_get(a.ntype, sub)
+        if sty == ast.ty_u8() { return 255 }
+        if sty == ast.ty_u32() || sty == ast.ty_u64() { return -1 }
+        return oct_expr_u31_max(o, a, sub, depth + 1)
+    }
+    if k == ast.nk_binary() {
+        let op = rt.ibuf_get(a.na, nid)
+        let lhs = rt.ibuf_get(a.nb, nid)
+        let rhs = rt.ibuf_get(a.nc, nid)
+        let u1 = oct_expr_u31_max(o, a, lhs, depth + 1)
+        let u2 = oct_expr_u31_max(o, a, rhs, depth + 1)
+        if op == ast.bop_add() {
+            if u1 >= 0 && u2 >= 0 && u1 + u2 <= 2147483647 { return u1 + u2 }
+            return -1
+        }
+        if op == ast.bop_mul() {
+            if u1 >= 0 && u2 >= 0 {
+                if u1 == 0 || u2 == 0 { return 0 }
+                if u1 <= 2147483647 / u2 { return u1 * u2 }
+            }
+            return -1
+        }
+        if op == ast.bop_mod() {
+            if u1 >= 0 && u2 > 0 {
+                return if u1 < u2 - 1 { u1 } else { u2 - 1 }
+            }
+            return -1
+        }
+        if op == ast.bop_div() {
+            if u1 >= 0 && u2 > 0 { return u1 }
+            return -1
+        }
+        if op == ast.bop_bitand() {
+            if u1 >= 0 && u2 >= 0 { return if u1 < u2 { u1 } else { u2 } }
+            if u1 >= 0 { return u1 }
+            if u2 >= 0 { return u2 }
+            return -1
+        }
+        if op == ast.bop_shr() {
+            if u1 >= 0 && oct_expr_is_nonneg(o, a, rhs) { return u1 }
+            return -1
+        }
+    }
+    -1
+}
+
+fn oct_expr_fits_i32(o: Oct, a: ast.Ast, nid: i64, out_b: MutPtr<i64>, depth: i64) -> bool with ffi {
+    if nid < 0 || depth > 16 { return false }
+    let k = rt.ibuf_get(a.nk, nid)
+    if k == ast.nk_int() {
+        let v = rt.ibuf_get(a.na, nid)
+        if v >= -2147483648 && v <= 2147483647 {
+            out_b.write(0, v)
+            out_b.write(1, v)
+            return true
+        }
+        return false
+    }
+    if k == ast.nk_var() {
+        let ty = rt.ibuf_get(a.ntype, nid)
+        if ty == ast.ty_u8() {
+            out_b.write(0, 0)
+            out_b.write(1, 255)
+            return true
+        }
+        if ty == ast.ty_i32() {
+            out_b.write(0, -2147483648)
+            out_b.write(1, 2147483647)
+            return true
+        }
+        let sid = rt.ibuf_get(a.na, nid)
+        let vi = oct_find_var(o, sid)
+        if vi < 0 { return false }
+        let m_lb = oct_get(o, vi * 2 + 1, vi * 2)
+        let m_ub = oct_get(o, vi * 2, vi * 2 + 1)
+        if m_lb >= oct_inf() || m_ub >= oct_inf() { return false }
+        let lo = 0 - oct_floor_div2(m_lb)
+        let hi = oct_floor_div2(m_ub)
+        if lo >= -2147483648 && hi <= 2147483647 {
+            out_b.write(0, lo)
+            out_b.write(1, hi)
+            return true
+        }
+        return false
+    }
+    if k == ast.nk_cast() {
+        let tgt = rt.ibuf_get(a.nb, nid)
+        if tgt == ast.ty_u8() {
+            out_b.write(0, 0)
+            out_b.write(1, 255)
+            return true
+        }
+        if tgt == ast.ty_i32() {
+            out_b.write(0, -2147483648)
+            out_b.write(1, 2147483647)
+            return true
+        }
+        let sub = rt.ibuf_get(a.na, nid)
+        let sty = rt.ibuf_get(a.ntype, sub)
+        if sty == ast.ty_u8() {
+            out_b.write(0, 0)
+            out_b.write(1, 255)
+            return true
+        }
+        if sty == ast.ty_i32() {
+            out_b.write(0, -2147483648)
+            out_b.write(1, 2147483647)
+            return true
+        }
+        if sty == ast.ty_u32() || sty == ast.ty_u64() { return false }
+        return oct_expr_fits_i32(o, a, sub, out_b, depth + 1)
+    }
+    if k == ast.nk_unary() && rt.ibuf_get(a.na, nid) == ast.uop_neg() {
+        if !oct_expr_fits_i32(o, a, rt.ibuf_get(a.nb, nid), out_b, depth + 1) { return false }
+        let lo = out_b.read(0)
+        let hi = out_b.read(1)
+        if lo == -2147483648 { return false }
+        out_b.write(0, 0 - hi)
+        out_b.write(1, 0 - lo)
+        return true
+    }
+    if k == ast.nk_binary() {
+        let op = rt.ibuf_get(a.na, nid)
+        let lhs = rt.ibuf_get(a.nb, nid)
+        let rhs = rt.ibuf_get(a.nc, nid)
+        if op == ast.bop_bitand() {
+            if rt.ibuf_get(a.nk, rhs) == ast.nk_int() {
+                let m = rt.ibuf_get(a.na, rhs)
+                if m >= 0 && m <= 2147483647 {
+                    out_b.write(0, 0)
+                    out_b.write(1, m)
+                    return true
+                }
+            }
+            if rt.ibuf_get(a.nk, lhs) == ast.nk_int() {
+                let m = rt.ibuf_get(a.na, lhs)
+                if m >= 0 && m <= 2147483647 {
+                    out_b.write(0, 0)
+                    out_b.write(1, m)
+                    return true
+                }
+            }
+            return false
+        }
+        if op == ast.bop_add() || op == ast.bop_sub() {
+            var b1 = rt.ibuf_new(2)
+            rt.ibuf_push(mut b1, 0)
+            rt.ibuf_push(mut b1, 0)
+            var b2 = rt.ibuf_new(2)
+            rt.ibuf_push(mut b2, 0)
+            rt.ibuf_push(mut b2, 0)
+            let ok1 = oct_expr_fits_i32(o, a, lhs, b1.data, depth + 1)
+            let ok2 = oct_expr_fits_i32(o, a, rhs, b2.data, depth + 1)
+            let lo1 = b1.data.read(0); let hi1 = b1.data.read(1)
+            let lo2 = b2.data.read(0); let hi2 = b2.data.read(1)
+            rt.ibuf_free(mut b1)
+            rt.ibuf_free(mut b2)
+            if !ok1 || !ok2 { return false }
+            let lo = if op == ast.bop_add() { lo1 + lo2 } else { lo1 - hi2 }
+            let hi = if op == ast.bop_add() { hi1 + hi2 } else { hi1 - lo2 }
+            if lo >= -2147483648 && hi <= 2147483647 {
+                out_b.write(0, lo)
+                out_b.write(1, hi)
+                return true
+            }
+        }
+    }
+    false
+}
+
 fn check_ensures_for_expr(mut a: ast.Ast, o: Oct, cur_fi: i64, ret_expr: i64, line: i64) with ffi {
     let ens_start = rt.ibuf_get(a.fn_ens_start, cur_fi)
     let ens_len = rt.ibuf_get(a.fn_ens_len, cur_fi)
@@ -906,12 +1104,49 @@ fn verify_node(mut a: ast.Ast, mut o: Oct, cur_fi: i64, nid: i64) with ffi {
             }
             let lt = rt.ibuf_get(a.ntype, lhs)
             if !ast.ty_is_float(lt) && !ast.ty_is_unsigned(lt) {
-                if oct_prove_nonneg_aff(o, la) && oct_prove_nonneg_aff(o, ra) {
+                let nn_l = oct_prove_nonneg_aff(o, la) || oct_expr_is_nonneg(o, a, lhs)
+                let nn_r = oct_prove_nonneg_aff(o, ra) || oct_expr_is_nonneg(o, a, rhs)
+                if nn_l && nn_r {
                     pmask = pmask | ast.proof_nonneg()
                     a.proved_nonneg_div = a.proved_nonneg_div + 1
                 }
+                if (pmask & ast.proof_nonneg()) != 0 && (pmask & ast.proof_div0()) != 0 {
+                    let ul = oct_expr_u31_max(o, a, lhs, 0)
+                    let ur = oct_expr_u31_max(o, a, rhs, 0)
+                    if ul >= 0 && ur > 0 {
+                        pmask = pmask | ast.proof_u31()
+                    }
+                }
             }
             rt.ibuf_set(mut a.nproved, nid, pmask)
+        } else if op == ast.bop_mul() {
+            let lt = rt.ibuf_get(a.ntype, lhs)
+            if !ast.ty_is_float(lt) && !ast.ty_is_unsigned(lt) {
+                var pmask = rt.ibuf_get(a.nproved, nid)
+                let la = extract_aff(a, lhs)
+                let ra = extract_aff(a, rhs)
+                let nn_l = oct_prove_nonneg_aff(o, la) || oct_expr_is_nonneg(o, a, lhs)
+                let nn_r = oct_prove_nonneg_aff(o, ra) || oct_expr_is_nonneg(o, a, rhs)
+                if nn_l && nn_r {
+                    pmask = pmask | ast.proof_nonneg()
+                }
+                if lt == ast.ty_i64() {
+                    var b1 = rt.ibuf_new(2)
+                    rt.ibuf_push(mut b1, 0)
+                    rt.ibuf_push(mut b1, 0)
+                    var b2 = rt.ibuf_new(2)
+                    rt.ibuf_push(mut b2, 0)
+                    rt.ibuf_push(mut b2, 0)
+                    let ok1 = oct_expr_fits_i32(o, a, lhs, b1.data, 0)
+                    let ok2 = oct_expr_fits_i32(o, a, rhs, b2.data, 0)
+                    rt.ibuf_free(mut b1)
+                    rt.ibuf_free(mut b2)
+                    if ok1 && ok2 {
+                        pmask = pmask | ast.proof_i32()
+                    }
+                }
+                rt.ibuf_set(mut a.nproved, nid, pmask)
+            }
         } else if op == ast.bop_shr() {
             let la = extract_aff(a, lhs)
             let lt = rt.ibuf_get(a.ntype, lhs)
@@ -1586,7 +1821,7 @@ fn node_needs_octagon(a: ast.Ast, nid: i64) -> bool with ffi {
     let fc = rt.ibuf_get(a.nc, nid)
     let fd = rt.ibuf_get(a.nd, nid)
     if k == ast.nk_binary() {
-        if fa == ast.bop_div() || fa == ast.bop_mod() || fa == ast.bop_shr() {
+        if fa == ast.bop_div() || fa == ast.bop_mod() || fa == ast.bop_shr() || fa == ast.bop_mul() {
             return true
         }
         return node_needs_octagon(a, fb) || node_needs_octagon(a, fc)

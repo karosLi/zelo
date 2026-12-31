@@ -40,6 +40,8 @@ fn cap_net() -> i64 { 8 }
 fn proof_div0() -> i64 { 1 }
 fn proof_nonneg() -> i64 { 2 }
 fn proof_bounds() -> i64 { 4 }
+fn proof_u31() -> i64 { 8 }
+fn proof_i32() -> i64 { 16 }
 
 // Match pattern kinds
 fn pat_wild() -> i64 { 0 }

@@ -8,6 +8,29 @@ All notable changes to **Zelo** (`karosLi/zelo`) are documented in this file.
 
 ---
 
+## [2.9.0] - 2026-12-31
+
+### Strict IEEE-754 SIMD, 32-Wide Block-Filter `argmin`, Lazy Byte-DFA Regex, Metal 4 `Q8_1` Decode & Pure-Zelo ARM64 `MAP_JIT`
+
+- **P0.2 / P0.3 — Compiler IR & CPU Stdlib Optimizations (`selfhost/ast.zl`, `selfhost/verify.zl`, `selfhost/ir_emit.zl`, `selfhost/simd_ir.zl`, `std/runtime.zl`)**:
+  - Removed `fast` flags from `fadd`/`fsub`/`fmul`/`fdiv`/`frem` for strict IEEE-754 precision (**`mandelbrot` bit-exact `329048732`**, perturbed `mandelbrot(1997,193)` **`317425694 == 317425694`** vs `clang -O3 -ffp-contract=off`).
+  - Added 8-pixel (`4 × <2 x double>`) monotone latch-mask + check-every-4 NEON escape-time loop vectorizer (`try_emit_for_simd_f64_escape`): **`mandelbrot` `453.43 ms → 123.84 ms` (`3.66×` faster)**, beating `Ichor 0.12.0` (`143.20 ms`) and `Grace 0.3.9` (`156.38 ms`).
+  - Added `proof_u31()` and `proof_i32()` Octagon bounds proofs (`oct_expr_u31_max`, `oct_expr_fits_i32`), `bop_mul` `trunc i32 + sext i64 + mul nsw`, branchless `&&`/`||` and `select` (`csel`) lowering, and `inlinehint` on small non-`main` functions: **`nbody` `246.59 ms → 155.43 ms` (`1.59×` faster, exact `-33815829`)**.
+  - Added `__zl_vec_alloc_zeroed` (16 KiB VM-page-aligned for `byte_cap >= 256`!), `tbl1.v16i8` base64 encode/decode + `zext <16 x i1>` mask, L1D-resident `__zl_lsd8_bucket_i64`/`u32`, 32B NEON JSON string skip, and `mmap` fast path in `fs_read_u8_slice`.
+  - Track 1/2 highlights vs `Ichor 0.3.2` (15/15 bit-exact): `base64` **`17.45 → 15.50 ms` (`4.99×`)**, `churn` **`180.30 → 178.82 ms` (`3.93×`, `1.39 MiB`)**, `quicksort_2m` **`106.45 → 101.72 ms` (`2.22×`)**, `tail_lcg` **`60.99 → 57.33 ms` (`2.07×`)** (`Track 2 geomean 2.85×`, `Track 1 geomean 2.20×`).
+- **P1.4 — 100% General 32-Wide Block-Filter SIMD `argmin` (`selfhost/ir_emit.zl`)**:
+  - Added `try_emit_for_argmin_i64` lowering filtered `for` argmin loops to a vectorizable 32-element branch-free filter scan (`!llvm.loop !0`) with exact 64-bit scalar refinement on winning blocks (~0.4%): **`target_search` `22.10 ms → 9.01 ms` (`2.45×` faster, `2.54×` faster than Rust `22.89 ms`, exact `195776900`)**.
+- **P1.5 — Rare-Literal Dual-Byte NEON Anchor & 128-State Lazy Byte-DFA (`std/regex.zl`)**:
+  - Added mandatory literal rarity scoring (`__rx_extract_rare_anchor`), 64-byte dual-byte NEON anchor prefilter, 128-state lazy Byte-DFA (`0x44464131`, inline transition lookup), and 2 MiB streaming chunk reader: 64 MiB log **`nfa_email` `24.54 ms → 8.38 ms @ 3.62 MiB`** (**`1.23×` faster than `rg` `10.27 ms`**, **`31%` less RAM**, exact `42,214` lines), `literal` **`7.14 ms @ 3.42 MiB`** (**`1.19×` faster than `rg` `8.46 ms`**), `NDJSON 200k` **`4.17 ms` (`57.89× jq`)**.
+- **P0.1 — Metal 4 `Q8_1` Decode & Zero-Copy Allocation Fix (`std/runtime.zl`, `std/metal.zl`, `std/metal_msl.zl`)**:
+  - Fixed `__zl_vec_alloc_zeroed` 16 KiB alignment threshold (`>= 256` instead of `>= 16384`) so decode vectors hit zero-copy `newBufferWithBytesNoCopy:`; added persistent `stbl` `MTLBuffer` reuse across `gpu_sync()`; wired cached `Q8_1` integer dot-product GEMV (`nr4` / K-quant `nr2` for `n <= 2048`), cooperative 2-SG `zl_gemv_q8_1_coop_gu_swiglu_f16`, `p.type[0] == p.type[1]` in `zl_gemv_gguf_gu_swiglu_f16`, 2-stage parallel `gpu_argmax_f32` (`n >= 8192`), and zero-malloc dispatch scratch.
+  - **Apple M5 Pro 5-round ABBA vs `llama-bench -ngl 99`**: **`Qwen2.5-1.5B-Q4_0` TG `176.0 → 198.7 tok/s` (`1.00×` parity, peak `210 tok/s`)**, **`Qwen2.5-1.5B-Q4_K_M` TG `152.0 → 157.5 tok/s` (peak `162 tok/s`)**, **`SmolLM2-135M-Q8_0` TG `636.6` (`1.26×`)**, **`SmolLM2-135M-Q4_0` TG `647.6` (`1.10×`)**, **`SmolLM2-135M-Q4_K_M` TG `619.1` (`1.17×`)**, **`SmolLM2-135M-F16` PF `22,488.5` (`1.39×`)**.
+- **P2.6 — Pure-Zelo Zero-LLVM Direct ARM64 `MAP_JIT` Backend (`std/rt.zl`, `selfhost/arm64_emit.zl`, `selfhost/zeloc.zl`, `tests/arm64_jit_test.zl`)**:
+  - Added `--backend auto|arm64|llvm` to `zeloc run` and `zeloc test` with in-process `MAP_JIT` codegen for the scalar/ptr/str/control-flow/recursion subset (cold `--no-cache` `zeloc run --dev --backend arm64`: **`11.72 ms`** vs `LLVMOrcLLJIT` **`19.17 ms`**, **`1.64×` faster**), with automatic fallback to `LLVMOrcLLJIT`.
+- **Self-Host & Tests**: **`Stage-2 == Stage-3` byte-for-byte fixed point verified** (`0% Rust / 0% C / 0% ObjC / 0% Python`), **`27/27` tests passing** (`--no-cache` dev, `--release --no-cache`, and `2/2` `--backend arm64`).
+
+---
+
 ## [2.8.0] - 2026-12-31
 
 ### 100×–2,635× Engineering Iteration Engine (Zero Functionality or Runtime Regression)

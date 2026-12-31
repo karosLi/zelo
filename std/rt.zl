@@ -726,3 +726,123 @@ fn std_rt__buf_push_hash256_hex(mut dst: RtByteBuf, st4: Ptr<u64>) with ffi {
     std_rt__buf_push_hex_u64(mut dst, st4.read(2))
     std_rt__buf_push_hex_u64(mut dst, st4.read(3))
 }
+
+@link_name("mmap")
+extern "C" fn __zl_rt_mmap(addr: MutPtr<u8>, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> MutPtr<u8>
+
+@link_name("munmap")
+extern "C" fn __zl_rt_munmap(addr: MutPtr<u8>, len: u64) -> i32
+
+@link_name("pthread_jit_write_protect_np")
+extern "C" fn __zl_rt_jit_wp(enabled: i32)
+
+@link_name("sys_icache_invalidate")
+extern "C" fn __zl_rt_icache_inv(start: Ptr<u8>, len: u64)
+
+@link_name("dlsym")
+extern "C" fn __zl_rt_dlsym(handle: MutPtr<u8>, sym: Ptr<u8>) -> MutPtr<u8>
+
+@link_name("clock_gettime")
+extern "C" fn __zl_rt_clock_gettime(clk_id: i32, ts: MutPtr<i64>) -> i32
+
+@link_name("__zl_jit_call_i64")
+extern "C" fn __zl_jit_call_i64(fn_addr: u64) -> i64
+
+fn std_rt__malloc_u8(sz: i64) -> MutPtr<u8> with ffi {
+    __zl_rt_malloc(sz as u64)
+}
+
+fn std_rt__free_u8(p: MutPtr<u8>) with ffi {
+    if !p.is_null() { __zl_rt_free(p) }
+}
+
+fn std_rt__jit_alloc(size: i64) -> MutPtr<u8> with ffi {
+    var aligned = size
+    if aligned < 16384 { aligned = 16384 }
+    aligned = (aligned + 16383) & (-16384)
+    // PROT_READ|PROT_WRITE|PROT_EXEC = 7, MAP_PRIVATE|MAP_ANON|MAP_JIT = 0x1802
+    let p = __zl_rt_mmap(MutPtr<u8>::null(), aligned as u64, 7 as i32, 6146 as i32, (-1) as i32, 0)
+    if p.is_null() || p.addr() == (18446744073709551615 as u64) {
+        return MutPtr<u8>::null()
+    }
+    p
+}
+
+fn std_rt__jit_free(p: MutPtr<u8>, size: i64) with ffi {
+    if p.is_null() { return }
+    var aligned = size
+    if aligned < 16384 { aligned = 16384 }
+    aligned = (aligned + 16383) & (-16384)
+    let _ = __zl_rt_munmap(p, aligned as u64)
+}
+
+fn std_rt__jit_write_enable(enable_write: bool) with ffi {
+    __zl_rt_jit_wp(if enable_write { 0 as i32 } else { 1 as i32 })
+}
+
+fn std_rt__jit_icache_invalidate(p: Ptr<u8>, len: i64) with ffi {
+    __zl_rt_icache_inv(p, len as u64)
+}
+
+fn std_rt__jit_dlsym(sym: Ptr<u8>) -> u64 with ffi {
+    let rtld_default = MutPtr<u8>::from_addr(18446744073709551614 as u64)
+    __zl_rt_dlsym(rtld_default, sym).addr()
+}
+
+fn std_rt__jit_call_fn0_i64(fn_addr: u64) -> i64 with ffi {
+    __zl_jit_call_i64(fn_addr)
+}
+
+fn std_rt__jit_clock_ns() -> i64 with ffi {
+    let ts = MutPtr<i64>::cast(__zl_rt_malloc(16 as u64))
+    let _ = __zl_rt_clock_gettime(6 as i32, ts)
+    let sec = ts.read(0)
+    let nsec = ts.read(1)
+    __zl_rt_free(MutPtr<u8>::cast(ts))
+    sec * 1000000000 + nsec
+}
+
+fn std_rt__jit_str_len(s: Ptr<u8>) -> i64 with ffi {
+    if s.is_null() { return 0 }
+    let hdr = Ptr<i64>::cast(s.offset(-16))
+    if hdr.read(0) == 6505509120415863329 {
+        return hdr.read(1)
+    }
+    std_rt__cstr_len(s)
+}
+
+fn std_rt__jit_print_i64(v: i64) with ffi {
+    var b = std_rt__buf_new(32)
+    std_rt__buf_push_i64_dec(mut b, v)
+    let _ = __zl_rt_write(1 as i32, b.data.as_const(), b.len as u64)
+    std_rt__buf_free(mut b)
+}
+
+fn std_rt__jit_println_i64(v: i64) with ffi {
+    var b = std_rt__buf_new(32)
+    std_rt__buf_push_i64_dec(mut b, v)
+    std_rt__buf_push_u8(mut b, 10 as u8)
+    let _ = __zl_rt_write(1 as i32, b.data.as_const(), b.len as u64)
+    std_rt__buf_free(mut b)
+}
+
+fn std_rt__jit_print_str(s: Ptr<u8>) with ffi {
+    let n = std_rt__jit_str_len(s)
+    if n > 0 {
+        let _ = __zl_rt_write(1 as i32, s, n as u64)
+    }
+}
+
+fn std_rt__jit_println_str(s: Ptr<u8>) with ffi {
+    std_rt__jit_print_str(s)
+    let nl = "\n".as_ptr()
+    let _ = __zl_rt_write(1 as i32, nl, 1 as u64)
+}
+
+fn std_rt__jit_println_bool(v: i64) with ffi {
+    if v != 0 {
+        std_rt__println_s("true")
+    } else {
+        std_rt__println_s("false")
+    }
+}

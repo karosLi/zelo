@@ -169,7 +169,7 @@ fn __zl_mtl_get_state() -> MutPtr<i64> {
     st.write(5, __zl_mtl_calloc(48 as u64, 8 as u64).addr() as i64)
     st.write(6, __zl_mtl_calloc(1024 as u64, 8 as u64).addr() as i64)
     st.write(7, __zl_mtl_calloc(192 as u64, 8 as u64).addr() as i64)
-    st.write(8, __zl_mtl_calloc(192 as u64, 8 as u64).addr() as i64)
+    st.write(8, __zl_mtl_calloc(256 as u64, 8 as u64).addr() as i64)
     st.write(10, __zl_mtl_calloc(1024 as u64, 8 as u64).addr() as i64)
     st.write(15, __zl_mtl_calloc(32 as u64, 8 as u64).addr() as i64)
     st.write(16, __zl_sel("setComputePipelineState:".as_ptr()).addr() as i64)
@@ -180,7 +180,7 @@ fn __zl_mtl_get_state() -> MutPtr<i64> {
     st.write(21, __zl_sel("commandBufferWithUnretainedReferences".as_ptr()).addr() as i64)
     st.write(22, __zl_sel("computeCommandEncoder".as_ptr()).addr() as i64)
     st.write(23, __zl_sel("endEncoding".as_ptr()).addr() as i64)
-    st.write(24, __zl_mtl_calloc(128 as u64, 1 as u64).addr() as i64)
+    st.write(24, __zl_mtl_calloc(256 as u64, 1 as u64).addr() as i64)
     st.write(25, __zl_mtl_calloc(48 as u64, 1 as u64).addr() as i64)
     st.write(26, -1)
     st.write(27, 1024)
@@ -245,6 +245,14 @@ fn __zl_mtl_enc_set_buf(st: MutPtr<i64>, buf: Ptr<u8>, idx: i64) {
     let enc = Ptr<u8>::from_addr(st.read(3) as u64)
     __zl_msg_v2pi(enc, Ptr<u8>::from_addr(st.read(17) as u64), buf, 0 as u64, idx as u64)
     if idx < 32 { bbufs.write(idx, bi) }
+}
+
+@trusted_rt
+fn __zl_mtl_enc_set_buf_off(st: MutPtr<i64>, buf: Ptr<u8>, off: i64, idx: i64) {
+    let bbufs = MutPtr<i64>::from_addr(st.read(15) as u64)
+    if idx < 32 { bbufs.write(idx, 0) }
+    let enc = Ptr<u8>::from_addr(st.read(3) as u64)
+    __zl_msg_v2pi(enc, Ptr<u8>::from_addr(st.read(17) as u64), buf, off as u64, idx as u64)
 }
 
 @trusted_rt
@@ -320,30 +328,33 @@ fn __zl_mtl_wrap_buf(st: MutPtr<i64>, ptr: Ptr<u8>, byte_len: i64, writable: i64
         }
     }
 
-    // Staged copy fallback for small / unaligned buffers
+    // Persistent staged copy fallback for small / unaligned buffers (zero per-token IOKit alloc/release)
     let n_st = st.read(9)
     let stbl = MutPtr<i64>::from_addr(st.read(8) as u64)
     i = 0
     while i < n_st {
-        if stbl.read(i * 3) == p_addr && stbl.read(i * 3 + 1) >= byte_len {
-            let bp = MutPtr<u8>::from_addr(stbl.read(i * 3 + 2) as u64)
-            __zl_mtl_retain_inflight(st, bp.as_const())
-            if writable != 0 && st.read(30) == (bp.addr() as i64) { st.write(30, 0) }
+        if stbl.read(i * 4) == p_addr && stbl.read(i * 4 + 1) >= byte_len {
+            let bp = MutPtr<u8>::from_addr(stbl.read(i * 4 + 2) as u64)
+            let dst_c = __zl_msg_0(bp.as_const(), __zl_sel("contents".as_ptr()))
+            if !dst_c.is_null() && writable == 0 {
+                let _ = __zl_mtl_memcpy(dst_c, ptr, byte_len as u64)
+            }
+            if writable != 0 {
+                stbl.write(i * 4 + 3, byte_len)
+                if st.read(30) == (bp.addr() as i64) { st.write(30, 0) }
+            }
             return bp
         }
         i = i + 1
     }
     let sbuf = __zl_msg_buf_copy(dev, __zl_sel("newBufferWithBytes:length:options:".as_ptr()), ptr, byte_len as u64, 0 as u64)
-    if writable != 0 {
-        if n_st >= 64 {
-            gpu_sync()
-        }
-        let n_st2 = st.read(9)
+    if n_st < 64 {
         let _ = __zl_msg_retain(sbuf.as_const(), __zl_sel("retain".as_ptr()))
-        stbl.write(n_st2 * 3, p_addr)
-        stbl.write(n_st2 * 3 + 1, byte_len)
-        stbl.write(n_st2 * 3 + 2, sbuf.addr() as i64)
-        st.write(9, n_st2 + 1)
+        stbl.write(n_st * 4, p_addr)
+        stbl.write(n_st * 4 + 1, byte_len)
+        stbl.write(n_st * 4 + 2, sbuf.addr() as i64)
+        stbl.write(n_st * 4 + 3, if writable != 0 { byte_len } else { 0 })
+        st.write(9, n_st + 1)
     }
     __zl_mtl_retain_inflight(st, sbuf.as_const())
     sbuf
@@ -576,17 +587,18 @@ fn gpu_sync() {
     let stbl = MutPtr<i64>::from_addr(st.read(8) as u64)
     var i: i64 = 0
     while i < n_st {
-        let hp = MutPtr<u8>::from_addr(stbl.read(i * 3) as u64)
-        let bl = stbl.read(i * 3 + 1)
-        let sb = Ptr<u8>::from_addr(stbl.read(i * 3 + 2) as u64)
-        let src = __zl_msg_0(sb, __zl_sel("contents".as_ptr()))
-        if !hp.is_null() && !src.is_null() && bl > 0 {
-            let _ = __zl_mtl_memcpy(hp, src.as_const(), bl as u64)
+        let dl = stbl.read(i * 4 + 3)
+        if dl > 0 {
+            let hp = MutPtr<u8>::from_addr(stbl.read(i * 4) as u64)
+            let sb = Ptr<u8>::from_addr(stbl.read(i * 4 + 2) as u64)
+            let src = __zl_msg_0(sb, __zl_sel("contents".as_ptr()))
+            if !hp.is_null() && !src.is_null() {
+                let _ = __zl_mtl_memcpy(hp, src.as_const(), dl as u64)
+            }
+            stbl.write(i * 4 + 3, 0)
         }
-        __zl_msg_release(sb, __zl_sel("release".as_ptr()))
         i = i + 1
     }
-    st.write(9, 0)
 
     let infl = MutPtr<i64>::from_addr(st.read(10) as u64)
     i = 0
@@ -1148,6 +1160,29 @@ fn gpu_matmul_gguf_off(
     pu.write(3, c_off as u32); pu.write(4, a_off as u32); pu.write(5, row_bytes as u32)
 
     if m == 1 {
+        if k >= 1024 && (k & 31) == 0 && n >= 1024 && (ggml_type == 2 || ggml_type == 8 || ggml_type == 12 || ggml_type == 14) {
+            let use_kq_nr2 = (ggml_type == 12 || ggml_type == 14) && n <= 2048
+            let q8_name = if ggml_type == 2 { "zl_gemv_q4_0_q8_1_nr4".as_ptr() }
+                else if ggml_type == 8 { "zl_gemv_q8_0_q8_1_nr4".as_ptr() }
+                else if ggml_type == 12 {
+                    if use_kq_nr2 { "zl_gemv_q4_k_q8_1_nr2".as_ptr() } else { "zl_gemv_q4_k_q8_1_nr4".as_ptr() }
+                } else {
+                    if use_kq_nr2 { "zl_gemv_q6_k_q8_1_nr2".as_ptr() } else { "zl_gemv_q6_k_q8_1_nr4".as_ptr() }
+                }
+            let qbuf = __zl_mtl_quantize_q8_1(st, ba.as_const(), a_off, k)
+            let qpso = if !qbuf.is_null() { __zl_mtl_get_pso_ex(st, __zl_msl_gguf(), q8_name, 0) } else { MutPtr<u8>::null() }
+            if !qpso.is_null() {
+                __zl_mtl_ensure_enc(st)
+                __zl_mtl_enc_set_pso(st, qpso.as_const())
+                __zl_mtl_enc_set_buf(st, qbuf.as_const(), 0)
+                __zl_mtl_enc_set_buf(st, bw.as_const(), 1)
+                __zl_mtl_enc_set_buf(st, bc.as_const(), 2)
+                __zl_mtl_enc_set_bytes(st, p_raw.as_const(), 32, 3)
+                let groups_q = if use_kq_nr2 { (n + 7) / 8 } else { (n + 15) / 16 }
+                __zl_mtl_dispatch_tg(st, groups_q, 1, 1, 128, 1, 1)
+                return
+            }
+        }
         let use_nr4 = n >= 512 && !gemv_nr4_name.is_null()
         let pick_gemv = if use_nr4 { gemv_nr4_name } else { gemv_name }
         let pso = __zl_mtl_get_pso_ex(st, __zl_msl_gguf(), pick_gemv, 0)
@@ -1305,7 +1340,8 @@ fn __zl_gpu_matmul_gguf_multi3(
 
     let aligned = ((w0_off & 15) == 0) && ((w1_off & 15) == 0) && ((ef_w2 & 15) == 0)
     if aligned {
-        let tmp = __zl_mtl_malloc(16 as u64)
+        let st_zm = __zl_mtl_get_state()
+        let tmp = MutPtr<u8>::from_addr(st_zm.read(24) as u64).offset(192)
         let bs_p = MutPtr<i64>::cast(tmp)
         let bb_p = MutPtr<i64>::cast(tmp.offset(8))
         let ok0 = __zl_gguf_blk_info(t0, mut bs_p, mut bb_p)
@@ -1314,7 +1350,6 @@ fn __zl_gpu_matmul_gguf_multi3(
         let bs1 = bs_p.read(0); let bb1 = bb_p.read(0)
         let ok2 = __zl_gguf_blk_info(ef_t2, mut bs_p, mut bb_p)
         let bs2 = bs_p.read(0); let bb2 = bb_p.read(0)
-        __zl_mtl_free(tmp)
 
         if ok0 && ok1 && ok2 && (k % bs0) == 0 && (k % bs1) == 0 && (k % bs2) == 0 {
             let bpr0 = k / bs0; let rb0 = bpr0 * bb0
@@ -1469,7 +1504,8 @@ fn gpu_matmul_gguf_qkv_rope_f16(
         && (tv == 1 || tv == 2 || tv == 6 || tv == 8 || tv == 12 || tv == 14)
     let aligned = ((wq_off & 15) == 0) && ((wk_off & 15) == 0) && ((wv_off & 15) == 0)
     if ((rope_neox == 0 && (head_dim & 3) == 0) || (rope_neox == 1 && (head_dim & 7) == 0)) && ok_t && aligned && ((d_model % head_dim) == 0) && ((kv_dim % head_dim) == 0) {
-        let tmp = __zl_mtl_malloc(16 as u64)
+        let st_zm = __zl_mtl_get_state()
+        let tmp = MutPtr<u8>::from_addr(st_zm.read(24) as u64).offset(192)
         let bs_p = MutPtr<i64>::cast(tmp)
         let bb_p = MutPtr<i64>::cast(tmp.offset(8))
         let ok0 = __zl_gguf_blk_info(tq, mut bs_p, mut bb_p)
@@ -1478,7 +1514,6 @@ fn gpu_matmul_gguf_qkv_rope_f16(
         let bs1 = bs_p.read(0); let bb1 = bb_p.read(0)
         let ok2 = __zl_gguf_blk_info(tv, mut bs_p, mut bb_p)
         let bs2 = bs_p.read(0); let bb2 = bb_p.read(0)
-        __zl_mtl_free(tmp)
         if ok0 && ok1 && ok2 && ((d_model % bs0) == 0) && ((d_model % bs1) == 0) && ((d_model % bs2) == 0) {
             let st = __zl_mtl_get_state()
             if !__zl_mtl_has_device(st) { return }
@@ -1564,17 +1599,16 @@ fn gpu_matmul_gguf_gu_swiglu_f16(
 ) {
     if d_ff <= 0 || k <= 0 { return }
     if tg == tu && (tg == 1 || tg == 2 || tg == 6 || tg == 8 || tg == 12 || tg == 14) && ((wg_off & 15) == 0) && ((wu_off & 15) == 0) {
-        let tmp = __zl_mtl_malloc(16 as u64)
+        let st = __zl_mtl_get_state()
+        if !__zl_mtl_has_device(st) { return }
+        let tmp = MutPtr<u8>::from_addr(st.read(24) as u64).offset(192)
         let bs_p = MutPtr<i64>::cast(tmp)
         let bb_p = MutPtr<i64>::cast(tmp.offset(8))
         let ok = __zl_gguf_blk_info(tg, mut bs_p, mut bb_p)
         let bs = bs_p.read(0); let bb = bb_p.read(0)
-        __zl_mtl_free(tmp)
         if ok && (k % bs) == 0 {
             let bpr = k / bs
             let rb = bpr * bb
-            let st = __zl_mtl_get_state()
-            if !__zl_mtl_has_device(st) { return }
             let p_raw = MutPtr<u8>::from_addr(st.read(24) as u64)
             let pw = MutPtr<u64>::cast(p_raw)
             pw.write(0, wg_off as u64); pw.write(1, wu_off as u64); pw.write(2, wu_off as u64)
@@ -1587,6 +1621,36 @@ fn gpu_matmul_gguf_gu_swiglu_f16(
             let ba = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(a.as_ptr()), a.len() * 2, 0)
             let bw = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(w.as_ptr()), w.len(), 0)
             let bd = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(dst.as_ptr()), dst.len() * 2, 1)
+            if k >= 1024 && (k & 31) == 0 && tg == 12 && (d_ff & 3) == 0 {
+                let qbuf = __zl_mtl_quantize_q8_1(st, ba.as_const(), a_off, k)
+                let qpso = if !qbuf.is_null() { __zl_mtl_get_pso_ex(st, __zl_msl_gguf(), "zl_gemv_q8_1_coop_gu_swiglu_f16".as_ptr(), 0) } else { MutPtr<u8>::null() }
+                if !qpso.is_null() {
+                    __zl_mtl_ensure_enc(st)
+                    __zl_mtl_enc_set_pso(st, qpso.as_const())
+                    __zl_mtl_enc_set_buf(st, qbuf.as_const(), 0)
+                    __zl_mtl_enc_set_buf(st, bw.as_const(), 1)
+                    __zl_mtl_enc_set_buf(st, bd.as_const(), 2)
+                    __zl_mtl_enc_set_bytes(st, p_raw.as_const(), 88, 3)
+                    let groups_q = d_ff / 4
+                    __zl_mtl_dispatch_tg(st, groups_q, 1, 1, 64, 1, 1)
+                    return
+                }
+            }
+            if k >= 1024 && (k & 31) == 0 && (tg == 2 || tg == 8) {
+                let qbuf = __zl_mtl_quantize_q8_1(st, ba.as_const(), a_off, k)
+                let qpso = if !qbuf.is_null() { __zl_mtl_get_pso_ex(st, __zl_msl_gguf(), "zl_gemv_q8_1_gu_swiglu_f16".as_ptr(), 0) } else { MutPtr<u8>::null() }
+                if !qpso.is_null() {
+                    __zl_mtl_ensure_enc(st)
+                    __zl_mtl_enc_set_pso(st, qpso.as_const())
+                    __zl_mtl_enc_set_buf(st, qbuf.as_const(), 0)
+                    __zl_mtl_enc_set_buf(st, bw.as_const(), 1)
+                    __zl_mtl_enc_set_buf(st, bd.as_const(), 2)
+                    __zl_mtl_enc_set_bytes(st, p_raw.as_const(), 88, 3)
+                    let groups_q = (d_ff + 15) / 16
+                    __zl_mtl_dispatch_tg(st, groups_q, 1, 1, 128, 1, 1)
+                    return
+                }
+            }
             let pso = __zl_mtl_get_pso_ex(st, __zl_msl_gguf(), "zl_gemv_gguf_gu_swiglu_f16".as_ptr(), 0)
             if !pso.is_null() {
                 __zl_mtl_ensure_enc(st)
@@ -1762,6 +1826,33 @@ fn gpu_argmax_f32(out_i64: Vec<i64>, logits: Vec<f32>, n: i64) {
     let bl = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(logits.as_ptr()), logits.len() * 4, 0)
     let nr = MutPtr<u8>::from_addr(st.read(24) as u64)
     MutPtr<u32>::cast(nr).write(0, n as u32)
+    if n >= 8192 {
+        var am_buf = MutPtr<u8>::from_addr(st.read(33) as u64)
+        if am_buf.is_null() {
+            let dev = Ptr<u8>::from_addr(st.read(0) as u64)
+            am_buf = __zl_msg_buf_len(dev, __zl_sel("newBufferWithLength:options:".as_ptr()), 512 as u64, 0 as u64)
+            if !am_buf.is_null() {
+                st.write(33, am_buf.addr() as i64)
+            }
+        }
+        let p1 = if !am_buf.is_null() { __zl_mtl_get_pso_ex(st, __zl_msl_util(), "zl_argmax_stage1_f32".as_ptr(), 0) } else { MutPtr<u8>::null() }
+        let p2 = if !p1.is_null() { __zl_mtl_get_pso_ex(st, __zl_msl_util(), "zl_argmax_stage2_f32".as_ptr(), 0) } else { MutPtr<u8>::null() }
+        if !p2.is_null() {
+            __zl_mtl_ensure_enc(st)
+            __zl_mtl_enc_set_pso(st, p1.as_const())
+            __zl_mtl_enc_set_buf_off(st, am_buf.as_const(), 0, 0)
+            __zl_mtl_enc_set_buf_off(st, am_buf.as_const(), 256, 1)
+            __zl_mtl_enc_set_buf(st, bl.as_const(), 2)
+            __zl_mtl_enc_set_bytes(st, nr.as_const(), 4, 3)
+            __zl_mtl_dispatch_tg(st, 64, 1, 1, 256, 1, 1)
+            __zl_mtl_enc_set_pso(st, p2.as_const())
+            __zl_mtl_enc_set_buf(st, bo.as_const(), 0)
+            __zl_mtl_enc_set_buf_off(st, am_buf.as_const(), 0, 1)
+            __zl_mtl_enc_set_buf_off(st, am_buf.as_const(), 256, 2)
+            __zl_mtl_dispatch_tg(st, 1, 1, 1, 64, 1, 1)
+            return
+        }
+    }
     let pso = __zl_mtl_get_pso_ex(st, __zl_msl_util(), "zl_argmax_f32".as_ptr(), 0)
     __zl_mtl_ensure_enc(st)
     __zl_mtl_enc_set_pso(st, pso.as_const())
