@@ -1,39 +1,25 @@
-// std/regex.zl — 100% Pure-Zelo Zero-Backtracking ARM64 NEON Regex Engine.
 //
-// Three execution engines:
-//   1. Exact Literal (`mode == 1`): 64-byte NEON `@__zl_hw_memchr2_64` + word verify.
-//   2. Teddy Multi-Literal (`mode == 2`): 64-byte NEON `tbl1` `@__zl_hw_teddy64` prefilter
-//      across up to 8 alternatives (`lit1|lit2|...`).
-//   3. General Thompson NFA (`mode == 3`): O(N * states) zero-backtracking automaton
-//      supporting `.`, `^`, `$`, `[a-z]`/`[^...]`, `\d`/`\w`/`\s`/`\D`/`\W`/`\S`,
-//      `|`, `(...)`, `*`, `+`, `?`, `{m,n}` — immune to catastrophic backtracking (ReDoS).
 
-// NFA instruction kinds:
-//   0=MATCH, 1=BYTE(a), 2=ANY, 3=CLASS(cidx), 4=SPLIT(a,b), 5=JMP(a), 6=BOL, 7=EOL
 
 struct Regex {
     valid: i64,
     mode: i64,       // 0=invalid, 1=literal, 2=teddy multi-lit, 3=nfa
     pat: Vec<u8>,
-    // Mode 1: single literal
     lit_len: i64,
     lit_b0: u8,
     lit_b1: u8,
     lit_p1: i64,     // offset of second anchor byte (usually lit_len - 1)
-    // Mode 2: up to 8 literals separated by '|' (2-byte NEON Teddy LUT)
     t_lut: Vec<u8>,  // 64B LUT: [0..16] lo0, [16..32] hi0, [32..48] lo1, [48..64] hi1
     m_off: Vec<i64>,
     m_len: Vec<i64>,
     m_cnt: i64,
     m_min_len: i64,
-    // Mode 3: Thompson NFA
     op: Vec<i64>,
     a1: Vec<i64>,
     a2: Vec<i64>,
     cls_bits: Vec<i64>, // 4 i64s (256 bits) per char class
     n_cls: i64,
     start_pc: i64,
-    // Optional literal anchor (prefix or rare interior/suffix) for Mode 3
     anc_off: i64,
     anc_len: i64,
     anc_b0: u8,
@@ -43,7 +29,6 @@ struct Regex {
     anc_max_back: i64,
     anc_no_nl: i64,
     anc_is_prefix: i64,
-    // Bitparallel / Lazy 128-state Byte-DFA precompute (when op.len() <= 62 && no BOL/EOL)
     has_anchor_op: i64,
     match_pc: i64,
     start_mask: i64,
@@ -130,7 +115,8 @@ fn __rx_parse_atom(
     if p >= plen { ok_p.write(0, 0); return -1 }
     let c = __rx_u8(pat, p)
     if c == 40 {
-        pos_p.write(0, p + 1)
+        let p_in = if p + 2 < plen && __rx_u8(pat, p + 1) == 63 && __rx_u8(pat, p + 2) == 58 { p + 3 } else { p + 1 }
+        pos_p.write(0, p_in)
         let s = __rx_parse_alt(pat, plen, pos_p, mut op, mut a1, mut a2, mut cls_bits, n_cls, ok_p)
         if ok_p.read(0) == 0 { return -1 }
         let p2 = pos_p.read(0)
@@ -218,7 +204,6 @@ fn __rx_parse_atom(
 
 @trusted_rt
 fn __rx_patch_ends(mut op: Vec<i64>, mut a1: Vec<i64>, mut a2: Vec<i64>, start: i64, end: i64, target: i64) {
-    // Patch dangling jumps/splits whose target was set to -1
     var i = start
     while i < end {
         if (op[i] == 4 || op[i] == 5) && a1[i] == -1 { a1[i] = target }
@@ -242,7 +227,6 @@ fn __rx_parse_repeat(
     if p >= plen { return s }
     let q = __rx_u8(pat, p)
     if q == 63 {
-        // ? -> SPLIT(copy, after)
         pos_p.write(0, p + 1)
         let copy_start = __rx_clone_slice(mut op, mut a1, mut a2, atom_start, atom_end)
         var ri: i64 = atom_start + 1
@@ -254,7 +238,6 @@ fn __rx_parse_repeat(
         return atom_start
     }
     if q == 42 {
-        // * -> SPLIT(atom, after), JMP(sp) after atom
         pos_p.write(0, p + 1)
         let sp = __rx_emit(mut op, mut a1, mut a2, 4, -1, -1)
         let copy_start = __rx_clone_slice(mut op, mut a1, mut a2, atom_start, atom_end)
@@ -265,7 +248,6 @@ fn __rx_parse_repeat(
         return sp
     }
     if q == 43 {
-        // + -> atom then SPLIT(atom, after)
         pos_p.write(0, p + 1)
         let copy_start = __rx_clone_slice(mut op, mut a1, mut a2, atom_start, atom_end)
         let sp = __rx_emit(mut op, mut a1, mut a2, 4, copy_start, -1)
@@ -278,7 +260,6 @@ fn __rx_parse_repeat(
         return atom_start
     }
     if q == 123 {
-        // {m} or {m,n} or {m,}
         var rp = p + 1
         var m: i64 = 0
         var has_m = false
@@ -305,7 +286,6 @@ fn __rx_parse_repeat(
         if rp >= plen || __rx_u8(pat, rp) != 125 { return s }
         if m > 32 || (!unbounded && n_max > 32) { ok_p.write(0, 0); return -1 }
         pos_p.write(0, rp + 1)
-        // We already emitted 1 copy at atom_start..atom_end
         var ci: i64 = 1
         while ci < m {
             let _ = __rx_clone_slice(mut op, mut a1, mut a2, atom_start, atom_end)
@@ -363,7 +343,6 @@ fn __rx_parse_alt(
     if p >= plen || __rx_u8(pat, p) != 124 {
         return first_start
     }
-    // Collect branches
     var b_starts = Vec<i64>::new()
     var b_ends = Vec<i64>::new()
     b_starts.push(first_start)
@@ -376,12 +355,9 @@ fn __rx_parse_alt(
         b_starts.push(bs)
         b_ends.push(op.len())
     }
-    // Insert JMP to join at end of each branch (except last) via clean copy
     let join_pc = __rx_emit(mut op, mut a1, mut a2, 5, -1, 0)
-    // Simpler: compile each branch into a trampoline at op.len() and point branch[0] start to SPLIT chain
     let orig_end = join_pc
     let _ = orig_end
-    // Build right-folded split chain over cloned branches
     let nb = b_starts.len()
     var cur_entry: i64 = -1
     var bi = nb - 1
@@ -394,6 +370,8 @@ fn __rx_parse_alt(
             let sp = __rx_emit(mut op, mut a1, mut a2, 4, cs, cur_entry)
             cur_entry = sp
         } else {
+            let jp = __rx_emit(mut op, mut a1, mut a2, 5, -1, 0)
+            join_fix.push(jp)
             cur_entry = cs
         }
         bi = bi - 1
@@ -404,7 +382,6 @@ fn __rx_parse_alt(
         a1[join_fix[ji]] = after_pc
         ji = ji + 1
     }
-    // Redirect original first_start..b_ends[nb-1] via jump to cur_entry
     a1[join_pc] = after_pc
     var ri = first_start
     while ri < join_pc {
@@ -452,7 +429,6 @@ fn __rx_eps_closure(r: Regex, init_mask: i64) -> i64 {
 
 @trusted_rt
 fn __rx_extract_rare_anchor(mut r: Regex, pp: Ptr<u8>, pn: i64) {
-    // Score every top-level mandatory literal run (handles escaped literals like `\.internal`)
     var best_score: i64 = 0
     var best_off: i64 = 0
     var best_len: i64 = 0
@@ -474,7 +450,6 @@ fn __rx_extract_rare_anchor(mut r: Regex, pp: Ptr<u8>, pn: i64) {
             break
         }
         if c == 91 {
-            // Skip char class [...]
             var q = i + 1
             var first = true
             while q < pn {
@@ -530,7 +505,6 @@ fn __rx_extract_rare_anchor(mut r: Regex, pp: Ptr<u8>, pn: i64) {
             cur_min = cur_min + 1
             cur_max = -1
             if c == 40 {
-                // Unsupported grouping in anchor scan -> stop safely (keep best found so far)
                 break
             }
             i = i + 1
@@ -542,7 +516,6 @@ fn __rx_extract_rare_anchor(mut r: Regex, pp: Ptr<u8>, pn: i64) {
             }
             continue
         }
-        // Scan a literal run (supports escaped literal chars like `\.`)
         let run_min_back = cur_min
         let run_max_back = cur_max
         let run_start_out = run_buf.len()
@@ -565,7 +538,6 @@ fn __rx_extract_rare_anchor(mut r: Regex, pp: Ptr<u8>, pn: i64) {
             } else {
                 lit_b = b
             }
-            // Check if followed by ?, *, or {0
             var nxt_i = i + adv
             if nxt_i < pn {
                 let qc = __rx_u8(pp, nxt_i)
@@ -579,13 +551,11 @@ fn __rx_extract_rare_anchor(mut r: Regex, pp: Ptr<u8>, pn: i64) {
             run_len = run_len + 1
             i = nxt_i
             if i < pn && (__rx_u8(pp, i) == 43 || __rx_u8(pp, i) == 123) {
-                // e.g. `a+`: first `a` is mandatory, remainder is variable
                 if __rx_u8(pp, i) == 43 { cur_max = -1; i = i + 1 }
                 break
             }
         }
         if run_len >= 1 {
-            // Strong bonus for exact prefix anchor (len >= 3) so e.g. `user_` beats suffix
             let is_pfx: i64 = if run_min_back == 0 && run_max_back == 0 { 1 } else { 0 }
             let eff_score = score + (if is_pfx != 0 && run_len >= 3 { 24 } else if is_pfx != 0 { 8 } else { 0 })
             if eff_score > best_score {
@@ -607,7 +577,6 @@ fn __rx_extract_rare_anchor(mut r: Regex, pp: Ptr<u8>, pn: i64) {
                 cur_max = -1
             }
         } else if i < pn && __rx_u8(pp, i) == 92 {
-            // Escaped class \d, \w, \s
             i = i + 2
             var qmin: i64 = 1
             var qmax: i64 = 1
@@ -624,7 +593,6 @@ fn __rx_extract_rare_anchor(mut r: Regex, pp: Ptr<u8>, pn: i64) {
         }
     }
     if best_len >= 1 {
-        // Store unescaped anchor bytes at the end of r.pat so existing memcmp works directly
         let base_off = r.pat.len()
         var j: i64 = 0
         while j < best_len {
@@ -666,7 +634,6 @@ fn __rx_compile(pat_s: str) -> Regex {
         return r
     }
 
-    // Check Fast Path 1: pure literal (no regex metachars)
     var has_meta = false
     var has_pipe = false
     i = 0
@@ -685,7 +652,6 @@ fn __rx_compile(pat_s: str) -> Regex {
         return r
     }
 
-    // Check Fast Path 2: Teddy multi-literal alternation `lit1|lit2|...` (2..8 literals)
     if !has_meta && has_pipe {
         var s: i64 = 0
         var ok_multi = true
@@ -742,7 +708,6 @@ fn __rx_compile(pat_s: str) -> Regex {
         r.m_len.clear()
     }
 
-    // Fast Path 3: Compile general Thompson NFA
     let pos_p = MutPtr<i64>::cast(__zl_c_malloc(8 as u64))
     let n_cls_p = MutPtr<i64>::cast(__zl_c_malloc(8 as u64))
     let ok_p = MutPtr<i64>::cast(__zl_c_malloc(8 as u64))
@@ -763,7 +728,6 @@ fn __rx_compile(pat_s: str) -> Regex {
         return r
     }
     r.mode = 3
-    // Check anchor ops (BOL/EOL) and whether any state can match '\n' (10)
     var no_nl: i64 = 1
     var has_anc: i64 = 0
     var pci: i64 = 0
@@ -777,7 +741,6 @@ fn __rx_compile(pat_s: str) -> Regex {
     r.has_anchor_op = has_anc
     r.anc_no_nl = no_nl
 
-    // Precompute bitparallel 62-state byte masks for lazy Byte-DFA
     if r.op.len() <= 62 && has_anc == 0 {
         r.match_pc = r.op.len() - 1
         r.start_mask = __rx_eps_closure(r, 1 << r.start_pc)
@@ -807,7 +770,6 @@ fn __rx_compile(pat_s: str) -> Regex {
         }
     }
 
-    // Extract best mandatory literal anchor (prefix or rare interior/suffix) when no top-level '|'
     if !has_pipe {
         __rx_extract_rare_anchor(mut r, pp, pn)
     }
@@ -937,12 +899,6 @@ fn __rx_nfa_add(r: Regex, mut list: MutPtr<i64>, list_len: MutPtr<i64>, seen: Mu
 fn __rx_alloc_ws(r: Regex) -> MutPtr<i64> {
     if r.mode != 3 { return MutPtr<i64>::null() }
     if r.op.len() <= 62 && r.has_anchor_op == 0 {
-        // Lazy 128-state Byte-DFA layout (all i64 words):
-        //   [0]      magic = 0x44464131
-        //   [1]      n_dfa (starts at 3: 0=dead, 1=anchored start, 2=unanchored line start)
-        //   [2..130] masks[128]
-        //   [130..258] acc[128]
-        //   [258..258+128*256] trans[128 * 256] (packed as i32 in 16384 i64 words)
         let trans_words = 128 * 128
         let w = MutPtr<i64>::cast(__zl_c_malloc(((258 + trans_words) * 8) as u64))
         w.write(0, 0x44464131)
@@ -999,7 +955,6 @@ fn __rx_dfa_step(r: Regex, w: MutPtr<i64>, s: i64, b: i64, unanchored: bool) -> 
         si = si + 1
     }
     if n_dfa >= 128 {
-        // Flush DFA cache cleanly on state-table saturation
         var ti: i64 = 256
         while ti < 128 * 256 { trans.write(ti, (-1) as i32); ti = ti + 1 }
         w.write(1, 3)
@@ -1091,7 +1046,6 @@ fn __rx_nfa_match_at_ws(tp: Ptr<u8>, tlen: i64, start_pos: i64, line_end: i64, r
             }
             i = i + 1
         }
-        // Swap cur and nxt
         let c_cnt = nlen.read(0)
         var si: i64 = 0
         while si < c_cnt { cur.write(si, nxt.read(si)); si = si + 1 }
@@ -1157,7 +1111,10 @@ fn __rx_find_span_raw_ws(tp: Ptr<u8>, tlen: i64, from: i64, r: Regex, ws: MutPtr
 
 @trusted_rt
 fn __rx_find_span_raw(tp: Ptr<u8>, tlen: i64, from: i64, r: Regex) -> i64 {
-    __rx_find_span_raw_ws(tp, tlen, from, r, MutPtr<i64>::null())
+    let ws = __rx_alloc_ws(r)
+    let sp = __rx_find_span_raw_ws(tp, tlen, from, r, ws)
+    __rx_free_ws(ws)
+    sp
 }
 
 @trusted_rt
@@ -1354,6 +1311,24 @@ impl Regex {
 
     fn find_span(self, text: str, from: i64) -> i64 {
         __rx_find_span_raw(text.as_ptr(), str_len(text), from, self)
+    }
+
+    fn find_all_spans(self, text: str) -> Vec<i64> {
+        let tp = text.as_ptr()
+        let tlen = str_len(text)
+        let ws = __rx_alloc_ws(self)
+        var out = Vec<i64>::new()
+        var p: i64 = 0
+        while p <= tlen {
+            let sp = __rx_find_span_raw_ws(tp, tlen, p, self, ws)
+            if sp < 0 { break }
+            out.push(sp)
+            let s = sp & 0xffffffff
+            let e = (sp >> 32) & 0xffffffff
+            p = if e > s { e } else { s + 1 }
+        }
+        __rx_free_ws(ws)
+        out
     }
 
     fn count_matches(self, text: str) -> i64 {

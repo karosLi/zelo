@@ -30,6 +30,8 @@ find_llvm_lib() {
             /usr/lib/aarch64-linux-gnu/libLLVM-22.so.1 \
             /usr/lib/aarch64-linux-gnu/libLLVM-21.so.1 \
             /usr/lib/aarch64-linux-gnu/libLLVM-20.so.1 \
+            /usr/lib/aarch64-linux-gnu/libLLVM-19.so.1 \
+            /usr/lib/aarch64-linux-gnu/libLLVM-18.so.1 \
             /usr/lib64/libLLVM.so; do
             if [ -f "$p" ]; then printf '%s\n' "$p"; return 0; fi
         done

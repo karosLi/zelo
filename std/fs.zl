@@ -386,3 +386,7 @@ fn std_fs__write_str(path: str, content: str) -> i64 with fs.Write { fs_write_st
 fn std_fs__write_bytes(path: str, data: Vec<i64>) -> i64 with fs.Write { fs_write_bytes(path, data) }
 fn std_fs__write_f16_vec(path: str, data: Vec<f16>) -> i64 with fs.Write { fs_write_f16_vec(path, data) }
 fn std_fs__write_f32_vec(path: str, data: Vec<f32>) -> i64 with fs.Write { fs_write_f32_vec(path, data) }
+@link_name("unlink")
+extern "C" fn __zl_fs_unlink(path: Ptr<u8>) -> i32
+@trusted_rt
+fn std_fs__remove(path: str) -> bool with fs.Write { __zl_fs_unlink(path.as_ptr()) == (0 as i32) }

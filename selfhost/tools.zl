@@ -240,7 +240,7 @@ fn tool_test_emit_harness(
         rt.buf_push_u8(mut harness, rt.buf_get_u8(src, i))
         i = i + 1
     }
-    rt.buf_push_str(mut harness, "\n\nfn main() -> i64 with io {\n")
+    rt.buf_push_str(mut harness, "\n\nfn main() -> i64 with io, fs {\n")
     var t: i64 = 0
     while t < starts.len {
         let ns = rt.ibuf_get(starts, t)

@@ -1,21 +1,8 @@
-// std/yaml.zl — 100% Pure-Zelo Zero-Copy NEON YAML 1.2 Core Schema Parser & Serializer.
 use std.fs as fs
 use std.cfg_core
 //
-// Two-tier architecture (zero C YAML runtime, zero per-node malloc):
-//   - Tier 1 (`mode == 1`): 64-byte ARM64 NEON (`__zl_hw_scan_nl_ctrl64`) strictly-validated
-//     8-byte lazy block-span tape (`spans: Vec<i64>` — 1 i64 per sequence mapping item,
-//     ~400 KiB for 50,000 services!). Supports `root_key:` -> block sequence and root `- ...`.
-//   - Tier 2 (`mode == 2`): Full general YAML 1.2 flat-node arena DOM supporting block/flow
-//     mappings & sequences, literal/folded block scalars (`|`, `|-`, `|+`, `|2`, `>`, `>-`),
-//     anchors (`&`), aliases (`*`), single/multi merge keys (`<<:`), quoted escapes,
-//     Core Schema scalars (`.inf`/`-.inf`/`.nan`/`~`/`null`/`0x`/`0o`), and O(1) hash indexing.
 //
-// Node kinds: 0=null, 1=bool, 2=int, 3=float, 4=str, 7=array, 8=map.
 
-// ============================================================================
-// Low-level byte & character helpers
-// ============================================================================
 
 
 
@@ -127,17 +114,9 @@ fn __yl_scan_sq_end(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
     -1
 }
 
-// ============================================================================
-// Tier 1: 64-Byte NEON Strictly-Validated Lazy Sequence-of-Mappings Tape
-// Returns:
-//    1 = Tier-1 success (sec_out[0]=root_key_off, sec_out[1]=root_key_len, spans filled)
-//   -1 = Strictly invalid YAML syntax
-//   -2 = Valid so far, general YAML -> fall back to Tier-2 DOM
-// ============================================================================
 
 @trusted_rt
 fn __yl_tier1_val_ok(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
-    // Returns 1 ok, -1 invalid, -2 fallback to Tier 2
     if p0 >= end { return 1 }
     let c = __cfg_u8(rp, p0)
     if c == 38 || c == 42 || c == 124 || c == 62 || c == 123 || c == 63 { return -2 }
@@ -156,7 +135,6 @@ fn __yl_tier1_val_ok(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
         return 1
     }
     if c == 91 {
-        // Single-line flow array (SWAR scan inside quoted elements)
         var p = p0 + 1
         while p < end {
             let b = __cfg_u8(rp, p)
@@ -195,7 +173,6 @@ fn __yl_tier1_val_ok(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
         }
         return -2
     }
-    // Plain scalar (SWAR 8-byte scan for ':', '#', '&', '*')
     var p = p0
     while p + 8 <= end {
         let w = Ptr<i64>::cast(rp.offset(p)).read(0)
@@ -301,7 +278,6 @@ fn __yl_try_flat_seq(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
         }
         if res < 0 { break }
 
-        // Fast 16-byte whole-line-prefix template match for Items 1..N-1
         var fast_done = false
         if has_tpl && ls + 16 <= n {
             let plen0 = tpl_plen.read(0)
@@ -374,7 +350,6 @@ fn __yl_try_flat_seq(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
                 }
             }
         }
-        // Fast indent check when map_indent is known (1..7 spaces)
         var p = ls
         var ind: i64 = 0
         if !fast_done {
@@ -392,7 +367,6 @@ fn __yl_try_flat_seq(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
 
         if !fast_done && p < le && __cfg_u8(rp, p) != 35 {
             let b0 = __cfg_u8(rp, p)
-            // Skip directives/doc markers cleanly -> Tier 2
             if b0 == 37 || (p + 3 <= le && b0 == 45 && __cfg_u8(rp, p + 1) == 45 && __cfg_u8(rp, p + 2) == 45)
                 || (p + 3 <= le && b0 == 46 && __cfg_u8(rp, p + 1) == 46 && __cfg_u8(rp, p + 2) == 46) {
                 res = -2
@@ -400,7 +374,6 @@ fn __yl_try_flat_seq(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
             }
 
             if b0 == 45 && p + 1 < le && __cfg_u8(rp, p + 1) == 32 {
-                // Sequence item start: "- key: val"
                 if seq_indent < 0 {
                     seq_indent = ind
                 } else if ind != seq_indent {
@@ -488,7 +461,6 @@ fn __yl_try_flat_seq(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
                 n_keys = 1
                 schema_ok = has_tpl && tpl_len > 0 && kw0 != 0 && tpl_kw.read(0) == kw0
             } else if item_start < 0 {
-                // Top-level mapping key introducing the sequence: e.g. `services:`
                 if has_root_key || ind != 0 { res = -2; break }
                 if !__yl_is_bare_key(b0) { res = -2; break }
                 var ke = p
@@ -500,7 +472,6 @@ fn __yl_try_flat_seq(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
                 root_len = ke - p
                 has_root_key = true
             } else {
-                // Subsequent mapping field inside current sequence item
                 if ind != map_indent {
                     res = -1
                     break
@@ -661,7 +632,6 @@ fn __yl_span_scan_range(rp: Ptr<u8>, start: i64, end: i64, map_indent: i64, kp: 
     -1
 }
 
-// Fast zero-alloc field lookup inside a Tier-1 YAML mapping item span `[off .. off + slen)`.
 @trusted_rt
 fn __yl_span_find_val_off(rp: Ptr<u8>, off: i64, slen: i64, map_indent: i64, hints: Vec<i64>, key: str) -> i64 {
     let end = off + slen
@@ -768,9 +738,6 @@ fn __yl_span_str(rp: Ptr<u8>, off: i64, slen: i64, map_indent: i64, hints: Vec<i
     __cfg_str_from_slice(rp, p, ve - p)
 }
 
-// ============================================================================
-// Tier 2: Full General YAML 1.2 Flat-Node Arena DOM
-// ============================================================================
 
 
 
@@ -952,7 +919,6 @@ fn __yl_dom_make_plain_scalar(mut d: CfgDom, off: i64, len: i64, koff: i64, klen
     if __cfg_bytes_eq_str(rp, off, len, ".nan") {
         return __cfg_dom_add(mut d, 3, 0, 0x7FF8000000000000, 0, 0, koff, klen, kin_ar)
     }
-    // Check hex (0x) / oct (0o)
     if len >= 3 && __cfg_u8(rp, off) == 48 {
         let b1 = __cfg_u8(rp, off + 1)
         if b1 == 120 || b1 == 111 {
@@ -969,7 +935,6 @@ fn __yl_dom_make_plain_scalar(mut d: CfgDom, off: i64, len: i64, koff: i64, klen
             if ok { return __cfg_dom_add(mut d, 2, 0, acc, 0, 0, koff, klen, kin_ar) }
         }
     }
-    // Check decimal int or float
     var p = off
     var neg = false
     let c0 = __cfg_u8(rp, p)
@@ -1012,7 +977,6 @@ fn __yl_dom_parse_flow(mut d: CfgDom, p0: i64, end: i64, koff: i64, klen: i64, k
     let info = MutPtr<i64>::cast(__zl_c_malloc(24 as u64))
 
     if c == 42 {
-        // Alias `*name`
         __zl_c_free(MutPtr<u8>::cast(info))
         var ae = p + 1
         while ae < end && __yl_is_bare_key(__cfg_u8(rp, ae)) { ae = ae + 1 }
@@ -1122,7 +1086,6 @@ fn __yl_dom_next_line(rp: Ptr<u8>, le: i64, n: i64) -> i64 {
 
 @trusted_rt
 fn __yl_dom_parse_block_scalar(mut d: CfgDom, style: i64, header_p: i64, header_end: i64, ls_after: i64, parent_ind: i64, koff: i64, klen: i64, kin_ar: i64, out_nid: MutPtr<i64>) -> i64 {
-    // style: 124='|' literal, 62='>' folded
     let rp = d.rp
     var chomp: i64 = 0 // 0=clip, -1=strip, 1=keep
     var explicit_ind: i64 = -1
@@ -1198,7 +1161,6 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
     var p: i64 = 0
     if n >= 3 && __cfg_u8(rp, 0) == 0xEF && __cfg_u8(rp, 1) == 0xBB && __cfg_u8(rp, 2) == 0xBF { p = 3 }
 
-    // Stack of open block containers (node_id, indent, kind)
     var stk_node = Vec<i64>::new()
     var stk_ind = Vec<i64>::new()
     var stk_kind = Vec<i64>::new() // 7=seq, 8=map
@@ -1228,7 +1190,6 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
         let ind = q - ls
         let b0 = __cfg_u8(rp, q)
 
-        // Directives & document markers
         if b0 == 37 { p = next_p; continue }
         if q + 3 <= le && b0 == 46 && __cfg_u8(rp, q + 1) == 46 && __cfg_u8(rp, q + 2) == 46 {
             if q + 3 == le || __cfg_is_hws(__cfg_u8(rp, q + 3)) { break }
@@ -1245,7 +1206,6 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
             }
         }
 
-        // Pop frames deeper than current indent
         while stk_node.len() > 0 {
             let top = stk_node.len() - 1
             let ti = stk_ind[top]
@@ -1282,7 +1242,6 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
                 pending_parent = cur_seq; pending_koff = 0; pending_klen = 0; pending_kin_ar = 0; pending_ind = ind
                 p = next_p; continue
             }
-            // Check compact mapping `- key: val`
             let ik_end = __yl_strip_comment_eol(rp, iq, le)
             var colon: i64 = -1
             var cp = iq
@@ -1304,12 +1263,10 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
                 }
             }
             if colon < 0 {
-                // Plain scalar / flow sequence item
                 let _ = __yl_dom_parse_flow(mut d, iq, ik_end, 0, 0, 0, vn)
                 __cfg_dom_attach(mut d, cur_seq, vn.read(0))
                 p = next_p; continue
             }
-            // Compact mapping inside sequence item
             let imap = __cfg_dom_add(mut d, 8, 0, -1, -1, 0, 0, 0, 0)
             __cfg_dom_attach(mut d, cur_seq, imap)
             let map_ind = iq - ls
@@ -1317,7 +1274,6 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
             q = iq
         }
 
-        // Parse mapping entry: key: value
         var cur_map: i64 = -1
         if stk_node.len() > 0 && stk_kind[stk_node.len() - 1] == 8 && stk_ind[stk_node.len() - 1] == (q - ls) {
             cur_map = stk_node[stk_node.len() - 1]
@@ -1335,7 +1291,6 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
             stk_node.push(cur_map); stk_ind.push(q - ls); stk_kind.push(8); stk_merge.push(-1)
         }
 
-        // Parse key
         var koff = q
         var klen: i64 = 0
         var kin_ar: i64 = 0
@@ -1361,7 +1316,6 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
         if kp >= le || __cfg_u8(rp, kp) != 58 { d.valid = 0; break }
         let vp = __cfg_skip_hws(rp, kp + 1, le)
 
-        // Optional anchor `&name`
         var anc_off: i64 = -1
         var anc_len: i64 = 0
         var vv = vp
@@ -1373,7 +1327,6 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
             vv = __cfg_skip_hws(rp, ae, le)
         }
 
-        // Empty value -> nested block container follows
         if vv >= le || __cfg_u8(rp, vv) == 35 {
             pending_parent = cur_map
             pending_koff = koff; pending_klen = klen; pending_kin_ar = kin_ar
@@ -1383,7 +1336,6 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
         }
 
         let vb = __cfg_u8(rp, vv)
-        // Block scalar `|` or `>`
         if vb == 124 || vb == 62 {
             let np = __yl_dom_parse_block_scalar(mut d, vb, vv + 1, le, next_p, q - ls, koff, klen, kin_ar, vn)
             __cfg_dom_attach(mut d, cur_map, vn.read(0))
@@ -1391,7 +1343,6 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
             p = np; continue
         }
 
-        // Merge key `<<: *a` or `<<: [*a1, *a2]`
         if klen == 2 && kin_ar == 0 && __cfg_u8(rp, koff) == 60 && __cfg_u8(rp, koff + 1) == 60 {
             if vb == 42 {
                 var ae = vv + 1
@@ -1430,7 +1381,6 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
     __zl_c_free(MutPtr<u8>::cast(vn))
     __zl_c_free(MutPtr<u8>::cast(info))
 
-    // Apply deferred `<<:` merges in order (first merged wins, explicit keys always win)
     var mi: i64 = 0
     while mi < merge_target.len() {
         __yl_dom_merge_from(mut d, merge_target[mi], merge_src[mi])
@@ -1438,11 +1388,8 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
     }
 
     if d.valid != 0 && root_id < 0 {
-        // Empty YAML document -> valid null node 0
         let _ = __cfg_dom_add(mut d, 0, 0, 0, 0, 0, 0, 0, 0)
     } else if root_id > 0 {
-        // Ensure node 0 is accessible via `root_idx` — store in anc_node? Keep root_id field?
-        // Actually in Tier 2, root is always node 0 because we create it first for blocks/scalars!
     }
     d
 }
@@ -1452,7 +1399,6 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
 
 
 struct YamlDoc {
-    // mode: 0=invalid, 1=Tier-1 NEON lazy sequence-of-mappings tape, 2=Tier-2 full DOM
     mode: i64,
     view: Slice<u8>,
     owned: Vec<u8>,

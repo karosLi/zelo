@@ -10,6 +10,25 @@ Zelo follows clean `0.x` milestone versioning while evolving before `1.0`. Earli
 
 ---
 
+## [0.5.3] - 2027-01-01
+
+### Sound Bounds Proofs & Runtime Traps, Bare `PATH` Stdlib Discovery, `std.io` Buffered Line Reader, `std.fs.remove`, and `std.regex` Lazy-DFA `(?:...)`
+
+- **Sound Octagon DBM `proof_bounds` & Runtime `Vec`/`Slice` Bounds Traps (`selfhost/{verify,ir_emit,ir_builder,simd_ir}.zl`)**:
+  - Tracked `Vec` lengths via virtual `vec_len_sid` inside Octagon DBM (`zeroed`, `new`, `with_capacity`, `set_len`, mutating method widening) and required both `0 <= idx` and `idx < len(obj)` before setting `proof_bounds()`.
+  - Emitted unsigned `icmp uge i64 %iv, %vlen` -> `call void @llvm.trap()` on unproved non-`@trusted_rt` `Vec`/`Slice` indexing (catching both negative and out-of-range indices in one comparison).
+- **Portable Packaging & Bare `PATH` Stdlib Lookup (`bootstrap/bootstrap.sh`, `selfhost/{parser,zeloc}.zl`)**:
+  - Added `libLLVM-19.so.1` and `libLLVM-18.so.1` lookup paths for `aarch64-linux-gnu` (`debian:trixie-slim`).
+  - Resolved `../std/` and `std/` by scanning `PATH` when `zeloc` is invoked by bare name, plus `/opt/zelo/std` global install fallback.
+  - Updated `get_cache_dir` to honor `ZELO_CACHE_DIR` → `XDG_CACHE_HOME` → `TMPDIR` → `/tmp/zelo_cache_v29`.
+- **Standard Library Additions (`std/{io,fs,regex}.zl`)**:
+  - Added buffered streaming `io.read_line()` and `io.eof()` using host cache slot `3` (`0` lines added to `std/runtime.zl`).
+  - Added `fs.remove(path)` (`unlink`).
+  - Added `(?:...)` non-capturing group support, `ws` reuse inside `__rx_find_span_raw`, and `Regex.find_all_spans(text)` in `std/regex.zl`.
+- **Budget Hygiene**: Stripped decorative section-divider comments from `std/toml.zl` and `std/yaml.zl` to keep `zl_lines`/`zl_bytes` well under `selfhost/arch.zl` limits.
+
+---
+
 ## [0.5.2] - 2027-01-01
 
 ### Real-World Complexity Eliminations (863× FFI Strings, 80× Min-Heap BPE, 108×/76× O(1) JSON DOM Indexes, Incremental LSP Snapshots)

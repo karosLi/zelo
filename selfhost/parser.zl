@@ -223,17 +223,50 @@ fn locate_std_file(mut a: ast.Ast, entry_dir: i64, mod_sid: i64) -> i64 with ffi
     }
     if a.exe_path > 0 {
         let ep = a.exe_path
-        let exe_dir = dirname_sid(mut a, ep)
-        let cand_e1 = join_path_sid(mut a, exe_dir, "../std/".as_ptr(), 7, "".as_ptr())
-        let cand_e1b = join_path_sid(mut a, cand_e1, mptr, mlen, ".zl".as_ptr())
-        if rt.file_exists(tok.str_ptr(a.pool, cand_e1b)) { return cand_e1b }
-        let cand_e2 = join_path_sid(mut a, exe_dir, "std/".as_ptr(), 4, "".as_ptr())
-        let cand_e2b = join_path_sid(mut a, cand_e2, mptr, mlen, ".zl".as_ptr())
-        if rt.file_exists(tok.str_ptr(a.pool, cand_e2b)) { return cand_e2b }
+        let ep_p = tok.str_ptr(a.pool, ep)
+        let ep_n = tok.str_len(a.pool, ep)
+        var has_slash = false
+        var si: i64 = 0
+        while si < ep_n {
+            if ((ep_p.read(si) as i64) & 255) == 47 { has_slash = true; break }
+            si = si + 1
+        }
+        var exe_dir: i64 = 0
+        if has_slash {
+            exe_dir = dirname_sid(mut a, ep)
+        } else {
+            let path_env = rt.getenv_cstr("PATH".as_ptr())
+            if !path_env.is_null() {
+                let plen = rt.cstr_len(path_env)
+                var pos: i64 = 0
+                while pos <= plen {
+                    var end = pos
+                    while end < plen && ((path_env.read(end) as i64) & 255) != 58 { end = end + 1 }
+                    if end > pos {
+                        let dsid = tok.str_intern_bytes(mut a.pool, path_env.offset(pos), end - pos)
+                        let full = join_path_sid(mut a, dsid, ep_p, ep_n, "".as_ptr())
+                        if rt.file_exists(tok.str_ptr(a.pool, full)) { exe_dir = dsid; break }
+                    }
+                    pos = end + 1
+                }
+            }
+        }
+        if exe_dir > 0 {
+            let cand_e1 = join_path_sid(mut a, exe_dir, "../std/".as_ptr(), 7, "".as_ptr())
+            let cand_e1b = join_path_sid(mut a, cand_e1, mptr, mlen, ".zl".as_ptr())
+            if rt.file_exists(tok.str_ptr(a.pool, cand_e1b)) { return cand_e1b }
+            let cand_e2 = join_path_sid(mut a, exe_dir, "std/".as_ptr(), 4, "".as_ptr())
+            let cand_e2b = join_path_sid(mut a, cand_e2, mptr, mlen, ".zl".as_ptr())
+            if rt.file_exists(tok.str_ptr(a.pool, cand_e2b)) { return cand_e2b }
+        }
     }
     let cwd_std = tok.str_intern_cstr(mut a.pool, "./std".as_ptr())
     let cand1 = join_path_sid(mut a, cwd_std, mptr, mlen, ".zl".as_ptr())
     if rt.file_exists(tok.str_ptr(a.pool, cand1)) { return cand1 }
+
+    let opt_std = tok.str_intern_cstr(mut a.pool, "/opt/zelo/std".as_ptr())
+    let cand_opt = join_path_sid(mut a, opt_std, mptr, mlen, ".zl".as_ptr())
+    if rt.file_exists(tok.str_ptr(a.pool, cand_opt)) { return cand_opt }
 
     let ent_std = join_path_sid(mut a, entry_dir, "../std".as_ptr(), 6, "".as_ptr())
     let cand2 = join_path_sid(mut a, ent_std, mptr, mlen, ".zl".as_ptr())

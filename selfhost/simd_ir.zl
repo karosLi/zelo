@@ -22,6 +22,7 @@ fn push_v16i8_splat(mut dst: RtByteBuf, val: i64) with ffi {
 
 fn emit_simd_decls(mut dst: RtByteBuf) with ffi {
     emit_line(mut dst, "; --- Zelo v0.3.0 ARM64 NEON/Crypto/CRC32C LLVM 22 Intrinsic Declarations ---")
+    emit_line(mut dst, "declare void @llvm.trap()")
     emit_line(mut dst, "declare void @llvm.prefetch.p0(ptr nocapture readonly, i32 immarg, i32 immarg, i32 immarg)")
     emit_line(mut dst, "declare i64 @pthread_self()")
     emit_line(mut dst, "declare i64 @llvm.cttz.i64(i64, i1 immarg)")
@@ -51,6 +52,7 @@ fn emit_simd_decls(mut dst: RtByteBuf) with ffi {
 
 fn emit_simd_decls_portable(mut dst: RtByteBuf) with ffi {
     emit_line(mut dst, "; --- Zelo v0.3.0 Portable SIMD/Bitwise LLVM 22 Intrinsic Declarations ---")
+    emit_line(mut dst, "declare void @llvm.trap()")
     emit_line(mut dst, "declare void @llvm.prefetch.p0(ptr nocapture readonly, i32 immarg, i32 immarg, i32 immarg)")
     emit_line(mut dst, "declare i64 @pthread_self()")
     emit_line(mut dst, "declare i64 @llvm.cttz.i64(i64, i1 immarg)")

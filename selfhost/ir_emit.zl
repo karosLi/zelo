@@ -262,13 +262,35 @@ fn emit_lval_addr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
         let iv0 = emit_expr(mut e, a, idx)
         let iv = emit_coerce(mut e, a, iv0, rt.ibuf_get(a.ntype, idx), ast.ty_i64())
         var data_ptr: i64 = 0
-        if ast.ty_is_vec(a, obj_ty) {
-            let vaddr = emit_lval_addr(mut e, a, obj)
-            let dp = irb.em_fld_ptr(mut e, "{ ptr, i64, i64 }".as_ptr(), vaddr, 0)
-            data_ptr = irb.emit_load_val(mut e, a, ast.ty_str(), dp)
-        } else if ast.ty_is_slice(a, obj_ty) {
-            let saddr = emit_lval_addr(mut e, a, obj)
-            let dp = irb.em_fld_ptr(mut e, "{ ptr, i64 }".as_ptr(), saddr, 0)
+        if ast.ty_is_vec(a, obj_ty) || ast.ty_is_slice(a, obj_ty) {
+            let is_vec = ast.ty_is_vec(a, obj_ty)
+            let agg_ty = if is_vec { "{ ptr, i64, i64 }".as_ptr() } else { "{ ptr, i64 }".as_ptr() }
+            let addr = emit_lval_addr(mut e, a, obj)
+            if !e.in_trusted_rt && (rt.ibuf_get(a.nproved, nid) & ast.proof_bounds()) == 0 {
+                let lp = irb.em_fld_ptr(mut e, agg_ty, addr, 1)
+                let vlen = irb.emit_load_val(mut e, a, ast.ty_i64(), lp)
+                let oob = irb.fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                irb.push_tval(mut e.body, oob)
+                rt.buf_push_str(mut e.body, " = icmp uge i64 ")
+                irb.push_tval(mut e.body, iv)
+                rt.buf_push_str(mut e.body, ", ")
+                irb.push_tval(mut e.body, vlen)
+                rt.buf_push_str(mut e.body, "\n")
+                let trap_bb = irb.fresh_bb(mut e)
+                let ok_bb = irb.fresh_bb(mut e)
+                rt.buf_push_str(mut e.body, "  br i1 ")
+                irb.push_tval(mut e.body, oob)
+                rt.buf_push_str(mut e.body, ", label %")
+                irb.push_bb_label(mut e.body, trap_bb)
+                rt.buf_push_str(mut e.body, ", label %")
+                irb.push_bb_label(mut e.body, ok_bb)
+                rt.buf_push_str(mut e.body, "\n")
+                irb.emit_bb(mut e, trap_bb)
+                rt.buf_push_str(mut e.body, "  call void @llvm.trap()\n  unreachable\n")
+                irb.emit_bb(mut e, ok_bb)
+            }
+            let dp = irb.em_fld_ptr(mut e, agg_ty, addr, 0)
             data_ptr = irb.emit_load_val(mut e, a, ast.ty_str(), dp)
         } else {
             data_ptr = emit_expr(mut e, a, obj)
@@ -4051,6 +4073,7 @@ fn emit_fn_def(mut e: irb.Emitter, a: ast.Ast, fi: i64, linkage: str) with ffi {
     e.next_tmp = 1
     e.next_bb = 1
     e.terminated = false
+    e.in_trusted_rt = rt.ibuf_get(a.fn_trusted_rt, fi) != 0
     e.loc_name.len = 0
     e.loc_slot.len = 0
     e.loc_ty.len = 0

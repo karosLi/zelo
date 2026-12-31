@@ -2,8 +2,6 @@ use std.rt as rt
 use ./tok as tok
 use ./ast as ast
 
-// Stage 2 Self-Hosting Iterative Worklist AST Monomorphizer (v0.3.0).
-// Runs between parser and sema. O(1) early-return when no generics are used.
 
 fn has_any_generic_activity(a: ast.Ast) -> bool with ffi {
     if a.gty_ty_id.len > 0 { return true }
@@ -81,7 +79,6 @@ fn subst_ty(mut a: ast.Ast, ty: i64, tp_start: i64, tp_len: i64, targs: RtI64Buf
         return ast.ast_intern_map(mut a, nkt, nvt)
     }
     if k == ast.tyk_struct() || k == ast.tyk_enum() {
-        // Check if this is a generic type ref whose type args contain a type param
         var gi: i64 = 0
         while gi < a.gty_ty_id.len {
             if rt.ibuf_get(a.gty_ty_id, gi) == ty {
@@ -170,7 +167,6 @@ fn instantiate_struct(mut a: ast.Ast, tmpl_st_id: i64, msid: i64, targs: RtI64Bu
     rt.ibuf_push(mut a.st_tparam_start, 0)
     rt.ibuf_push(mut a.st_tparam_len, 0)
 
-    // Instantiate any generic impl methods `<TmplName>__<method>` for this concrete struct
     let n_fns = a.fn_name.len
     var fi: i64 = 0
     while fi < n_fns {
@@ -701,19 +697,6 @@ fn specialize_handles(mut a: ast.Ast) with ffi {
     rt.ibuf_free(mut empty_targs)
 }
 
-// Sound Non-Escaping Local Vec<T> Producer-Consumer Loop Fusion.
-// Rewrites:
-//   var v = Vec<T>::new() | Vec<T>::with_capacity(cap)
-//   for p in lo..hi { v.push(prod_expr) }
-//   [0..4 pure let/var decls not referencing v]
-//   for c in 0..v.len() { cons_body (only reading v[c]) }
-// when `v` does not escape to any later statement or block tail, into:
-//   [hoisted pure let/var decls]
-//   for p in lo..hi {
-//     let __vf_val_k = prod_expr
-//     let c = p - lo   (or `let c = p` if lo == 0)
-//     cons_body[v[c] -> __vf_val_k]
-//   }
 
 fn vf_is_pure_expr(a: ast.Ast, nid: i64, forbid_v: i64, depth: i64) -> bool with ffi {
     if nid < 0 { return true }
@@ -848,7 +831,6 @@ fn vf_node_uses_var(a: ast.Ast, nid: i64, vsid: i64, depth: i64) -> bool with ff
     if k == ast.nk_ptr_static() {
         return vf_node_uses_var(a, rt.ibuf_get(a.nc, nid), vsid, depth + 1)
     }
-    // Conservative: assume any other node kind may use `vsid`.
     true
 }
 
@@ -878,10 +860,6 @@ fn vf_is_int_zero(a: ast.Ast, nid: i64) -> bool with ffi {
     nid >= 0 && rt.ibuf_get(a.nk, nid) == ast.nk_int() && rt.ibuf_get(a.na, nid) == 0
 }
 
-// Validates that `nid` inside the consumer loop:
-// - has no return/break/continue/become/gpu_for/handle
-// - never assigns to `p_var`, `c_var`, or any var used in `lo`, `hi`, or `prod_expr`
-// - only references `vsid` as `v[c_var]` (not mutated, not passed, not indexed by anything else)
 fn vf_check_consumer(
     a: ast.Ast,
     nid: i64,
@@ -1066,7 +1044,6 @@ fn vf_fuse_block(mut a: ast.Ast, blk_id: i64, push_sid: i64, len_sid: i64, mut u
     let sl = rt.ibuf_get(a.nb, blk_id)
     let tail = rt.ibuf_get(a.nc, blk_id)
 
-    // First recurse into child blocks/loops.
     var ri: i64 = 0
     while ri < sl {
         let st = rt.ibuf_get(a.list_items, ss + ri)
@@ -1114,7 +1091,6 @@ fn vf_fuse_block(mut a: ast.Ast, blk_id: i64, push_sid: i64, len_sid: i64, mut u
                             && rt.ibuf_get(a.nd, pe) == 1 {
                             let prod_expr = rt.ibuf_get(a.list_items, rt.ibuf_get(a.nc, pe) + 1)
                             if vf_is_pure_expr(a, prod_expr, vsid, 0) {
-                                // Scan 0..4 pure let/var declarations between producer and consumer loops.
                                 var c = k + 2
                                 var inter_ok = true
                                 while c < sl && c <= k + 6 {
@@ -1147,7 +1123,6 @@ fn vf_fuse_block(mut a: ast.Ast, blk_id: i64, push_sid: i64, len_sid: i64, mut u
                                         && vf_is_vec_len_call(a, c_hi, vsid, len_sid)
                                         && rt.ibuf_get(a.nk, c_body) == ast.nk_block()
                                         && vf_check_consumer(a, c_body, vsid, p_var, c_var, lo, hi, prod_expr, 0) {
-                                        // Prove `v` never escapes into any subsequent statement or block tail.
                                         var escapes = vf_node_uses_var(a, tail, vsid, 0)
                                         var q = c + 1
                                         while !escapes && q < sl {
@@ -1165,17 +1140,14 @@ fn vf_fuse_block(mut a: ast.Ast, blk_id: i64, push_sid: i64, len_sid: i64, mut u
                                             let val_sid = tok.str_intern_buf(mut a.pool, vbuf)
                                             rt.buf_free(mut vbuf)
 
-                                            // 1. Hoist intervening pure let/var declarations before the fused loop.
                                             var hj = k + 2
                                             while hj < c {
                                                 rt.ibuf_push(mut out_stmts, rt.ibuf_get(a.list_items, ss + hj))
                                                 hj = hj + 1
                                             }
 
-                                            // 2. Rewrite every `v[c_var]` in consumer body to `__vf_val_<uid>`.
                                             vf_rewrite_v_idx(mut a, c_body, vsid, c_var, val_sid, 0)
 
-                                            // 3. Build fused loop body: `let __vf_val = prod_expr; let c_var = p_var [- lo]; <c_body stmts>`.
                                             let line = rt.ibuf_get(a.nline, s1)
                                             let let_val = ast.ast_add_node(mut a, ast.nk_let(), val_sid, ast.ty_unknown(), prod_expr, 0, line)
                                             let p_ref = ast.ast_add_node(mut a, ast.nk_var(), p_var, 0, 0, 0, line)
@@ -1266,7 +1238,6 @@ fn monomorphize_from(mut a: ast.Ast, gty_start: i64, nk_start: i64, fn_start: i6
         changed = false
         round = round + 1
 
-        // 1. Instantiate all generic type references (structs/enums)
         let n_gty = a.gty_ty_id.len
         var gi = gty_start
         while gi < n_gty {
@@ -1309,7 +1280,6 @@ fn monomorphize_from(mut a: ast.Ast, gty_start: i64, nk_start: i64, fn_start: i6
             gi = gi + 1
         }
 
-        // 2. Instantiate turbofish generic calls, struct literals, and enum vals
         let n_nodes = a.nk.len
         var ni = nk_start
         while ni < n_nodes {
