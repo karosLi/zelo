@@ -13,12 +13,7 @@ use ./tools as tools
 use ./arch as arch
 use ./lsp as lsp
 
-// Stage 2 Pure-Zelo Self-Hosting Compiler CLI (`zeloc` v0.5.2).
-// Features:
-//   - Large-struct const-ptr ABI & dead-function reachability pruning
-//   - 2-tier stat-manifest + content-addressed artifact cache (APFS clonefile)
-//   - Parallel per-module incremental LLVM 22 codegen via dispatch_apply_f
-//   - In-process LLVM ORC LLJIT runner (`zeloc run` & multi-file/dir `zeloc test`)
+// Stage 2 Pure-Zelo Self-Hosting Compiler CLI (zeloc v0.5.2).
 
 fn cstr_eq(a: Ptr<u8>, b: Ptr<u8>) -> bool with ffi {
     let na = rt.cstr_len(a)
@@ -738,11 +733,6 @@ fn target_triple_for(os_id: i64, arch_id: i64) -> Ptr<u8> with ffi {
     Ptr<u8>::null()
 }
 
-fn apply_host_target(mut a: ast.Ast) with ffi {
-    a.target_os = rt.host_os()
-    a.target_arch = rt.host_arch()
-}
-
 fn run_test_file_with_backend(
     fp: Ptr<u8>,
     is_dev: bool,
@@ -757,7 +747,6 @@ fn run_test_file_with_backend(
     var trc: i64 = -999999
     if rt.host_os() == 1 {
         var check_a = ast.ast_new()
-        apply_host_target(mut check_a)
         let frc = compile_frontend(fp, mut check_a, false, false)
         let needs_m = check_a.needs_metal != 0
         ast.ast_free(mut check_a)
@@ -773,7 +762,6 @@ fn run_test_file_with_backend(
     }
     if rt.host_arch() == 0 && (backend_mode == 1 || (backend_mode == 0 && is_dev && no_cache)) {
         var ta = ast.ast_new()
-        apply_host_target(mut ta)
         if compile_frontend(fp, mut ta, false, false) == 0 {
             trc = arm64_emit.arm64_jit_run_tests(ta, fp)
         }

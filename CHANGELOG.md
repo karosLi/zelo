@@ -25,6 +25,8 @@ Zelo follows clean `0.x` milestone versioning while evolving before `1.0`. Earli
 - **LSP `inlayHint` `SIGSEGV` Fix & Incremental Dependency `Ast` Snapshots (`selfhost/{ast,parser,mono,sema,verify,lsp}.zl`, `std/rt.zl`)**:
   - Switched `lsp_collect_inlay_node` to `verify.verify_push_children`, fixing the infinite recursion `SIGSEGV` on `while`/`let` in `selfhost/zeloc.zl`.
   - Added `ast_snap_save` / `ast_snap_restore`, `parse_mod0_overlay`, `monomorphize_from`, `sema_check_from`, `verify_lsp_mod0`, `line_offs` `O(1)` line lookup, and shared `lsp_begin_resp` (**20 keystrokes on `openai_server.zl`: `454.85 ms → 126.80 ms`, `3.59×`; `selfhost/zeloc.zl`: `SIGSEGV → 296.60 ms` clean**).
+- **Linux `x86-64` `zeloc test` & `O0` Intrinsic Fixes (`selfhost/{ast,arm64_emit,ir_builder,zeloc}.zl`)**: Defaulted `ast_new()` to `rt.host_os()`/`rt.host_arch()` for `zeloc test`/`check`/`proofs`/`lsp`, guarded `can_emit_arm64` on `rt.host_arch() == 0`, and added `+crc32,+f16c` to `linux-x64` function attributes for `-O0` SSE4.2 CRC32C and hardware `vcvtph2ps` `f16` loads.
+- **Unique Full-Stack Advantages Poster (`docs/assets/zelo_unique_advantages.png`, `README.md`)**: Added standalone visual poster covering pure-Zelo 3-stage self-hosting & mechanical arch gate, compile-time Octagon DBM proofs & capability security, Metal 4 `Q8_1` LLM inference (`1.12×–1.46×` vs `llama.cpp`), Ring-1 LSP 3.17, C99/C# ABI export, Wasm32 spatial engine, and `v0.5.2` real-world complexity eliminations.
 - **Regression Tests**: Extended `tests/codegen_opt_soundness_test.zl` and `tests/lsp_test.zl` (44/44 pass in both dev and release).
 
 ---

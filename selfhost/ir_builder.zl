@@ -837,7 +837,7 @@ fn emit_ir_finalize(mut e: Emitter, a: ast.Ast, emit_main: bool, mut out: RtByte
     } else if a.target_os == 1 && a.target_arch == 0 {
         rt.buf_push_str(mut e.fns, "attributes #0 = { nounwind \"target-features\"=\"+neon,+crc,+sha2,+aes,+lse\" }\n")
     } else if a.target_os == 1 && a.target_arch == 1 {
-        rt.buf_push_str(mut e.fns, "attributes #0 = { nounwind \"target-features\"=\"+sse4.2,+ssse3,+popcnt,+avx,+avx2,+bmi,+bmi2,+fma,+lzcnt,+pclmul\" }\n")
+        rt.buf_push_str(mut e.fns, "attributes #0 = { nounwind \"target-features\"=\"+sse4.2,+ssse3,+crc32,+popcnt,+avx,+avx2,+f16c,+bmi,+bmi2,+fma,+lzcnt,+pclmul\" }\n")
     } else {
         rt.buf_push_str(mut e.fns, "attributes #0 = { nounwind }\n")
     }

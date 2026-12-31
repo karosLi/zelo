@@ -199,7 +199,9 @@ All numbers below are produced directly by `./build/zeloc run --release benches/
 | `examples/gpu_gemm_2d.zl` | `2.27 ms` | `checksum=251920384` (exact match) |
 | `examples/llm/qwen_metal4.zl` (tiny F16) | `pf 3699 tok/s`, `dec 1341 tok/s` | `gen_text=AAYSSY` (rc=0) |
 
-### 8. `v0.5.2` Real-World Complexity Eliminations (Zero Benchmark Tricks, Apple M5 Pro)
+### 8. `v0.5.2` Real-World Complexity Eliminations & Unique Full-Stack Advantages (Zero Benchmark Tricks)
+
+![Zelo v0.5.2 Unique Engineering & Full-Stack Advantages](docs/assets/zelo_unique_advantages.png)
 
 | Real-World Path | Before | After (`v0.5.2`) | Speedup / Parity |
 |---|---:|---:|---|

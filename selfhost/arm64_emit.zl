@@ -144,7 +144,7 @@ fn a64_node_ok(a: ast.Ast, nid: i64) -> bool with ffi {
 }
 
 fn can_emit_arm64(a: ast.Ast, is_test_mode: bool) -> bool with ffi {
-    if a.fn_name.len <= 0 { return false }
+    if rt.host_arch() != 0 || a.fn_name.len <= 0 { return false }
     var fi: i64 = 0
     while fi < a.fn_name.len {
         if rt.ibuf_get(a.fn_tparam_len, fi) != 0 || rt.ibuf_get(a.fn_mod, fi) != 0 {
