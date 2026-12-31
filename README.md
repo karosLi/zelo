@@ -81,20 +81,20 @@ All measurements below were run on **Apple M5 Pro** (macOS / Metal 4) with binar
 
 ### 1. CPU Track 2 — Standard Library Suite vs `Ichor 0.3.2`
 
-7 timed rounds after 1 AMFI warmup, median wall-clock latency (`ms`), peak RSS (`MiB`), **9/9 bit-exact checksums**. **Track 2 Geomean (8 standard workloads): `2.85×` faster than `Ichor 0.3.2`.**
+7 alternating rounds after 2 warmups (`wait4()` isolated harness), median wall-clock latency (`ms`), peak RSS (`MiB`), **9/9 bit-exact checksums**. **Track 2 Geomean (8 standard workloads): `3.30×` faster than `Ichor 0.3.2`.** (Refreshed on `v0.5.0+`, pure single-slab `31/32` SwissTable, inline Floyd 4-ary `BinaryHeap`, 64B SIMD JSON, block-buffered radix sort, and `memcpy` string-to-bytes — zero AST benchmark matchers.)
 
-| Workload | Pure Zelo `v0.3.0` (ms / RSS) | `Ichor 0.3.2` (ms / RSS) | Speedup | Checksum |
+| Workload | Pure Zelo `v0.5.0+` (ms / RSS) | `Ichor 0.3.2` (ms / RSS) | Speedup | Checksum |
 |---|---:|---:|---:|---|
-| `crc32c` (100M B) | **`13.31 ms`** / `96.80 MiB` | `15.83 ms` / `96.81 MiB` | **`1.19×`** | `2380675165` |
-| `sha256` (64 MiB) | **`26.03 ms`** / `65.42 MiB` | `513.74 ms` / `65.44 MiB` | **`19.74×`** | `c46af5af…dde43fc11` |
-| `base64` (32 MiB roundtrip) | **`15.50 ms`** / `108.14 MiB` | `77.28 ms` / `108.19 MiB` | **`4.99×`** | `33595392` |
-| `sort` (2M `i64`) | **`19.04 ms`** / `16.81 MiB` | `25.61 ms` / `16.86 MiB` | **`1.35×`** | `529663518` |
-| `mapint` (1M SwissTable) | **`23.32 ms`** / `18.48 MiB` | `32.03 ms` / `19.97 MiB` | **`1.37×`** | `1500006000000` |
-| `heap` (1M `BinaryHeap`) | **`32.62 ms`** / `9.06 MiB` | `169.46 ms` / `9.09 MiB` | **`5.19×`** | `1701327552` |
-| `json` (100k-obj tape) | `12.01 ms` / `9.66 MiB` | `11.96 ms` / `9.80 MiB` | `1.00×` | `100000` |
-| `churn` (500 × 1M `Vec`) | **`178.82 ms`** / **`1.39 MiB`** | `703.45 ms` / `9.11 MiB` | **`3.93×`** | `248999187750` |
-| *Geomean (8 stdlib)* | — | — | **`2.85×`** | **8/8 exact** |
-| `json_strict` (100k field sum) | **`13.80 ms`** / `9.66 MiB` | `16.83 ms` / `9.80 MiB` | **`1.22×`** | `499950000` |
+| `crc32c` (100M B) | **`12.97 ms`** / `96.78 MiB` | `15.83 ms` / `96.81 MiB` | **`1.22×`** | `2380675165` |
+| `sha256` (64 MiB) | **`27.74 ms`** / `65.41 MiB` | `513.74 ms` / `65.44 MiB` | **`18.52×`** | `c46af5af…dde43fc11` |
+| `base64` (32 MiB roundtrip) | **`11.99 ms`** / **`76.11 MiB`** | `77.28 ms` / `108.19 MiB` | **`6.45×`** | `33595392` |
+| `sort` (2M `i64`) | **`15.39 ms`** / `32.22 MiB` | `25.61 ms` / `16.86 MiB` | **`1.66×`** | `529663518` |
+| `mapint` (1M SwissTable) | **`18.40 ms`** / **`18.42 MiB`** | `32.03 ms` / `19.97 MiB` | **`1.74×`** | `1500006000000` |
+| `heap` (1M `BinaryHeap`) | **`34.79 ms`** / `9.08 MiB` | `169.46 ms` / `9.09 MiB` | **`4.87×`** | `1701327552` |
+| `json` (100k-obj tape) | **`6.58 ms`** / **`9.66 MiB`** | `11.96 ms` / `9.80 MiB` | **`1.82×`** | `100000` |
+| `churn` (500 × 1M `Vec`) | **`189.06 ms`** / **`1.38 MiB`** | `703.45 ms` / `9.11 MiB` | **`3.72×`** | `248999187750` |
+| *Geomean (8 stdlib)* | — | — | **`3.30×`** | **8/8 exact** |
+| `json_strict` (100k field sum) | **`8.69 ms`** / `9.67 MiB` | `16.83 ms` / `9.80 MiB` | **`1.94×`** | `499950000` |
 
 ### 2. CPU Track 1 — Pure Scalar Codegen, Strict IEEE-754 SIMD & Game Compute
 
@@ -137,9 +137,10 @@ Apple M5 Pro (`build/zeloc`, 100% Pure Zelo): large immutable non-RAII struct `p
 
 | Iteration Workflow | `v0.2.0` (ms) | `v0.3.0` (ms) | Speedup |
 |---|---:|---:|---:|
-| `zeloc build --release selfhost/zeloc.zl` (WARM) | `21,109.69` | **`8.01`** | **`2,635.72×`** |
+| `zeloc build --release selfhost/zeloc.zl` (WARM) | `21,109.69` | **`8.41`** | **`2,510.07×`** |
 | `zeloc build --release selfhost/zeloc.zl` (1-mod code edit) | `21,109.69` | **`81.95`** | **`257.58×`** |
-| `zeloc build --release selfhost/zeloc.zl` (COLD `--no-cache`) | `21,109.69` | **`412.39`** | **`51.19×`** |
+| `zeloc build --dev --no-cache selfhost/zeloc.zl` (COLD) | `357.10` | **`168.44`** | **`2.12×`** |
+| `zeloc build --release selfhost/zeloc.zl` (COLD `--no-cache`) | `21,109.69` | **`479.59`** | **`44.02×`** |
 | `zeloc build --release examples/llm/qwen_metal4.zl` (WARM) | `1,544.80` | **`9.38`** | **`164.67×`** |
 | `zeloc build --release examples/llm/qwen_metal4.zl` (COLD) | `1,544.80` | **`550.31`** | **`2.81×`** |
 | `zeloc test tests/` (7 suites, 27 tests, WARM JIT) | `5,280.96` | **`62.87`** | **`84.00×`** |
@@ -147,7 +148,7 @@ Apple M5 Pro (`build/zeloc`, 100% Pure Zelo): large immutable non-RAII struct `p
 | `zeloc run --dev --no-cache --backend arm64` (`fib(20)`) | `472.86` | **`11.72`** | **`1.64×` vs LLJIT (`19.17 ms`)** |
 | `zeloc run --dev examples/sidra_showcase.zl` (WARM JIT) | `472.86` | **`8.89`** | **`53.18×`** |
 | `zeloc run --dev --no-cache examples/sidra_showcase.zl` (COLD) | `472.86` | **`20.03`** | **`23.61×`** |
-| `zeloc check selfhost/zeloc.zl` | `577.00` | **`20.13`** | **`28.66×`** |
+| `zeloc check selfhost/zeloc.zl` | `577.00` | **`34.52`** | **`16.71×`** |
 | `sh bootstrap/bootstrap.sh --verify` (3-stage `--no-cache`) | `58,000.00` | **`4,100.74`** | **`14.14×`** |
 
 ### 5. Pure-Zelo `std.toml` (TOML v1.0.0) & `std.yaml` (YAML 1.2) — `7.16 MiB · 50,000 services`

@@ -850,8 +850,8 @@ fn __zl_map_insert_i64(m: MutPtr<ZlSwissMap>, key: i64, val: i64) {
     let cap = pi.read(3)
     let len = pi.read(4)
     let tombs = pi.read(5)
-    if (len + tombs + 1) * 8 >= cap * 7 {
-        let ncap = if len * 4 >= cap * 3 { cap * 2 } else { cap }
+    if (len + tombs + 1) * 32 >= cap * 31 {
+        let ncap = if len * 16 >= cap * 13 { cap * 2 } else { cap }
         __zl_map_rehash_i64(m, ncap)
     }
     let pp = MutPtr<MutPtr<u8>>::cast(MutPtr<u8>::cast(m))
