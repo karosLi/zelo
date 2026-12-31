@@ -2209,3 +2209,39 @@ fn parse_program_entry(mut a: ast.Ast, entry_path: Ptr<u8>) with ffi {
     let entry_dir = dirname_sid(mut a, path_sid)
     parse_file_recursive(mut a, path_sid, entry_dir, 0)
 }
+
+fn parse_program_entry_buf(mut a: ast.Ast, virtual_path: Ptr<u8>, src_buf: RtByteBuf) with ffi {
+    let path_sid = tok.str_intern_cstr(mut a.pool, virtual_path)
+    let entry_dir = dirname_sid(mut a, path_sid)
+    rt.ibuf_push(mut a.mod_path, path_sid)
+    rt.ibuf_push(mut a.mod_prefix, 0)
+
+    var kinds = rt.ibuf_new(512)
+    var starts = rt.ibuf_new(512)
+    var lens = rt.ibuf_new(512)
+    var lines = rt.ibuf_new(512)
+    let _ = tok.lex_all(src_buf, mut kinds, mut starts, mut lens, mut lines)
+
+    var parser = Parser {
+        src: src_buf,
+        kinds: kinds,
+        starts: starts,
+        lens: lens,
+        lines: lines,
+        pos: 0,
+        ntok: kinds.len,
+        pending_gt: 0,
+        mod_idx: 0,
+        mod_prefix: 0,
+        cur_dir: entry_dir,
+        entry_dir: entry_dir,
+        tparams: rt.ibuf_new(8),
+    }
+    parse_top_items(mut parser, mut a)
+
+    rt.ibuf_free(mut parser.tparams)
+    rt.ibuf_free(mut lines)
+    rt.ibuf_free(mut lens)
+    rt.ibuf_free(mut starts)
+    rt.ibuf_free(mut kinds)
+}

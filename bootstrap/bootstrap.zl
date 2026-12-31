@@ -38,6 +38,7 @@ fn run_zeloc_build(zeloc_bin: Ptr<u8>, src_path: Ptr<u8>, out_path: Ptr<u8>) -> 
     argv_push(mut argv_buf, zeloc_bin)
     argv_push(mut argv_buf, "build".as_ptr())
     argv_push(mut argv_buf, "--release".as_ptr())
+    argv_push(mut argv_buf, "--no-cache".as_ptr())
     argv_push(mut argv_buf, src_path)
     argv_push(mut argv_buf, "-o".as_ptr())
     argv_push(mut argv_buf, out_path)

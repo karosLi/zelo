@@ -48,7 +48,7 @@ sh bootstrap/bootstrap.sh --verify
 
 ---
 
-## Verified Apple M5 Pro Benchmarks (100% Pure Zelo `v2.7.0`)
+## Verified Apple M5 Pro Benchmarks (100% Pure Zelo `v2.8.0`)
 
 All measurements below were run on **Apple M5 Pro** (macOS / Metal 4) with binaries compiled exclusively by the self-hosted `build/zeloc` compiler (**0% Rust, 0% C, 0% Objective-C `.m`**, linking only macOS system frameworks/`libSystem.B.dylib`).
 
@@ -95,6 +95,24 @@ All measurements below were run on **Apple M5 Pro** (macOS / Metal 4) with binar
 | `SmolLM2-135M-Instruct-Q4_K_M` | `122` | **`22,315.0`** | `17,418.5` | **`1.28×`** | **`612.0`** | `530.6` | **`1.15×`** |
 | `Qwen2.5-1.5B-Instruct-Q4_0` | `117` | **`3,667.0`** | `3,555.1` | **`1.03×`** | `176.0` | `193.7` | `0.91×` |
 | `Qwen2.5-1.5B-Instruct-Q4_K_M` | `117` | **`3,531.0`** | `3,500.1` | **`1.01×`** | `152.0` | `174.4` | `0.87×` |
+
+### 5. `v2.8.0` Engineering Iteration Engine (Zero Functionality / Runtime Regression)
+
+Apple M5 Pro (`build/zeloc`, 100% Pure Zelo): large immutable non-RAII struct `ptr readonly nonnull align 8` ABI (**`load %struct.Ast`: `823 → 3`, `-99.64%`**), AST reachability pruning + Octagon skip + `O(1)` `ast_find_fn` index, parallel per-module incremental LLVM 22 `.o` cache (`dispatch_apply_f` + `available_externally` cross-module inlining), 2-tier stat-manifest + content-addressed artifact cache (APFS `clonefile`), and in-process `LLVMOrcLLJIT` for `zeloc run` & multi-file/directory `zeloc test`.
+
+| Iteration Workflow | `v2.7.0` (ms) | `v2.8.0` (ms) | Speedup |
+|---|---:|---:|---:|
+| `zeloc build --release selfhost/zeloc.zl` (WARM) | `21,109.69` | **`8.01`** | **`2,635.72×`** |
+| `zeloc build --release selfhost/zeloc.zl` (1-mod code edit) | `21,109.69` | **`81.95`** | **`257.58×`** |
+| `zeloc build --release selfhost/zeloc.zl` (COLD `--no-cache`) | `21,109.69` | **`412.39`** | **`51.19×`** |
+| `zeloc build --release examples/llm/qwen_metal4.zl` (WARM) | `1,544.80` | **`9.38`** | **`164.67×`** |
+| `zeloc build --release examples/llm/qwen_metal4.zl` (COLD) | `1,544.80` | **`550.31`** | **`2.81×`** |
+| `zeloc test tests/` (6 suites, 25 tests, WARM JIT) | `5,280.96` | **`62.87`** | **`84.00×`** |
+| `zeloc test --no-cache tests/` (6 suites, 25 tests, COLD) | `5,280.96` | **`301.26`** | **`17.53×`** |
+| `zeloc run --dev examples/sidra_showcase.zl` (WARM JIT) | `472.86` | **`8.89`** | **`53.18×`** |
+| `zeloc run --dev --no-cache examples/sidra_showcase.zl` (COLD) | `472.86` | **`20.03`** | **`23.61×`** |
+| `zeloc check selfhost/zeloc.zl` | `577.00` | **`20.13`** | **`28.66×`** |
+| `sh bootstrap/bootstrap.sh --verify` (3-stage `--no-cache`) | `58,000.00` | **`4,100.74`** | **`14.14×`** |
 
 ### 4. Pure-Zelo `std.toml` (TOML v1.0.0) & `std.yaml` (YAML 1.2) — `7.16 MiB · 50,000 services`
 

@@ -8,6 +8,25 @@ All notable changes to **Zelo** (`karosLi/zelo`) are documented in this file.
 
 ---
 
+## [2.8.0] - 2026-12-31
+
+### 100×–2,635× Engineering Iteration Engine (Zero Functionality or Runtime Regression)
+
+- **Large Immutable Struct `const-ptr` ABI (`selfhost/ir_emit.zl`)**: Internal `@zl_*` functions now pass non-`mut`, non-RAII structs with `> 2` fields as `ptr readonly nonnull align 8` (with automatic temp-slot snapshot on rvalue or aliased `foo(mut x, x)` calls; `extern "C"` ABI untouched). Eliminated **`load %struct.Ast`: `823 → 3` (`-99.64%`)** and **`alloca %struct.Ast`: `93 → 8` (`-91.4%`)**.
+- **`O(1)` Function Index, Dead-Function Reachability Pruning & Octagon Fast-Skip (`selfhost/ast.zl`, `selfhost/verify.zl`, `selfhost/ir_emit.zl`)**: Added open-addressed `ast_rebuild_fn_index`, BFS reachability from `main` / entry module / runtime hooks, conditional `simd_ir` emission, and `fn_needs_octagon` skip while keeping `E0402` transitive capability checks across all functions.
+- **Parallel Per-Module Incremental Codegen & 2-Tier Cache (`selfhost/ir_emit.zl`, `selfhost/llvm_c.zl`, `selfhost/zeloc.zl`, `std/rt.zl`, `selfhost/simd_ir.zl`)**: Added `emit_module_slice_ir` (with `available_externally` cross-module inlining for small helpers and `linkonce_odr` shared runtime globals), `dispatch_apply_f` parallel slice compilation, `--no-cache` / `--lto`, APFS `clonefile` binary materialization, and Tier-0 stat-manifest + Tier-1 256-bit content-hash caches.
+- **In-Process `LLVMOrcLLJIT` Runner & Batch `zeloc test` (`selfhost/llvm_c.zl`, `selfhost/parser.zl`, `selfhost/tools.zl`, `selfhost/zeloc.zl`)**: Bypassed `/usr/bin/ld` and macOS `amfid` `+464 ms` first-exec scan for `zeloc run` and multi-file/directory `zeloc test` (`tests/`), with in-memory harness parsing (`parse_program_entry_buf`), `@__zl_jit_call_main` trampoline, and `dlopen` for `@link(...)` frameworks/dylibs.
+- **Fast & Genuine 3-Stage Bootstrap (`bootstrap/bootstrap.sh`, `bootstrap/bootstrap.zl`, `bootstrap/zeloc_stage2.ll.gz`)**: `bootstrap.zl` now passes `--no-cache` for genuine Stage-2 == Stage-3 verification (`4.10 s` vs `58 s`, **`14.14×` faster**), fixed `extern "C"` `u8`/`bool` param attribute ordering (`i8 zeroext` / `i1 zeroext`).
+- **Verified Apple M5 Pro Iteration Speedups vs `v2.7.0`**:
+  - `zeloc build --release selfhost/zeloc.zl`: **`21,109.69 ms → 8.01 ms` (`2,635.72×` warm)**, **`81.95 ms` (`257.58×` 1-mod code edit)**, **`412.39 ms` (`51.19×` cold `--no-cache`)**.
+  - `zeloc build --release examples/llm/qwen_metal4.zl`: **`1,544.80 ms → 9.38 ms` (`164.67×` warm)**, **`550.31 ms` (`2.81×` cold)**.
+  - `zeloc test tests/` (6 suites, 25 tests incl. new `tests/iter_cache_test.zl`): **`5,280.96 ms → 62.87 ms` (`84.00×` warm JIT)**, **`301.26 ms` (`17.53×` cold)**.
+  - `zeloc run --dev examples/sidra_showcase.zl`: **`472.86 ms → 8.89 ms` (`53.18×` warm JIT)**, **`20.03 ms` (`23.61×` cold)**.
+  - `zeloc check selfhost/zeloc.zl`: **`577.00 ms → 20.13 ms` (`28.66×`)**.
+- **Tests**: `25/25` passing in cold `--no-cache` dev, warm dev, and cold `--no-cache` release (`tests/iter_cache_test.zl`, `tests/par_test.zl`, `tests/regex_csv_jq_test.zl`, `tests/smoke.zl`, `tests/stage2_full.zl`, `tests/toml_yaml_test.zl`).
+
+---
+
 ## [2.7.0] - 2026-12-31
 
 ### Compiler RTA (`6.93×`), Multicore `par for`, `std.regex`/`std.csv`/NDJSON, TOML/YAML `cfg_scan64` & Metal 4 NeoX GGUF

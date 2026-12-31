@@ -249,6 +249,12 @@ struct Ast {
     proved_nonneg_div: i64,
     proved_bounds: i64,
 
+    // Reachability & O(1) function lookup index
+    fn_reach: RtI64Buf,
+    fn_hash_keys: RtI64Buf,
+    fn_hash_vals: RtI64Buf,
+    fn_hash_indexed: i64,
+
     // Error counter
     err_count: i64,
 }
@@ -360,6 +366,10 @@ fn ast_new() -> Ast with ffi {
         proved_div0: 0,
         proved_nonneg_div: 0,
         proved_bounds: 0,
+        fn_reach: rt.ibuf_new(256),
+        fn_hash_keys: rt.ibuf_new(64),
+        fn_hash_vals: rt.ibuf_new(64),
+        fn_hash_indexed: 0,
         err_count: 0,
     }
 
@@ -479,6 +489,9 @@ fn ast_free(mut a: Ast) with ffi {
     rt.ibuf_free(mut a.alias_name)
     rt.ibuf_free(mut a.alias_prefix)
     rt.ibuf_free(mut a.link_libs)
+    rt.ibuf_free(mut a.fn_reach)
+    rt.ibuf_free(mut a.fn_hash_keys)
+    rt.ibuf_free(mut a.fn_hash_vals)
 }
 
 fn ast_add_node(mut a: Ast, kind: i64, fa: i64, fb: i64, fc: i64, fd: i64, line: i64) -> i64 with ffi {
@@ -796,8 +809,70 @@ fn ast_enum_max_payload_bytes(a: Ast, en_id: i64) -> i64 with ffi {
     mx
 }
 
-fn ast_find_fn(a: Ast, name_sid: i64) -> i64 with ffi {
+fn ast_fn_hash(sid: i64) -> i64 {
+    var x = sid * 11400714819323198485
+    x = x ^ (x >> 30)
+    x = x * 13787848793156543929
+    x = x ^ (x >> 31)
+    if x < 0 { 0 - x } else { x }
+}
+
+fn ast_rebuild_fn_index(mut a: Ast) with ffi {
+    let nf = a.fn_name.len
+    var cap: i64 = 64
+    while cap < nf * 2 {
+        cap = cap * 2
+    }
+    a.fn_hash_keys.len = 0
+    a.fn_hash_vals.len = 0
+    rt.ibuf_reserve(mut a.fn_hash_keys, cap)
+    rt.ibuf_reserve(mut a.fn_hash_vals, cap)
+    var k: i64 = 0
+    while k < cap {
+        rt.ibuf_push(mut a.fn_hash_keys, -1)
+        rt.ibuf_push(mut a.fn_hash_vals, -1)
+        k = k + 1
+    }
+    let mask = cap - 1
     var i: i64 = 0
+    while i < nf {
+        let sid = rt.ibuf_get(a.fn_name, i)
+        var slot = ast_fn_hash(sid) & mask
+        while true {
+            let existing = rt.ibuf_get(a.fn_hash_keys, slot)
+            if existing == -1 {
+                rt.ibuf_set(mut a.fn_hash_keys, slot, sid)
+                rt.ibuf_set(mut a.fn_hash_vals, slot, i)
+                break
+            }
+            if existing == sid {
+                break
+            }
+            slot = (slot + 1) & mask
+        }
+        i = i + 1
+    }
+    a.fn_hash_indexed = nf
+}
+
+fn ast_find_fn(a: Ast, name_sid: i64) -> i64 with ffi {
+    let cap = a.fn_hash_keys.len
+    if cap > 0 && a.fn_hash_indexed > 0 {
+        let mask = cap - 1
+        var slot = ast_fn_hash(name_sid) & mask
+        while true {
+            let key = rt.ibuf_get(a.fn_hash_keys, slot)
+            if key == -1 {
+                break
+            }
+            if key == name_sid {
+                return rt.ibuf_get(a.fn_hash_vals, slot)
+            }
+            slot = (slot + 1) & mask
+        }
+    }
+    var i = a.fn_hash_indexed
+    if i < 0 { i = 0 }
     while i < a.fn_name.len {
         if rt.ibuf_get(a.fn_name, i) == name_sid {
             return i

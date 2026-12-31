@@ -265,6 +265,122 @@ fn tool_argv_push(mut argv_buf: RtByteBuf, p: Ptr<u8>) with ffi {
     argv_buf.len = argv_buf.len + 8
 }
 
+fn cstr_ends_with_zl(p: Ptr<u8>, n: i64) -> bool with ffi {
+    if n < 3 { return false }
+    ((p.read(n - 3) as i64) & 255) == 46
+        && ((p.read(n - 2) as i64) & 255) == 122
+        && ((p.read(n - 1) as i64) & 255) == 108
+}
+
+fn cstr_cmp_n(a: Ptr<u8>, na: i64, b: Ptr<u8>, nb: i64) -> i64 with ffi {
+    let mn = if na < nb { na } else { nb }
+    var i: i64 = 0
+    while i < mn {
+        let ca = (a.read(i) as i64) & 255
+        let cb = (b.read(i) as i64) & 255
+        if ca < cb { return -1 }
+        if ca > cb { return 1 }
+        i = i + 1
+    }
+    if na < nb { return -1 }
+    if na > nb { return 1 }
+    0
+}
+
+// Expands a directory path into sorted `<dir>/<name>.zl` entries stored as null-terminated
+// slices inside `out_bytes`, with start offsets in `out_offs`.
+fn tool_list_dir_zl(dir_path: Ptr<u8>, mut out_bytes: RtByteBuf, mut out_offs: RtI64Buf) -> i64 with ffi {
+    let dp = rt.opendir_raw(dir_path)
+    if dp.is_null() {
+        return -1
+    }
+    var dir_len = rt.cstr_len(dir_path)
+    while dir_len > 1 && ((dir_path.read(dir_len - 1) as i64) & 255) == 47 {
+        dir_len = dir_len - 1
+    }
+    var names_bytes = rt.buf_new(512)
+    var names_offs = rt.ibuf_new(32)
+    var names_lens = rt.ibuf_new(32)
+    while true {
+        let ent = rt.readdir_raw(dp)
+        if ent.is_null() { break }
+        let nlen = rt.dirent_name_len(ent)
+        let nptr = rt.dirent_name_ptr(ent)
+        if nlen > 0 && cstr_ends_with_zl(nptr, nlen) {
+            let off = names_bytes.len
+            rt.buf_reserve(mut names_bytes, nlen + 1)
+            var j: i64 = 0
+            while j < nlen {
+                rt.buf_push_u8(mut names_bytes, nptr.read(j))
+                j = j + 1
+            }
+            rt.buf_push_u8(mut names_bytes, 0 as u8)
+            rt.ibuf_push(mut names_offs, off)
+            rt.ibuf_push(mut names_lens, nlen)
+        }
+    }
+    rt.closedir_raw(dp)
+
+    // Simple insertion sort of name indices for deterministic test order
+    let nf = names_offs.len
+    var order = rt.ibuf_new(nf + 1)
+    var i: i64 = 0
+    while i < nf {
+        rt.ibuf_push(mut order, i)
+        i = i + 1
+    }
+    var a: i64 = 1
+    while a < nf {
+        let key_idx = rt.ibuf_get(order, a)
+        let key_p = names_bytes.data.as_const().offset(rt.ibuf_get(names_offs, key_idx))
+        let key_l = rt.ibuf_get(names_lens, key_idx)
+        var b = a - 1
+        while b >= 0 {
+            let cur_idx = rt.ibuf_get(order, b)
+            let cur_p = names_bytes.data.as_const().offset(rt.ibuf_get(names_offs, cur_idx))
+            let cur_l = rt.ibuf_get(names_lens, cur_idx)
+            if cstr_cmp_n(cur_p, cur_l, key_p, key_l) <= 0 {
+                break
+            }
+            rt.ibuf_set(mut order, b + 1, cur_idx)
+            b = b - 1
+        }
+        rt.ibuf_set(mut order, b + 1, key_idx)
+        a = a + 1
+    }
+
+    var k: i64 = 0
+    while k < nf {
+        let oi = rt.ibuf_get(order, k)
+        let noff = rt.ibuf_get(names_offs, oi)
+        let nlen = rt.ibuf_get(names_lens, oi)
+        let full_off = out_bytes.len
+        rt.buf_reserve(mut out_bytes, dir_len + nlen + 2)
+        var di: i64 = 0
+        while di < dir_len {
+            rt.buf_push_u8(mut out_bytes, dir_path.read(di))
+            di = di + 1
+        }
+        if dir_len == 0 || ((dir_path.read(dir_len - 1) as i64) & 255) != 47 {
+            rt.buf_push_u8(mut out_bytes, 47 as u8)
+        }
+        var ni: i64 = 0
+        while ni < nlen {
+            rt.buf_push_u8(mut out_bytes, rt.buf_get_u8(names_bytes, noff + ni))
+            ni = ni + 1
+        }
+        rt.buf_push_u8(mut out_bytes, 0 as u8)
+        rt.ibuf_push(mut out_offs, full_off)
+        k = k + 1
+    }
+
+    rt.ibuf_free(mut order)
+    rt.ibuf_free(mut names_offs)
+    rt.ibuf_free(mut names_lens)
+    rt.buf_free(mut names_bytes)
+    nf
+}
+
 fn tool_test(path: Ptr<u8>) -> i64 with ffi {
     var src = rt.buf_new(4096)
     let n = rt.read_file_into(path, mut src)
@@ -316,7 +432,7 @@ fn tool_test(path: Ptr<u8>) -> i64 with ffi {
     var argv_buf = rt.buf_new(64)
     tool_argv_push(mut argv_buf, self_exe)
     tool_argv_push(mut argv_buf, "run".as_ptr())
-    tool_argv_push(mut argv_buf, "--release".as_ptr())
+    tool_argv_push(mut argv_buf, "--dev".as_ptr())
     tool_argv_push(mut argv_buf, tmp_path.data.as_const())
     tool_argv_push(mut argv_buf, Ptr<u8>::null())
     let rc = rt.spawn_wait(self_exe, Ptr<Ptr<u8> >::cast(argv_buf.data.as_const()))

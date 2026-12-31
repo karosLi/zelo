@@ -14,10 +14,10 @@ echo "[zelo bootstrap] decompressing bootstrap/zeloc_stage2.ll.gz..."
 gzip -dc bootstrap/zeloc_stage2.ll.gz > build/stage0.ll
 
 echo "[zelo bootstrap] compiling portable LLVM IR seed -> build/zeloc_stage0..."
-clang -O3 -Wno-override-module -mcpu=native build/stage0.ll -o build/zeloc_stage0 "$LLVM_DYLIB" -lm
+clang -O1 -Wno-override-module -mcpu=native build/stage0.ll -o build/zeloc_stage0 "$LLVM_DYLIB" -lm
 
 echo "[zelo bootstrap] compiling pure-Zelo bootstrapper bootstrap/bootstrap.zl -> build/bootstrap..."
-./build/zeloc_stage0 build --release bootstrap/bootstrap.zl -o build/bootstrap
+./build/zeloc_stage0 build --release --no-cache bootstrap/bootstrap.zl -o build/bootstrap
 
 ./build/bootstrap "$@"
 ./build/zeloc --version

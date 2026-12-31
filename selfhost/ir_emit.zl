@@ -37,6 +37,11 @@ struct Emitter {
     par_fns: RtByteBuf,
     next_par_id: i64,
     has_par: bool,
+    used_simd_ir: bool,
+    used_jit_tramp: bool,
+    track_refs: bool,
+    ref_fns: RtI64Buf,
+    ref_exs: RtI64Buf,
 }
 
 fn em_new() -> Emitter with ffi {
@@ -63,6 +68,11 @@ fn em_new() -> Emitter with ffi {
         par_fns: rt.buf_new(1024),
         next_par_id: 0,
         has_par: false,
+        used_simd_ir: false,
+        used_jit_tramp: false,
+        track_refs: false,
+        ref_fns: rt.ibuf_new(32),
+        ref_exs: rt.ibuf_new(32),
     }
 }
 
@@ -80,6 +90,8 @@ fn em_free(mut e: Emitter) with ffi {
     rt.ibuf_free(mut e.loc_ismutp)
     rt.ibuf_free(mut e.loc_depth)
     rt.buf_free(mut e.par_fns)
+    rt.ibuf_free(mut e.ref_fns)
+    rt.ibuf_free(mut e.ref_exs)
 }
 
 fn fresh_tmp(mut e: Emitter) -> i64 {
@@ -1628,6 +1640,7 @@ fn emit_expr(mut e: Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
         let alen = rt.ibuf_get(a.nc, nid)
         let ckind = rt.ibuf_get(a.nd, nid)
         if ckind == ast.ck_prefetch_vec() {
+            e.used_simd_ir = true
             if alen >= 2 {
                 let ve = rt.ibuf_get(a.list_items, astart + 1)
                 let ie = rt.ibuf_get(a.list_items, astart + 3)
@@ -1742,6 +1755,14 @@ fn emit_expr(mut e: Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
         }
         let pstart = if ckind == ast.ck_extern() { rt.ibuf_get(a.ex_pstart, rid) } else { rt.ibuf_get(a.fn_pstart, rid) }
         let ret_ty = if ckind == ast.ck_extern() { rt.ibuf_get(a.ex_ret, rid) } else { rt.ibuf_get(a.fn_ret, rid) }
+        if ckind == ast.ck_extern() {
+            let cs = rt.ibuf_get(a.ex_csym, rid)
+            if is_hw_csym(a, cs) { e.used_simd_ir = true }
+            if tok.str_eq_cstr(a.pool, cs, "__zl_jit_call_main".as_ptr()) { e.used_jit_tramp = true }
+            if e.track_refs { em_ibuf_push_unique(mut e.ref_exs, rid) }
+        } else if ckind == ast.ck_fn() && e.track_refs {
+            em_ibuf_push_unique(mut e.ref_fns, rid)
+        }
 
         var arg_vals = rt.ibuf_new(8)
         var i: i64 = 0
@@ -1752,6 +1773,17 @@ fn emit_expr(mut e: Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
             if p_mut != 0 && ckind == ast.ck_fn() {
                 let addr = emit_lval_addr(mut e, a, arg_e)
                 rt.ibuf_push(mut arg_vals, addr)
+            } else if ckind == ast.ck_fn() && ty_pass_by_const_ptr(a, p_ty) {
+                let rsid = lval_root_var_sid(a, arg_e)
+                if rsid > 0 && !call_mut_aliases_var(a, astart, pstart, alen, rsid, p_ty) {
+                    let addr = emit_lval_addr(mut e, a, arg_e)
+                    rt.ibuf_push(mut arg_vals, addr)
+                } else {
+                    let v0 = emit_expr(mut e, a, arg_e)
+                    let tmp = emit_alloca(mut e, a, p_ty)
+                    emit_store_val(mut e, a, p_ty, v0, tmp)
+                    rt.ibuf_push(mut arg_vals, tmp)
+                }
             } else {
                 let v0 = emit_expr(mut e, a, arg_e)
                 let v = emit_coerce(mut e, a, v0, rt.ibuf_get(a.ntype, arg_e), p_ty)
@@ -1799,12 +1831,12 @@ fn emit_expr(mut e: Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
             if j > 0 { rt.buf_push_str(mut e.body, ", ") }
             let p_ty = rt.ibuf_get(a.param_items, pstart + j * 3 + 1)
             let p_mut = rt.ibuf_get(a.param_items, pstart + j * 3 + 2)
-            if p_mut != 0 && ckind == ast.ck_fn() {
+            if ckind == ast.ck_fn() && param_is_ptr_abi(a, p_ty, p_mut) {
                 rt.buf_push_str(mut e.body, "ptr ")
             } else if ckind == ast.ck_extern() && !is_objc_msgsend && p_ty == ast.ty_bool() {
-                rt.buf_push_str(mut e.body, "zeroext i1 ")
+                rt.buf_push_str(mut e.body, "i1 zeroext ")
             } else if ckind == ast.ck_extern() && !is_objc_msgsend && p_ty == ast.ty_u8() {
-                rt.buf_push_str(mut e.body, "zeroext i8 ")
+                rt.buf_push_str(mut e.body, "i8 zeroext ")
             } else {
                 push_ty(mut e.body, a, p_ty)
                 rt.buf_push_str(mut e.body, " ")
@@ -2339,6 +2371,73 @@ fn em_ibuf_contains(b: RtI64Buf, v: i64) -> bool with ffi {
     false
 }
 
+fn em_ibuf_push_unique(mut b: RtI64Buf, v: i64) with ffi {
+    if !em_ibuf_contains(b, v) {
+        rt.ibuf_push(mut b, v)
+    }
+}
+
+fn is_hw_csym(a: ast.Ast, csym: i64) -> bool with ffi {
+    if tok.str_len(a.pool, csym) < 8 { return false }
+    let p = tok.str_ptr(a.pool, csym)
+    ((p.read(0) as i64) & 255) == 95
+        && ((p.read(1) as i64) & 255) == 95
+        && ((p.read(2) as i64) & 255) == 122
+        && ((p.read(3) as i64) & 255) == 108
+        && ((p.read(4) as i64) & 255) == 95
+        && ((p.read(5) as i64) & 255) == 104
+        && ((p.read(6) as i64) & 255) == 119
+        && ((p.read(7) as i64) & 255) == 95
+}
+
+fn ty_pass_by_const_ptr(a: ast.Ast, ty: i64) -> bool with ffi {
+    if !ast.ty_is_struct(a, ty) { return false }
+    if ty_needs_drop(a, ty) { return false }
+    let st_id = rt.ibuf_get(a.ty_elem, ty)
+    if st_id < 0 || st_id >= a.st_name.len { return false }
+    rt.ibuf_get(a.st_flen, st_id) > 2
+}
+
+fn param_is_ptr_abi(a: ast.Ast, p_ty: i64, p_mut: i64) -> bool with ffi {
+    p_mut != 0 || ty_pass_by_const_ptr(a, p_ty)
+}
+
+fn lval_root_var_sid(a: ast.Ast, nid: i64) -> i64 with ffi {
+    var cur = nid
+    while cur >= 0 && cur < a.nk.len {
+        let k = rt.ibuf_get(a.nk, cur)
+        if k == ast.nk_field() {
+            cur = rt.ibuf_get(a.na, cur)
+            continue
+        }
+        if k == ast.nk_var() && rt.ibuf_get(a.nb, cur) == 1 {
+            return rt.ibuf_get(a.na, cur)
+        }
+        return -1
+    }
+    -1
+}
+
+fn call_mut_aliases_var(a: ast.Ast, astart: i64, pstart: i64, alen: i64, var_sid: i64, arg_ty: i64) -> bool with ffi {
+    var i: i64 = 0
+    while i < alen {
+        let p_mut = rt.ibuf_get(a.param_items, pstart + i * 3 + 2)
+        if p_mut != 0 {
+            let p_ty = rt.ibuf_get(a.param_items, pstart + i * 3 + 1)
+            let ae = rt.ibuf_get(a.list_items, astart + i * 2 + 1)
+            let rsid = lval_root_var_sid(a, ae)
+            if rsid == var_sid {
+                return true
+            }
+            if rsid < 0 && p_ty == arg_ty {
+                return true
+            }
+        }
+        i = i + 1
+    }
+    false
+}
+
 fn ast_is_int_zero(a: ast.Ast, nid: i64) -> bool with ffi {
     if nid < 0 || nid >= a.nk.len { return false }
     rt.ibuf_get(a.nk, nid) == ast.nk_int() && rt.ibuf_get(a.na, nid) == 0
@@ -2565,16 +2664,38 @@ fn emit_stmt(mut e: Emitter, a: ast.Ast, nid: i64) with ffi {
         }
         let pstart = if ckind == ast.ck_extern() { rt.ibuf_get(a.ex_pstart, rid) } else { rt.ibuf_get(a.fn_pstart, rid) }
         let ret_ty = if ckind == ast.ck_extern() { rt.ibuf_get(a.ex_ret, rid) } else { rt.ibuf_get(a.fn_ret, rid) }
+        if ckind == ast.ck_extern() {
+            let cs = rt.ibuf_get(a.ex_csym, rid)
+            if is_hw_csym(a, cs) { e.used_simd_ir = true }
+            if e.track_refs { em_ibuf_push_unique(mut e.ref_exs, rid) }
+        } else if ckind == ast.ck_fn() && e.track_refs {
+            em_ibuf_push_unique(mut e.ref_fns, rid)
+        }
 
         var arg_vals = rt.ibuf_new(8)
+        var any_ptr_abi = false
         var i: i64 = 0
         while i < alen {
             let arg_e = rt.ibuf_get(a.list_items, astart + i * 2 + 1)
             let p_ty = rt.ibuf_get(a.param_items, pstart + i * 3 + 1)
             let p_mut = rt.ibuf_get(a.param_items, pstart + i * 3 + 2)
+            if ckind == ast.ck_fn() && param_is_ptr_abi(a, p_ty, p_mut) {
+                any_ptr_abi = true
+            }
             if p_mut != 0 && ckind == ast.ck_fn() {
                 let addr = emit_lval_addr(mut e, a, arg_e)
                 rt.ibuf_push(mut arg_vals, addr)
+            } else if ckind == ast.ck_fn() && ty_pass_by_const_ptr(a, p_ty) {
+                let rsid = lval_root_var_sid(a, arg_e)
+                if rsid > 0 && !call_mut_aliases_var(a, astart, pstart, alen, rsid, p_ty) {
+                    let addr = emit_lval_addr(mut e, a, arg_e)
+                    rt.ibuf_push(mut arg_vals, addr)
+                } else {
+                    let v0 = emit_expr(mut e, a, arg_e)
+                    let tmp = emit_alloca(mut e, a, p_ty)
+                    emit_store_val(mut e, a, p_ty, v0, tmp)
+                    rt.ibuf_push(mut arg_vals, tmp)
+                }
             } else {
                 let v0 = emit_expr(mut e, a, arg_e)
                 let v = emit_coerce(mut e, a, v0, rt.ibuf_get(a.ntype, arg_e), p_ty)
@@ -2589,7 +2710,7 @@ fn emit_stmt(mut e: Emitter, a: ast.Ast, nid: i64) with ffi {
             push_tval(mut e.body, r)
             rt.buf_push_str(mut e.body, " = ")
         }
-        if ret_ty == e.cur_ret && ckind == ast.ck_fn() {
+        if ret_ty == e.cur_ret && ckind == ast.ck_fn() && !any_ptr_abi {
             rt.buf_push_str(mut e.body, "musttail call ")
         } else {
             rt.buf_push_str(mut e.body, "tail call ")
@@ -2608,7 +2729,7 @@ fn emit_stmt(mut e: Emitter, a: ast.Ast, nid: i64) with ffi {
             if j > 0 { rt.buf_push_str(mut e.body, ", ") }
             let p_ty = rt.ibuf_get(a.param_items, pstart + j * 3 + 1)
             let p_mut = rt.ibuf_get(a.param_items, pstart + j * 3 + 2)
-            if p_mut != 0 && ckind == ast.ck_fn() {
+            if ckind == ast.ck_fn() && param_is_ptr_abi(a, p_ty, p_mut) {
                 rt.buf_push_str(mut e.body, "ptr ")
             } else {
                 push_ty(mut e.body, a, p_ty)
@@ -3576,6 +3697,164 @@ fn emit_block(mut e: Emitter, a: ast.Ast, blk: i64) -> i64 with ffi {
     res
 }
 
+fn emit_fn_def(mut e: Emitter, a: ast.Ast, fi: i64, linkage: str) with ffi {
+    rt.buf_clear(mut e.entry)
+    rt.buf_clear(mut e.body)
+    e.next_tmp = 1
+    e.next_bb = 1
+    e.terminated = false
+    e.loc_name.len = 0
+    e.loc_slot.len = 0
+    e.loc_ty.len = 0
+    e.loc_ismutp.len = 0
+    e.loc_depth.len = 0
+    e.depth = 0
+    e.cur_ret = rt.ibuf_get(a.fn_ret, fi)
+    e.cur_mod = rt.ibuf_get(a.fn_mod, fi)
+
+    let pstart = rt.ibuf_get(a.fn_pstart, fi)
+    let plen = rt.ibuf_get(a.fn_plen, fi)
+    rt.buf_push_str(mut e.fns, linkage)
+    push_ty(mut e.fns, a, e.cur_ret)
+    rt.buf_push_str(mut e.fns, " @zl_")
+    tok.buf_push_sid(mut e.fns, a.pool, rt.ibuf_get(a.fn_name, fi))
+    rt.buf_push_str(mut e.fns, "(")
+    var pi: i64 = 0
+    while pi < plen {
+        if pi > 0 { rt.buf_push_str(mut e.fns, ", ") }
+        let pname = rt.ibuf_get(a.param_items, pstart + pi * 3)
+        let pty = rt.ibuf_get(a.param_items, pstart + pi * 3 + 1)
+        let pmut = rt.ibuf_get(a.param_items, pstart + pi * 3 + 2)
+        if pmut != 0 {
+            rt.buf_push_str(mut e.fns, "ptr noalias nonnull align 8 %arg_")
+            rt.buf_push_i64_dec(mut e.fns, pi)
+            let slot = fresh_tmp(mut e)
+            rt.buf_push_str(mut e.entry, "  ")
+            push_tval(mut e.entry, slot)
+            rt.buf_push_str(mut e.entry, " = getelementptr i8, ptr %arg_")
+            rt.buf_push_i64_dec(mut e.entry, pi)
+            rt.buf_push_str(mut e.entry, ", i64 0\n")
+            em_add_local(mut e, pname, slot, pty, 1)
+        } else if ty_pass_by_const_ptr(a, pty) {
+            rt.buf_push_str(mut e.fns, "ptr readonly nonnull align 8 %arg_")
+            rt.buf_push_i64_dec(mut e.fns, pi)
+            let slot = fresh_tmp(mut e)
+            rt.buf_push_str(mut e.entry, "  ")
+            push_tval(mut e.entry, slot)
+            rt.buf_push_str(mut e.entry, " = getelementptr i8, ptr %arg_")
+            rt.buf_push_i64_dec(mut e.entry, pi)
+            rt.buf_push_str(mut e.entry, ", i64 0\n")
+            em_add_local(mut e, pname, slot, pty, 2)
+        } else {
+            push_ty(mut e.fns, a, pty)
+            rt.buf_push_str(mut e.fns, " %arg_")
+            rt.buf_push_i64_dec(mut e.fns, pi)
+            let slot = emit_alloca(mut e, a, pty)
+            rt.buf_push_str(mut e.entry, "  store ")
+            push_ty(mut e.entry, a, pty)
+            rt.buf_push_str(mut e.entry, " %arg_")
+            rt.buf_push_i64_dec(mut e.entry, pi)
+            rt.buf_push_str(mut e.entry, ", ptr ")
+            push_tval(mut e.entry, slot)
+            rt.buf_push_str(mut e.entry, "\n")
+            em_add_local(mut e, pname, slot, pty, 2)
+        }
+        pi = pi + 1
+    }
+    rt.buf_push_str(mut e.fns, ") #0 {\nentry:\n")
+
+    let fn_blk = rt.ibuf_get(a.fn_body, fi)
+    let tail_val = emit_block(mut e, a, fn_blk)
+    if !e.terminated {
+        if e.cur_ret == ast.ty_void() {
+            rt.buf_push_str(mut e.body, "  ret void\n")
+        } else {
+            let tail_expr = rt.ibuf_get(a.nc, fn_blk)
+            if tail_expr >= 0 {
+                let cr = e.cur_ret
+                let tv = emit_coerce(mut e, a, tail_val, rt.ibuf_get(a.ntype, tail_expr), cr)
+                rt.buf_push_str(mut e.body, "  ret ")
+                push_ty(mut e.body, a, e.cur_ret)
+                rt.buf_push_str(mut e.body, " ")
+                push_tval(mut e.body, tv)
+                rt.buf_push_str(mut e.body, "\n")
+            } else {
+                rt.buf_push_str(mut e.body, "  ret ")
+                push_ty(mut e.body, a, e.cur_ret)
+                rt.buf_push_str(mut e.body, " ")
+                push_zero_lit(mut e.body, a, e.cur_ret)
+                rt.buf_push_str(mut e.body, "\n")
+            }
+        }
+    }
+    rt.buf_reserve(mut e.fns, e.entry.len + e.body.len + 4)
+    var k1: i64 = 0
+    while k1 < e.entry.len { rt.buf_push_u8(mut e.fns, rt.buf_get_u8(e.entry, k1)); k1 = k1 + 1 }
+    var k2: i64 = 0
+    while k2 < e.body.len { rt.buf_push_u8(mut e.fns, rt.buf_get_u8(e.body, k2)); k2 = k2 + 1 }
+    rt.buf_push_str(mut e.fns, "}\n\n")
+}
+
+fn emit_extern_decl(mut dst: RtByteBuf, a: ast.Ast, ei: i64) with ffi {
+    let csym = rt.ibuf_get(a.ex_csym, ei)
+    if tok.str_eq_cstr(a.pool, csym, "objc_msgSend".as_ptr()) {
+        rt.buf_push_str(mut dst, "declare void @objc_msgSend()\n")
+        return
+    }
+    if is_hw_csym(a, csym) {
+        return
+    }
+    if tok.str_eq_cstr(a.pool, csym, "__zl_jit_call_main".as_ptr()) {
+        return
+    }
+    let ret = rt.ibuf_get(a.ex_ret, ei)
+    let pstart = rt.ibuf_get(a.ex_pstart, ei)
+    let plen = rt.ibuf_get(a.ex_plen, ei)
+    rt.buf_push_str(mut dst, "declare ")
+    if ret == ast.ty_bool() { rt.buf_push_str(mut dst, "zeroext i1") }
+    else if ret == ast.ty_u8() { rt.buf_push_str(mut dst, "zeroext i8") }
+    else { push_ty(mut dst, a, ret) }
+    rt.buf_push_str(mut dst, " @")
+    tok.buf_push_sid(mut dst, a.pool, csym)
+    rt.buf_push_str(mut dst, "(")
+    var pj: i64 = 0
+    while pj < plen {
+        if pj > 0 { rt.buf_push_str(mut dst, ", ") }
+        let pty = rt.ibuf_get(a.param_items, pstart + pj * 3 + 1)
+        if pty == ast.ty_bool() { rt.buf_push_str(mut dst, "i1 zeroext") }
+        else if pty == ast.ty_u8() { rt.buf_push_str(mut dst, "i8 zeroext") }
+        else { push_abi_ty(mut dst, a, pty) }
+        pj = pj + 1
+    }
+    rt.buf_push_str(mut dst, ")\n")
+}
+
+fn emit_fn_decl(mut dst: RtByteBuf, a: ast.Ast, fi: i64) with ffi {
+    let ret_ty = rt.ibuf_get(a.fn_ret, fi)
+    let pstart = rt.ibuf_get(a.fn_pstart, fi)
+    let plen = rt.ibuf_get(a.fn_plen, fi)
+    rt.buf_push_str(mut dst, "declare ")
+    push_ty(mut dst, a, ret_ty)
+    rt.buf_push_str(mut dst, " @zl_")
+    tok.buf_push_sid(mut dst, a.pool, rt.ibuf_get(a.fn_name, fi))
+    rt.buf_push_str(mut dst, "(")
+    var pi: i64 = 0
+    while pi < plen {
+        if pi > 0 { rt.buf_push_str(mut dst, ", ") }
+        let pty = rt.ibuf_get(a.param_items, pstart + pi * 3 + 1)
+        let pmut = rt.ibuf_get(a.param_items, pstart + pi * 3 + 2)
+        if pmut != 0 {
+            rt.buf_push_str(mut dst, "ptr noalias nonnull align 8")
+        } else if ty_pass_by_const_ptr(a, pty) {
+            rt.buf_push_str(mut dst, "ptr readonly nonnull align 8")
+        } else {
+            push_ty(mut dst, a, pty)
+        }
+        pi = pi + 1
+    }
+    rt.buf_push_str(mut dst, ")\n")
+}
+
 fn emit_module_ir(a: ast.Ast, mut out: RtByteBuf) with ffi {
     var e = em_new()
 
@@ -3620,146 +3899,39 @@ fn emit_module_ir(a: ast.Ast, mut out: RtByteBuf) with ffi {
         }
         if !dup {
             rt.ibuf_push(mut seen_csym, csym)
-            if tok.str_eq_cstr(a.pool, csym, "objc_msgSend".as_ptr()) {
-                rt.buf_push_str(mut e.globals, "declare void @objc_msgSend()\n")
-            } else if tok.str_len(a.pool, csym) >= 8
-                && ((tok.str_ptr(a.pool, csym).read(0) as i64) & 255) == 95
-                && ((tok.str_ptr(a.pool, csym).read(1) as i64) & 255) == 95
-                && ((tok.str_ptr(a.pool, csym).read(2) as i64) & 255) == 122
-                && ((tok.str_ptr(a.pool, csym).read(3) as i64) & 255) == 108
-                && ((tok.str_ptr(a.pool, csym).read(4) as i64) & 255) == 95
-                && ((tok.str_ptr(a.pool, csym).read(5) as i64) & 255) == 104
-                && ((tok.str_ptr(a.pool, csym).read(6) as i64) & 255) == 119
-                && ((tok.str_ptr(a.pool, csym).read(7) as i64) & 255) == 95 {
-                let _ = csym
-            } else {
-                let ret = rt.ibuf_get(a.ex_ret, ei)
-                let pstart = rt.ibuf_get(a.ex_pstart, ei)
-                let plen = rt.ibuf_get(a.ex_plen, ei)
-                rt.buf_push_str(mut e.globals, "declare ")
-                if ret == ast.ty_bool() { rt.buf_push_str(mut e.globals, "zeroext i1") }
-                else if ret == ast.ty_u8() { rt.buf_push_str(mut e.globals, "zeroext i8") }
-                else { push_ty(mut e.globals, a, ret) }
-                rt.buf_push_str(mut e.globals, " @")
-                tok.buf_push_sid(mut e.globals, a.pool, csym)
-                rt.buf_push_str(mut e.globals, "(")
-                var pj: i64 = 0
-                while pj < plen {
-                    if pj > 0 { rt.buf_push_str(mut e.globals, ", ") }
-                    let pty = rt.ibuf_get(a.param_items, pstart + pj * 3 + 1)
-                    if pty == ast.ty_bool() { rt.buf_push_str(mut e.globals, "zeroext i1") }
-                    else if pty == ast.ty_u8() { rt.buf_push_str(mut e.globals, "zeroext i8") }
-                    else { push_abi_ty(mut e.globals, a, pty) }
-                    pj = pj + 1
-                }
-                rt.buf_push_str(mut e.globals, ")\n")
-            }
+            emit_extern_decl(mut e.globals, a, ei)
         }
         ei = ei + 1
     }
     rt.ibuf_free(mut seen_csym)
     rt.buf_push_str(mut e.globals, "\n")
 
-    // Functions (skip uninstantiated generic templates)
+    // Functions (skip uninstantiated generic templates & dead unreachable fns)
+    let has_reach = a.fn_reach.len == a.fn_name.len
     var fi: i64 = 0
     while fi < a.fn_name.len {
         if rt.ibuf_get(a.fn_tparam_len, fi) > 0 {
             fi = fi + 1
             continue
         }
-        rt.buf_clear(mut e.entry)
-        rt.buf_clear(mut e.body)
-        e.next_tmp = 1
-        e.next_bb = 1
-        e.terminated = false
-        e.loc_name.len = 0
-        e.loc_slot.len = 0
-        e.loc_ty.len = 0
-        e.loc_ismutp.len = 0
-        e.loc_depth.len = 0
-        e.depth = 0
-        e.cur_ret = rt.ibuf_get(a.fn_ret, fi)
-        e.cur_mod = rt.ibuf_get(a.fn_mod, fi)
-
-        let pstart = rt.ibuf_get(a.fn_pstart, fi)
-        let plen = rt.ibuf_get(a.fn_plen, fi)
-        rt.buf_push_str(mut e.fns, "define internal ")
-        push_ty(mut e.fns, a, e.cur_ret)
-        rt.buf_push_str(mut e.fns, " @zl_")
-        tok.buf_push_sid(mut e.fns, a.pool, rt.ibuf_get(a.fn_name, fi))
-        rt.buf_push_str(mut e.fns, "(")
-        var pi: i64 = 0
-        while pi < plen {
-            if pi > 0 { rt.buf_push_str(mut e.fns, ", ") }
-            let pname = rt.ibuf_get(a.param_items, pstart + pi * 3)
-            let pty = rt.ibuf_get(a.param_items, pstart + pi * 3 + 1)
-            let pmut = rt.ibuf_get(a.param_items, pstart + pi * 3 + 2)
-            if pmut != 0 {
-                rt.buf_push_str(mut e.fns, "ptr noalias nonnull align 8 %arg_")
-                rt.buf_push_i64_dec(mut e.fns, pi)
-                let slot = fresh_tmp(mut e)
-                rt.buf_push_str(mut e.entry, "  ")
-                push_tval(mut e.entry, slot)
-                rt.buf_push_str(mut e.entry, " = getelementptr i8, ptr %arg_")
-                rt.buf_push_i64_dec(mut e.entry, pi)
-                rt.buf_push_str(mut e.entry, ", i64 0\n")
-                em_add_local(mut e, pname, slot, pty, 1)
-            } else {
-                push_ty(mut e.fns, a, pty)
-                rt.buf_push_str(mut e.fns, " %arg_")
-                rt.buf_push_i64_dec(mut e.fns, pi)
-                let slot = emit_alloca(mut e, a, pty)
-                rt.buf_push_str(mut e.entry, "  store ")
-                push_ty(mut e.entry, a, pty)
-                rt.buf_push_str(mut e.entry, " %arg_")
-                rt.buf_push_i64_dec(mut e.entry, pi)
-                rt.buf_push_str(mut e.entry, ", ptr ")
-                push_tval(mut e.entry, slot)
-                rt.buf_push_str(mut e.entry, "\n")
-                em_add_local(mut e, pname, slot, pty, 2)
-            }
-            pi = pi + 1
+        if has_reach && rt.ibuf_get(a.fn_reach, fi) == 0 {
+            fi = fi + 1
+            continue
         }
-        rt.buf_push_str(mut e.fns, ") #0 {\nentry:\n")
-
-        let fn_blk = rt.ibuf_get(a.fn_body, fi)
-        let tail_val = emit_block(mut e, a, fn_blk)
-        if !e.terminated {
-            if e.cur_ret == ast.ty_void() {
-                rt.buf_push_str(mut e.body, "  ret void\n")
-            } else {
-                let tail_expr = rt.ibuf_get(a.nc, fn_blk)
-                if tail_expr >= 0 {
-                    let cr = e.cur_ret
-                    let tv = emit_coerce(mut e, a, tail_val, rt.ibuf_get(a.ntype, tail_expr), cr)
-                    rt.buf_push_str(mut e.body, "  ret ")
-                    push_ty(mut e.body, a, e.cur_ret)
-                    rt.buf_push_str(mut e.body, " ")
-                    push_tval(mut e.body, tv)
-                    rt.buf_push_str(mut e.body, "\n")
-                } else {
-                    rt.buf_push_str(mut e.body, "  ret ")
-                    push_ty(mut e.body, a, e.cur_ret)
-                    rt.buf_push_str(mut e.body, " ")
-                    push_zero_lit(mut e.body, a, e.cur_ret)
-                    rt.buf_push_str(mut e.body, "\n")
-                }
-            }
-        }
-        rt.buf_reserve(mut e.fns, e.entry.len + e.body.len + 4)
-        var k1: i64 = 0
-        while k1 < e.entry.len { rt.buf_push_u8(mut e.fns, rt.buf_get_u8(e.entry, k1)); k1 = k1 + 1 }
-        var k2: i64 = 0
-        while k2 < e.body.len { rt.buf_push_u8(mut e.fns, rt.buf_get_u8(e.body, k2)); k2 = k2 + 1 }
-        rt.buf_push_str(mut e.fns, "}\n\n")
+        emit_fn_def(mut e, a, fi, "define internal ")
         fi = fi + 1
     }
 
-    // Emit SIMD runtime IR helpers only when std/runtime.zl is needed
-    if a.needs_std_runtime != 0 {
+    // Emit SIMD runtime IR helpers only when std/runtime.zl is needed and referenced
+    if a.needs_std_runtime != 0 && e.used_simd_ir {
         simd_ir.emit_simd_runtime_ir(mut e.fns)
+    }
+    if a.needs_std_runtime != 0 {
         rt.buf_push_str(mut e.fns, "define internal void @__zl_vec_with_capacity(ptr %slot, i64 %cap, i64 %esz) #0 {\nentry:\n  %c = icmp sgt i64 %cap, 0\n  %n = select i1 %c, i64 %cap, i64 0\n  %bytes = mul i64 %n, %esz\n  %p = call ptr @zl___zl_vec_alloc(i64 %bytes)\n  %p0 = insertvalue { ptr, i64, i64 } zeroinitializer, ptr %p, 0\n  %p1 = insertvalue { ptr, i64, i64 } %p0, i64 %n, 2\n  store { ptr, i64, i64 } %p1, ptr %slot\n  ret void\n}\n\n")
         rt.buf_push_str(mut e.fns, "define internal void @__zl_vec_zeroed(ptr %slot, i64 %len, i64 %esz) #0 {\nentry:\n  %c = icmp sgt i64 %len, 0\n  %n = select i1 %c, i64 %len, i64 0\n  %bytes = mul i64 %n, %esz\n  %p = call ptr @zl___zl_vec_alloc(i64 %bytes)\n  %nz = icmp sgt i64 %bytes, 0\n  br i1 %nz, label %doz, label %done\ndoz:\n  %zm = call ptr @memset(ptr %p, i32 0, i64 %bytes)\n  br label %done\ndone:\n  %p0 = insertvalue { ptr, i64, i64 } zeroinitializer, ptr %p, 0\n  %p1 = insertvalue { ptr, i64, i64 } %p0, i64 %n, 1\n  %p2 = insertvalue { ptr, i64, i64 } %p1, i64 %n, 2\n  store { ptr, i64, i64 } %p2, ptr %slot\n  ret void\n}\n\n")
+    }
+    if e.used_jit_tramp {
+        rt.buf_push_str(mut e.fns, "define internal i32 @__zl_jit_call_main(i64 %addr, i32 %argc, ptr %argv) #0 {\nentry:\n  %fp = inttoptr i64 %addr to ptr\n  %rc = call i32 %fp(i32 %argc, ptr %argv)\n  ret i32 %rc\n}\n\n")
     }
 
     if e.has_par {
@@ -3786,4 +3958,266 @@ fn emit_module_ir(a: ast.Ast, mut out: RtByteBuf) with ffi {
     while f < e.fns.len { rt.buf_push_u8(mut out, rt.buf_get_u8(e.fns, f)); f = f + 1 }
 
     em_free(mut e)
+}
+
+fn fn_count_nodes(a: ast.Ast, nid: i64, limit: i64) -> i64 with ffi {
+    if nid < 0 || nid >= a.nk.len { return 0 }
+    let k = rt.ibuf_get(a.nk, nid)
+    if k == ast.nk_par_for() || k == ast.nk_gpu_for() { return limit + 1 }
+    let fa = rt.ibuf_get(a.na, nid)
+    let fb = rt.ibuf_get(a.nb, nid)
+    let fc = rt.ibuf_get(a.nc, nid)
+    let fd = rt.ibuf_get(a.nd, nid)
+    var total: i64 = 1
+    if total > limit { return total }
+    if k == ast.nk_block() {
+        var i: i64 = 0
+        while i < fb && total <= limit {
+            total = total + fn_count_nodes(a, rt.ibuf_get(a.list_items, fa + i), limit - total)
+            i = i + 1
+        }
+        if total <= limit { total = total + fn_count_nodes(a, fc, limit - total) }
+        return total
+    }
+    if k == ast.nk_if() {
+        total = total + fn_count_nodes(a, fa, limit - total)
+        if total <= limit { total = total + fn_count_nodes(a, fb, limit - total) }
+        if total <= limit { total = total + fn_count_nodes(a, fc, limit - total) }
+        return total
+    }
+    if k == ast.nk_while() || k == ast.nk_assign() {
+        total = total + fn_count_nodes(a, fa, limit - total)
+        if total <= limit { total = total + fn_count_nodes(a, fb, limit - total) }
+        return total
+    }
+    if k == ast.nk_for() {
+        total = total + fn_count_nodes(a, fb, limit - total)
+        if total <= limit { total = total + fn_count_nodes(a, fc, limit - total) }
+        if total <= limit { total = total + fn_count_nodes(a, fd, limit - total) }
+        return total
+    }
+    if k == ast.nk_call() || k == ast.nk_become() {
+        if fd == ast.ck_extern() && is_hw_csym(a, rt.ibuf_get(a.ex_csym, fa)) {
+            return limit + 1
+        }
+        if fd == ast.ck_extern() && tok.str_eq_cstr(a.pool, rt.ibuf_get(a.ex_csym, fa), "__zl_jit_call_main".as_ptr()) {
+            return limit + 1
+        }
+        var i: i64 = 0
+        while i < fc && total <= limit {
+            total = total + fn_count_nodes(a, rt.ibuf_get(a.list_items, fb + i * 2 + 1), limit - total)
+            i = i + 1
+        }
+        return total
+    }
+    if k == ast.nk_binary() {
+        total = total + fn_count_nodes(a, fb, limit - total)
+        if total <= limit { total = total + fn_count_nodes(a, fc, limit - total) }
+        return total
+    }
+    if k == ast.nk_unary() { return total + fn_count_nodes(a, fb, limit - total) }
+    if k == ast.nk_let() { return total + fn_count_nodes(a, fc, limit - total) }
+    if k == ast.nk_return() || k == ast.nk_expr_stmt() || k == ast.nk_cast() || k == ast.nk_field() {
+        return total + fn_count_nodes(a, fa, limit - total)
+    }
+    total
+}
+
+fn fn_can_inline_across_mod(a: ast.Ast, fi: i64) -> bool with ffi {
+    if fi < 0 || fi >= a.fn_name.len { return false }
+    if rt.ibuf_get(a.fn_tparam_len, fi) > 0 { return false }
+    fn_count_nodes(a, rt.ibuf_get(a.fn_body, fi), 28) <= 28
+}
+
+// Emits a single module's LLVM IR slice for parallel incremental compilation.
+// Returns the number of owned functions emitted in `slice_mod`.
+fn emit_module_slice_ir(a: ast.Ast, slice_mod: i64, mut out: RtByteBuf) -> i64 with ffi {
+    var e = em_new()
+    e.track_refs = true
+
+    let has_reach = a.fn_reach.len == a.fn_name.len
+    var owned = rt.ibuf_new(64)
+    var fi: i64 = 0
+    while fi < a.fn_name.len {
+        if rt.ibuf_get(a.fn_tparam_len, fi) == 0 && (!has_reach || rt.ibuf_get(a.fn_reach, fi) != 0) {
+            if rt.ibuf_get(a.fn_mod, fi) == slice_mod {
+                rt.ibuf_push(mut owned, fi)
+            }
+        }
+        fi = fi + 1
+    }
+    if owned.len == 0 && slice_mod != 0 {
+        rt.ibuf_free(mut owned)
+        em_free(mut e)
+        return 0
+    }
+
+    // Header must appear before any interned @.str.* / @.cstr.* globals
+    rt.buf_push_str(mut e.globals, "target datalayout = \"e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32\"\n")
+    rt.buf_push_str(mut e.globals, "target triple = \"arm64-apple-macosx26.0.0\"\n\n")
+    if slice_mod == 0 {
+        rt.buf_push_str(mut e.globals, "@__zelo_argc = global i32 0, align 4\n")
+        rt.buf_push_str(mut e.globals, "@__zelo_argv = global ptr null, align 8\n\n")
+    }
+
+    // Struct definitions (all non-template structs; LLVM drops unused types immediately)
+    var si: i64 = 0
+    while si < a.st_name.len {
+        if rt.ibuf_get(a.st_tparam_len, si) > 0 {
+            si = si + 1
+            continue
+        }
+        rt.buf_push_str(mut e.globals, "%struct.")
+        tok.buf_push_sid(mut e.globals, a.pool, rt.ibuf_get(a.st_name, si))
+        rt.buf_push_str(mut e.globals, " = type { ")
+        let fstart = rt.ibuf_get(a.st_fstart, si)
+        let flen = rt.ibuf_get(a.st_flen, si)
+        var fj: i64 = 0
+        while fj < flen {
+            if fj > 0 { rt.buf_push_str(mut e.globals, ", ") }
+            push_ty(mut e.globals, a, rt.ibuf_get(a.st_field_items, fstart + fj * 2 + 1))
+            fj = fj + 1
+        }
+        rt.buf_push_str(mut e.globals, " }\n")
+        si = si + 1
+    }
+    rt.buf_push_str(mut e.globals, "\n")
+
+    // Extern "C" declarations (deduplicated)
+    var seen_csym = rt.ibuf_new(64)
+    var ei: i64 = 0
+    while ei < a.ex_name.len {
+        let csym = rt.ibuf_get(a.ex_csym, ei)
+        var dup = false
+        var sj: i64 = 0
+        while sj < seen_csym.len {
+            if rt.ibuf_get(seen_csym, sj) == csym { dup = true; break }
+            sj = sj + 1
+        }
+        if !dup {
+            rt.ibuf_push(mut seen_csym, csym)
+            emit_extern_decl(mut e.globals, a, ei)
+        }
+        ei = ei + 1
+    }
+    rt.ibuf_free(mut seen_csym)
+    rt.buf_push_str(mut e.globals, "\n")
+
+    var oi: i64 = 0
+    while oi < owned.len {
+        emit_fn_def(mut e, a, rt.ibuf_get(owned, oi), "define ")
+        oi = oi + 1
+    }
+
+    // Small cross-module helpers emitted as available_externally for cross-module -O3 inlining
+    var avail = rt.ibuf_new(32)
+    var ri: i64 = 0
+    while ri < e.ref_fns.len {
+        let cf = rt.ibuf_get(e.ref_fns, ri)
+        if rt.ibuf_get(a.fn_mod, cf) != slice_mod && fn_can_inline_across_mod(a, cf) {
+            rt.ibuf_push(mut avail, cf)
+        }
+        ri = ri + 1
+    }
+    var ai: i64 = 0
+    while ai < avail.len {
+        emit_fn_def(mut e, a, rt.ibuf_get(avail, ai), "define available_externally ")
+        ai = ai + 1
+    }
+
+    // Cross-module @zl_* declarations (skipping owned and available_externally fns)
+    var di: i64 = 0
+    while di < e.ref_fns.len {
+        let cf = rt.ibuf_get(e.ref_fns, di)
+        if rt.ibuf_get(a.fn_mod, cf) != slice_mod && !em_ibuf_contains(avail, cf) {
+            emit_fn_decl(mut e.globals, a, cf)
+        }
+        di = di + 1
+    }
+    // Implicit runtime hooks emitted directly by IR codegen (Vec/Map/str/fmt/GPU)
+    if a.needs_std_runtime != 0 {
+        var hi: i64 = 0
+        while hi < a.fn_name.len {
+            if rt.ibuf_get(a.fn_tparam_len, hi) == 0
+                && rt.ibuf_get(a.fn_mod, hi) != slice_mod
+                && (!has_reach || rt.ibuf_get(a.fn_reach, hi) != 0)
+                && !em_ibuf_contains(e.ref_fns, hi)
+                && !em_ibuf_contains(avail, hi) {
+                let hsid = rt.ibuf_get(a.fn_name, hi)
+                let hn = tok.str_len(a.pool, hsid)
+                let hp = tok.str_ptr(a.pool, hsid)
+                let is_zl_rt = hn >= 5
+                    && ((hp.read(0) as i64) & 255) == 95
+                    && ((hp.read(1) as i64) & 255) == 95
+                    && ((hp.read(2) as i64) & 255) == 122
+                    && ((hp.read(3) as i64) & 255) == 108
+                    && ((hp.read(4) as i64) & 255) == 95
+                if is_zl_rt
+                    || tok.str_eq_cstr(a.pool, hsid, "str_len".as_ptr())
+                    || tok.str_eq_cstr(a.pool, hsid, "str_eq".as_ptr())
+                    || tok.str_eq_cstr(a.pool, hsid, "str_cmp".as_ptr())
+                    || tok.str_eq_cstr(a.pool, hsid, "str_concat".as_ptr())
+                    || (a.needs_metal != 0 && tok.str_eq_cstr(a.pool, hsid, "gpu_sync".as_ptr())) {
+                    emit_fn_decl(mut e.globals, a, hi)
+                }
+            }
+            hi = hi + 1
+        }
+    }
+    rt.buf_push_str(mut e.globals, "\n")
+
+    // Emit SIMD runtime IR helpers only when referenced in this slice
+    if a.needs_std_runtime != 0 && e.used_simd_ir {
+        simd_ir.emit_simd_runtime_ir(mut e.fns)
+    }
+    if a.needs_std_runtime != 0 {
+        rt.buf_push_str(mut e.fns, "define internal void @__zl_vec_with_capacity(ptr %slot, i64 %cap, i64 %esz) #0 {\nentry:\n  %c = icmp sgt i64 %cap, 0\n  %n = select i1 %c, i64 %cap, i64 0\n  %bytes = mul i64 %n, %esz\n  %p = call ptr @zl___zl_vec_alloc(i64 %bytes)\n  %p0 = insertvalue { ptr, i64, i64 } zeroinitializer, ptr %p, 0\n  %p1 = insertvalue { ptr, i64, i64 } %p0, i64 %n, 2\n  store { ptr, i64, i64 } %p1, ptr %slot\n  ret void\n}\n\n")
+        rt.buf_push_str(mut e.fns, "define internal void @__zl_vec_zeroed(ptr %slot, i64 %len, i64 %esz) #0 {\nentry:\n  %c = icmp sgt i64 %len, 0\n  %n = select i1 %c, i64 %len, i64 0\n  %bytes = mul i64 %n, %esz\n  %p = call ptr @zl___zl_vec_alloc(i64 %bytes)\n  %nz = icmp sgt i64 %bytes, 0\n  br i1 %nz, label %doz, label %done\ndoz:\n  %zm = call ptr @memset(ptr %p, i32 0, i64 %bytes)\n  br label %done\ndone:\n  %p0 = insertvalue { ptr, i64, i64 } zeroinitializer, ptr %p, 0\n  %p1 = insertvalue { ptr, i64, i64 } %p0, i64 %n, 1\n  %p2 = insertvalue { ptr, i64, i64 } %p1, i64 %n, 2\n  store { ptr, i64, i64 } %p2, ptr %slot\n  ret void\n}\n\n")
+    }
+    if e.used_jit_tramp {
+        rt.buf_push_str(mut e.fns, "define internal i32 @__zl_jit_call_main(i64 %addr, i32 %argc, ptr %argv) #0 {\nentry:\n  %fp = inttoptr i64 %addr to ptr\n  %rc = call i32 %fp(i32 %argc, ptr %argv)\n  ret i32 %rc\n}\n\n")
+    }
+    if e.has_par {
+        rt.buf_push_str(mut e.globals, "declare void @dispatch_apply_f(i64, ptr, ptr, ptr)\n\n")
+        rt.buf_reserve(mut e.fns, e.par_fns.len + 2)
+        var pf_i: i64 = 0
+        while pf_i < e.par_fns.len { rt.buf_push_u8(mut e.fns, rt.buf_get_u8(e.par_fns, pf_i)); pf_i = pf_i + 1 }
+    }
+
+    if slice_mod == 0 {
+        var main_in_other = false
+        var mf: i64 = 0
+        while mf < a.fn_name.len {
+            if rt.ibuf_get(a.fn_tparam_len, mf) == 0
+                && tok.str_eq_cstr(a.pool, rt.ibuf_get(a.fn_name, mf), "main".as_ptr()) {
+                if rt.ibuf_get(a.fn_mod, mf) != 0 {
+                    main_in_other = true
+                }
+                break
+            }
+            mf = mf + 1
+        }
+        if main_in_other {
+            rt.buf_push_str(mut e.globals, "declare i64 @zl_main()\n")
+        }
+        rt.buf_push_str(mut e.fns, "define i32 @main(i32 %argc, ptr %argv) #0 {\nentry:\n")
+        rt.buf_push_str(mut e.fns, "  store i32 %argc, ptr @__zelo_argc, align 4\n")
+        rt.buf_push_str(mut e.fns, "  store ptr %argv, ptr @__zelo_argv, align 8\n")
+        rt.buf_push_str(mut e.fns, "  %r = call i64 @zl_main()\n")
+        rt.buf_push_str(mut e.fns, "  %rc = trunc i64 %r to i32\n")
+        rt.buf_push_str(mut e.fns, "  ret i32 %rc\n}\n\n")
+    }
+    rt.buf_push_str(mut e.fns, "attributes #0 = { nounwind \"target-cpu\"=\"apple-m4\" \"target-features\"=\"+neon,+crc,+sha2,+aes,+lse,+fullfp16,+dotprod\" }\n")
+
+    rt.buf_reserve(mut out, e.globals.len + e.fns.len)
+    var g: i64 = 0
+    while g < e.globals.len { rt.buf_push_u8(mut out, rt.buf_get_u8(e.globals, g)); g = g + 1 }
+    var f: i64 = 0
+    while f < e.fns.len { rt.buf_push_u8(mut out, rt.buf_get_u8(e.fns, f)); f = f + 1 }
+
+    let n_owned = owned.len
+    rt.ibuf_free(mut avail)
+    rt.ibuf_free(mut owned)
+    em_free(mut e)
+    n_owned
 }

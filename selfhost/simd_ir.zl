@@ -31,19 +31,19 @@ fn emit_simd_decls(mut dst: RtByteBuf) with ffi {
 }
 
 fn emit_simd_scalar_helpers(mut dst: RtByteBuf) with ffi {
-    emit_line(mut dst, "@__zl_vcache = internal global [9 x i64] zeroinitializer, align 8")
+    emit_line(mut dst, "@__zl_vcache = linkonce_odr global [9 x i64] zeroinitializer, align 8")
     emit_line(mut dst, "define internal ptr @__zl_hw_vcache_ptr() #0 {")
     emit_line(mut dst, "  ret ptr @__zl_vcache")
     emit_line(mut dst, "}")
     emit_line(mut dst, "")
 
-    emit_line(mut dst, "@__zl_mtl_global = internal global ptr null, align 8")
+    emit_line(mut dst, "@__zl_mtl_global = linkonce_odr global ptr null, align 8")
     emit_line(mut dst, "define internal ptr @__zl_hw_mtl_slot() #0 {")
     emit_line(mut dst, "  ret ptr @__zl_mtl_global")
     emit_line(mut dst, "}")
     emit_line(mut dst, "")
 
-    emit_line(mut dst, "@__zl_mtl_free_fn = internal global ptr null, align 8")
+    emit_line(mut dst, "@__zl_mtl_free_fn = linkonce_odr global ptr null, align 8")
     emit_line(mut dst, "define internal ptr @__zl_hw_mtl_free_slot() #0 {")
     emit_line(mut dst, "  ret ptr @__zl_mtl_free_fn")
     emit_line(mut dst, "}")
