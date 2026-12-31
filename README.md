@@ -51,9 +51,9 @@ sh bootstrap/bootstrap.sh --verify
 
 ---
 
-## Verified Apple M5 Pro Benchmarks (100% Pure Zelo `v3.0.0`)
+## Verified Apple M5 Pro Benchmarks (100% Pure Zelo `v3.1.0`)
 
-![Zelo v3.0.0 Complete Benchmark Matrix (Apple M5 Pro)](docs/assets/zelo_complete_benchmark_matrix.png)
+![Zelo v3.1.0 Complete Benchmark Matrix (Apple M5 Pro)](docs/assets/zelo_complete_benchmark_matrix.png)
 
 <details>
 <summary>Detailed Track Posters (CPU + Metal 4 LLM · TOML &amp; YAML)</summary>
@@ -115,10 +115,10 @@ All measurements below were run on **Apple M5 Pro** (macOS / Metal 4) with binar
 | `SmolLM2-135M-Instruct-Q8_0` | `122` | **`21,070.8`** | `17,129.6` | **`1.23×`** | **`636.6`** | `506.7` | **`1.26×`** |
 | `SmolLM2-135M-Instruct-Q4_0` | `122` | **`22,471.9`** | `17,721.6` | **`1.27×`** | **`647.6`** | `588.0` | **`1.10×`** |
 | `SmolLM2-135M-Instruct-Q4_K_M` | `122` | **`20,102.2`** | `16,140.6` | **`1.25×`** | **`619.1`** | `529.0` | **`1.17×`** |
-| `Qwen2.5-1.5B-Instruct-Q4_0` | `117` | `3,722.8` | `3,777.2` | `0.99×` | **`198.7`** | `199.3` | **`1.00×`** |
-| `Qwen2.5-1.5B-Instruct-Q4_K_M` | `117` | `3,327.4` | `3,685.5` | `0.90×` | `157.5` | `190.1` | `0.83×` |
+| `Qwen2.5-1.5B-Instruct-Q4_0` | `117` | `3,386.4` | `3,402.8` | **`1.00×`** | **`155.4`** | `144.4` | **`1.08×`** |
+| `Qwen2.5-1.5B-Instruct-Q4_K_M` | `117` | **`3,357.3`** | `3,327.6` | **`1.01×`** | **`149.8`** | `135.9` | **`1.10×`** |
 
-### 4. `v3.0.0` Engineering Iteration Engine & Zero-LLVM ARM64 `MAP_JIT`
+### 4. `v3.1.0` Engineering Iteration Engine & Zero-LLVM ARM64 `MAP_JIT`
 
 Apple M5 Pro (`build/zeloc`, 100% Pure Zelo): large immutable non-RAII struct `ptr readonly nonnull align 8` ABI (**`load %struct.Ast`: `823 → 3`, `-99.64%`**), AST reachability pruning + Octagon skip + `O(1)` `ast_find_fn` index, parallel per-module incremental LLVM 22 `.o` cache (`dispatch_apply_f` + `available_externally` cross-module inlining), 2-tier stat-manifest + content-addressed artifact cache (APFS `clonefile`), in-process `LLVMOrcLLJIT` for `zeloc run` & multi-file/directory `zeloc test`, and direct pure-Zelo ARM64 `MAP_JIT` fast backend (`--backend auto|arm64|llvm`).
 
@@ -160,9 +160,9 @@ Two-tier **100% pure-Zelo** parsers (`std/toml.zl`, `std/yaml.zl`) powered by 64
 
 | Workload | Pure Zelo (ms / RSS) | Baseline (ms / RSS) | Ratio / Note |
 |---|---:|---:|---|
-| **`std.regex` literal** (64 MiB log, 359 lines) | **`7.135 ms`** / **`3.42 MiB`** | `rg` `8.456 ms` / `5.00 MiB` (`rg --mmap` `8.463 ms`) | **`1.19×` faster than `rg`, `-32%` RAM** |
-| **`std.regex` Teddy alt** (`ERROR\|FATAL\|CRITICAL\|PANIC`, 13,636 lines) | `14.408 ms` / **`3.45 MiB`** | `rg` `13.403 ms` / `5.09 MiB` (`rg --mmap` `13.306 ms`) | **`-32%` RAM** (2 MiB streaming) |
-| **`std.regex` lazy Byte-DFA** (`user_[0-9]{4,6}@[a-z0-9]+\.internal`, 42,214 lines) | **`8.380 ms`** / **`3.62 MiB`** | `rg` `10.269 ms` / `5.23 MiB` (`rg --mmap` `10.201 ms`) | **`1.23×` faster than `rg`, `-31%` RAM** |
+| **`std.regex` literal** (64 MiB log, 359 lines) | **`15.298 ms`** / **`3.41 MiB`** | `rg` `19.099 ms` / `5.09 MiB` (`rg --mmap` `17.789 ms`) | **`1.25×` faster than `rg`, `-33%` RAM** |
+| **`std.regex` 2B Teddy alt** (`ERROR\|FATAL\|CRITICAL\|PANIC`, 13,636 lines) | **`21.288 ms`** / **`3.41 MiB`** | `rg` `25.191 ms` / `5.12 MiB` (`rg --mmap` `26.900 ms`) | **`1.18×` faster than `rg`, `-33%` RAM** |
+| **`std.regex` lazy Byte-DFA** (`user_[0-9]{4,6}@[a-z0-9]+\.internal`, 42,214 lines) | **`17.282 ms`** / **`3.61 MiB`** | `rg` `20.976 ms` / `5.19 MiB` (`rg --mmap` `21.445 ms`) | **`1.21×` faster than `rg`, `-30%` RAM** |
 | **Multicore NDJSON** (50k, 4.02 MB, sum `16832929`) | **`2.879 ms`** / `5.42 MiB` | `jq` `59.527 ms` / `6.34 MiB` | **`20.68×` faster than `jq`** |
 | **Multicore NDJSON** (200k, 16.21 MB, sum `67331429`) | **`4.169 ms`** / `17.05 MiB` | `jq` `241.362 ms` / `18.72 MiB` | **`57.89×` faster than `jq`** |
 | **`std.csv` RFC 4180** (50k rows, 2.21 MB, `50001\|254975000`) | **`9.272 ms`** / `4.17 MiB` | Python `csv` parity exact | Zero-copy `mmap` |

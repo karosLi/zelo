@@ -20,9 +20,8 @@ struct Regex {
     lit_b0: u8,
     lit_b1: u8,
     lit_p1: i64,     // offset of second anchor byte (usually lit_len - 1)
-    // Mode 2: up to 8 literals separated by '|'
-    t_lo: Vec<u8>,   // 16B low-nibble tbl1 LUT
-    t_hi: Vec<u8>,   // 16B high-nibble tbl1 LUT
+    // Mode 2: up to 8 literals separated by '|' (2-byte NEON Teddy LUT)
+    t_lut: Vec<u8>,  // 64B LUT: [0..16] lo0, [16..32] hi0, [32..48] lo1, [48..64] hi1
     m_off: Vec<i64>,
     m_len: Vec<i64>,
     m_cnt: i64,
@@ -654,7 +653,7 @@ fn __rx_compile(pat_s: str) -> Regex {
     var r = Regex {
         valid: 1, mode: 0, pat: pat,
         lit_len: 0, lit_b0: 0 as u8, lit_b1: 0 as u8, lit_p1: 0,
-        t_lo: Vec<u8>::zeroed(16), t_hi: Vec<u8>::zeroed(16),
+        t_lut: Vec<u8>::zeroed(64),
         m_off: Vec<i64>::new(), m_len: Vec<i64>::new(), m_cnt: 0, m_min_len: 0,
         op: Vec<i64>::new(), a1: Vec<i64>::new(), a2: Vec<i64>::new(),
         cls_bits: Vec<i64>::new(), n_cls: 0, start_pc: 0,
@@ -707,15 +706,35 @@ fn __rx_compile(pat_s: str) -> Regex {
             r.mode = 2
             r.m_cnt = r.m_off.len()
             r.m_min_len = min_l
-            var mi: i64 = 0
-            while mi < r.m_cnt {
-                let bit = 1 << mi
-                let b0 = __rx_u8(pp, r.m_off[mi])
-                let lo = b0 & 15
-                let hi = (b0 >> 4) & 15
-                r.t_lo[lo] = ((r.t_lo[lo] as i64) | bit) as u8
-                r.t_hi[hi] = ((r.t_hi[hi] as i64) | bit) as u8
-                mi = mi + 1
+            if min_l >= 2 {
+                var mi: i64 = 0
+                while mi < r.m_cnt {
+                    let bit = 1 << mi
+                    let b0 = __rx_u8(pp, r.m_off[mi])
+                    let b1 = __rx_u8(pp, r.m_off[mi] + 1)
+                    let lo0 = b0 & 15
+                    let hi0 = (b0 >> 4) & 15
+                    let lo1 = b1 & 15
+                    let hi1 = (b1 >> 4) & 15
+                    r.t_lut[lo0] = ((r.t_lut[lo0] as i64) | bit) as u8
+                    r.t_lut[16 + hi0] = ((r.t_lut[16 + hi0] as i64) | bit) as u8
+                    r.t_lut[32 + lo1] = ((r.t_lut[32 + lo1] as i64) | bit) as u8
+                    r.t_lut[48 + hi1] = ((r.t_lut[48 + hi1] as i64) | bit) as u8
+                    mi = mi + 1
+                }
+            } else {
+                var mi: i64 = 0
+                while mi < r.m_cnt {
+                    let bit = 1 << mi
+                    let b0 = __rx_u8(pp, r.m_off[mi])
+                    let lo0 = b0 & 15
+                    let hi0 = (b0 >> 4) & 15
+                    r.t_lut[lo0] = ((r.t_lut[lo0] as i64) | bit) as u8
+                    r.t_lut[16 + hi0] = ((r.t_lut[16 + hi0] as i64) | bit) as u8
+                    mi = mi + 1
+                }
+                var li: i64 = 32
+                while li < 64 { r.t_lut[li] = 255 as u8; li = li + 1 }
             }
             return r
         }
@@ -836,33 +855,38 @@ fn __rx_find_lit(tp: Ptr<u8>, tlen: i64, from: i64, r: Regex) -> i64 {
 @trusted_rt
 fn __rx_match_teddy_at(tp: Ptr<u8>, tlen: i64, pos: i64, r: Regex) -> i64 {
     let pp = r.pat.as_ptr()
-    var i: i64 = 0
-    while i < r.m_cnt {
+    let lut = r.t_lut.as_ptr()
+    let b0 = __rx_u8(tp, pos)
+    var bm = ((lut.read(b0 & 15) as i64) & (lut.read(16 + ((b0 >> 4) & 15)) as i64)) & 255
+    if r.m_min_len >= 2 && pos + 1 < tlen {
+        let b1 = __rx_u8(tp, pos + 1)
+        bm = bm & (lut.read(32 + (b1 & 15)) as i64) & (lut.read(48 + ((b1 >> 4) & 15)) as i64)
+    }
+    while bm != 0 {
+        let i = __zl_hw_ctz64(bm)
         let ml = r.m_len[i]
         if pos + ml <= tlen && __zl_c_memcmp(tp.offset(pos), pp.offset(r.m_off[i]), ml as u64) == (0 as i32) {
             return ml
         }
-        i = i + 1
+        bm = bm & (bm - 1)
     }
     -1
 }
 
 @trusted_rt
-fn __rx_find_teddy(tp: Ptr<u8>, tlen: i64, from: i64, r: Regex, out_len: MutPtr<i64>) -> i64 {
+fn __rx_find_teddy_span(tp: Ptr<u8>, tlen: i64, from: i64, r: Regex) -> i64 {
     let min_l = r.m_min_len
     if from + min_l > tlen { return -1 }
-    let tlo = r.t_lo.as_ptr()
-    let thi = r.t_hi.as_ptr()
+    let lut = r.t_lut.as_ptr()
     let limit = tlen - min_l + 1
     var p = from
-    while p + 64 <= limit {
-        var m = __zl_hw_teddy64(tp.offset(p), tlo, thi)
+    while p + 65 <= tlen && p + 64 <= limit {
+        var m = __zl_hw_teddy64(tp.offset(p), lut)
         while m != 0 {
             let hit = p + __zl_hw_ctz64(m)
             let ml = __rx_match_teddy_at(tp, tlen, hit, r)
             if ml >= 0 {
-                out_len.write(0, ml)
-                return hit
+                return ((hit + ml) << 32) | (hit & 0xffffffff)
             }
             m = m & (m - 1)
         }
@@ -871,8 +895,7 @@ fn __rx_find_teddy(tp: Ptr<u8>, tlen: i64, from: i64, r: Regex, out_len: MutPtr<
     while p < limit {
         let ml = __rx_match_teddy_at(tp, tlen, p, r)
         if ml >= 0 {
-            out_len.write(0, ml)
-            return p
+            return ((p + ml) << 32) | (p & 0xffffffff)
         }
         p = p + 1
     }
@@ -1089,12 +1112,7 @@ fn __rx_find_span_raw_ws(tp: Ptr<u8>, tlen: i64, from: i64, r: Regex, ws: MutPtr
         return ((pos + r.lit_len) << 32) | (pos & 0xffffffff)
     }
     if r.mode == 2 {
-        let ol = MutPtr<i64>::cast(__zl_c_malloc(8 as u64))
-        let pos = __rx_find_teddy(tp, tlen, from, r, ol)
-        let ml = ol.read(0)
-        __zl_c_free(MutPtr<u8>::cast(ol))
-        if pos < 0 { return -1 }
-        return ((pos + ml) << 32) | (pos & 0xffffffff)
+        return __rx_find_teddy_span(tp, tlen, from, r)
     }
     if r.mode == 3 {
         let ap = r.pat.as_ptr().offset(r.anc_off)

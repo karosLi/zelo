@@ -8,6 +8,24 @@ All notable changes to **Zelo** (`karosLi/zelo`) are documented in this file.
 
 ---
 
+## [3.1.0] - 2026-12-31
+
+### Three-Target Ceiling Push: `Qwen2.5-1.5B-Q4_K_M` Metal 4, 64-Bit SWAR `std.json` & 2-Byte NEON Teddy `std.regex`
+
+- **Metal 4 `Q4_K` / `Q6_K` Decode & Prefill (`std/metal.zl`, `std/metal_msl.zl`)**:
+  - Upgraded `zl_dot4_q4_k_q8_1`, `zl_dot2_q4_k_q8_1`, `zl_dot4_q6_k_q8_1`, and `zl_dot2_q6_k_q8_1` from 8 lanes/superblock (`b += 4`) to **16 lanes/superblock (`b += 2`)**, eliminating 25% SIMD lane idleness on `K = 1536` (`bpr = 6`).
+  - Added `zl_gemv_q8_1_qkv_rope_neox_f16` (NeoX RoPE fused QKV GEMV over cached `Q8_1` activations), extended `zl_gemv_q8_1_coop_gu_swiglu_f16` to support both `Q4_K` and `Q6_K`, vectorized `zl_dq64_q6_k` with `half4` `fma`, switched K-Quant prefill tiles (`m>=80, n>=4096`) to double-buffered `128x64`, and replaced heap-allocating `__zl_gguf_blk_info` with direct scalar lookup (zero malloc/token). Net `std/metal_msl.zl` size **shrank** from `204,247 B` → **`200,022 B`** (`-4.2 KB`).
+  - **Apple M5 Pro 5-round ABBA vs `llama-bench -ngl 99`** (heavy host load `loadavg ≈ 78`): **`Qwen2.5-1.5B-Q4_K_M`** PF **`3,357.3 vs 3,327.6 tok/s` (`1.01×`, up from `0.90×`)**, TG **`149.8 vs 135.9 tok/s` (`1.10×`, up from `0.83×`)**; **`Qwen2.5-1.5B-Q4_0`** PF **`1.00×`**, TG **`155.4 vs 144.4 tok/s` (`1.08×`)**.
+- **2-Byte Fingerprint NEON Teddy (`selfhost/simd_ir.zl`, `std/runtime.zl`, `std/regex.zl`, `tests/regex_csv_jq_test.zl`)**:
+  - Upgraded `@__zl_hw_teddy64(p, lut64)` to a 64-byte 2-byte fingerprint `tbl1` prefilter (with loop-emitted IR in `simd_ir.zl` and `p + 65 <= tlen` bounds guard), replaced `malloc(8)+free` per hit with packed `__rx_find_teddy_span`, and added bitmask-indexed pattern-order verification.
+  - **Apple M5 Pro 7-round ABBA vs `rg` / `rg --mmap` on 64 MiB log (`3/3` sweep)**: `teddy_alt` (`ERROR|FATAL|CRITICAL|PANIC`, `13,636` lines) **`21.288 ms @ 3.41 MiB`** vs `rg` **`25.191 ms @ 5.12 MiB` (`1.18×`, flipped from `0.93×`)**; `literal` **`1.25×`**, `nfa_email` **`1.21×`**.
+- **Pure-Scalar 64-Bit SWAR `std.json` (`std/json.zl`)**:
+  - Replaced 32-byte NEON `@__zl_hw_scan_dq32` call overhead in `__zl_j_skip_str_ptr` with a pure GPR 8-byte SWAR loop, added 1-branch `c > 32` fast exit in `__zl_j_ws_ptr`, flattened scalar validation inside `__zl_j_validate_strict_ptr` (incl. `u32` `true`/`false`/`null` checks), and added a first-byte guard before `memcmp` in `__rt_json_lazy_obj_get_i64`.
+  - **Same-load Apple M5 Pro measurement**: `json` **`17.42 ms → 14.54 ms` (`1.20×` faster)**, `json_strict` **`19.14 ms → 18.92 ms`** (exact checksums `100000` / `499950000`).
+- **Gates**: `FIXED POINT VERIFIED: Stage-2 == Stage-3 (byte-for-byte identical!)`, `ARCH GATE: PASS` (`39,916 L / 1,759,111 B / 200,022 B MSL`), `33/33` tests PASS (dev & release).
+
+---
+
 ## [3.0.0] - 2026-12-31
 
 ### 5-Ring Clean Architecture, Codebase Slimming & Mechanical `zeloc arch --enforce` Gate

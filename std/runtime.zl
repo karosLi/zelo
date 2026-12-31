@@ -206,7 +206,7 @@ extern "C" fn __zl_hw_memchr64(p: Ptr<u8>, needle: i64) -> i64
 extern "C" fn __zl_hw_memchr2_64(p: Ptr<u8>, b0: i64, b1: i64) -> i64
 
 @link_name("__zl_hw_teddy64")
-extern "C" fn __zl_hw_teddy64(p: Ptr<u8>, lo_tbl16: Ptr<u8>, hi_tbl16: Ptr<u8>) -> i64
+extern "C" fn __zl_hw_teddy64(p: Ptr<u8>, lut64: Ptr<u8>) -> i64
 
 @link_name("__zl_hw_atomic_add_i64")
 extern "C" fn __zl_hw_atomic_add_i64(p: MutPtr<i64>, v: i64) -> i64

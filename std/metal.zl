@@ -1105,7 +1105,8 @@ fn gpu_matmul_gguf_off(
     // Fused On-Chip Threadgroup-SRAM Dequant + Metal 4 MPP cooperative_tensor Prefill
     if m >= 8 && (k & 63) == 0 && !fmpp_32x64.is_null() {
         let tg_128x64 = ((n + 63) / 64) * ((m + 127) / 128)
-        let use128x128 = m >= 80 && n >= 4096
+        let is_kq = ggml_type == 12 || ggml_type == 13 || ggml_type == 14
+        let use128x128 = !is_kq && m >= 80 && n >= 4096
         let use128x64 = !use128x128 && m >= 80 && n >= 128 && tg_128x64 >= 20
         let use64x128 = !use128x128 && !use128x64 && m >= 48 && n >= 2048
         let fmpp_name = if use128x128 { fmpp_128x128 }
@@ -1180,14 +1181,17 @@ fn gpu_matmul_gguf_off(
 
 @trusted_rt
 fn __zl_gguf_blk_info(ggml_type: i64, mut out_bs: MutPtr<i64>, mut out_bb: MutPtr<i64>) -> bool {
-    let tmp = __zl_mtl_malloc(8 as u64)
-    let dm = MutPtr<Ptr<u8>>::cast(tmp)
-    let ok = __zl_gguf_type_info(
-        ggml_type, mut out_bs, mut out_bb,
-        dm, dm, dm, dm, dm, dm, dm,
-    )
-    __zl_mtl_free(tmp)
-    ok
+    if ggml_type == 1 { out_bs.write(0, 1); out_bb.write(0, 2); return true }
+    if ggml_type == 2 { out_bs.write(0, 32); out_bb.write(0, 18); return true }
+    if ggml_type == 3 { out_bs.write(0, 32); out_bb.write(0, 20); return true }
+    if ggml_type == 6 { out_bs.write(0, 32); out_bb.write(0, 22); return true }
+    if ggml_type == 7 { out_bs.write(0, 32); out_bb.write(0, 24); return true }
+    if ggml_type == 8 { out_bs.write(0, 32); out_bb.write(0, 34); return true }
+    if ggml_type == 12 { out_bs.write(0, 256); out_bb.write(0, 144); return true }
+    if ggml_type == 13 { out_bs.write(0, 256); out_bb.write(0, 176); return true }
+    if ggml_type == 14 { out_bs.write(0, 256); out_bb.write(0, 210); return true }
+    if ggml_type == 30 { out_bs.write(0, 1); out_bb.write(0, 2); return true }
+    false
 }
 
 @trusted_rt
@@ -1387,13 +1391,28 @@ fn gpu_matmul_gguf_qkv_rope_f16(
         if ok0 && ok1 && ok2 && ((d_model % bs0) == 0) && ((d_model % bs1) == 0) && ((d_model % bs2) == 0) {
             let st = __zl_mtl_get_state()
             if !__zl_mtl_has_device(st) { return }
-            let kname = if rope_neox == 1 { "zl_gemv_gguf_qkv_rope_neox_f16".as_ptr() } else { "zl_gemv_gguf_qkv_rope_f16".as_ptr() }
+            let use_q81_neox = rope_neox == 1 && d_model >= 1024 && (d_model & 31) == 0
+                && (tq == 2 || tq == 8 || tq == 12 || tq == 14)
+                && (tk == 2 || tk == 8 || tk == 12 || tk == 14)
+                && (tv == 2 || tv == 8 || tv == 12 || tv == 14)
+            let kname = if use_q81_neox { "zl_gemv_q8_1_qkv_rope_neox_f16".as_ptr() }
+                else if rope_neox == 1 { "zl_gemv_gguf_qkv_rope_neox_f16".as_ptr() }
+                else { "zl_gemv_gguf_qkv_rope_f16".as_ptr() }
             let pso = __zl_mtl_get_pso_ex(st, __zl_msl_gguf(), kname, 0)
             if !pso.is_null() {
                 let bpr0 = d_model / bs0; let rb0 = bpr0 * bb0
                 let bpr1 = d_model / bs1; let rb1 = bpr1 * bb1
                 let bpr2 = d_model / bs2; let rb2 = bpr2 * bb2
                 let ba = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(a.as_ptr()), a.len() * 2, 0)
+                var in_buf = ba
+                if use_q81_neox {
+                    let qbuf = __zl_mtl_quantize_q8_1(st, ba.as_const(), a_off, d_model)
+                    if !qbuf.is_null() {
+                        in_buf = qbuf
+                    } else {
+                        return
+                    }
+                }
                 let bw = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(w.as_ptr()), w.len(), 0)
                 let bq_out = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(q_out.as_ptr()), q_out.len() * 4, 1)
                 let bk_c = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(k_cache.as_ptr()), k_cache.len() * 2, 1)
@@ -1416,7 +1435,7 @@ fn gpu_matmul_gguf_qkv_rope_f16(
                 pu.write(18, a_off as u32); pu.write(19, 0 as u32)
                 __zl_mtl_ensure_enc(st)
                 __zl_mtl_enc_set_pso(st, pso.as_const())
-                __zl_mtl_enc_set_buf(st, ba.as_const(), 0)
+                __zl_mtl_enc_set_buf(st, in_buf.as_const(), 0)
                 __zl_mtl_enc_set_buf(st, bw.as_const(), 1)
                 __zl_mtl_enc_set_buf(st, bq_out.as_const(), 2)
                 __zl_mtl_enc_set_buf(st, bk_c.as_const(), 3)
@@ -1491,7 +1510,7 @@ fn gpu_matmul_gguf_gu_swiglu_f16(
             let ba = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(a.as_ptr()), a.len() * 2, 0)
             let bw = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(w.as_ptr()), w.len(), 0)
             let bd = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(dst.as_ptr()), dst.len() * 2, 1)
-            if k >= 1024 && (k & 31) == 0 && tg == 12 && (d_ff & 3) == 0 {
+            if k >= 1024 && (k & 31) == 0 && (tg == 12 || tg == 14) && (d_ff & 3) == 0 {
                 let qbuf = __zl_mtl_quantize_q8_1(st, ba.as_const(), a_off, k)
                 if !qbuf.is_null() && __zl_mtl_dispatch_3buf(st, __zl_msl_gguf(), "zl_gemv_q8_1_coop_gu_swiglu_f16".as_ptr(), 0, qbuf.as_const(), bw.as_const(), bd.as_const(), p_raw.as_const(), 88, d_ff / 4, 1, 64, 1) {
                     return

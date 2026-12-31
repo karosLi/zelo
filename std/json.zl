@@ -3,7 +3,9 @@ fn __zl_j_ws_ptr(rp: Ptr<u8>, p0: i64, n: i64) -> i64 {
     var p = p0
     while p < n {
         let c = (rp.read(p) as i64) & 255
-        if c == 32 || c == 9 || c == 10 || c == 13 { p = p + 1 } else { break }
+        if c > 32 { return p }
+        if c != 32 && c != 9 && c != 10 && c != 13 { return p }
+        p = p + 1
     }
     p
 }
@@ -23,13 +25,20 @@ fn __zl_j_is_delim(c: i64) -> bool {
 fn __zl_j_skip_str_ptr(rp: Ptr<u8>, p0: i64, n: i64) -> i64 {
     var p = p0 + 1
     while p < n {
-        while p + 32 <= n {
-            let m = __zl_hw_scan_dq32(rp.offset(p))
+        while p + 8 <= n {
+            let w = Ptr<u64>::cast(rp.offset(p)).read(0) as i64
+            let mc = (w - 0x2020202020202020) & (w ^ (-1)) & (-9187201950435737472)
+            let xq = w ^ 0x2222222222222222
+            let mq = (xq - 0x0101010101010101) & (xq ^ (-1)) & (-9187201950435737472)
+            let xb = w ^ 0x5c5c5c5c5c5c5c5c
+            let mb = (xb - 0x0101010101010101) & (xb ^ (-1)) & (-9187201950435737472)
+            let m = mc | mq | mb
             if m == 0 {
-                p = p + 32
+                p = p + 8
                 continue
             }
-            p = p + __zl_hw_ctz64(m)
+            p = p + (__zl_hw_ctz64(m) >> 3)
+            if ((rp.read(p) as i64) & 255) == 34 { return p + 1 }
             break
         }
         if p >= n { return -1 }
@@ -182,11 +191,28 @@ fn __zl_j_validate_strict_ptr(rp: Ptr<u8>, p0: i64, n: i64) -> i64 {
         p = __zl_j_ws_ptr(rp, p + 1, n)
         if p < n && ((rp.read(p) as i64) & 255) == 93 { return p + 1 }
         while p < n {
-            p = __zl_j_validate_strict_ptr(rp, p, n)
+            let vc = (rp.read(p) as i64) & 255
+            if vc == 34 {
+                p = __zl_j_skip_str_ptr(rp, p, n)
+            } else if vc >= 49 && vc <= 57 {
+                var q = p + 1
+                while q < n {
+                    let d = (rp.read(q) as i64) & 255
+                    if d < 48 || d > 57 { break }
+                    q = q + 1
+                }
+                let tc = if q < n { (rp.read(q) as i64) & 255 } else { -1 }
+                p = if tc == 44 || tc == 93 || tc == 32 || tc == 9 || tc == 10 || tc == 13 { q } else { __zl_j_skip_num_strict_ptr(rp, p, n) }
+            } else if vc == 48 {
+                let tc = if p + 1 < n { (rp.read(p + 1) as i64) & 255 } else { -1 }
+                p = if tc == 44 || tc == 93 || tc == 32 || tc == 9 || tc == 10 || tc == 13 { p + 1 } else { __zl_j_skip_num_strict_ptr(rp, p, n) }
+            } else {
+                p = __zl_j_validate_strict_ptr(rp, p, n)
+            }
             if p < 0 { return -1 }
             p = __zl_j_ws_ptr(rp, p, n)
             if p < n && ((rp.read(p) as i64) & 255) == 44 {
-                p = p + 1
+                p = __zl_j_ws_ptr(rp, p + 1, n)
             } else if p < n && ((rp.read(p) as i64) & 255) == 93 {
                 return p + 1
             } else {
@@ -204,7 +230,35 @@ fn __zl_j_validate_strict_ptr(rp: Ptr<u8>, p0: i64, n: i64) -> i64 {
             if p < 0 { return -1 }
             p = __zl_j_ws_ptr(rp, p, n)
             if p >= n || ((rp.read(p) as i64) & 255) != 58 { return -1 }
-            p = __zl_j_validate_strict_ptr(rp, p + 1, n)
+            let vp = __zl_j_ws_ptr(rp, p + 1, n)
+            if vp >= n { return -1 }
+            let vc = (rp.read(vp) as i64) & 255
+            if vc == 34 {
+                p = __zl_j_skip_str_ptr(rp, vp, n)
+            } else if vc >= 49 && vc <= 57 {
+                var q = vp + 1
+                while q < n {
+                    let d = (rp.read(q) as i64) & 255
+                    if d < 48 || d > 57 { break }
+                    q = q + 1
+                }
+                let tc = if q < n { (rp.read(q) as i64) & 255 } else { -1 }
+                p = if tc == 44 || tc == 125 || tc == 32 || tc == 9 || tc == 10 || tc == 13 { q } else { __zl_j_skip_num_strict_ptr(rp, vp, n) }
+            } else if vc == 48 {
+                let tc = if vp + 1 < n { (rp.read(vp + 1) as i64) & 255 } else { -1 }
+                p = if tc == 44 || tc == 125 || tc == 32 || tc == 9 || tc == 10 || tc == 13 { vp + 1 } else { __zl_j_skip_num_strict_ptr(rp, vp, n) }
+            } else if vc == 116 && vp + 4 < n && (Ptr<u32>::cast(rp.offset(vp)).read(0) as i64) == 0x65757274 {
+                let tc = (rp.read(vp + 4) as i64) & 255
+                p = if tc == 44 || tc == 125 || tc == 32 || tc == 9 || tc == 10 || tc == 13 { vp + 4 } else { -1 }
+            } else if vc == 102 && vp + 5 < n && (Ptr<u32>::cast(rp.offset(vp)).read(0) as i64) == 0x736c6166 && ((rp.read(vp + 4) as i64) & 255) == 101 {
+                let tc = (rp.read(vp + 5) as i64) & 255
+                p = if tc == 44 || tc == 125 || tc == 32 || tc == 9 || tc == 10 || tc == 13 { vp + 5 } else { -1 }
+            } else if vc == 110 && vp + 4 < n && (Ptr<u32>::cast(rp.offset(vp)).read(0) as i64) == 0x6c6c756e {
+                let tc = (rp.read(vp + 4) as i64) & 255
+                p = if tc == 44 || tc == 125 || tc == 32 || tc == 9 || tc == 10 || tc == 13 { vp + 4 } else { -1 }
+            } else {
+                p = __zl_j_validate_strict_ptr(rp, vp, n)
+            }
             if p < 0 { return -1 }
             p = __zl_j_ws_ptr(rp, p, n)
             if p < n && ((rp.read(p) as i64) & 255) == 44 {
@@ -484,7 +538,7 @@ fn __rt_json_lazy_obj_get_i64(raw: Slice<u8>, off: i64, span_len: i64, key: str,
         if ((rp.read(p) as i64) & 255) != 34 { return def }
         let koff = p
         if key_simple && koff + 1 + kn < end && ((rp.read(koff + 1 + kn) as i64) & 255) == 34
-            && (kn == 0 || __zl_c_memcmp(rp.offset(koff + 1), kp, kn as u64) == (0 as i32)) {
+            && (kn == 0 || (rp.read(koff + 1) == kp.read(0) && (kn == 1 || __zl_c_memcmp(rp.offset(koff + 1), kp, kn as u64) == (0 as i32)))) {
             p = __zl_j_ws_ptr(rp, koff + 2 + kn, end)
             if p >= end || ((rp.read(p) as i64) & 255) != 58 { return def }
             let vstart = __zl_j_ws_ptr(rp, p + 1, end)

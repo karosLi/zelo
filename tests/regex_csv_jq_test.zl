@@ -18,6 +18,15 @@ fn test_regex_literals_and_teddy() {
     assert(!re_multi.is_match("ok\nINFO: fine\nWARN: minor\n"))
     assert(re_multi.count_matches("ERROR 1 FATAL 2 PANIC 3 CRITICAL 4") == 4)
     assert(re_multi.count_matching_lines("ERROR FATAL\nINFO ok\nPANIC!\n") == 2)
+
+    // 2-byte Teddy boundary & 1-char alternation fallback
+    let pad = "..................................................................."
+    assert(re_multi.count_matching_lines(pad + "ERROR\n" + pad + "FATAL\n" + pad + "INFO\n") == 2)
+    let re_short = regex.compile("a|bc")
+    assert(re_short.is_valid())
+    assert(re_short.count_matches("xx a yy bc zz a") == 3)
+    assert(re_short.find("..................................................................bc") == 66)
+    assert(re_short.find("..................................................................a") == 66)
 }
 
 fn test_regex_nfa_features_and_redos_immunity() {
