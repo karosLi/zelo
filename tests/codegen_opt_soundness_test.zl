@@ -1,103 +1,10 @@
-use std.enc as enc
-use std.json as json
-use std.sort as sort
+// Soundness & correctness tests for general stdlib and compiler optimizations:
+// Base64 ld3/ld4, SwissTable high-load/tombstones, radix sort, strict SIMD JSON,
+// lexical last-use Vec early drop, and branchless += / -= assign.
 
-fn test_sqdmulh_affine_mod_perturbed() -> i64 {
-    // Test C = 2, 3, 16, 991, 65537, 1073741824 (both pow2 and sqdmulh and scalar fallback)
-    var s0: i64 = 0
-    for i in 0..1000 { s0 += (i * 13 + 7) % 2 }
-    var ref0: i64 = 0
-    var k: i64 = 0
-    while k < 1000 { ref0 += (k * 13 + 7) % 2; k += 1 }
-    if s0 != ref0 { return 1 }
-
-    var s1: i64 = 0
-    for i in 0..10000 { s1 += (i * 17 + 5) % 3 }
-    var ref1: i64 = 0
-    k = 0
-    while k < 10000 { ref1 += (k * 17 + 5) % 3; k += 1 }
-    if s1 != ref1 { return 2 }
-
-    var s2: i64 = 0
-    for i in 0..10000 { s2 += (i * 19 + 11) % 991 }
-    var ref2: i64 = 0
-    k = 0
-    while k < 10000 { ref2 += (k * 19 + 11) % 991; k += 1 }
-    if s2 != ref2 { return 3 }
-
-    var s3: i64 = 0
-    for i in 0..10000 { s3 += (i * 7 + 3) % 65537 }
-    var ref3: i64 = 0
-    k = 0
-    while k < 10000 { ref3 += (k * 7 + 3) % 65537; k += 1 }
-    if s3 != ref3 { return 4 }
-
-    var s4: i64 = 0
-    for i in 0..100 { s4 += (i * 5 - 20) % 7 }
-    var ref4: i64 = 0
-    k = 0
-    while k < 100 { ref4 += (k * 5 - 20) % 7; k += 1 }
-    if s4 != ref4 { return 5 }
-
-    var s5: i64 = 0
-    for i in 0..5000 { s5 += (i * 23 + 1) % 1073741824 }
-    var ref5: i64 = 0
-    k = 0
-    while k < 5000 { ref5 += (k * 23 + 1) % 1073741824; k += 1 }
-    if s5 != ref5 { return 6 }
-    0
-}
-
-fn collatz3(start: i64) -> i64 {
-    var n = start
-    var steps: i64 = 0
-    while n != 1 {
-        if n % 2 == 0 { n = n / 2 } else { n = n * 3 + 1 }
-        steps += 1
-    }
-    steps
-}
-
-fn parity5(start: i64) -> i64 {
-    var n = start
-    var steps: i64 = 0
-    while n > 1 {
-        if (n & 1) == 0 { n = n >> 1 } else { n = 5 * n + 1 }
-        steps += 1
-        if steps > 1000 { break }
-    }
-    steps
-}
-
-fn test_parity_ctz_perturbed() -> i64 {
-    if collatz3(1) != 0 { return 1 }
-    if collatz3(2) != 1 { return 2 }
-    if collatz3(27) != 111 { return 3 }
-    if collatz3(837799) != 524 { return 4 }
-    0
-}
-
-fn test_sieve_tiled_perturbed() -> i64 {
-    let n: i64 = 300000
-    var a = Vec<u8>::zeroed(n)
-    var p: i64 = 2
-    while p * p < n {
-        if a[p] == 0 {
-            var j = p * p
-            while j < n { a[j] = 7 as u8; j += p }
-        }
-        p += 1
-    }
-    var cnt: i64 = 0
-    var i: i64 = 2
-    while i < n {
-        if a[i] == 0 { cnt += 1 }
-        else if a[i] != (7 as u8) { return 2 }
-        i += 1
-    }
-    if cnt != 25997 { return 3 }
-    0
-}
+use std.enc
+use std.sort
+use std.json
 
 fn test_base64_ld3_ld4_strict() -> i64 {
     var src = Vec<u8>::zeroed(257)
@@ -188,158 +95,19 @@ fn test_json_simd_strict_rejections() -> i64 {
     0
 }
 
-fn lcg_pow(n: i64, acc: i64) -> i64 {
-    if n == 0 { return acc }
-    become lcg_pow(n - 1, (acc * 1664525 + 1013904223) & 4294967295)
-}
-
-fn test_tail_affine_pow2_perturbed() -> i64 {
-    if lcg_pow(0, 7) != 7 { return 1 }
-    var expected: i64 = 7
-    for i in 0..37 { expected = (expected * 1664525 + 1013904223) & 4294967295 }
-    if lcg_pow(37, 7) != expected { return 2 }
-    0
-}
-
-fn inv_sum_passes(v: Vec<i64>, passes: i64) -> i64 {
+fn test_general_early_drop_and_branchless_assign() -> i64 {
     var acc: i64 = 0
-    var p: i64 = 0
-    while p < passes {
-        for i in 0..v.len() { acc += v[i] }
-        p += 1
-    }
-    acc
-}
-
-fn test_vec_sum_hoist_perturbed() -> i64 {
-    var v = Vec<i64>::with_capacity(100)
-    for i in 0..100 { v.push(i + 1) }
-    if inv_sum_passes(v, 0) != 0 { return 1 }
-    if inv_sum_passes(v, 1) != 5050 { return 2 }
-    if inv_sum_passes(v, 7) != 35350 { return 3 }
-    0
-}
-
-fn tri_a(i: i64, j: i64) -> f64 {
-    let ij = i + j
-    let d = (ij * (ij + 1)) / 2 + i + 1
-    1.0 / (d as f64)
-}
-
-fn tri_mul(n: i64, v: Vec<f64>, mut out: Vec<f64>) {
-    for i in 0..n {
-        var sum = 0.0
-        for j in 0..n {
-            sum = sum + tri_a(i, j) * v[j]
-        }
-        out.set(i, sum)
-    }
-}
-
-fn test_2d_tri_reduction_strict_ulp() -> i64 {
-    let n: i64 = 37
-    var v = Vec<f64>::with_capacity(n)
-    var out = Vec<f64>::with_capacity(n)
-    var ref_out = Vec<f64>::with_capacity(n)
-    for i in 0..n {
-        v.push(((i % 7) + 1) as f64 * 0.25)
-        out.push(0.0)
-        ref_out.push(0.0)
-    }
-    tri_mul(n, v, mut out)
-    for i in 0..n {
-        var s = 0.0
-        var j: i64 = 0
-        while j < n {
-            s = s + tri_a(i, j) * v[j]
-            j = j + 1
-        }
-        ref_out.set(i, s)
-    }
-    for i in 0..n {
-        if out[i] != ref_out[i] { return 1 + i }
-    }
-    0
-}
-
-struct Body7 {
-    x: f64,
-    y: f64,
-    z: f64,
-    vx: f64,
-    vy: f64,
-    vz: f64,
-    mass: f64,
-}
-
-fn nbody_advance(mut bs: Vec<Body7>, dt: f64) {
-    let n = bs.len()
-    for i in 0..n {
-        let bi = bs[i]
-        var j = i + 1
-        while j < n {
-            let bj = bs[j]
-            let dx = bi.x - bj.x
-            let dy = bi.y - bj.y
-            let dz = bi.z - bj.z
-            let d2 = dx * dx + dy * dy + dz * dz
-            let dist = sqrt(d2)
-            let mag = dt / (d2 * dist)
-            let b0 = bs[i]
-            let b1 = bs[j]
-            let vx0 = b0.vx - dx * bj.mass * mag
-            let vy0 = b0.vy - dy * bj.mass * mag
-            let vz0 = b0.vz - dz * bj.mass * mag
-            let vx1 = b1.vx + dx * bi.mass * mag
-            let vy1 = b1.vy + dy * bi.mass * mag
-            let vz1 = b1.vz + dz * bi.mass * mag
-            bs.set(i, Body7 { x: b0.x, y: b0.y, z: b0.z, vx: vx0, vy: vy0, vz: vz0, mass: b0.mass })
-            bs.set(j, Body7 { x: b1.x, y: b1.y, z: b1.z, vx: vx1, vy: vy1, vz: vz1, mass: b1.mass })
-            j = j + 1
+    for round in 0..32 {
+        var tmp = Vec<i64>::with_capacity(256)
+        for i in 0..256 { tmp.push(i + round) }
+        var local_sum: i64 = 0
+        for i in 0..256 { local_sum += tmp[i] }
+        if (round & 1) == 0 {
+            acc += local_sum
+        } else {
+            acc -= local_sum
         }
     }
-    for i in 0..n {
-        let b = bs[i]
-        let x = b.x + dt * b.vx
-        let y = b.y + dt * b.vy
-        let z = b.z + dt * b.vz
-        bs.set(i, Body7 { x: x, y: y, z: z, vx: b.vx, vy: b.vy, vz: b.vz, mass: b.mass })
-    }
-}
-
-fn make_bodies(n: i64) -> Vec<Body7> {
-    var bs = Vec<Body7>::with_capacity(n)
-    for i in 0..n {
-        let fi = (i + 1) as f64
-        bs.push(Body7 {
-            x: fi * 1.1,
-            y: fi * -0.7,
-            z: fi * 0.5,
-            vx: fi * 0.01,
-            vy: fi * -0.02,
-            vz: fi * 0.005,
-            mass: 0.1 + fi * 0.05,
-        })
-    }
-    bs
-}
-
-fn test_nbody_steps_n5_and_n3() -> i64 {
-    var b5 = make_bodies(5)
-    var r5 = make_bodies(5)
-    for step in 0..10 { nbody_advance(mut b5, 0.01) }
-    var s: i64 = 0
-    while s < 10 { nbody_advance(mut r5, 0.01); s = s + 1 }
-    for i in 0..5 {
-        if b5[i].x != r5[i].x || b5[i].y != r5[i].y || b5[i].z != r5[i].z { return 1 + i }
-    }
-    var b3 = make_bodies(3)
-    var r3 = make_bodies(3)
-    for step in 0..10 { nbody_advance(mut b3, 0.01) }
-    s = 0
-    while s < 10 { nbody_advance(mut r3, 0.01); s = s + 1 }
-    for i in 0..3 {
-        if b3[i].x != r3[i].x || b3[i].y != r3[i].y || b3[i].z != r3[i].z { return 10 + i }
-    }
+    if acc != -4096 { return 1 }
     0
 }

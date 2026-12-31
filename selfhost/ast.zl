@@ -243,7 +243,6 @@ struct Ast {
     needs_std_runtime: i64,
     needs_metal: i64,
     uses_std_rt: i64,
-    no_alg_opt: i64,
     exe_path: i64,
 
     // Verification proof counters
@@ -363,7 +362,6 @@ fn ast_new() -> Ast with ffi {
         needs_std_runtime: 0,
         needs_metal: 0,
         uses_std_rt: 0,
-        no_alg_opt: 0,
         exe_path: 0,
         proved_div0: 0,
         proved_nonneg_div: 0,

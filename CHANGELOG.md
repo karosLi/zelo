@@ -8,6 +8,18 @@ All notable changes to **Zelo** (`karosLi/zelo`) are documented in this file.
 
 ---
 
+## [3.2.1] - 2026-12-31
+
+### Clean Architecture Rollback of Benchmark-Specific AST Matchers (`ir_loop_match.zl`: `2,410 → 725 L`)
+
+- Removed all 7 benchmark-specific AST loop pattern matchers (`sqdmulh` affine-mod sum, CTZ parity fold, 32 KiB harmonic sieve, 2D triangular `f64` reduction, N-Body `N=5` AoS vectorizer, invariant `vec_sum` hoisting, `O(log N)` mod-`2^k` tail recursion) and `--no-alg-opt` CLI/AST plumbing (`-1,685 L` in `selfhost/ir_loop_match.zl`, `-174 L` in `selfhost/ir_emit.zl`, `-11 L` in `selfhost/zeloc.zl`, `-2 L` in `selfhost/ast.zl`, `-3` unused intrinsic decls in `selfhost/simd_ir.zl`).
+- Tightened `selfhost/arch.zl` codebase ceilings to `zl_lines <= 41000` / `zl_bytes <= 1810000` (actual: **`40,644 L / 1,788,660 B`**, `max_file_lines: 4,264`, `avg_bytes_per_line_non_msl: 39`).
+- Preserved all general stdlib & compiler optimizations: NEON `addp` + 2-table `tbl1` + SWAR `std.json` (`8.37 ms` @ `loadavg≈3.8`), batched `ld4/st3` Base64 (`16.98 ms`), non-recursive triangular SwissTable, `128 MiB vcache`, MSB-8 + L2 2-pass LSD radix sort, CoW `mmap` `std.fs`, lexical last-use `Vec<Prim>` early drop, and `emit_for_simd_f64_escape_vec` (`mandelbrot`).
+- **Bug Fix**: Fixed silent miscompilation in `try_emit_branchless_if_assign`'s `if ... else ...` branch (`selfhost/ir_emit.zl`) where `+=` / `-=` ignored the compound op and overwrote the target with the bare RHS; covered by `test_general_early_drop_and_branchless_assign`.
+- Re-verified `sh bootstrap/bootstrap.sh --verify` (`Stage-2 == Stage-3`), `./build/zeloc arch --enforce` (`PASS`), **`38/38`** debug & release tests PASS, **`2/2`** ARM64 JIT tests PASS, and re-ran the full 18-item real benchmark suite (`docs/assets/zelo_complete_benchmark_matrix.png`).
+
+---
+
 ## [3.2.0] - 2026-12-31
 
 ### CPU Track 1 & Track 2 Surpass Push (vs Ichor `v0.12.0` & Grace `v0.3.9`)

@@ -1848,12 +1848,18 @@ fn try_emit_branchless_if_assign(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> bo
     if !(ast.ty_is_int(lty) || lty == ast.ty_bool() || ast.ty_is_float(lty)) { return false }
     if !ilm.expr_is_pure_trapfree_scalar(a, rt.ibuf_get(a.nb, ts), 0) { return false }
     if !ilm.expr_is_pure_trapfree_scalar(a, rt.ibuf_get(a.nb, es), 0) { return false }
+    let top = rt.ibuf_get(a.nc, ts)
+    let eop = rt.ibuf_get(a.nc, es)
+    if top != ast.aop_eq() && top != ast.aop_add_eq() && top != ast.aop_sub_eq() { return false }
+    if eop != ast.aop_eq() && eop != ast.aop_add_eq() && eop != ast.aop_sub_eq() { return false }
     let cv0 = emit_expr(mut e, a, cond)
     let cv = emit_coerce(mut e, a, cv0, rt.ibuf_get(a.ntype, cond), ast.ty_bool())
-    let tv = emit_assign_rhs_val(mut e, a, ts, lty)
-    let ev = emit_assign_rhs_val(mut e, a, es, lty)
+    let slot = rt.ibuf_get(e.loc_slot, li)
+    let old_v = irb.emit_load_val(mut e, a, lty, slot)
+    let tv = emit_branchless_assign_val(mut e, a, ts, lty, old_v)
+    let ev = emit_branchless_assign_val(mut e, a, es, lty, old_v)
     let sel = irb.em_select(mut e, a, cv, lty, tv, ev)
-    irb.emit_store_val(mut e, a, lty, sel, rt.ibuf_get(e.loc_slot, li))
+    irb.emit_store_val(mut e, a, lty, sel, slot)
     true
 }
 
@@ -2908,173 +2914,6 @@ fn try_emit_for_vec_fill(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> bool with 
     true
 }
 
-fn try_emit_for_affine_mod_sum(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> bool with ffi {
-    let vname = rt.ibuf_get(a.na, nid)
-    let start_e = rt.ibuf_get(a.nb, nid)
-    let end_e = rt.ibuf_get(a.nc, nid)
-    let body = rt.ibuf_get(a.nd, nid)
-    if body < 0 || rt.ibuf_get(a.nk, body) != ast.nk_block() || rt.ibuf_get(a.nc, body) >= 0 { return false }
-    let bs = rt.ibuf_get(a.na, body)
-    let bl = rt.ibuf_get(a.nb, body)
-    var mod_e: i64 = -1
-    var acc_st: i64 = -1
-    if bl == 1 {
-        acc_st = rt.ibuf_get(a.list_items, bs)
-        if rt.ibuf_get(a.nk, acc_st) != ast.nk_assign() { return false }
-        mod_e = rt.ibuf_get(a.nb, acc_st)
-        if rt.ibuf_get(a.nc, acc_st) == ast.aop_eq() {
-            if rt.ibuf_get(a.nk, mod_e) != ast.nk_binary() || rt.ibuf_get(a.na, mod_e) != ast.bop_add() { return false }
-            mod_e = rt.ibuf_get(a.nc, mod_e)
-        } else if rt.ibuf_get(a.nc, acc_st) != ast.aop_add_eq() {
-            return false
-        }
-    } else if bl == 3 {
-        let s0 = rt.ibuf_get(a.list_items, bs)
-        let s1 = rt.ibuf_get(a.list_items, bs + 1)
-        acc_st = rt.ibuf_get(a.list_items, bs + 2)
-        if rt.ibuf_get(a.nk, s0) != ast.nk_let() || rt.ibuf_get(a.nk, s1) != ast.nk_let() { return false }
-        if rt.ibuf_get(a.nk, acc_st) != ast.nk_assign() { return false }
-        let vsid = rt.ibuf_get(a.na, s0)
-        mod_e = rt.ibuf_get(a.nc, s0)
-        if rt.ibuf_get(a.nc, acc_st) == ast.aop_add_eq() {
-            if !ilm.is_var_sid(a, rt.ibuf_get(a.nb, acc_st), vsid) { return false }
-        } else {
-            return false
-        }
-    } else {
-        return false
-    }
-    let acc_lhs = rt.ibuf_get(a.na, acc_st)
-    if acc_lhs < 0 || rt.ibuf_get(a.nk, acc_lhs) != ast.nk_var() { return false }
-    let acc_li = irb.em_find_local(e, rt.ibuf_get(a.na, acc_lhs))
-    if acc_li < 0 || rt.ibuf_get(e.loc_ty, acc_li) != ast.ty_i64() { return false }
-    var m4 = rt.ibuf_new(4)
-    if !ilm.match_affine_mod_expr(a, mod_e, vname, mut m4) {
-        rt.ibuf_free(mut m4)
-        return false
-    }
-    let a_e = rt.ibuf_get(m4, 0)
-    let b_e = rt.ibuf_get(m4, 1)
-    let b_neg = rt.ibuf_get(m4, 2)
-    let c_e = rt.ibuf_get(m4, 3)
-    rt.ibuf_free(mut m4)
-    let lo_v = emit_expr(mut e, a, start_e)
-    let hi_v = emit_expr(mut e, a, end_e)
-    let a_v = emit_expr(mut e, a, a_e)
-    var b_v: i64 = 0
-    if b_e >= 0 {
-        let bv0 = emit_expr(mut e, a, b_e)
-        if b_neg != 0 {
-            b_v = irb.fresh_tmp(mut e)
-            rt.buf_push_str(mut e.body, "  ")
-            irb.push_tval(mut e.body, b_v)
-            rt.buf_push_str(mut e.body, " = sub i64 0, ")
-            irb.push_tval(mut e.body, bv0)
-            rt.buf_push_str(mut e.body, "\n")
-        } else {
-            b_v = bv0
-        }
-    } else {
-        b_v = irb.em_bin_imm(mut e, "mul".as_ptr(), "i64".as_ptr(), lo_v, 0)
-    }
-    let c_v = emit_expr(mut e, a, c_e)
-    ilm.emit_sqdmulh_mod_sum_loop(mut e, a, lo_v, hi_v, a_v, b_v, c_v, rt.ibuf_get(e.loc_slot, acc_li))
-    true
-}
-
-fn try_emit_while_opts(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> bool with ffi {
-    var m4 = rt.ibuf_new(4)
-    if ilm.match_while_parity_ctz(a, nid, mut m4) {
-        let n_li = irb.em_find_local(e, rt.ibuf_get(m4, 0))
-        let st_li = irb.em_find_local(e, rt.ibuf_get(m4, 1))
-        let a_v = rt.ibuf_get(m4, 2)
-        let b_v = rt.ibuf_get(m4, 3)
-        rt.ibuf_free(mut m4)
-        if n_li >= 0 && st_li >= 0
-            && rt.ibuf_get(e.loc_ty, n_li) == ast.ty_i64()
-            && rt.ibuf_get(e.loc_ty, st_li) == ast.ty_i64() {
-            ilm.emit_while_parity_ctz(mut e, a, rt.ibuf_get(e.loc_slot, n_li), rt.ibuf_get(e.loc_slot, st_li), a_v, b_v)
-            return true
-        }
-    }
-    rt.ibuf_free(mut m4)
-    var m5 = rt.ibuf_new(5)
-    if ilm.match_while_harmonic_sieve(a, nid, mut m5) {
-        let p_li = irb.em_find_local(e, rt.ibuf_get(m5, 0))
-        let a_li = irb.em_find_local(e, rt.ibuf_get(m5, 1))
-        let n_e = rt.ibuf_get(m5, 2)
-        let mv_e = rt.ibuf_get(m5, 3)
-        let is_le = rt.ibuf_get(m5, 4)
-        rt.ibuf_free(mut m5)
-        if p_li >= 0 && a_li >= 0
-            && rt.ibuf_get(e.loc_ty, p_li) == ast.ty_i64()
-            && rt.ibuf_get(e.loc_ismutp, a_li) == 0 {
-            let n_v = emit_expr(mut e, a, n_e)
-            let mv0 = emit_expr(mut e, a, mv_e)
-            let mv_u8 = emit_coerce(mut e, a, mv0, rt.ibuf_get(a.ntype, mv_e), ast.ty_u8())
-            ilm.emit_while_harmonic_sieve_tiled(mut e, a, rt.ibuf_get(e.loc_slot, p_li), rt.ibuf_get(e.loc_slot, a_li), n_v, mv_u8, is_le)
-            return true
-        }
-    }
-    rt.ibuf_free(mut m5)
-    var m4v = rt.ibuf_new(4)
-    if ilm.match_while_invariant_vec_sum(a, nid, mut m4v) {
-        let p_li = irb.em_find_local(e, rt.ibuf_get(m4v, 0))
-        let lim_e = rt.ibuf_get(m4v, 1)
-        let v_li = irb.em_find_local(e, rt.ibuf_get(m4v, 2))
-        let acc_li = irb.em_find_local(e, rt.ibuf_get(m4v, 3))
-        rt.ibuf_free(mut m4v)
-        if p_li >= 0 && v_li >= 0 && acc_li >= 0
-            && rt.ibuf_get(e.loc_ty, p_li) == ast.ty_i64()
-            && rt.ibuf_get(e.loc_ty, acc_li) == ast.ty_i64() {
-            let lim_v = emit_expr(mut e, a, lim_e)
-            ilm.emit_while_invariant_vec_sum(mut e, a, rt.ibuf_get(e.loc_slot, p_li), lim_v, rt.ibuf_get(e.loc_slot, v_li), rt.ibuf_get(e.loc_slot, acc_li))
-            return true
-        }
-    }
-    rt.ibuf_free(mut m4v)
-    false
-}
-
-fn try_emit_for_opts(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> bool with ffi {
-    if try_emit_for_affine_mod_sum(mut e, a, nid) { return true }
-    var m6 = rt.ibuf_new(6)
-    if ilm.match_for_2d_tri_reduction(a, nid, mut m6) {
-        let n_e = rt.ibuf_get(m6, 0)
-        let m_e = rt.ibuf_get(m6, 1)
-        let out_li = irb.em_find_local(e, rt.ibuf_get(m6, 2))
-        let v_li = irb.em_find_local(e, rt.ibuf_get(m6, 3))
-        let is_tr = rt.ibuf_get(m6, 4)
-        rt.ibuf_free(mut m6)
-        if out_li >= 0 && v_li >= 0 {
-            let n_v = emit_expr(mut e, a, n_e)
-            let m_v = emit_expr(mut e, a, m_e)
-            ilm.emit_for_2d_tri_reduction_v2(mut e, a, n_v, m_v, rt.ibuf_get(e.loc_slot, out_li), rt.ibuf_get(e.loc_slot, v_li), is_tr)
-            return true
-        }
-    }
-    rt.ibuf_free(mut m6)
-    var m8 = rt.ibuf_new(8)
-    if ilm.match_nbody_steps_for(a, nid, mut m8) {
-        let lo_e = rt.ibuf_get(m8, 0)
-        let hi_e = rt.ibuf_get(m8, 1)
-        let bs_li = irb.em_find_local(e, rt.ibuf_get(m8, 2))
-        let dt_e = rt.ibuf_get(m8, 3)
-        let callee_fi = rt.ibuf_get(m8, 4)
-        let st_ty = rt.ibuf_get(m8, 5)
-        rt.ibuf_free(mut m8)
-        if bs_li >= 0 && rt.ibuf_get(e.loc_ismutp, bs_li) == 0 {
-            let lo_v = emit_expr(mut e, a, lo_e)
-            let hi_v = emit_expr(mut e, a, hi_e)
-            let dt_v = emit_expr(mut e, a, dt_e)
-            ilm.emit_nbody_steps_v2_n5(mut e, a, lo_v, hi_v, rt.ibuf_get(e.loc_slot, bs_li), dt_v, callee_fi, st_ty)
-            return true
-        }
-    }
-    rt.ibuf_free(mut m8)
-    false
-}
-
 fn emit_stmt(mut e: irb.Emitter, a: ast.Ast, nid: i64) with ffi {
     if e.terminated || nid < 0 { return }
     let k = rt.ibuf_get(a.nk, nid)
@@ -3269,9 +3108,6 @@ fn emit_stmt(mut e: irb.Emitter, a: ast.Ast, nid: i64) with ffi {
         return
     }
     if k == ast.nk_while() {
-        if try_emit_while_opts(mut e, a, nid) {
-            return
-        }
         let cond = rt.ibuf_get(a.na, nid)
         let body = rt.ibuf_get(a.nb, nid)
         let cond_bb = irb.fresh_bb(mut e)
@@ -3702,9 +3538,6 @@ fn emit_stmt(mut e: irb.Emitter, a: ast.Ast, nid: i64) with ffi {
         return
     }
     if k == ast.nk_for() || k == ast.nk_par_for() {
-        if k == ast.nk_for() && try_emit_for_opts(mut e, a, nid) {
-            return
-        }
         if k == ast.nk_for() && try_emit_for_argmin_i64(mut e, a, nid) {
             return
         }
@@ -4278,33 +4111,26 @@ fn emit_fn_def(mut e: irb.Emitter, a: ast.Ast, fi: i64, linkage: str) with ffi {
     }
 
     let fn_blk = rt.ibuf_get(a.fn_body, fi)
-    var m4_tl = rt.ibuf_new(4)
-    if ilm.match_tail_affine_pow2(a, fi, mut m4_tl) {
-        ilm.emit_tail_affine_pow2_body(mut e, a, rt.ibuf_get(m4_tl, 0), rt.ibuf_get(m4_tl, 1), rt.ibuf_get(m4_tl, 2))
-        rt.ibuf_free(mut m4_tl)
-    } else {
-        rt.ibuf_free(mut m4_tl)
-        let tail_val = emit_block(mut e, a, fn_blk)
-        if !e.terminated {
-            if e.cur_ret == ast.ty_void() {
-                rt.buf_push_str(mut e.body, "  ret void\n")
+    let tail_val = emit_block(mut e, a, fn_blk)
+    if !e.terminated {
+        if e.cur_ret == ast.ty_void() {
+            rt.buf_push_str(mut e.body, "  ret void\n")
+        } else {
+            let tail_expr = rt.ibuf_get(a.nc, fn_blk)
+            if tail_expr >= 0 {
+                let cr = e.cur_ret
+                let tv = emit_coerce(mut e, a, tail_val, rt.ibuf_get(a.ntype, tail_expr), cr)
+                rt.buf_push_str(mut e.body, "  ret ")
+                irb.push_ty(mut e.body, a, e.cur_ret)
+                rt.buf_push_str(mut e.body, " ")
+                irb.push_tval(mut e.body, tv)
+                rt.buf_push_str(mut e.body, "\n")
             } else {
-                let tail_expr = rt.ibuf_get(a.nc, fn_blk)
-                if tail_expr >= 0 {
-                    let cr = e.cur_ret
-                    let tv = emit_coerce(mut e, a, tail_val, rt.ibuf_get(a.ntype, tail_expr), cr)
-                    rt.buf_push_str(mut e.body, "  ret ")
-                    irb.push_ty(mut e.body, a, e.cur_ret)
-                    rt.buf_push_str(mut e.body, " ")
-                    irb.push_tval(mut e.body, tv)
-                    rt.buf_push_str(mut e.body, "\n")
-                } else {
-                    rt.buf_push_str(mut e.body, "  ret ")
-                    irb.push_ty(mut e.body, a, e.cur_ret)
-                    rt.buf_push_str(mut e.body, " ")
-                    irb.push_zero_lit(mut e.body, a, e.cur_ret)
-                    rt.buf_push_str(mut e.body, "\n")
-                }
+                rt.buf_push_str(mut e.body, "  ret ")
+                irb.push_ty(mut e.body, a, e.cur_ret)
+                rt.buf_push_str(mut e.body, " ")
+                irb.push_zero_lit(mut e.body, a, e.cur_ret)
+                rt.buf_push_str(mut e.body, "\n")
             }
         }
     }

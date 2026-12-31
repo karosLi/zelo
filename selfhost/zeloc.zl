@@ -151,7 +151,7 @@ fn is_env_no_cache() -> bool with ffi {
 
 fn hash_compiler_fingerprint(st4: MutPtr<u64>, mode_tag: i64) with ffi {
     rt.hash256_init(st4)
-    let ver = "zeloc-v3.2.0-arm64-jit".as_ptr()
+    let ver = "zeloc-v3.2.1-arm64-jit".as_ptr()
     rt.hash256_update(st4, ver, rt.cstr_len(ver))
     rt.hash256_u64(st4, mode_tag as u64)
     var st_info = rt.buf_new(32)
@@ -670,7 +670,7 @@ fn main() -> i64 with ffi {
     }
     let cmd = rt.argv_cstr(1)
     if cstr_eq(cmd, "--version".as_ptr()) || cstr_eq(cmd, "-V".as_ptr()) {
-        rt.println_s("zeloc 3.2.0 (stage2 pure-zelo 5-ring clean-arch, arch-gate, std-spatial-2d, arm64-map-jit, lazy-dfa-regex, strict-ieee754-simd, metal4-q8_1-msl, octagon-dbm, llvm-22, wasm32)")
+        rt.println_s("zeloc 3.2.1 (stage2 pure-zelo 5-ring clean-arch, arch-gate, std-spatial-2d, arm64-map-jit, lazy-dfa-regex, strict-ieee754-simd, metal4-q8_1-msl, octagon-dbm, llvm-22, wasm32)")
         return 0
     }
     if cstr_eq(cmd, "arch".as_ptr()) {
@@ -798,15 +798,9 @@ fn main() -> i64 with ffi {
         }
         var input_path = Ptr<u8>::null()
         var out_path = Ptr<u8>::null()
-        var no_alg_opt = false
         var i: i64 = 2
         while i < argc {
             let arg = rt.argv_cstr(i)
-            if cstr_eq(arg, "--no-alg-opt".as_ptr()) {
-                no_alg_opt = true
-                i = i + 1
-                continue
-            }
             if cstr_eq(arg, "-o".as_ptr()) && i + 1 < argc {
                 out_path = rt.argv_cstr(i + 1)
                 i = i + 2
@@ -822,7 +816,6 @@ fn main() -> i64 with ffi {
             return 1
         }
         var a = ast.ast_new()
-        if no_alg_opt { a.no_alg_opt = 1 }
         if compile_frontend(input_path, mut a, false, false) != 0 {
             ast.ast_free(mut a)
             return 1
@@ -848,7 +841,6 @@ fn main() -> i64 with ffi {
         var is_wasm = false
         var no_c_rt = false
         var no_cache = is_env_no_cache()
-        var no_alg_opt = false
         var single_tu = false
         var backend_mode: i64 = 0 // 0=auto, 1=arm64, 2=llvm
         var input_path = Ptr<u8>::null()
@@ -873,7 +865,6 @@ fn main() -> i64 with ffi {
             if cstr_eq(arg, "--release".as_ptr()) { is_dev = false; i = i + 1; continue }
             if cstr_eq(arg, "--dev".as_ptr()) { is_dev = true; i = i + 1; continue }
             if cstr_eq(arg, "--no-cache".as_ptr()) { no_cache = true; i = i + 1; continue }
-            if cstr_eq(arg, "--no-alg-opt".as_ptr()) { no_alg_opt = true; i = i + 1; continue }
             if cstr_eq(arg, "--lto".as_ptr()) || cstr_eq(arg, "--single-tu".as_ptr()) {
                 single_tu = true
                 i = i + 1
@@ -925,7 +916,6 @@ fn main() -> i64 with ffi {
         if single_tu { mode_tag = mode_tag + 80 }
         if backend_mode == 1 { mode_tag = mode_tag + 160 }
         if backend_mode == 2 { mode_tag = mode_tag + 320 }
-        if no_alg_opt { mode_tag = mode_tag + 640 }
 
         var mkey_hex = rt.buf_new(72)
         var man_path = rt.buf_new(160)
@@ -991,7 +981,6 @@ fn main() -> i64 with ffi {
         }
 
         var a = ast.ast_new()
-        if no_alg_opt { a.no_alg_opt = 1 }
         if compile_frontend(input_path, mut a, is_wasm, no_c_rt) != 0 {
             ast.ast_free(mut a)
             rt.buf_free(mut art_hex)
