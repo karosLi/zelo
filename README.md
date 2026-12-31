@@ -51,7 +51,18 @@ sh bootstrap/bootstrap.sh --verify
 
 ---
 
-## Verified Apple M5 Pro Benchmarks (100% Pure Zelo `v2.9.0`)
+## Verified Apple M5 Pro Benchmarks (100% Pure Zelo `v3.0.0`)
+
+![Zelo v3.0.0 Complete Benchmark Matrix (Apple M5 Pro)](docs/assets/zelo_complete_benchmark_matrix.png)
+
+<details>
+<summary>Detailed Track Posters (CPU + Metal 4 LLM · TOML &amp; YAML)</summary>
+
+![Zelo vs Ichor & C++ / CPU & METAL 4](docs/assets/zelo_m5pro_fullstack_benchmark.png)
+
+![Zelo vs Sidra & Grace / TOML & YAML](docs/assets/zelo_toml_yaml_benchmark.png)
+
+</details>
 
 All measurements below were run on **Apple M5 Pro** (macOS / Metal 4) with binaries compiled exclusively by the self-hosted `build/zeloc` compiler (**0% Rust, 0% C, 0% Objective-C `.m`**, linking only macOS system frameworks/`libSystem.B.dylib`).
 
@@ -107,7 +118,7 @@ All measurements below were run on **Apple M5 Pro** (macOS / Metal 4) with binar
 | `Qwen2.5-1.5B-Instruct-Q4_0` | `117` | `3,722.8` | `3,777.2` | `0.99×` | **`198.7`** | `199.3` | **`1.00×`** |
 | `Qwen2.5-1.5B-Instruct-Q4_K_M` | `117` | `3,327.4` | `3,685.5` | `0.90×` | `157.5` | `190.1` | `0.83×` |
 
-### 5. `v2.9.0` Engineering Iteration Engine & Zero-LLVM ARM64 `MAP_JIT`
+### 4. `v3.0.0` Engineering Iteration Engine & Zero-LLVM ARM64 `MAP_JIT`
 
 Apple M5 Pro (`build/zeloc`, 100% Pure Zelo): large immutable non-RAII struct `ptr readonly nonnull align 8` ABI (**`load %struct.Ast`: `823 → 3`, `-99.64%`**), AST reachability pruning + Octagon skip + `O(1)` `ast_find_fn` index, parallel per-module incremental LLVM 22 `.o` cache (`dispatch_apply_f` + `available_externally` cross-module inlining), 2-tier stat-manifest + content-addressed artifact cache (APFS `clonefile`), in-process `LLVMOrcLLJIT` for `zeloc run` & multi-file/directory `zeloc test`, and direct pure-Zelo ARM64 `MAP_JIT` fast backend (`--backend auto|arm64|llvm`).
 
@@ -126,7 +137,7 @@ Apple M5 Pro (`build/zeloc`, 100% Pure Zelo): large immutable non-RAII struct `p
 | `zeloc check selfhost/zeloc.zl` | `577.00` | **`20.13`** | **`28.66×`** |
 | `sh bootstrap/bootstrap.sh --verify` (3-stage `--no-cache`) | `58,000.00` | **`4,100.74`** | **`14.14×`** |
 
-### 4. Pure-Zelo `std.toml` (TOML v1.0.0) & `std.yaml` (YAML 1.2) — `7.16 MiB · 50,000 services`
+### 5. Pure-Zelo `std.toml` (TOML v1.0.0) & `std.yaml` (YAML 1.2) — `7.16 MiB · 50,000 services`
 
 Two-tier **100% pure-Zelo** parsers (`std/toml.zl`, `std/yaml.zl`) powered by 64-byte ARM64 NEON `@__zl_hw_cfg_scan64` (`pmull64` quote/backslash/newline/control masks with O(1) quoted-string & string-array validation), 8-slot Item-0 field byte-offset hints, SWAR 8-byte scanners, 16-byte whole-line-prefix schema templates, zero-copy `mmap(MADV_WILLNEED)` RAII file loading, and a full-spec Tier-2 arena DOM (`6/6` spec & anti-cheat mutation tests passing in `tests/toml_yaml_test.zl`).
 
@@ -143,7 +154,7 @@ Two-tier **100% pure-Zelo** parsers (`std/toml.zl`, `std/yaml.zl`) powered by 64
 | **YAML** — E2E Track 1 (16 strided) | **`5.770 ms` / `9.19 MiB`** | `6.84 ms` / `13.9 MiB` (**`1.19×`**) | `18.392 ms` / `16.77 MiB` (**`3.19×`**) | *(card: `166.54 ms` / `114.4 MiB` `yaml-rust2`)* |
 | **YAML** — E2E Track 2 (full 50k sum) | **`6.704 ms` / `9.20 MiB`** (`4.292 ms` pure) | `6.84 ms` idx0 | — | — |
 
-### 5. Pure-Zelo `std.regex` (`grep`), Multicore NDJSON (`jq`), `std.csv`, Cold-Compile RTA & `par for`
+### 6. Pure-Zelo `std.regex` (`grep`), Multicore NDJSON (`jq`), `std.csv`, Cold-Compile RTA & `par for`
 
 7 alternating ABBA rounds via isolated C `wait4()` harness on **Apple M5 Pro**, **100% exact count/sum/checksum parity** vs `ripgrep`, `jq`, Python `csv`, and `clang -O3 -mcpu=native` C11:
 
@@ -158,7 +169,7 @@ Two-tier **100% pure-Zelo** parsers (`std/toml.zl`, `std/yaml.zl`) powered by 64
 | **Cold-Compile RTA** (`examples/sidra_showcase.zl`) | **`8.428 ms`** (`--release`, `33,848 B`) / **`8.613 ms`** (`--dev`) | pre-RTA `543.8 ms` | `define internal` + `globaldce` + cache |
 | **Dynamic `par for` Collatz** (`argv` `N=10M`, chk `1552724831`) | **`109.946 ms`** (`par`) / **`1,148.374 ms`** (`1c`) | C11 GCD `97.452 ms` / C11 `1c` `1,130.627 ms` | **`10.44×` multicore speedup**, **`98.5%` of C11 (`1c`)** |
 
-### 6. Local Self-Contained Smoke Benchmarks (`benches/pure_zelo_bench.zl`)
+### 7. Local Self-Contained Smoke Benchmarks (`benches/pure_zelo_bench.zl`)
 
 All numbers below are produced directly by `./build/zeloc run --release benches/pure_zelo_bench.zl`:
 
