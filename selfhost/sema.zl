@@ -801,6 +801,7 @@ fn sema_check(mut a: ast.Ast) with ffi {
     var ci: i64 = 0
     while ci < a.cn_name.len {
         s.cur_mod = rt.ibuf_get(a.cn_mod, ci)
+        a.cur_diag_mod = s.cur_mod
         s.cur_prefix = rt.ibuf_get(a.mod_prefix, s.cur_mod)
         s.cur_ffi = 0
         let expr_ty = sema_node(mut a, mut s, rt.ibuf_get(a.cn_expr, ci))
@@ -823,6 +824,7 @@ fn sema_check(mut a: ast.Ast) with ffi {
         s.loc_depth.len = 0
         s.depth = 0
         s.cur_mod = rt.ibuf_get(a.fn_mod, fi)
+        a.cur_diag_mod = s.cur_mod
         s.cur_prefix = rt.ibuf_get(a.mod_prefix, s.cur_mod)
         s.cur_ffi = if rt.ibuf_get(a.fn_ffi, fi) != 0 || rt.ibuf_get(a.fn_trusted_rt, fi) != 0 { 1 } else { 0 }
         s.cur_ret = rt.ibuf_get(a.fn_ret, fi)

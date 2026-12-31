@@ -1,0 +1,114 @@
+// tests/lsp_test.zl — End-to-end verification of pure-Zelo `zeloc lsp --batch`.
+
+@link_name("posix_spawn")
+extern "C" fn lsp_t_spawn(
+    pid: MutPtr<i32>,
+    path: Ptr<u8>,
+    fa: Ptr<u8>,
+    attr: Ptr<u8>,
+    argv: Ptr<Ptr<u8> >,
+    envp: Ptr<Ptr<u8> >,
+) -> i32
+
+@link_name("waitpid")
+extern "C" fn lsp_t_waitpid(pid: i32, st: MutPtr<i32>, opt: i32) -> i32
+
+@link_name("unlink")
+extern "C" fn lsp_t_unlink(path: Ptr<u8>) -> i32
+
+@link_name("__zl_get_envp")
+extern "C" fn lsp_t_envp() -> Ptr<Ptr<u8> >
+
+@trusted_rt
+fn lsp_t_run_batch(in_path: Ptr<u8>, out_path: Ptr<u8>) -> i64 {
+    let argv_raw = __zl_c_malloc(64 as u64)
+    let argv = MutPtr<Ptr<u8> >::cast(argv_raw)
+    let p_zeloc = "./build/zeloc".as_ptr()
+    argv.write(0, p_zeloc)
+    argv.write(1, "lsp".as_ptr())
+    argv.write(2, "--batch".as_ptr())
+    argv.write(3, in_path)
+    argv.write(4, "-o".as_ptr())
+    argv.write(5, out_path)
+    argv.write(6, Ptr<u8>::null())
+    let pid_raw = __zl_c_malloc(8 as u64)
+    let pid_p = MutPtr<i32>::cast(pid_raw)
+    let st_p = pid_p.offset(1)
+    pid_p.write(0, 0 as i32)
+    st_p.write(0, 0 as i32)
+    let sp = lsp_t_spawn(pid_p, p_zeloc, Ptr<u8>::null(), Ptr<u8>::null(), argv.as_const(), lsp_t_envp())
+    var rc: i64 = -1
+    if sp == (0 as i32) {
+        let _ = lsp_t_waitpid(pid_p.read(0), st_p, 0 as i32)
+        rc = ((st_p.read(0) as i64) >> 8) & 255
+    }
+    __zl_c_free(pid_raw)
+    __zl_c_free(argv_raw)
+    rc
+}
+
+@trusted_rt
+fn lsp_t_write_str(path: Ptr<u8>, s: str) -> bool {
+    let fd = __zl_c_creat(path, 420 as u32)
+    if fd < (0 as i32) { return false }
+    let _ = __zl_c_write(fd, s.as_ptr(), str_len(s) as u64)
+    let _ = __zl_c_close(fd)
+    true
+}
+
+@trusted_rt
+fn lsp_t_read_all(path: Ptr<u8>) -> str {
+    let fd = __zl_c_open(path, 0 as i32)
+    if fd < (0 as i32) { return "" }
+    let sz = __zl_c_lseek(fd, 0, 2 as i32)
+    let _ = __zl_c_lseek(fd, 0, 0 as i32)
+    if sz <= 0 { let _ = __zl_c_close(fd); return "" }
+    let out = __zl_str_alloc_with_len(sz)
+    let n = __zl_c_read(fd, out, sz as u64)
+    let _ = __zl_c_close(fd)
+    out.write(if n > 0 { n } else { 0 }, 0 as u8)
+    str_from_ptr(out.as_const())
+}
+
+@trusted_rt
+fn lsp_t_rm(path: Ptr<u8>) {
+    let _ = lsp_t_unlink(path)
+}
+
+@trusted_rt
+fn i2s(v: i64) -> str { str_from_ptr(__zl_fmt_i64(v).as_const()) }
+
+fn lsp_frame(json_body: str) -> str {
+    "Content-Length: " + i2s(str_len(json_body)) + "\r\n\r\n" + json_body
+}
+
+fn test_lsp_batch_protocol() {
+    let m_init = lsp_frame("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}")
+    let m_bad = lsp_frame("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/zl_lsp_doc.zl\",\"text\":\"fn bad() -> i64 { unknown_fn() }\\n\"}}}")
+    let m_good = lsp_frame("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/zl_lsp_doc.zl\"},\"contentChanges\":[{\"text\":\"fn sum_arr(a: Slice<i64>) -> i64 {\\n  var s: i64 = 0\\n  for i in 0..a.len() {\\n    s = s + a[i]\\n  }\\n  s\\n}\\n\"}]}}")
+    let m_hov = lsp_frame("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/hover\",\"params\":{\"position\":{\"line\":0,\"character\":4}}}")
+    let m_def = lsp_frame("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/definition\",\"params\":{\"position\":{\"line\":0,\"character\":4}}}")
+    let m_sym = lsp_frame("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"textDocument/documentSymbol\",\"params\":{}}")
+    let m_inlay = lsp_frame("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/inlayHint\",\"params\":{}}")
+    let m_comp = lsp_frame("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"textDocument/completion\",\"params\":{}}")
+    let m_shut = lsp_frame("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"shutdown\",\"params\":null}")
+    let m_exit = lsp_frame("{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}")
+
+    let payload = m_init + m_bad + m_good + m_hov + m_def + m_sym + m_inlay + m_comp + m_shut + m_exit
+    assert(lsp_t_write_str("/tmp/zl_lsp_in.txt".as_ptr(), payload))
+    assert(lsp_t_run_batch("/tmp/zl_lsp_in.txt".as_ptr(), "/tmp/zl_lsp_out.txt".as_ptr()) == 0)
+
+    let out = lsp_t_read_all("/tmp/zl_lsp_out.txt".as_ptr())
+    assert(str_find(out, "\"serverInfo\":{\"name\":\"zeloc-lsp\"", 0) >= 0)
+    assert(str_find(out, "\"code\":\"E0202\"", 0) >= 0)
+    assert(str_find(out, "\"diagnostics\":[]", 0) >= 0)
+    assert(str_find(out, "fn sum_arr(a: Slice<i64>) -> i64", 0) >= 0)
+    assert(str_find(out, "\"name\":\"sum_arr\"", 0) >= 0)
+    assert(str_find(out, "\"kind\":12", 0) >= 0)
+    assert(str_find(out, "\"id\":5,\"result\":[", 0) >= 0)
+    assert(str_find(out, "\"label\":\"sum_arr\"", 0) >= 0)
+    assert(str_find(out, "\"id\":7,\"result\":null", 0) >= 0)
+
+    lsp_t_rm("/tmp/zl_lsp_in.txt".as_ptr())
+    lsp_t_rm("/tmp/zl_lsp_out.txt".as_ptr())
+}

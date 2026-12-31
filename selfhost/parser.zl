@@ -2157,12 +2157,25 @@ fn parse_file_recursive(mut a: ast.Ast, path_sid: i64, entry_dir_sid: i64, mod_p
     let mod_idx = a.mod_path.len
     rt.ibuf_push(mut a.mod_path, path_sid)
     rt.ibuf_push(mut a.mod_prefix, mod_prefix_sid)
+    let prev_diag_mod = a.cur_diag_mod
+    a.cur_diag_mod = mod_idx
 
     var src = rt.buf_new(8192)
-    let nb = rt.read_file_into(tok.str_ptr(a.pool, path_sid), mut src)
+    var nb: i64 = 0
+    if a.has_ovr != 0 && path_sid == a.ovr_path {
+        var oi: i64 = 0
+        while oi < a.ovr_buf.len {
+            rt.buf_push_u8(mut src, rt.buf_get_u8(a.ovr_buf, oi))
+            oi = oi + 1
+        }
+        nb = src.len
+    } else {
+        nb = rt.read_file_into(tok.str_ptr(a.pool, path_sid), mut src)
+    }
     if nb < 0 {
         rt.buf_free(mut src)
         ast.ast_err(mut a, 0, "E0114".as_ptr(), "failed to read source file".as_ptr())
+        a.cur_diag_mod = prev_diag_mod
         return
     }
     var kinds = rt.ibuf_new(512)
@@ -2195,6 +2208,7 @@ fn parse_file_recursive(mut a: ast.Ast, path_sid: i64, entry_dir_sid: i64, mod_p
     rt.ibuf_free(mut starts)
     rt.ibuf_free(mut kinds)
     rt.buf_free(mut src)
+    a.cur_diag_mod = prev_diag_mod
 }
 
 fn parse_program_entry(mut a: ast.Ast, entry_path: Ptr<u8>) with ffi {

@@ -5,7 +5,6 @@ use std.crypto as crypto
 use std.enc as enc
 use std.hash as hash
 use std.json as json
-use std.metal
 use std.sort as sort
 
 struct BoxVal<T> {
@@ -106,21 +105,4 @@ fn test_json_and_swisstable() {
     let j = "{\"id\":42,\"name\":\"zelo\"}"
     assert(json_get_i64(j, "id", -1) == 42)
     assert(json_get_str(j, "name") == "zelo")
-}
-
-fn test_metal4_matmul_f16() {
-    let n: i64 = 64
-    let e = n * n
-    var a = Vec<f16>::zeroed(e)
-    var b = Vec<f16>::zeroed(e)
-    var c = Vec<f32>::zeroed(e)
-    for i in 0..e {
-        a[i] = 1.0 as f16
-        b[i] = 2.0 as f16
-    }
-    gpu_matmul_f16(c, a, b, n, n, n)
-    gpu_sync()
-    // Each output cell = sum_{k=0..63} 1.0 * 2.0 = 128.0
-    assert((c[0] as i64) == 128)
-    assert((c[e - 1] as i64) == 128)
 }

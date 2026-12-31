@@ -83,6 +83,73 @@ fn __zl_sha256_k(t: i64) -> i64 {
 }
 
 @trusted_rt
+fn __zl_sha256_sw_blocks(st: MutPtr<u32>, data: Ptr<u8>, nblocks: i64, ktab: Ptr<u32>) {
+    let w_raw = __zl_c_malloc(256 as u64)
+    let w = MutPtr<u32>::cast(w_raw)
+    var bi: i64 = 0
+    while bi < nblocks {
+        let blk = data.offset(bi * 64)
+        var t: i64 = 0
+        while t < 16 {
+            let b0 = (blk.read(t * 4) as i64) & 255
+            let b1 = (blk.read(t * 4 + 1) as i64) & 255
+            let b2 = (blk.read(t * 4 + 2) as i64) & 255
+            let b3 = (blk.read(t * 4 + 3) as i64) & 255
+            w.write(t, ((b0 << 24) | (b1 << 16) | (b2 << 8) | b3) as u32)
+            t = t + 1
+        }
+        while t < 64 {
+            let w15 = (w.read(t - 15) as i64) & 0xffffffff
+            let w2 = (w.read(t - 2) as i64) & 0xffffffff
+            let s0 = __zl_rotr32(w15, 7) ^ __zl_rotr32(w15, 18) ^ (w15 >> 3)
+            let s1 = __zl_rotr32(w2, 17) ^ __zl_rotr32(w2, 19) ^ (w2 >> 10)
+            let v = (((w.read(t - 16) as i64) + s0 + (w.read(t - 7) as i64) + s1) & 0xffffffff)
+            w.write(t, v as u32)
+            t = t + 1
+        }
+        var a = (st.read(0) as i64) & 0xffffffff
+        var b = (st.read(1) as i64) & 0xffffffff
+        var c = (st.read(2) as i64) & 0xffffffff
+        var d = (st.read(3) as i64) & 0xffffffff
+        var e = (st.read(4) as i64) & 0xffffffff
+        var f = (st.read(5) as i64) & 0xffffffff
+        var g = (st.read(6) as i64) & 0xffffffff
+        var h = (st.read(7) as i64) & 0xffffffff
+        t = 0
+        while t < 64 {
+            let S1 = __zl_rotr32(e, 6) ^ __zl_rotr32(e, 11) ^ __zl_rotr32(e, 25)
+            let ch = (e & f) ^ (((e ^ 0xffffffff) & 0xffffffff) & g)
+            let t1 = (h + S1 + ch + ((ktab.read(t) as i64) & 0xffffffff) + ((w.read(t) as i64) & 0xffffffff)) & 0xffffffff
+            let S0 = __zl_rotr32(a, 2) ^ __zl_rotr32(a, 13) ^ __zl_rotr32(a, 22)
+            let maj = (a & b) ^ (a & c) ^ (b & c)
+            let t2 = (S0 + maj) & 0xffffffff
+            h = g; g = f; f = e; e = (d + t1) & 0xffffffff
+            d = c; c = b; b = a; a = (t1 + t2) & 0xffffffff
+            t = t + 1
+        }
+        st.write(0, (((st.read(0) as i64) + a) & 0xffffffff) as u32)
+        st.write(1, (((st.read(1) as i64) + b) & 0xffffffff) as u32)
+        st.write(2, (((st.read(2) as i64) + c) & 0xffffffff) as u32)
+        st.write(3, (((st.read(3) as i64) + d) & 0xffffffff) as u32)
+        st.write(4, (((st.read(4) as i64) + e) & 0xffffffff) as u32)
+        st.write(5, (((st.read(5) as i64) + f) & 0xffffffff) as u32)
+        st.write(6, (((st.read(6) as i64) + g) & 0xffffffff) as u32)
+        st.write(7, (((st.read(7) as i64) + h) & 0xffffffff) as u32)
+        bi = bi + 1
+    }
+    __zl_c_free(w_raw)
+}
+
+@trusted_rt
+fn __zl_sha256_blocks(st: MutPtr<u32>, data: Ptr<u8>, nblocks: i64, ktab: Ptr<u32>) {
+    if __zl_arch_id() == (0 as i32) {
+        __zl_hw_sha256_arm_blocks(st, data, nblocks, ktab)
+    } else {
+        __zl_sha256_sw_blocks(st, data, nblocks, ktab)
+    }
+}
+
+@trusted_rt
 fn __rt_sha256_into(data: Slice<u8>, mut out32: Slice<u8>) -> i64 {
     if out32.len() < 32 { return -1 }
     let msg_len = data.len()
@@ -107,7 +174,7 @@ fn __rt_sha256_into(data: Slice<u8>, mut out32: Slice<u8>) -> i64 {
 
     let nblocks = msg_len / 64
     if nblocks > 0 {
-        __zl_hw_sha256_arm_blocks(st, data.as_ptr(), nblocks, ktab.as_const())
+        __zl_sha256_blocks(st, data.as_ptr(), nblocks, ktab.as_const())
     }
     let rem = msg_len - nblocks * 64
     let tail = __zl_c_calloc(128 as u64, 1 as u64)
@@ -123,7 +190,7 @@ fn __rt_sha256_into(data: Slice<u8>, mut out32: Slice<u8>) -> i64 {
         tail.write(end_off - 1 - bi, ((bits64 >> (bi * 8)) & 255) as u8)
         bi = bi + 1
     }
-    __zl_hw_sha256_arm_blocks(st, tail.as_const(), pad_blocks, ktab.as_const())
+    __zl_sha256_blocks(st, tail.as_const(), pad_blocks, ktab.as_const())
     __zl_c_free(tail)
     __zl_c_free(k_raw)
 

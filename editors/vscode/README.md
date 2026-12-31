@@ -1,28 +1,22 @@
-# Zelo VS Code Extension (`karosLi/zelo`)
+# Zelo VS Code & Editor LSP Integration (`karosLi/zelo`)
 
-Provides syntax highlighting (`.zl`, `f"..."` interpolation, `trait`/`impl`, `Slice`, `Option`/`Result`/`?`, `enum`/`match`, `Map`, `table`, `shared`, `gpu for`, `@test`/`@bench`) and live multi-file Language Server Protocol integration via `zelo lsp` (multi-file import diagnostics, cross-file Go-to-Definition, context-aware `.` & `::` completion, hover proof witnesses, `/* DBM proved */` inlay hints, and document symbols).
+`zeloc` includes a **100% pure-Zelo Language Server** (`zeloc lsp`) speaking LSP 3.17 over stdio:
 
-## Install from `.vsix` (Recommended)
+- Live diagnostics on `didOpen`, `didChange`, and `didSave` (including unsaved buffer overrides)
+- Hover cards with full typed signatures, capabilities (`with ffi/io/fs/net`), and **Octagon DBM static proof witnesses** (`bounds`, `div!=0`, `non-negative`)
+- Go-to-Definition (`fn`, `struct`, `enum`, `const`, including cross-module imports)
+- Document symbols, completion, and `/* DBM proved: ... */` inlay hints
 
-Download `zelo-vscode-v1.0.0.vsix` from GitHub Releases — or build it locally with zero Node/npm dependencies:
+## VS Code / Cursor (Zero `.js` in Repository)
 
-```sh
-python3 scripts/package_vsix.py --out zelo-vscode-v1.0.0.vsix
-code --install-extension zelo-vscode-v1.0.0.vsix
-```
-
-Or in VS Code / Cursor: open the Extensions sidebar (`Cmd+Shift+X`), click `...` -> **Install from VSIX...**, and choose `zelo-vscode-v1.0.0.vsix`.
-
-## Local Extension Development Host
+Generate a ready-to-load VS Code extension directory on demand:
 
 ```sh
-# 1. Build the Zelo compiler (includes `zelo lsp`)
-cargo build --release
-
-# 2. Install VS Code LSP client dependency and open in Extension Development Host
-cd editors/vscode
-npm install
-code --extensionDevelopmentPath="$PWD" ../..
+./build/zeloc lsp --emit-vscode /tmp/zelo-vscode-lsp
+cd /tmp/zelo-vscode-lsp && npm install vscode-languageclient
+code --extensionDevelopmentPath=/tmp/zelo-vscode-lsp .
 ```
 
-Configure `"zelo.serverPath": "/path/to/zelo"` in VS Code settings if `zelo` is not on your `PATH`.
+## Neovim / Helix / Zed
+
+Point any LSP client at `zeloc lsp` with filetype `zelo` (`.zl`).

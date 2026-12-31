@@ -45,8 +45,13 @@ sh bootstrap/bootstrap.sh --verify
 ./build/zeloc build --release examples/llm/qwen_metal4.zl -o /tmp/zl_qwen
 /tmp/zl_qwen /tmp/zelo_tiny.safetensors /tmp/zelo_tiny_tok.txt "AB" 6 0 0 0
 
-# 5. Direct WebAssembly 1.0 binary output
+# 5. Direct WebAssembly 1.0 binary output & 100k-unit Spatial Wasm interactive demo
 ./build/zeloc build --target wasm32 examples/wasm_ui_showcase.zl -o /tmp/ui.wasm
+./build/zeloc run --release examples/spatial_sim_server.zl -- --headless
+
+# 6. Pure-Zelo Language Server (stdio LSP 3.17) & Linux cross-target ELF64 object emit
+./build/zeloc lsp --emit-vscode /tmp/zelo-vscode-lsp
+./build/zeloc build --release --emit-obj --target linux-x64 examples/tail_lcg.zl -o /tmp/tail_lcg_x64.o
 ```
 
 ---

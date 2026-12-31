@@ -912,11 +912,11 @@ fn emit_module_wasm(a: ast.Ast, mut out: RtByteBuf) with ffi {
         rt.buf_free(mut sec_fn)
     }
 
-    // 5. Memory Section (1 memory, min 16 pages = 1 MiB)
+    // 5. Memory Section (1 memory, min 128 pages = 8 MiB)
     var sec_mem = rt.buf_new(16)
     emit_uleb128(mut sec_mem, 1)
     emit_u8(mut sec_mem, 0x00) // flags: no max
-    emit_uleb128(mut sec_mem, 16)
+    emit_uleb128(mut sec_mem, 128)
     emit_section(mut out, 5, sec_mem)
     rt.buf_free(mut sec_mem)
 

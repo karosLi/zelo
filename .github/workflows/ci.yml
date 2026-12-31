@@ -33,8 +33,35 @@ jobs:
           ./build/zeloc run --release examples/sidra_showcase.zl
           ./build/zeloc check examples/gpu_fp16_shared.zl
           ./build/zeloc build --target wasm32 examples/wasm_ui_showcase.zl -o /tmp/zelo_ci.wasm
+          ./build/zeloc build --target wasm32 examples/spatial_sim_wasm.zl -o /tmp/zelo_spatial_ci.wasm
           ./build/zeloc check examples/llm/qwen_metal4.zl
           ./build/zeloc check examples/llm/openai_server.zl
           ./build/zeloc check benches/pure_zelo_bench.zl
           ./build/zeloc check benches/game_compute_bench.zl
           sh -n bootstrap/bootstrap.sh
+
+  linux-x64:
+    name: Linux x86-64 (Pure-Zelo Portable Self-Host Fixed Point)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Clang & LLVM
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm-dev libllvm18
+      - name: Verify three-stage self-hosting fixed point (0% Rust, 0% C, 0% ObjC)
+        run: sh bootstrap/bootstrap.sh --verify
+      - name: Run mechanical architecture gate
+        run: ./build/zeloc arch --enforce
+      - name: Run pure-Zelo test suites (JIT & release AOT)
+        run: |
+          ./build/zeloc test --no-cache tests/
+          ./build/zeloc test --release --no-cache tests/
+      - name: Verify CPU examples & Wasm32 emitter
+        run: |
+          ./build/zeloc run --release examples/tail_lcg.zl
+          ./build/zeloc run --release examples/octagon_generics.zl
+          ./build/zeloc run --release examples/sidra_showcase.zl
+          ./build/zeloc build --target wasm32 examples/wasm_ui_showcase.zl -o /tmp/zelo_ci_lin.wasm
+          ./build/zeloc build --target wasm32 examples/spatial_sim_wasm.zl -o /tmp/zelo_spatial_lin.wasm
+          ./build/zeloc run --release examples/spatial_sim_server.zl -- --headless

@@ -102,14 +102,22 @@ fn __zl_http_parse_clen(buf: Ptr<u8>, hdr_end: i64) -> i64 {
 fn http_listen(port: i64) -> i64 with net.Listen {
     let fd = __zl_c_socket(2 as i32, 1 as i32, 0 as i32)
     if fd < (0 as i32) { return -1 }
+    let is_lin = __zl_is_linux()
     let opt_raw = __zl_c_malloc(4 as u64)
     MutPtr<i32>::cast(opt_raw).write(0, 1 as i32)
-    let _ = __zl_c_setsockopt(fd, 65535 as i32, 4 as i32, opt_raw.as_const(), 4 as u32)
+    let sol: i32 = if is_lin { 1 as i32 } else { 65535 as i32 }
+    let optn: i32 = if is_lin { 2 as i32 } else { 4 as i32 }
+    let _ = __zl_c_setsockopt(fd, sol, optn, opt_raw.as_const(), 4 as u32)
     __zl_c_free(opt_raw)
 
     let addr = __zl_c_calloc(16 as u64, 1 as u64)
-    addr.write(0, 16 as u8)
-    addr.write(1, 2 as u8)
+    if is_lin {
+        addr.write(0, 2 as u8)
+        addr.write(1, 0 as u8)
+    } else {
+        addr.write(0, 16 as u8)
+        addr.write(1, 2 as u8)
+    }
     addr.write(2, ((port >> 8) & 255) as u8)
     addr.write(3, (port & 255) as u8)
     // Bind 127.0.0.1
@@ -257,6 +265,26 @@ fn http_respond(conn_id: i64, status: i64, content_type: str, body: str) -> i64 
 }
 
 @trusted_rt
+fn http_respond_bytes(conn_id: i64, status: i64, content_type: str, body: Slice<u8>) -> i64 with net.Listen {
+    let slot = conn_id - 1
+    if slot < 0 || slot >= 64 { return -1 }
+    let tbl = __zl_http_state_ptr()
+    let fd_tag = tbl.read(slot * 4)
+    if fd_tag <= 0 { return -1 }
+    let fd = (fd_tag - 1) as i32
+    let blen = body.len()
+    let reason = if status == 200 { "OK" } else if status == 404 { "Not Found" } else if status == 400 { "Bad Request" } else { "Status" }
+    let hdr = "HTTP/1.1 " + __zl_str_from_i64(status) + " " + reason + "\r\nContent-Type: " + content_type + "\r\nContent-Length: " + __zl_str_from_i64(blen) + "\r\nConnection: close\r\n\r\n"
+    let _ = __zl_http_write_all(fd, hdr.as_ptr(), str_len(hdr.as_ptr()))
+    if blen > 0 {
+        let _ = __zl_http_write_all(fd, body.as_ptr(), blen)
+    }
+    let _ = __zl_c_close(fd)
+    tbl.write(slot * 4, 0)
+    0
+}
+
+@trusted_rt
 fn __zl_str_from_i64(v: i64) -> str {
     let p = __zl_fmt_i64(v)
     str_from_ptr(p.as_const())
@@ -312,8 +340,13 @@ fn http_post_local(port: i64, path: str, body: str) -> str with net.Connect {
     let fd = __zl_c_socket(2 as i32, 1 as i32, 0 as i32)
     if fd < (0 as i32) { return "" }
     let addr = __zl_c_calloc(16 as u64, 1 as u64)
-    addr.write(0, 16 as u8)
-    addr.write(1, 2 as u8)
+    if __zl_is_linux() {
+        addr.write(0, 2 as u8)
+        addr.write(1, 0 as u8)
+    } else {
+        addr.write(0, 16 as u8)
+        addr.write(1, 2 as u8)
+    }
     addr.write(2, ((port >> 8) & 255) as u8)
     addr.write(3, (port & 255) as u8)
     addr.write(4, 127 as u8)
@@ -359,6 +392,7 @@ fn std_http__req_method(conn_id: i64) -> str with net.Listen { http_req_method(c
 fn std_http__req_path(conn_id: i64) -> str with net.Listen { http_req_path(conn_id) }
 fn std_http__req_body(conn_id: i64) -> str with net.Listen { http_req_body(conn_id) }
 fn std_http__respond(conn_id: i64, status: i64, content_type: str, body: str) -> i64 with net.Listen { http_respond(conn_id, status, content_type, body) }
+fn std_http__respond_bytes(conn_id: i64, status: i64, content_type: str, body: Slice<u8>) -> i64 with net.Listen { http_respond_bytes(conn_id, status, content_type, body) }
 fn std_http__sse_begin(conn_id: i64) -> i64 with net.Listen { http_sse_begin(conn_id) }
 fn std_http__sse_send(conn_id: i64, data: str) -> i64 with net.Listen { http_sse_send(conn_id, data) }
 fn std_http__sse_end(conn_id: i64) -> i64 with net.Listen { http_sse_end(conn_id) }

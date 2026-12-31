@@ -55,10 +55,29 @@ extern "C" fn __zl_c_snprintf_f64(buf: MutPtr<u8>, sz: u64, fmt: Ptr<u8>, v: f64
 @link_name("exit")
 extern "C" fn __zl_c_exit(code: i32)
 
-@link_name("_NSGetArgc")
-extern "C" fn __zl_c_ns_get_argc() -> Ptr<i32>
-@link_name("_NSGetArgv")
-extern "C" fn __zl_c_ns_get_argv() -> Ptr<Ptr<Ptr<u8>>>
+@link_name("__zl_get_argc")
+extern "C" fn __zl_get_argc() -> i32
+@link_name("__zl_get_argv")
+extern "C" fn __zl_get_argv() -> Ptr<Ptr<u8>>
+@link_name("__zl_arch_id")
+extern "C" fn __zl_arch_id() -> i32
+@link_name("__zl_host_cache_ptr")
+extern "C" fn __zl_host_cache_ptr() -> MutPtr<i64>
+@link_name("uname")
+extern "C" fn __zl_c_uname(buf: MutPtr<u8>) -> i32
+@trusted_rt
+fn __zl_is_linux() -> bool {
+    let slot = __zl_host_cache_ptr()
+    let c = slot.read(1)
+    if c != 0 { return c == 2 }
+    let buf = __zl_c_calloc(2048 as u64, 1 as u64)
+    if buf.is_null() { return false }
+    let _ = __zl_c_uname(buf)
+    let is_lin = ((buf.read(0) as i64) & 255) == 76
+    __zl_c_free(buf)
+    slot.write(1, if is_lin { 2 } else { 1 })
+    is_lin
+}
 @link_name("clock_gettime")
 extern "C" fn __zl_c_clock_gettime(clk_id: i32, tp: MutPtr<i64>) -> i32
 @link_name("sqrt")
@@ -1004,49 +1023,31 @@ fn __rt_str_to_u8_vec(s: str) -> Vec<u8> {
 // ============================================================================
 
 @trusted_rt
-fn arg_count() -> i64 {
-    let p = __zl_c_ns_get_argc()
-    if p.is_null() { return 0 }
-    p.read(0) as i64
-}
-
+fn arg_count() -> i64 { __zl_get_argc() as i64 }
 @trusted_rt
 fn arg_str(idx: i64) -> str {
-    let argc = arg_count()
-    if idx < 0 || idx >= argc {
-        return ""
-    }
-    let argv_pp = __zl_c_ns_get_argv()
-    if argv_pp.is_null() { return "" }
-    let argv = argv_pp.read(0)
+    if idx < 0 || idx >= arg_count() { return "" }
+    let argv = __zl_get_argv()
     if argv.is_null() { return "" }
     let raw = argv.read(idx)
     if raw.is_null() { return "" }
     let n = __zl_c_strlen(raw) as i64
     let dst = __zl_str_alloc_with_len(n)
-    if n > 0 {
-        let _ = __zl_c_memcpy(dst, raw, n as u64)
-    }
+    if n > 0 { let _ = __zl_c_memcpy(dst, raw, n as u64) }
     dst.write(n, 0 as u8)
     str_from_ptr(dst.as_const())
 }
-
 @trusted_rt
-fn arg_i64(idx: i64) -> i64 {
-    let s = arg_str(idx)
-    str_to_i64(s.as_ptr())
-}
-
+fn arg_i64(idx: i64) -> i64 { str_to_i64(arg_str(idx).as_ptr()) }
 @trusted_rt
 fn clock_ns() -> i64 {
     let raw = __zl_c_malloc(16 as u64)
     if raw.is_null() { return 0 }
     let tp = MutPtr<i64>::cast(raw)
-    tp.write(0, 0)
-    tp.write(1, 0)
-    let rc = __zl_c_clock_gettime(6 as i32, tp)
-    let sec = tp.read(0)
-    let nsec = tp.read(1)
+    tp.write(0, 0); tp.write(1, 0)
+    let clk_id: i32 = if __zl_is_linux() { 1 as i32 } else { 6 as i32 }
+    let rc = __zl_c_clock_gettime(clk_id, tp)
+    let sec = tp.read(0); let nsec = tp.read(1)
     __zl_c_free(raw)
     if rc != (0 as i32) { return 0 }
     sec * 1000000000 + nsec

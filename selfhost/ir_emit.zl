@@ -3279,13 +3279,23 @@ fn emit_stmt(mut e: irb.Emitter, a: ast.Ast, nid: i64) with ffi {
         if n_locs > 0 { irb.push_tval(mut e.body, ctx_slot) } else { rt.buf_push_str(mut e.body, "null") }
         rt.buf_push_str(mut e.body, ", ptr ")
         irb.push_tval(mut e.body, hp3)
-        rt.buf_push_str(mut e.body, "\n  call void @dispatch_apply_f(i64 ")
-        irb.push_tval(mut e.body, nchunks)
-        rt.buf_push_str(mut e.body, ", ptr null, ptr ")
-        irb.push_tval(mut e.body, hdr)
-        rt.buf_push_str(mut e.body, ", ptr @__zl_par_w_")
-        rt.buf_push_i64_dec(mut e.body, pid)
-        rt.buf_push_str(mut e.body, ")\n  br label %")
+        if a.target_os == 0 {
+            rt.buf_push_str(mut e.body, "\n  call void @dispatch_apply_f(i64 ")
+            irb.push_tval(mut e.body, nchunks)
+            rt.buf_push_str(mut e.body, ", ptr null, ptr ")
+            irb.push_tval(mut e.body, hdr)
+            rt.buf_push_str(mut e.body, ", ptr @__zl_par_w_")
+            rt.buf_push_i64_dec(mut e.body, pid)
+            rt.buf_push_str(mut e.body, ")\n  br label %")
+        } else {
+            rt.buf_push_str(mut e.body, "\n  call void @__zl_par_dispatch(i64 ")
+            irb.push_tval(mut e.body, nchunks)
+            rt.buf_push_str(mut e.body, ", ptr ")
+            irb.push_tval(mut e.body, hdr)
+            rt.buf_push_str(mut e.body, ", ptr @__zl_par_w_")
+            rt.buf_push_i64_dec(mut e.body, pid)
+            rt.buf_push_str(mut e.body, ")\n  br label %")
+        }
         irb.push_bb_label(mut e.body, done_bb)
         rt.buf_push_str(mut e.body, "\n")
 

@@ -1,0 +1,255 @@
+// examples/spatial_sim_server.zl — 100k-Unit Real-Time Spatial Simulation WebAssembly Server.
+// Pure-Zelo HTTP server compiling `examples/spatial_sim_wasm.zl` -> `.wasm` on demand
+// and serving an interactive dark-mode 512x512 Canvas + Wasm demo (or `--headless` verification).
+
+use std.fs as fs
+use std.http as http
+use std.spatial as spatial
+use std.time as time
+
+@link_name("posix_spawn")
+extern "C" fn ss_spawn(
+    pid: MutPtr<i32>,
+    path: Ptr<u8>,
+    fa: Ptr<u8>,
+    attr: Ptr<u8>,
+    argv: Ptr<Ptr<u8> >,
+    envp: Ptr<Ptr<u8> >,
+) -> i32
+
+@link_name("waitpid")
+extern "C" fn ss_waitpid(pid: i32, st: MutPtr<i32>, opt: i32) -> i32
+
+@link_name("__zl_get_envp")
+extern "C" fn ss_envp() -> Ptr<Ptr<u8> >
+
+@trusted_rt
+fn int_to_str(v: i64) -> str { str_from_ptr(__zl_fmt_i64(v).as_const()) }
+
+@trusted_rt
+fn compile_spatial_wasm(out_path: str) -> bool {
+    let zeloc = "./build/zeloc".as_ptr()
+    let argv_raw = __zl_c_malloc(64 as u64)
+    let argv = MutPtr<Ptr<u8> >::cast(argv_raw)
+    argv.write(0, zeloc)
+    argv.write(1, "build".as_ptr())
+    argv.write(2, "--target".as_ptr())
+    argv.write(3, "wasm32".as_ptr())
+    argv.write(4, "examples/spatial_sim_wasm.zl".as_ptr())
+    argv.write(5, "-o".as_ptr())
+    argv.write(6, out_path.as_ptr())
+    argv.write(7, Ptr<u8>::null())
+    let pid_raw = __zl_c_malloc(8 as u64)
+    let pid_p = MutPtr<i32>::cast(pid_raw)
+    let st_p = pid_p.offset(1)
+    pid_p.write(0, 0 as i32)
+    st_p.write(0, 0 as i32)
+    let sp = ss_spawn(pid_p, zeloc, Ptr<u8>::null(), Ptr<u8>::null(), argv.as_const(), ss_envp())
+    var ok = false
+    if sp == (0 as i32) {
+        let _ = ss_waitpid(pid_p.read(0), st_p, 0 as i32)
+        ok = (((st_p.read(0) as i64) >> 8) & 255) == 0
+    }
+    __zl_c_free(pid_raw)
+    __zl_c_free(argv_raw)
+    ok
+}
+
+fn wasm_contains_ascii(bytes: Vec<u8>, needle: str) -> bool {
+    let n = bytes.len()
+    let m = str_len(needle)
+    if m <= 0 || m > n { return false }
+    var i: i64 = 0
+    while i <= n - m {
+        if (bytes[i] as i64) == str_byte_at(needle, 0) {
+            var ok = true
+            var j: i64 = 1
+            while j < m {
+                if (bytes[i + j] as i64) != str_byte_at(needle, j) { ok = false; break }
+                j = j + 1
+            }
+            if ok { return true }
+        }
+        i = i + 1
+    }
+    false
+}
+
+fn run_headless_verify(wasm_bytes: Vec<u8>) -> i64 with io {
+    if wasm_bytes.len() < 64 || wasm_bytes.len() > 65536 {
+        println_str("FAIL: unexpected wasm binary size")
+        return 1
+    }
+    if (wasm_bytes[0] as i64) != 0 || (wasm_bytes[1] as i64) != 97
+        || (wasm_bytes[2] as i64) != 115 || (wasm_bytes[3] as i64) != 109 {
+        println_str("FAIL: bad wasm magic")
+        return 1
+    }
+    if !wasm_contains_ascii(wasm_bytes, "sim_init")
+        || !wasm_contains_ascii(wasm_bytes, "sim_step")
+        || !wasm_contains_ascii(wasm_bytes, "sim_query_nearest")
+        || !wasm_contains_ascii(wasm_bytes, "sim_render") {
+        println_str("FAIL: missing expected wasm exports")
+        return 1
+    }
+
+    // Native 100k-unit DynamicGrid2D verification & perf snapshot
+    let n: i64 = 100000
+    var xs = Vec<i64>::zeroed(n)
+    var ys = Vec<i64>::zeroed(n)
+    var teams = Vec<i64>::zeroed(n)
+    var packed = Vec<i64>::zeroed(n)
+    var rng: i64 = 987654321
+    for i in 0..n {
+        rng = (rng * 1103515245 + 12345) & 0x7fffffff
+        let x = rng % 512
+        rng = (rng * 1103515245 + 12345) & 0x7fffffff
+        let y = rng % 512
+        let t = i & 1
+        xs[i] = x
+        ys[i] = y
+        teams[i] = t
+        packed[i] = spatial.pack_unit(x, y, t, 100)
+    }
+
+    var grid = spatial.dynamic_grid_i16(2, 6, n)
+    grid.reset_from_packed(packed.as_slice())
+    let t0 = time.now_ns()
+    for tick in 0..10 {
+        for m in 0..1000 {
+            let ui = (tick * 997 + m * 37) % n
+            let nx = (xs[ui] + 1) & 511
+            let ny = (ys[ui] + 1) & 511
+            xs[ui] = nx
+            ys[ui] = ny
+            let row = spatial.pack_unit(nx, ny, teams[ui], 100)
+            packed[ui] = row
+            grid.upsert_packed(ui, row)
+        }
+    }
+    let t1 = time.now_ns()
+    var hit_sum: i64 = 0
+    for q in 0..128 {
+        let qx = (q * 13 + 7) & 511
+        let qy = (q * 29 + 11) & 511
+        let hit = grid.query_packed(qx, qy, q & 1)
+        hit_sum = hit_sum + hit.idx
+    }
+    let t2 = time.now_ns()
+
+    // Brute-force parity check on query (200, 300), team 1
+    let ghit = grid.query_packed(200, 300, 1)
+    var bf_d2: i64 = 9223372036854775807
+    var bf_idx: i64 = -1
+    for i in 0..n {
+        if teams[i] == 1 {
+            let dx = xs[i] - 200
+            let dy = ys[i] - 300
+            let d2 = dx * dx + dy * dy
+            if d2 < bf_d2 || (d2 == bf_d2 && i < bf_idx) {
+                bf_d2 = d2
+                bf_idx = i
+            }
+        }
+    }
+    if ghit.idx != bf_idx || ghit.d2 != bf_d2 {
+        println_str("FAIL: DynamicGrid2D nearest-neighbor mismatch vs brute force")
+        return 1
+    }
+    println_str("PASS spatial_sim_wasm bytes=" + int_to_str(wasm_bytes.len())
+        + " tick_us=" + int_to_str((t1 - t0) / 10000)
+        + " q128_us=" + int_to_str((t2 - t1) / 1000)
+        + " exact_idx=" + int_to_str(bf_idx)
+        + " hit_sum=" + int_to_str(hit_sum))
+    0
+}
+
+fn build_index_html() -> str {
+    "<!doctype html><html><head><meta charset='utf-8'><title>Zelo 100k Spatial Wasm</title>"
+    + "<style>body{margin:0;background:#070b14;color:#e5eefc;font:13px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;display:flex;flex-direction:column;align-items:center;padding:18px;gap:12px}"
+    + "h1{margin:0;font-size:15px;letter-spacing:.08em;color:#7df9ff}.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}"
+    + "button{background:#121b2f;color:#e5eefc;border:1px solid #2a3a5e;border-radius:6px;padding:5px 10px;cursor:pointer;font:inherit}"
+    + "button.on{background:#163b52;border-color:#53d8fb;color:#7df9ff}"
+    + "canvas{border:1px solid #233252;border-radius:8px;box-shadow:0 0 32px rgba(32,128,255,.18);cursor:crosshair}"
+    + "#hud{background:#0d1424;border:1px solid #1f2d4a;border-radius:6px;padding:6px 12px;color:#9fc2f8}</style></head>"
+    + "<body><h1>ZELO v0.4.0 &middot; 100,000-UNIT SPATIAL WASM (ZERO-LLVM)</h1>"
+    + "<div class='row'>"
+    + "<button id='u25'>25k</button><button id='u50'>50k</button><button id='u100' class='on'>100k</button>"
+    + "<button id='m0' class='on'>Target Lock</button><button id='m1'>Vortex</button><button id='m2'>Shockwave</button>"
+    + "</div><canvas id='cv' width='512' height='512'></canvas><div id='hud'>loading /sim.wasm...</div>"
+    + "<script>(async()=>{"
+    + "const res=await fetch('/sim.wasm');const buf=await res.arrayBuffer();"
+    + "const {instance}=await WebAssembly.instantiate(buf,{});const ex=instance.exports;"
+    + "let n=100000,mode=0,qx=256,qy=256,frames=0,fps=0,last=performance.now();"
+    + "ex.sim_init(n,133742);const cv=document.getElementById('cv'),ctx=cv.getContext('2d');"
+    + "const fb=new Uint8ClampedArray(ex.memory.buffer,ex.sim_fb_ptr(),512*512*4);"
+    + "const st=new Int32Array(ex.memory.buffer,ex.sim_stats_ptr(),8);"
+    + "const img=new ImageData(fb,512,512);"
+    + "cv.addEventListener('mousemove',e=>{const r=cv.getBoundingClientRect();qx=((e.clientX-r.left)|0)&511;qy=((e.clientY-r.top)|0)&511;});"
+    + "const setN=(k,id)=>{n=k;ex.sim_init(n,133742);['u25','u50','u100'].forEach(x=>document.getElementById(x).classList.toggle('on',x===id));};"
+    + "const setM=(k,id)=>{mode=k;['m0','m1','m2'].forEach(x=>document.getElementById(x).classList.toggle('on',x===id));};"
+    + "document.getElementById('u25').onclick=()=>setN(25000,'u25');document.getElementById('u50').onclick=()=>setN(50000,'u50');document.getElementById('u100').onclick=()=>setN(100000,'u100');"
+    + "document.getElementById('m0').onclick=()=>setM(0,'m0');document.getElementById('m1').onclick=()=>setM(1,'m1');document.getElementById('m2').onclick=()=>setM(2,'m2');"
+    + "const hud=document.getElementById('hud');"
+    + "function frame(){const t0=performance.now();ex.sim_step(qx,qy,mode);const t1=performance.now();"
+    + "const hit=ex.sim_query_nearest(qx,qy,1);const t2=performance.now();ex.sim_render(qx,qy,hit);"
+    + "ctx.putImageData(img,0,0);frames++;const now=performance.now();if(now-last>=500){fps=(frames*1000/(now-last))|0;frames=0;last=now;}"
+    + "hud.textContent=`units=${n} fps=${fps} step=${(t1-t0).toFixed(2)}ms query=${((t2-t1)*1000).toFixed(1)}us hit=#${hit} scanned=${st[5]}/${n} cells=${st[4]}`;"
+    + "window.__zeloStats={n,hit,scanned:st[5],cells:st[4],tick:st[1],chk:st[6]};requestAnimationFrame(frame);}requestAnimationFrame(frame);"
+    + "})();</script></body></html>"
+}
+
+fn main() -> i64 with fs, io, net {
+    let wasm_path = "/tmp/zelo_spatial_sim.wasm"
+    if !compile_spatial_wasm(wasm_path) {
+        println_str("error: failed to compile examples/spatial_sim_wasm.zl")
+        return 1
+    }
+    let wasm_bytes = fs.read_u8_all(wasm_path)
+    var headless = false
+    var port: i64 = 8080
+    var max_reqs: i64 = 0
+    let ac = arg_count()
+    var i: i64 = 1
+    while i < ac {
+        let a = arg_str(i)
+        if a == "--headless" {
+            headless = true
+        } else if a == "--max-reqs" && i + 1 < ac {
+            max_reqs = str_to_i64(arg_str(i + 1).as_ptr())
+            i = i + 1
+        } else {
+            let p = str_to_i64(a.as_ptr())
+            if p > 0 { port = p }
+        }
+        i = i + 1
+    }
+    if headless {
+        return run_headless_verify(wasm_bytes)
+    }
+
+    let srv = http.listen(port)
+    if srv < 0 {
+        println_str("error: failed to listen on port " + int_to_str(port))
+        return 1
+    }
+    let actual_port = http.local_port(srv)
+    println_str("Zelo 100k Spatial Wasm listening at http://127.0.0.1:" + int_to_str(actual_port) + "/")
+    let html = build_index_html()
+    var served: i64 = 0
+    while max_reqs == 0 || served < max_reqs {
+        let conn = http.accept(srv)
+        if conn < 0 { break }
+        let path = http.req_path(conn)
+        if path == "/sim.wasm" {
+            let _ = http.respond_bytes(conn, 200, "application/wasm", wasm_bytes.as_slice())
+        } else if path == "/health" {
+            let _ = http.respond(conn, 200, "application/json", "{\"ok\":true,\"units\":100000}")
+        } else {
+            let _ = http.respond(conn, 200, "text/html; charset=utf-8", html)
+        }
+        served = served + 1
+    }
+    let _ = http.close(srv)
+    0
+}

@@ -11,8 +11,9 @@ use ./arm64_emit as arm64_emit
 use ./llvm_c as llvm_c
 use ./tools as tools
 use ./arch as arch
+use ./lsp as lsp
 
-// Stage 2 Pure-Zelo Self-Hosting Compiler CLI (`zeloc` v0.3.0).
+// Stage 2 Pure-Zelo Self-Hosting Compiler CLI (`zeloc` v0.4.0).
 // Features:
 //   - Large-struct const-ptr ABI & dead-function reachability pruning
 //   - 2-tier stat-manifest + content-addressed artifact cache (APFS clonefile)
@@ -54,6 +55,74 @@ fn link_object_files_multi(
     obj_ptrs: RtI64Buf,
     out_path: Ptr<u8>,
 ) -> i64 with ffi {
+    if a.target_os == 1 {
+        let cc_env = rt.getenv_cstr("CC".as_ptr())
+        let cc_prog = if !cc_env.is_null() && rt.cstr_len(cc_env) > 0 { cc_env } else { "/usr/bin/cc".as_ptr() }
+        var argv_buf = rt.buf_new(512 + obj_ptrs.len * 8 + a.link_libs.len * 16)
+        argv_push(mut argv_buf, cc_prog)
+        argv_push(mut argv_buf, "-Wl,--gc-sections".as_ptr())
+        argv_push(mut argv_buf, "-Wl,--build-id=sha1".as_ptr())
+        argv_push(mut argv_buf, "-s".as_ptr())
+        argv_push(mut argv_buf, "-o".as_ptr())
+        argv_push(mut argv_buf, out_path)
+        var oi: i64 = 0
+        while oi < obj_ptrs.len {
+            argv_push(mut argv_buf, Ptr<u8>::from_addr(rt.ibuf_get(obj_ptrs, oi) as u64))
+            oi = oi + 1
+        }
+        var flags_store = rt.ibuf_new(8)
+        var li: i64 = 0
+        while li < a.link_libs.len {
+            let lib_sid = rt.ibuf_get(a.link_libs, li)
+            let lib_ptr = tok.str_ptr(a.pool, lib_sid)
+            let lib_len = tok.str_len(a.pool, lib_sid)
+            if lib_len > 0 {
+                let first = (lib_ptr.read(0) as i64) & 255
+                if lib_len == 4 && first == 76
+                    && ((lib_ptr.read(1) as i64) & 255) == 76
+                    && ((lib_ptr.read(2) as i64) & 255) == 86
+                    && ((lib_ptr.read(3) as i64) & 255) == 77 {
+                    var lp = rt.buf_new(128)
+                    if llvm_c.resolve_llvm_lib_path(mut lp) {
+                        rt.ibuf_push(mut flags_store, lp.data.addr())
+                        argv_push(mut argv_buf, lp.data.as_const())
+                    } else {
+                        rt.buf_free(mut lp)
+                        argv_push(mut argv_buf, "-lLLVM".as_ptr())
+                    }
+                } else if lib_len > 10 && first == 102
+                    && ((lib_ptr.read(1) as i64) & 255) == 114
+                    && ((lib_ptr.read(2) as i64) & 255) == 97
+                    && ((lib_ptr.read(9) as i64) & 255) == 58 {
+                    let _ = 0
+                } else if first == 47 {
+                    argv_push(mut argv_buf, lib_ptr)
+                } else {
+                    var flag = rt.buf_new(lib_len + 4)
+                    rt.buf_push_str(mut flag, "-l")
+                    rt.buf_push_cstr(mut flag, lib_ptr)
+                    rt.buf_push_u8(mut flag, 0 as u8)
+                    rt.ibuf_push(mut flags_store, flag.data.addr())
+                    argv_push(mut argv_buf, flag.data.as_const())
+                }
+            }
+            li = li + 1
+        }
+        argv_push(mut argv_buf, "-lpthread".as_ptr())
+        argv_push(mut argv_buf, "-ldl".as_ptr())
+        argv_push(mut argv_buf, "-lm".as_ptr())
+        argv_push(mut argv_buf, Ptr<u8>::null())
+        let rc = rt.spawn_wait(cc_prog, Ptr<Ptr<u8> >::cast(argv_buf.data.as_const()))
+        var fi: i64 = 0
+        while fi < flags_store.len {
+            rt.free_u8(MutPtr<u8>::from_addr(rt.ibuf_get(flags_store, fi) as u64))
+            fi = fi + 1
+        }
+        rt.ibuf_free(mut flags_store)
+        rt.buf_free(mut argv_buf)
+        return rc
+    }
+
     let sdk = find_macos_sdk()
     let ld_prog = "/usr/bin/ld".as_ptr()
 
@@ -87,7 +156,19 @@ fn link_object_files_multi(
         let lib_len = tok.str_len(a.pool, lib_sid)
         if lib_len > 0 {
             let first = (lib_ptr.read(0) as i64) & 255
-            if lib_len > 10 && first == 102
+            if lib_len == 4 && first == 76
+                && ((lib_ptr.read(1) as i64) & 255) == 76
+                && ((lib_ptr.read(2) as i64) & 255) == 86
+                && ((lib_ptr.read(3) as i64) & 255) == 77 {
+                var lp = rt.buf_new(128)
+                if llvm_c.resolve_llvm_lib_path(mut lp) {
+                    rt.ibuf_push(mut flags_store, lp.data.addr())
+                    argv_push(mut argv_buf, lp.data.as_const())
+                } else {
+                    rt.buf_free(mut lp)
+                    argv_push(mut argv_buf, "-lLLVM".as_ptr())
+                }
+            } else if lib_len > 10 && first == 102
                 && ((lib_ptr.read(1) as i64) & 255) == 114
                 && ((lib_ptr.read(2) as i64) & 255) == 97
                 && ((lib_ptr.read(3) as i64) & 255) == 109
@@ -119,6 +200,11 @@ fn link_object_files_multi(
 
     let argv_ptr = Ptr<Ptr<u8> >::cast(argv_buf.data.as_const())
     let rc = rt.spawn_wait(ld_prog, argv_ptr)
+    var fi: i64 = 0
+    while fi < flags_store.len {
+        rt.free_u8(MutPtr<u8>::from_addr(rt.ibuf_get(flags_store, fi) as u64))
+        fi = fi + 1
+    }
     rt.ibuf_free(mut flags_store)
     rt.buf_free(mut argv_buf)
     rc
@@ -151,7 +237,7 @@ fn is_env_no_cache() -> bool with ffi {
 
 fn hash_compiler_fingerprint(st4: MutPtr<u64>, mode_tag: i64) with ffi {
     rt.hash256_init(st4)
-    let ver = "zeloc-v0.3.0-tls-arm64-jit".as_ptr()
+    let ver = "zeloc-v0.4.0-xplat-lsp-wasm".as_ptr()
     rt.hash256_update(st4, ver, rt.cstr_len(ver))
     rt.hash256_u64(st4, mode_tag as u64)
     var st_info = rt.buf_new(32)
@@ -631,10 +717,23 @@ fn print_usage() with ffi {
     rt.println_s("  zeloc check <input.zl>")
     rt.println_s("  zeloc proofs <input.zl>")
     rt.println_s("  zeloc fmt [--check] <file.zl>")
+    rt.println_s("  zeloc lsp [--batch <in> -o <out> | --emit-vscode <dir>]")
     rt.println_s("  zeloc test [--dev|--release] [--no-cache] [--backend auto|arm64|llvm] <file_or_dir> [...]")
-    rt.println_s("  zeloc emit-ir [--no-alg-opt] <input.zl> [-o <out.ll>]")
-    rt.println_s("  zeloc build [--release|--dev] [--no-cache] [--no-alg-opt] [--lto] [--no-c-runtime] [--target wasm32] <input.zl> -o <out>")
-    rt.println_s("  zeloc run [--release|--dev] [--no-cache] [--no-alg-opt] [--backend auto|arm64|llvm] <input.zl> [--] [args...]")
+    rt.println_s("  zeloc emit-ir [--portable] [--target host|macos-arm64|linux-x64|linux-arm64] <input.zl> [-o <out.ll>]")
+    rt.println_s("  zeloc build [--release|--dev] [--no-cache] [--lto] [--emit-obj] [--no-c-runtime] [--target host|macos-arm64|linux-x64|linux-arm64|wasm32] <input.zl> -o <out>")
+    rt.println_s("  zeloc run [--release|--dev] [--no-cache] [--backend auto|arm64|llvm] <input.zl> [--] [args...]")
+}
+
+fn target_triple_for(os_id: i64, arch_id: i64) -> Ptr<u8> with ffi {
+    if os_id == 1 && arch_id == 1 { return "x86_64-unknown-linux-gnu".as_ptr() }
+    if os_id == 1 && arch_id == 0 { return "aarch64-unknown-linux-gnu".as_ptr() }
+    if os_id == 0 && arch_id == 0 { return "arm64-apple-macosx26.0.0".as_ptr() }
+    Ptr<u8>::null()
+}
+
+fn apply_host_target(mut a: ast.Ast) with ffi {
+    a.target_os = rt.host_os()
+    a.target_arch = rt.host_arch()
 }
 
 fn run_test_file_with_backend(
@@ -644,9 +743,30 @@ fn run_test_file_with_backend(
     backend_mode: i64,
     is_batch: bool,
 ) -> i64 with ffi {
+    if rt.host_arch() != 0 && backend_mode == 1 {
+        rt.println_s("zeloc: --backend arm64 is only supported on ARM64 hosts")
+        return 1
+    }
     var trc: i64 = -999999
-    if backend_mode == 1 || (backend_mode == 0 && is_dev && no_cache) {
+    if rt.host_os() == 1 {
+        var check_a = ast.ast_new()
+        apply_host_target(mut check_a)
+        let frc = compile_frontend(fp, mut check_a, false, false)
+        let needs_m = check_a.needs_metal != 0
+        ast.ast_free(mut check_a)
+        if frc == 0 && needs_m {
+            var msg = rt.buf_new(128)
+            rt.buf_push_str(mut msg, "skipped ")
+            rt.buf_push_cstr(mut msg, fp)
+            rt.buf_push_str(mut msg, " (requires macOS Metal 4)\n")
+            rt.write_stdout(msg.data.as_const(), msg.len)
+            rt.buf_free(mut msg)
+            return 0
+        }
+    }
+    if rt.host_arch() == 0 && (backend_mode == 1 || (backend_mode == 0 && is_dev && no_cache)) {
         var ta = ast.ast_new()
+        apply_host_target(mut ta)
         if compile_frontend(fp, mut ta, false, false) == 0 {
             trc = arm64_emit.arm64_jit_run_tests(ta, fp)
         }
@@ -670,7 +790,7 @@ fn main() -> i64 with ffi {
     }
     let cmd = rt.argv_cstr(1)
     if cstr_eq(cmd, "--version".as_ptr()) || cstr_eq(cmd, "-V".as_ptr()) {
-        rt.println_s("zeloc 0.3.0 (stage2 pure-zelo 5-ring clean-arch, arch-gate, std-spatial-2d, arm64-map-jit, lazy-dfa-regex, strict-ieee754-simd, metal4-q8_1-msl, octagon-dbm, llvm-22, wasm32)")
+        rt.println_s("zeloc 0.4.0 (stage2 pure-zelo 5-ring clean-arch, lsp-3.17, linux-x64-arm64, std-spatial-2d, arm64-map-jit, lazy-dfa-regex, strict-ieee754-simd, metal4-q8_1-msl, octagon-dbm, llvm-22, wasm32)")
         return 0
     }
     if cstr_eq(cmd, "arch".as_ptr()) {
@@ -679,6 +799,9 @@ fn main() -> i64 with ffi {
             enforce = true
         }
         return arch.run_arch_check(enforce)
+    }
+    if cstr_eq(cmd, "lsp".as_ptr()) {
+        return lsp.run_lsp_cli()
     }
 
     if cstr_eq(cmd, "fmt".as_ptr()) {
@@ -798,9 +921,25 @@ fn main() -> i64 with ffi {
         }
         var input_path = Ptr<u8>::null()
         var out_path = Ptr<u8>::null()
+        var portable = false
+        var req_os: i64 = rt.host_os()
+        var req_arch: i64 = rt.host_arch()
         var i: i64 = 2
         while i < argc {
             let arg = rt.argv_cstr(i)
+            if cstr_eq(arg, "--portable".as_ptr()) {
+                portable = true
+                i = i + 1
+                continue
+            }
+            if cstr_eq(arg, "--target".as_ptr()) && i + 1 < argc {
+                let tgt = rt.argv_cstr(i + 1)
+                if cstr_eq(tgt, "linux-x64".as_ptr()) { req_os = 1; req_arch = 1 }
+                else if cstr_eq(tgt, "linux-arm64".as_ptr()) { req_os = 1; req_arch = 0 }
+                else if cstr_eq(tgt, "macos-arm64".as_ptr()) { req_os = 0; req_arch = 0 }
+                i = i + 2
+                continue
+            }
             if cstr_eq(arg, "-o".as_ptr()) && i + 1 < argc {
                 out_path = rt.argv_cstr(i + 1)
                 i = i + 2
@@ -816,6 +955,8 @@ fn main() -> i64 with ffi {
             return 1
         }
         var a = ast.ast_new()
+        a.target_os = if portable { -1 } else { req_os }
+        a.target_arch = if portable { 1 } else { req_arch }
         if compile_frontend(input_path, mut a, false, false) != 0 {
             ast.ast_free(mut a)
             return 1
@@ -842,6 +983,9 @@ fn main() -> i64 with ffi {
         var no_c_rt = false
         var no_cache = is_env_no_cache()
         var single_tu = false
+        var emit_obj = false
+        var req_os: i64 = rt.host_os()
+        var req_arch: i64 = rt.host_arch()
         var backend_mode: i64 = 0 // 0=auto, 1=arm64, 2=llvm
         var input_path = Ptr<u8>::null()
         var out_path = Ptr<u8>::null()
@@ -865,6 +1009,7 @@ fn main() -> i64 with ffi {
             if cstr_eq(arg, "--release".as_ptr()) { is_dev = false; i = i + 1; continue }
             if cstr_eq(arg, "--dev".as_ptr()) { is_dev = true; i = i + 1; continue }
             if cstr_eq(arg, "--no-cache".as_ptr()) { no_cache = true; i = i + 1; continue }
+            if cstr_eq(arg, "--emit-obj".as_ptr()) { emit_obj = true; i = i + 1; continue }
             if cstr_eq(arg, "--lto".as_ptr()) || cstr_eq(arg, "--single-tu".as_ptr()) {
                 single_tu = true
                 i = i + 1
@@ -883,6 +1028,12 @@ fn main() -> i64 with ffi {
                 let tgt = rt.argv_cstr(i + 1)
                 if cstr_eq(tgt, "wasm32".as_ptr()) || cstr_eq(tgt, "wasm".as_ptr()) {
                     is_wasm = true
+                } else if cstr_eq(tgt, "linux-x64".as_ptr()) {
+                    req_os = 1; req_arch = 1
+                } else if cstr_eq(tgt, "linux-arm64".as_ptr()) {
+                    req_os = 1; req_arch = 0
+                } else if cstr_eq(tgt, "macos-arm64".as_ptr()) {
+                    req_os = 0; req_arch = 0
                 }
                 i = i + 2
                 continue
@@ -916,13 +1067,15 @@ fn main() -> i64 with ffi {
         if single_tu { mode_tag = mode_tag + 80 }
         if backend_mode == 1 { mode_tag = mode_tag + 160 }
         if backend_mode == 2 { mode_tag = mode_tag + 320 }
+        if emit_obj { mode_tag = mode_tag + 640 }
+        mode_tag = mode_tag + (req_os * 2048) + (req_arch * 4096)
 
         var mkey_hex = rt.buf_new(72)
         var man_path = rt.buf_new(160)
         var art_hex = rt.buf_new(72)
 
         // Tier-0 Stat-Manifest Fast Path (< 2 ms warm build / ~3 ms warm JIT run!)
-        if !is_wasm && !no_cache {
+        if !is_wasm && !emit_obj && !no_cache {
             build_manifest_key_hex(input_path, mode_tag, mut mkey_hex)
             build_cache_path(if is_run { "man_r_" } else { "man_b_" }, mkey_hex, ".txt", mut man_path)
             if check_stat_manifest(man_path.data.as_const(), mut art_hex, is_run) {
@@ -981,6 +1134,8 @@ fn main() -> i64 with ffi {
         }
 
         var a = ast.ast_new()
+        a.target_os = req_os
+        a.target_arch = req_arch
         if compile_frontend(input_path, mut a, is_wasm, no_c_rt) != 0 {
             ast.ast_free(mut a)
             rt.buf_free(mut art_hex)
@@ -1001,6 +1156,28 @@ fn main() -> i64 with ffi {
             rt.buf_free(mut mkey_hex)
             rt.buf_free(mut prog_args)
             if wrc < 0 { return 1 }
+            return 0
+        }
+
+        if emit_obj {
+            var ir = rt.buf_new(32768)
+            ir_emit.emit_module_ir(a, mut ir)
+            var obj_buf = rt.buf_new(16384)
+            let is_cross = (req_os != rt.host_os()) || (req_arch != rt.host_arch())
+            let triple_p = if is_cross { target_triple_for(req_os, req_arch) } else { Ptr<u8>::null() }
+            let crc = llvm_c.compile_ir_to_buf_for_triple(ir.data.as_const(), ir.len, triple_p, pipeline, cg_level, mut obj_buf)
+            rt.buf_free(mut ir)
+            var wrc: i64 = -1
+            if crc == 0 {
+                wrc = rt.write_file(out_path, obj_buf.data.as_const(), obj_buf.len)
+            }
+            rt.buf_free(mut obj_buf)
+            ast.ast_free(mut a)
+            rt.buf_free(mut art_hex)
+            rt.buf_free(mut man_path)
+            rt.buf_free(mut mkey_hex)
+            rt.buf_free(mut prog_args)
+            if crc != 0 || wrc < 0 { return 1 }
             return 0
         }
 

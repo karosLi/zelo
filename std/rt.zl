@@ -34,11 +34,29 @@ extern "C" fn __zl_rt_close(fd: i32) -> i32
 @link_name("exit")
 extern "C" fn __zl_rt_exit(code: i32)
 
-@link_name("_NSGetArgc")
-extern "C" fn __zl_rt_ns_argc() -> Ptr<i32>
+@link_name("uname")
+extern "C" fn __zl_rt_uname(buf: MutPtr<u8>) -> i32
 
-@link_name("_NSGetArgv")
-extern "C" fn __zl_rt_ns_argv() -> Ptr<Ptr<u8> >
+@link_name("__zl_host_cache_ptr")
+extern "C" fn __zl_host_cache_ptr() -> MutPtr<i64>
+
+@link_name("__zl_get_argc")
+extern "C" fn __zl_get_argc() -> i32
+
+@link_name("__zl_get_argv")
+extern "C" fn __zl_get_argv() -> Ptr<Ptr<u8> >
+
+@link_name("__zl_get_envp")
+extern "C" fn __zl_get_envp() -> Ptr<Ptr<u8> >
+
+@link_name("__zl_call_clonefile")
+extern "C" fn __zl_call_clonefile(fn_addr: i64, src: Ptr<u8>, dst: Ptr<u8>) -> i32
+
+@link_name("__zl_call_jit_wp")
+extern "C" fn __zl_call_jit_wp(fn_addr: i64, en: i32)
+
+@link_name("__zl_call_icache")
+extern "C" fn __zl_call_icache(fn_addr: i64, p: Ptr<u8>, n: i64, is_linux: i32)
 
 @link_name("access")
 extern "C" fn __zl_rt_access(path: Ptr<u8>, mode: i32) -> i32
@@ -48,9 +66,6 @@ extern "C" fn __zl_rt_unlink(path: Ptr<u8>) -> i32
 
 @link_name("getenv")
 extern "C" fn __zl_rt_getenv(name: Ptr<u8>) -> Ptr<u8>
-
-@link_name("_NSGetEnviron")
-extern "C" fn __zl_rt_ns_environ() -> Ptr<Ptr<u8> >
 
 @link_name("posix_spawn")
 extern "C" fn __zl_rt_posix_spawn(
@@ -79,9 +94,6 @@ extern "C" fn __zl_rt_rename(old: Ptr<u8>, new_p: Ptr<u8>) -> i32
 
 @link_name("getpid")
 extern "C" fn __zl_rt_getpid() -> i32
-
-@link_name("clonefile")
-extern "C" fn __zl_rt_clonefile(src: Ptr<u8>, dst: Ptr<u8>, flags: u32) -> i32
 
 @link_name("dlopen")
 extern "C" fn __zl_rt_dlopen(path: Ptr<u8>, mode: i32) -> MutPtr<u8>
@@ -378,12 +390,44 @@ fn std_rt__write_file_buf(path: Ptr<u8>, src: RtByteBuf) -> i64 with ffi {
     off
 }
 
-fn std_rt__argc() -> i64 with ffi {
-    let p = __zl_rt_ns_argc()
-    if p.is_null() {
-        return 0
+fn std_rt__host_info_word() -> i64 with ffi {
+    let slot = __zl_host_cache_ptr()
+    let cached = slot.read(0)
+    if cached != 0 { return cached }
+    let buf = __zl_rt_malloc(2048 as u64)
+    if buf.is_null() { return 1 }
+    let _ = __zl_rt_memset(buf, 0 as i32, 2048 as u64)
+    let _ = __zl_rt_uname(buf)
+    var os: i64 = 0
+    var arch: i64 = 0
+    if ((buf.read(0) as i64) & 255) == 76 {
+        os = 1
+        if ((buf.read(260) as i64) & 255) == 120 { arch = 1 }
+    } else {
+        os = 0
+        if ((buf.read(1024) as i64) & 255) == 120 { arch = 1 }
     }
-    p.read(0) as i64
+    __zl_rt_free(buf)
+    let word = 1 + (os << 4) + arch
+    slot.write(0, word)
+    word
+}
+
+fn std_rt__host_os() -> i64 with ffi {
+    ((std_rt__host_info_word() - 1) >> 4) & 15
+}
+
+fn std_rt__host_arch() -> i64 with ffi {
+    (std_rt__host_info_word() - 1) & 15
+}
+
+fn std_rt__read_stdin(buf: MutPtr<u8>, count: i64) -> i64 with ffi {
+    if buf.is_null() || count <= 0 { return 0 }
+    __zl_rt_read(0 as i32, buf, count as u64)
+}
+
+fn std_rt__argc() -> i64 with ffi {
+    __zl_get_argc() as i64
 }
 
 fn std_rt__argv_cstr(idx: i64) -> Ptr<u8> with ffi {
@@ -391,16 +435,15 @@ fn std_rt__argv_cstr(idx: i64) -> Ptr<u8> with ffi {
     if idx < 0 || idx >= argc {
         return Ptr<u8>::null()
     }
-    let pp = __zl_rt_ns_argv()
-    if pp.is_null() {
+    let argv = __zl_get_argv()
+    if argv.is_null() {
         return Ptr<u8>::null()
     }
-    let argv_raw = pp.read(0)
-    if argv_raw.is_null() {
-        return Ptr<u8>::null()
-    }
-    let argv = Ptr<Ptr<u8> >::cast(argv_raw)
     argv.read(idx)
+}
+
+fn std_rt__envp() -> Ptr<Ptr<u8> > with ffi {
+    __zl_get_envp()
 }
 
 fn std_rt__write_stderr(p: Ptr<u8>, len: i64) with ffi {
@@ -466,12 +509,7 @@ fn std_rt__spawn_wait(prog: Ptr<u8>, argv: Ptr<Ptr<u8> >) -> i64 with ffi {
     if prog.is_null() {
         return -1
     }
-    let ep = __zl_rt_ns_environ()
-    let envp = if ep.is_null() {
-        Ptr<Ptr<u8> >::null()
-    } else {
-        Ptr<Ptr<u8> >::cast(ep.read(0))
-    }
+    let envp = __zl_get_envp()
     let raw = __zl_rt_malloc(8 as u64)
     if raw.is_null() {
         return -1
@@ -519,24 +557,44 @@ fn std_rt__read_i64_unaligned(p: Ptr<u8>, off: i64) -> i64 with ffi {
     qp.read(0)
 }
 
+fn std_rt__read_u32_le(p: Ptr<u8>, off: i64) -> i64 with ffi {
+    let b0 = (p.read(off) as i64) & 255
+    let b1 = (p.read(off + 1) as i64) & 255
+    let b2 = (p.read(off + 2) as i64) & 255
+    let b3 = (p.read(off + 3) as i64) & 255
+    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
 fn std_rt__file_stat_info(path: Ptr<u8>, out3: MutPtr<i64>) -> i64 with ffi {
     if path.is_null() {
         return -1
     }
-    let st = __zl_rt_malloc(160 as u64)
+    let st = __zl_rt_malloc(256 as u64)
     if st.is_null() {
         return -1
     }
-    let _ = __zl_rt_memset(st, 0 as i32, 160 as u64)
+    let _ = __zl_rt_memset(st, 0 as i32, 256 as u64)
     let rc = __zl_rt_stat(path, st)
     if rc != (0 as i32) {
         __zl_rt_free(st)
         return -1
     }
-    let mode = std_rt__read_u16_le(st.as_const(), 4)
-    let msec = std_rt__read_i64_unaligned(st.as_const(), 48)
-    let mnsec = std_rt__read_i64_unaligned(st.as_const(), 56)
-    let fsize = std_rt__read_i64_unaligned(st.as_const(), 96)
+    var mode: i64 = 0
+    var msec: i64 = 0
+    var mnsec: i64 = 0
+    var fsize: i64 = 0
+    if std_rt__host_os() == 1 {
+        let mode_off = if std_rt__host_arch() == 1 { 24 } else { 16 }
+        mode = std_rt__read_u32_le(st.as_const(), mode_off)
+        fsize = std_rt__read_i64_unaligned(st.as_const(), 48)
+        msec = std_rt__read_i64_unaligned(st.as_const(), 88)
+        mnsec = std_rt__read_i64_unaligned(st.as_const(), 96)
+    } else {
+        mode = std_rt__read_u16_le(st.as_const(), 4)
+        msec = std_rt__read_i64_unaligned(st.as_const(), 48)
+        mnsec = std_rt__read_i64_unaligned(st.as_const(), 56)
+        fsize = std_rt__read_i64_unaligned(st.as_const(), 96)
+    }
     __zl_rt_free(st)
     if !out3.is_null() {
         out3.write(0, fsize)
@@ -566,10 +624,15 @@ fn std_rt__clone_or_copy_exec(src: Ptr<u8>, dst: Ptr<u8>) -> i64 with ffi {
         return -1
     }
     let _ = __zl_rt_unlink(dst)
-    let crc = __zl_rt_clonefile(src, dst, 0 as u32)
-    if crc == (0 as i32) {
-        let _ = __zl_rt_chmod(dst, 493 as u32)
-        return 0
+    if std_rt__host_os() == 0 {
+        let cf_addr = std_rt__jit_dlsym("clonefile".as_ptr())
+        if cf_addr != (0 as u64) {
+            let crc = __zl_call_clonefile(cf_addr as i64, src, dst)
+            if crc == (0 as i32) {
+                let _ = __zl_rt_chmod(dst, 493 as u32)
+                return 0
+            }
+        }
     }
     var buf = std_rt__buf_new(8192)
     let n = std_rt__read_file_into(src, mut buf)
@@ -618,7 +681,8 @@ fn std_rt__dlopen_global(path: Ptr<u8>) -> MutPtr<u8> with ffi {
     if path.is_null() {
         return MutPtr<u8>::null()
     }
-    __zl_rt_dlopen(path, 9 as i32)
+    let mode: i32 = if std_rt__host_os() == 1 { 257 as i32 } else { 9 as i32 }
+    __zl_rt_dlopen(path, mode)
 }
 
 fn std_rt__opendir_raw(path: Ptr<u8>) -> MutPtr<u8> with ffi {
@@ -643,11 +707,11 @@ fn std_rt__closedir_raw(dirp: MutPtr<u8>) with ffi {
 }
 
 fn std_rt__dirent_name_ptr(ent: Ptr<u8>) -> Ptr<u8> with ffi {
-    ent.offset(21)
+    ent.offset(if std_rt__host_os() == 1 { 19 } else { 21 })
 }
 
 fn std_rt__dirent_name_len(ent: Ptr<u8>) -> i64 with ffi {
-    std_rt__read_u16_le(ent, 18)
+    std_rt__cstr_len(std_rt__dirent_name_ptr(ent))
 }
 
 fn std_rt__mix64(x: u64) -> u64 {
@@ -733,12 +797,6 @@ extern "C" fn __zl_rt_mmap(addr: MutPtr<u8>, len: u64, prot: i32, flags: i32, fd
 @link_name("munmap")
 extern "C" fn __zl_rt_munmap(addr: MutPtr<u8>, len: u64) -> i32
 
-@link_name("pthread_jit_write_protect_np")
-extern "C" fn __zl_rt_jit_wp(enabled: i32)
-
-@link_name("sys_icache_invalidate")
-extern "C" fn __zl_rt_icache_inv(start: Ptr<u8>, len: u64)
-
 @link_name("dlsym")
 extern "C" fn __zl_rt_dlsym(handle: MutPtr<u8>, sym: Ptr<u8>) -> MutPtr<u8>
 
@@ -760,8 +818,8 @@ fn std_rt__jit_alloc(size: i64) -> MutPtr<u8> with ffi {
     var aligned = size
     if aligned < 16384 { aligned = 16384 }
     aligned = (aligned + 16383) & (-16384)
-    // PROT_READ|PROT_WRITE|PROT_EXEC = 7, MAP_PRIVATE|MAP_ANON|MAP_JIT = 0x1802
-    let p = __zl_rt_mmap(MutPtr<u8>::null(), aligned as u64, 7 as i32, 6146 as i32, (-1) as i32, 0)
+    let flags: i32 = if std_rt__host_os() == 1 { 34 as i32 } else { 6146 as i32 }
+    let p = __zl_rt_mmap(MutPtr<u8>::null(), aligned as u64, 7 as i32, flags, (-1) as i32, 0)
     if p.is_null() || p.addr() == (18446744073709551615 as u64) {
         return MutPtr<u8>::null()
     }
@@ -777,16 +835,34 @@ fn std_rt__jit_free(p: MutPtr<u8>, size: i64) with ffi {
 }
 
 fn std_rt__jit_write_enable(enable_write: bool) with ffi {
-    __zl_rt_jit_wp(if enable_write { 0 as i32 } else { 1 as i32 })
+    if std_rt__host_os() == 0 {
+        let wp_addr = std_rt__jit_dlsym("pthread_jit_write_protect_np".as_ptr())
+        if wp_addr != (0 as u64) {
+            __zl_call_jit_wp(wp_addr as i64, if enable_write { 0 as i32 } else { 1 as i32 })
+        }
+    }
 }
 
 fn std_rt__jit_icache_invalidate(p: Ptr<u8>, len: i64) with ffi {
-    __zl_rt_icache_inv(p, len as u64)
+    if std_rt__host_os() == 1 {
+        let cc_addr = std_rt__jit_dlsym("__clear_cache".as_ptr())
+        if cc_addr != (0 as u64) {
+            __zl_call_icache(cc_addr as i64, p, len, 1 as i32)
+        }
+    } else {
+        let ic_addr = std_rt__jit_dlsym("sys_icache_invalidate".as_ptr())
+        if ic_addr != (0 as u64) {
+            __zl_call_icache(ic_addr as i64, p, len, 0 as i32)
+        }
+    }
 }
 
 fn std_rt__jit_dlsym(sym: Ptr<u8>) -> u64 with ffi {
-    let rtld_default = MutPtr<u8>::from_addr(18446744073709551614 as u64)
-    __zl_rt_dlsym(rtld_default, sym).addr()
+    var lib_h = MutPtr<u8>::null()
+    if std_rt__host_os() != 1 {
+        lib_h = MutPtr<u8>::from_addr(18446744073709551614 as u64)
+    }
+    __zl_rt_dlsym(lib_h, sym).addr()
 }
 
 fn std_rt__jit_call_fn0_i64(fn_addr: u64) -> i64 with ffi {
@@ -795,7 +871,8 @@ fn std_rt__jit_call_fn0_i64(fn_addr: u64) -> i64 with ffi {
 
 fn std_rt__jit_clock_ns() -> i64 with ffi {
     let ts = MutPtr<i64>::cast(__zl_rt_malloc(16 as u64))
-    let _ = __zl_rt_clock_gettime(6 as i32, ts)
+    let clk_id: i32 = if std_rt__host_os() == 1 { 1 as i32 } else { 6 as i32 }
+    let _ = __zl_rt_clock_gettime(clk_id, ts)
     let sec = ts.read(0)
     let nsec = ts.read(1)
     __zl_rt_free(MutPtr<u8>::cast(ts))

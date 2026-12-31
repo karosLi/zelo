@@ -637,7 +637,15 @@ fn emit_extern_decl(mut dst: RtByteBuf, a: ast.Ast, ei: i64) with ffi {
         return
     }
     if tok.str_eq_cstr(a.pool, csym, "__zl_jit_call_main".as_ptr())
-        || tok.str_eq_cstr(a.pool, csym, "__zl_jit_call_i64".as_ptr()) {
+        || tok.str_eq_cstr(a.pool, csym, "__zl_jit_call_i64".as_ptr())
+        || tok.str_eq_cstr(a.pool, csym, "__zl_host_cache_ptr".as_ptr())
+        || tok.str_eq_cstr(a.pool, csym, "__zl_get_argc".as_ptr())
+        || tok.str_eq_cstr(a.pool, csym, "__zl_get_argv".as_ptr())
+        || tok.str_eq_cstr(a.pool, csym, "__zl_get_envp".as_ptr())
+        || tok.str_eq_cstr(a.pool, csym, "__zl_arch_id".as_ptr())
+        || tok.str_eq_cstr(a.pool, csym, "__zl_call_clonefile".as_ptr())
+        || tok.str_eq_cstr(a.pool, csym, "__zl_call_jit_wp".as_ptr())
+        || tok.str_eq_cstr(a.pool, csym, "__zl_call_icache".as_ptr()) {
         return
     }
     let ret = rt.ibuf_get(a.ex_ret, ei)
@@ -691,12 +699,38 @@ fn emit_fn_decl(mut dst: RtByteBuf, a: ast.Ast, fi: i64) with ffi {
 
 
 fn emit_ir_header_structs_externs(mut e: Emitter, a: ast.Ast, emit_argv_globals: bool) with ffi {
-    rt.buf_push_str(mut e.globals, "target datalayout = \"e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32\"\n")
-    rt.buf_push_str(mut e.globals, "target triple = \"arm64-apple-macosx26.0.0\"\n\n")
+    if a.target_os == 0 && a.target_arch == 0 {
+        rt.buf_push_str(mut e.globals, "target datalayout = \"e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32\"\n")
+        rt.buf_push_str(mut e.globals, "target triple = \"arm64-apple-macosx26.0.0\"\n\n")
+    } else if a.target_os == 1 && a.target_arch == 1 {
+        rt.buf_push_str(mut e.globals, "target datalayout = \"e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128\"\n")
+        rt.buf_push_str(mut e.globals, "target triple = \"x86_64-unknown-linux-gnu\"\n\n")
+    } else if a.target_os == 1 && a.target_arch == 0 {
+        rt.buf_push_str(mut e.globals, "target datalayout = \"e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32\"\n")
+        rt.buf_push_str(mut e.globals, "target triple = \"aarch64-unknown-linux-gnu\"\n\n")
+    }
     if emit_argv_globals {
         rt.buf_push_str(mut e.globals, "@__zelo_argc = global i32 0, align 4\n")
-        rt.buf_push_str(mut e.globals, "@__zelo_argv = global ptr null, align 8\n\n")
+        rt.buf_push_str(mut e.globals, "@__zelo_argv = global ptr null, align 8\n")
+        rt.buf_push_str(mut e.globals, "@__zelo_envp = global ptr null, align 8\n\n")
+    } else {
+        rt.buf_push_str(mut e.globals, "@__zelo_argc = external global i32, align 4\n")
+        rt.buf_push_str(mut e.globals, "@__zelo_argv = external global ptr, align 8\n")
+        rt.buf_push_str(mut e.globals, "@__zelo_envp = external global ptr, align 8\n\n")
     }
+    rt.buf_push_str(mut e.globals, "@__zl_host_cache = linkonce_odr global [4 x i64] zeroinitializer, align 8\n")
+    rt.buf_push_str(mut e.globals, "define linkonce_odr ptr @__zl_host_cache_ptr() alwaysinline #0 { ret ptr @__zl_host_cache }\n")
+    rt.buf_push_str(mut e.globals, "define linkonce_odr i32 @__zl_get_argc() alwaysinline #0 { %v = load i32, ptr @__zelo_argc, align 4\n  ret i32 %v }\n")
+    rt.buf_push_str(mut e.globals, "define linkonce_odr ptr @__zl_get_argv() alwaysinline #0 { %v = load ptr, ptr @__zelo_argv, align 8\n  ret ptr %v }\n")
+    rt.buf_push_str(mut e.globals, "define linkonce_odr ptr @__zl_get_envp() alwaysinline #0 { %v = load ptr, ptr @__zelo_envp, align 8\n  ret ptr %v }\n")
+    if a.target_arch == 0 && a.target_os >= 0 {
+        rt.buf_push_str(mut e.globals, "define linkonce_odr i32 @__zl_arch_id() alwaysinline #0 { ret i32 0 }\n")
+    } else {
+        rt.buf_push_str(mut e.globals, "define linkonce_odr i32 @__zl_arch_id() alwaysinline #0 { ret i32 1 }\n")
+    }
+    rt.buf_push_str(mut e.globals, "define linkonce_odr i32 @__zl_call_clonefile(i64 %fn, ptr %s, ptr %d) #0 {\n  %fp = inttoptr i64 %fn to ptr\n  %r = call i32 %fp(ptr %s, ptr %d, i32 0)\n  ret i32 %r\n}\n")
+    rt.buf_push_str(mut e.globals, "define linkonce_odr void @__zl_call_jit_wp(i64 %fn, i32 %en) #0 {\n  %fp = inttoptr i64 %fn to ptr\n  call void %fp(i32 %en)\n  ret void\n}\n")
+    rt.buf_push_str(mut e.globals, "define linkonce_odr void @__zl_call_icache(i64 %fn, ptr %p, i64 %n, i32 %is_linux) #0 {\n  %fp = inttoptr i64 %fn to ptr\n  %c = icmp ne i32 %is_linux, 0\n  br i1 %c, label %lin, label %mac\nlin:\n  %end = getelementptr i8, ptr %p, i64 %n\n  call void %fp(ptr %p, ptr %end)\n  ret void\nmac:\n  call void %fp(ptr %p, i64 %n)\n  ret void\n}\n\n")
     var si: i64 = 0
     while si < a.st_name.len {
         if rt.ibuf_get(a.st_tparam_len, si) > 0 {
@@ -735,7 +769,8 @@ fn emit_ir_header_structs_externs(mut e: Emitter, a: ast.Ast, emit_argv_globals:
 
 fn emit_ir_finalize(mut e: Emitter, a: ast.Ast, emit_main: bool, mut out: RtByteBuf) with ffi {
     if a.needs_std_runtime != 0 && e.used_simd_ir {
-        simd_ir.emit_simd_runtime_ir(mut e.fns)
+        let simd_arch = if a.target_arch == 0 && a.target_os >= 0 { 0 } else { 1 }
+        simd_ir.emit_simd_runtime_ir_for(mut e.fns, simd_arch)
     }
     if a.needs_std_runtime != 0 {
         rt.buf_push_str(mut e.fns, "define internal void @__zl_vec_with_capacity(ptr nocapture writeonly %slot, i64 %cap, i64 %esz) alwaysinline #0 {\nentry:\n  %c = icmp sgt i64 %cap, 0\n  %n = select i1 %c, i64 %cap, i64 0\n  %bytes = mul i64 %n, %esz\n  %p = call noalias ptr @zl___zl_vec_alloc(i64 %bytes)\n  %p0 = insertvalue { ptr, i64, i64 } zeroinitializer, ptr %p, 0\n  %p1 = insertvalue { ptr, i64, i64 } %p0, i64 %n, 2\n  store { ptr, i64, i64 } %p1, ptr %slot\n  ret void\n}\n\n")
@@ -745,22 +780,36 @@ fn emit_ir_finalize(mut e: Emitter, a: ast.Ast, emit_main: bool, mut out: RtByte
         rt.buf_push_str(mut e.globals, "declare i64 @llvm.smin.i64(i64, i64)\n\n")
     }
     if e.used_jit_tramp {
-        rt.buf_push_str(mut e.fns, "define internal i32 @__zl_jit_call_main(i64 %addr, i32 %argc, ptr %argv) #0 {\nentry:\n  %fp = inttoptr i64 %addr to ptr\n  %rc = call i32 %fp(i32 %argc, ptr %argv)\n  ret i32 %rc\n}\n\n")
+        rt.buf_push_str(mut e.fns, "define internal i32 @__zl_jit_call_main(i64 %addr, i32 %argc, ptr %argv, ptr %envp) #0 {\nentry:\n  %fp = inttoptr i64 %addr to ptr\n  %rc = call i32 %fp(i32 %argc, ptr %argv, ptr %envp)\n  ret i32 %rc\n}\n\n")
         rt.buf_push_str(mut e.fns, "define internal i64 @__zl_jit_call_i64(i64 %addr) #0 {\nentry:\n  %fp = inttoptr i64 %addr to ptr\n  %rc = call i64 %fp()\n  ret i64 %rc\n}\n\n")
     }
     if e.has_par {
-        rt.buf_push_str(mut e.globals, "declare void @dispatch_apply_f(i64, ptr, ptr, ptr)\n\n")
+        if a.target_os == 0 {
+            rt.buf_push_str(mut e.globals, "declare void @dispatch_apply_f(i64, ptr, ptr, ptr)\n\n")
+        } else {
+            rt.buf_push_str(mut e.globals, "declare i32 @pthread_create(ptr, ptr, ptr, ptr)\n")
+            rt.buf_push_str(mut e.globals, "declare i32 @pthread_join(i64, ptr)\n\n")
+            rt.buf_push_str(mut e.fns, "define linkonce_odr ptr @__zl_par_pworker(ptr %st) #0 {\nentry:\n  %p_n = getelementptr inbounds { i64, i64, ptr, ptr }, ptr %st, i32 0, i32 1\n  %n = load i64, ptr %p_n, align 8\n  %p_h = getelementptr inbounds { i64, i64, ptr, ptr }, ptr %st, i32 0, i32 2\n  %hdr = load ptr, ptr %p_h, align 8\n  %p_f = getelementptr inbounds { i64, i64, ptr, ptr }, ptr %st, i32 0, i32 3\n  %wfn = load ptr, ptr %p_f, align 8\n  br label %loop\nloop:\n  %cid = atomicrmw add ptr %st, i64 1 acq_rel, align 8\n  %done = icmp sge i64 %cid, %n\n  br i1 %done, label %exit, label %work\nwork:\n  call void %wfn(ptr %hdr, i64 %cid)\n  br label %loop\nexit:\n  ret ptr null\n}\n\n")
+            rt.buf_push_str(mut e.fns, "define linkonce_odr void @__zl_par_dispatch(i64 %nchunks, ptr %hdr, ptr %wfn) #0 {\nentry:\n  %st = alloca { i64, i64, ptr, ptr }, align 8\n  %tids = alloca [7 x i64], align 8\n  %p0 = getelementptr inbounds { i64, i64, ptr, ptr }, ptr %st, i32 0, i32 0\n  store i64 0, ptr %p0, align 8\n  %p1 = getelementptr inbounds { i64, i64, ptr, ptr }, ptr %st, i32 0, i32 1\n  store i64 %nchunks, ptr %p1, align 8\n  %p2 = getelementptr inbounds { i64, i64, ptr, ptr }, ptr %st, i32 0, i32 2\n  store ptr %hdr, ptr %p2, align 8\n  %p3 = getelementptr inbounds { i64, i64, ptr, ptr }, ptr %st, i32 0, i32 3\n  store ptr %wfn, ptr %p3, align 8\n  %nm1 = sub i64 %nchunks, 1\n  %c1 = icmp slt i64 %nm1, 7\n  %nt0 = select i1 %c1, i64 %nm1, i64 7\n  %c2 = icmp sgt i64 %nt0, 0\n  %nt = select i1 %c2, i64 %nt0, i64 0\n  br label %sp_cond\nsp_cond:\n  %si = phi i64 [ 0, %entry ], [ %si_n, %sp_body ]\n  %sm = icmp slt i64 %si, %nt\n  br i1 %sm, label %sp_body, label %run_self\nsp_body:\n  %tp = getelementptr inbounds [7 x i64], ptr %tids, i64 0, i64 %si\n  %rc = call i32 @pthread_create(ptr %tp, ptr null, ptr @__zl_par_pworker, ptr %st)\n  %si_n = add i64 %si, 1\n  br label %sp_cond\nrun_self:\n  %self = call ptr @__zl_par_pworker(ptr %st)\n  br label %jn_cond\njn_cond:\n  %ji = phi i64 [ 0, %run_self ], [ %ji_n, %jn_body ]\n  %jm = icmp slt i64 %ji, %nt\n  br i1 %jm, label %jn_body, label %done\njn_body:\n  %jp = getelementptr inbounds [7 x i64], ptr %tids, i64 0, i64 %ji\n  %tid = load i64, ptr %jp, align 8\n  %jrc = call i32 @pthread_join(i64 %tid, ptr null)\n  %ji_n = add i64 %ji, 1\n  br label %jn_cond\ndone:\n  ret void\n}\n\n")
+        }
         append_buf_into(mut e.fns, e.par_fns)
     }
     if emit_main {
-        rt.buf_push_str(mut e.fns, "define i32 @main(i32 %argc, ptr %argv) #0 {\nentry:\n")
+        rt.buf_push_str(mut e.fns, "define i32 @main(i32 %argc, ptr %argv, ptr %envp) #0 {\nentry:\n")
         rt.buf_push_str(mut e.fns, "  store i32 %argc, ptr @__zelo_argc, align 4\n")
         rt.buf_push_str(mut e.fns, "  store ptr %argv, ptr @__zelo_argv, align 8\n")
+        rt.buf_push_str(mut e.fns, "  store ptr %envp, ptr @__zelo_envp, align 8\n")
         rt.buf_push_str(mut e.fns, "  %r = call i64 @zl_main()\n")
         rt.buf_push_str(mut e.fns, "  %rc = trunc i64 %r to i32\n")
         rt.buf_push_str(mut e.fns, "  ret i32 %rc\n}\n\n")
     }
-    rt.buf_push_str(mut e.fns, "attributes #0 = { nounwind \"target-cpu\"=\"apple-m4\" \"target-features\"=\"+neon,+crc,+sha2,+aes,+lse,+fullfp16,+dotprod\" }\n")
+    if a.target_os == 0 && a.target_arch == 0 {
+        rt.buf_push_str(mut e.fns, "attributes #0 = { nounwind \"target-cpu\"=\"apple-m4\" \"target-features\"=\"+neon,+crc,+sha2,+aes,+lse,+fullfp16,+dotprod\" }\n")
+    } else if a.target_os == 1 && a.target_arch == 0 {
+        rt.buf_push_str(mut e.fns, "attributes #0 = { nounwind \"target-features\"=\"+neon,+crc,+sha2,+aes,+lse\" }\n")
+    } else {
+        rt.buf_push_str(mut e.fns, "attributes #0 = { nounwind }\n")
+    }
     if e.used_argmin_loop_md {
         rt.buf_push_str(mut e.fns, "\n!0 = distinct !{!0, !1, !2, !3}\n!1 = !{!\"llvm.loop.vectorize.enable\", i1 true}\n!2 = !{!\"llvm.loop.vectorize.width\", i32 4}\n!3 = !{!\"llvm.loop.interleave.count\", i32 2}\n")
     }

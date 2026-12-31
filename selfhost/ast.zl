@@ -245,6 +245,21 @@ struct Ast {
     uses_std_rt: i64,
     exe_path: i64,
 
+    // Target platform (os: 0=macos, 1=linux, -1=portable; arch: 0=arm64, 1=x86_64)
+    target_os: i64,
+    target_arch: i64,
+
+    // LSP diagnostic capture & live buffer override
+    diag_mode: i64,
+    cur_diag_mod: i64,
+    diag_mod: RtI64Buf,
+    diag_line: RtI64Buf,
+    diag_code: RtI64Buf,
+    diag_msg: RtI64Buf,
+    has_ovr: i64,
+    ovr_path: i64,
+    ovr_buf: RtByteBuf,
+
     // Verification proof counters
     proved_div0: i64,
     proved_nonneg_div: i64,
@@ -363,6 +378,17 @@ fn ast_new() -> Ast with ffi {
         needs_metal: 0,
         uses_std_rt: 0,
         exe_path: 0,
+        target_os: 0,
+        target_arch: 0,
+        diag_mode: 0,
+        cur_diag_mod: 0,
+        diag_mod: rt.ibuf_new(32),
+        diag_line: rt.ibuf_new(32),
+        diag_code: rt.ibuf_new(32),
+        diag_msg: rt.ibuf_new(32),
+        has_ovr: 0,
+        ovr_path: 0,
+        ovr_buf: rt.buf_new(64),
         proved_div0: 0,
         proved_nonneg_div: 0,
         proved_bounds: 0,
@@ -489,6 +515,11 @@ fn ast_free(mut a: Ast) with ffi {
     rt.ibuf_free(mut a.alias_name)
     rt.ibuf_free(mut a.alias_prefix)
     rt.ibuf_free(mut a.link_libs)
+    rt.ibuf_free(mut a.diag_mod)
+    rt.ibuf_free(mut a.diag_line)
+    rt.ibuf_free(mut a.diag_code)
+    rt.ibuf_free(mut a.diag_msg)
+    rt.buf_free(mut a.ovr_buf)
     rt.ibuf_free(mut a.fn_reach)
     rt.ibuf_free(mut a.fn_hash_keys)
     rt.ibuf_free(mut a.fn_hash_vals)
@@ -946,6 +977,15 @@ fn ast_lookup_alias(a: Ast, mod_idx: i64, alias_sid: i64) -> i64 with ffi {
 
 fn ast_err(mut a: Ast, line: i64, code: Ptr<u8>, msg: Ptr<u8>) with ffi {
     a.err_count = a.err_count + 1
+    if a.diag_mode != 0 {
+        rt.ibuf_push(mut a.diag_mod, a.cur_diag_mod)
+        rt.ibuf_push(mut a.diag_line, line)
+        let csid = tok.str_intern_cstr(mut a.pool, code)
+        let msid = tok.str_intern_cstr(mut a.pool, msg)
+        rt.ibuf_push(mut a.diag_code, csid)
+        rt.ibuf_push(mut a.diag_msg, msid)
+        return
+    }
     var b = rt.buf_new(128)
     rt.buf_push_str(mut b, "error[")
     rt.buf_push_cstr(mut b, code)

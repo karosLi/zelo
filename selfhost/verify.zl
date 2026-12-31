@@ -1784,6 +1784,7 @@ fn verify_module(mut a: ast.Ast) with ffi {
             fi = fi + 1
             continue
         }
+        a.cur_diag_mod = rt.ibuf_get(a.fn_mod, fi)
         var o = oct_new()
         let req_start = rt.ibuf_get(a.fn_req_start, fi)
         let req_len = rt.ibuf_get(a.fn_req_len, fi)

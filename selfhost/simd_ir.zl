@@ -38,7 +38,123 @@ fn emit_simd_decls(mut dst: RtByteBuf) with ffi {
     emit_line(mut dst, "")
 }
 
-fn emit_simd_scalar_helpers(mut dst: RtByteBuf) with ffi {
+fn emit_simd_decls_portable(mut dst: RtByteBuf) with ffi {
+    emit_line(mut dst, "; --- Zelo v0.3.0 Portable SIMD/Bitwise LLVM 22 Intrinsic Declarations ---")
+    emit_line(mut dst, "declare void @llvm.prefetch.p0(ptr nocapture readonly, i32 immarg, i32 immarg, i32 immarg)")
+    emit_line(mut dst, "declare i64 @pthread_self()")
+    emit_line(mut dst, "declare i64 @llvm.cttz.i64(i64, i1 immarg)")
+    emit_line(mut dst, "declare i64 @llvm.ctlz.i64(i64, i1 immarg)")
+    emit_line(mut dst, "declare i64 @llvm.ctpop.i64(i64)")
+    emit_line(mut dst, "declare i32 @llvm.bswap.i32(i32)")
+    emit_line(mut dst, "declare i64 @llvm.bswap.i64(i64)")
+    emit_line(mut dst, "declare <4 x i32> @llvm.bswap.v4i32(<4 x i32>)")
+    emit_line(mut dst, "declare i8 @llvm.vector.reduce.add.v8i8(<8 x i8>)")
+    emit_line(mut dst, "declare i8 @llvm.vector.reduce.umax.v16i8(<16 x i8>)")
+    emit_line(mut dst, "declare <16 x i8> @llvm.usub.sat.v16i8(<16 x i8>, <16 x i8>)")
+    emit_line(mut dst, "")
+}
+
+fn emit_simd_portable_helpers(mut dst: RtByteBuf) with ffi {
+    emit_line(mut dst, "define internal <16 x i8> @__zl_portable_tbl1(<16 x i8> %tbl, <16 x i8> %idx) alwaysinline #0 {")
+    emit_line(mut dst, "entry:")
+    emit_line(mut dst, "  %tarr = alloca [16 x i8], align 16")
+    emit_line(mut dst, "  %iarr = alloca [16 x i8], align 16")
+    emit_line(mut dst, "  %oarr = alloca [16 x i8], align 16")
+    emit_line(mut dst, "  store <16 x i8> %tbl, ptr %tarr, align 16")
+    emit_line(mut dst, "  store <16 x i8> %idx, ptr %iarr, align 16")
+    emit_line(mut dst, "  br label %loop")
+    emit_line(mut dst, "loop:")
+    emit_line(mut dst, "  %k = phi i64 [ 0, %entry ], [ %kn, %next ]")
+    emit_line(mut dst, "  %ip = getelementptr inbounds [16 x i8], ptr %iarr, i64 0, i64 %k")
+    emit_line(mut dst, "  %iv = load i8, ptr %ip, align 1")
+    emit_line(mut dst, "  %ok = icmp ult i8 %iv, 16")
+    emit_line(mut dst, "  br i1 %ok, label %hit, label %miss")
+    emit_line(mut dst, "hit:")
+    emit_line(mut dst, "  %i64 = zext i8 %iv to i64")
+    emit_line(mut dst, "  %tp = getelementptr inbounds [16 x i8], ptr %tarr, i64 0, i64 %i64")
+    emit_line(mut dst, "  %tv = load i8, ptr %tp, align 1")
+    emit_line(mut dst, "  br label %next")
+    emit_line(mut dst, "miss:")
+    emit_line(mut dst, "  br label %next")
+    emit_line(mut dst, "next:")
+    emit_line(mut dst, "  %rv = phi i8 [ %tv, %hit ], [ 0, %miss ]")
+    emit_line(mut dst, "  %op = getelementptr inbounds [16 x i8], ptr %oarr, i64 0, i64 %k")
+    emit_line(mut dst, "  store i8 %rv, ptr %op, align 1")
+    emit_line(mut dst, "  %kn = add i64 %k, 1")
+    emit_line(mut dst, "  %done = icmp eq i64 %kn, 16")
+    emit_line(mut dst, "  br i1 %done, label %exit, label %loop")
+    emit_line(mut dst, "exit:")
+    emit_line(mut dst, "  %res = load <16 x i8>, ptr %oarr, align 16")
+    emit_line(mut dst, "  ret <16 x i8> %res")
+    emit_line(mut dst, "}")
+    emit_line(mut dst, "")
+
+    emit_line(mut dst, "define internal i32 @__zl_hw_crc32cb(i32 %crc_in, i32 %b_in) #0 {")
+    emit_line(mut dst, "entry:")
+    emit_line(mut dst, "  %b = and i32 %b_in, 255")
+    emit_line(mut dst, "  %c0 = xor i32 %crc_in, %b")
+    emit_line(mut dst, "  br label %loop")
+    emit_line(mut dst, "loop:")
+    emit_line(mut dst, "  %i = phi i32 [ 0, %entry ], [ %in, %loop ]")
+    emit_line(mut dst, "  %c = phi i32 [ %c0, %entry ], [ %cn, %loop ]")
+    emit_line(mut dst, "  %lsb = and i32 %c, 1")
+    emit_line(mut dst, "  %shr = lshr i32 %c, 1")
+    emit_line(mut dst, "  %odd = icmp ne i32 %lsb, 0")
+    emit_line(mut dst, "  %xp = xor i32 %shr, -2097792136")
+    emit_line(mut dst, "  %cn = select i1 %odd, i32 %xp, i32 %shr")
+    emit_line(mut dst, "  %in = add i32 %i, 1")
+    emit_line(mut dst, "  %done = icmp eq i32 %in, 8")
+    emit_line(mut dst, "  br i1 %done, label %exit, label %loop")
+    emit_line(mut dst, "exit:")
+    emit_line(mut dst, "  ret i32 %cn")
+    emit_line(mut dst, "}")
+    emit_line(mut dst, "")
+
+    emit_line(mut dst, "define internal i32 @__zl_hw_crc32cx(i32 %crc_in, i64 %v) #0 {")
+    emit_line(mut dst, "entry:")
+    emit_line(mut dst, "  br label %loop")
+    emit_line(mut dst, "loop:")
+    emit_line(mut dst, "  %i = phi i64 [ 0, %entry ], [ %in, %loop ]")
+    emit_line(mut dst, "  %c = phi i32 [ %crc_in, %entry ], [ %cn, %loop ]")
+    emit_line(mut dst, "  %sh = shl i64 %i, 3")
+    emit_line(mut dst, "  %sv = lshr i64 %v, %sh")
+    emit_line(mut dst, "  %b = trunc i64 %sv to i32")
+    emit_line(mut dst, "  %cn = call i32 @__zl_hw_crc32cb(i32 %c, i32 %b)")
+    emit_line(mut dst, "  %in = add i64 %i, 1")
+    emit_line(mut dst, "  %done = icmp eq i64 %in, 8")
+    emit_line(mut dst, "  br i1 %done, label %exit, label %loop")
+    emit_line(mut dst, "exit:")
+    emit_line(mut dst, "  ret i32 %cn")
+    emit_line(mut dst, "}")
+    emit_line(mut dst, "")
+
+    emit_line(mut dst, "define internal i64 @__zl_hw_pmull64_lo(i64 %a, i64 %b) #0 {")
+    emit_line(mut dst, "entry:")
+    emit_line(mut dst, "  br label %loop")
+    emit_line(mut dst, "loop:")
+    emit_line(mut dst, "  %i = phi i64 [ 0, %entry ], [ %in, %loop ]")
+    emit_line(mut dst, "  %acc = phi i64 [ 0, %entry ], [ %an, %loop ]")
+    emit_line(mut dst, "  %sb = lshr i64 %b, %i")
+    emit_line(mut dst, "  %bit = and i64 %sb, 1")
+    emit_line(mut dst, "  %set = icmp ne i64 %bit, 0")
+    emit_line(mut dst, "  %sa = shl i64 %a, %i")
+    emit_line(mut dst, "  %xa = xor i64 %acc, %sa")
+    emit_line(mut dst, "  %an = select i1 %set, i64 %xa, i64 %acc")
+    emit_line(mut dst, "  %in = add i64 %i, 1")
+    emit_line(mut dst, "  %done = icmp eq i64 %in, 64")
+    emit_line(mut dst, "  br i1 %done, label %exit, label %loop")
+    emit_line(mut dst, "exit:")
+    emit_line(mut dst, "  ret i64 %an")
+    emit_line(mut dst, "}")
+    emit_line(mut dst, "")
+
+    emit_line(mut dst, "define internal void @__zl_hw_sha256_arm_blocks(ptr %s, ptr %d, i64 %n, ptr %k) #0 { ret void }")
+    emit_line(mut dst, "define internal void @__zl_hw_b64_enc48(ptr %s, ptr %d) #0 { ret void }")
+    emit_line(mut dst, "define internal i64 @__zl_hw_b64_dec64(ptr %s, ptr %d, i64 %n) #0 { ret i64 0 }")
+    emit_line(mut dst, "")
+}
+
+fn emit_simd_scalar_common(mut dst: RtByteBuf) with ffi {
     emit_line(mut dst, "@__zl_vcache_tls = linkonce_odr global [32 x [16 x i64]] zeroinitializer, align 128")
     emit_line(mut dst, "define internal ptr @__zl_hw_vcache_ptr() #0 {")
     emit_line(mut dst, "entry:")
@@ -156,7 +272,10 @@ fn emit_simd_scalar_helpers(mut dst: RtByteBuf) with ffi {
     emit_line(mut dst, "  ret i32 %v")
     emit_line(mut dst, "}")
     emit_line(mut dst, "")
+}
 
+fn emit_simd_scalar_helpers(mut dst: RtByteBuf) with ffi {
+    emit_simd_scalar_common(mut dst)
     emit_line(mut dst, "define internal i32 @__zl_hw_crc32cb(i32 %c, i32 %b) #0 {")
     emit_line(mut dst, "  %r = call i32 @llvm.aarch64.crc32cb(i32 %c, i32 %b)")
     emit_line(mut dst, "  ret i32 %r")
@@ -349,9 +468,8 @@ fn emit_simd_sha256_arm_blocks(mut dst: RtByteBuf) with ffi {
     emit_line(mut dst, "")
 }
 
-fn emit_simd_json_scan64(mut dst: RtByteBuf) with ffi {
-    // 64-byte NEON classifier + odd-backslash carry + pmull64(quote_mask, -1).
-    // Writes [str_end_quote_mask, struct_mask, ctrl_err_mask] to out_masks3_u64[0..2].
+fn emit_simd_json_scan64_for(mut dst: RtByteBuf, is_arm: bool) with ffi {
+    // 64-byte NEON/portable classifier + odd-backslash carry + prefix XOR.
     emit_line(mut dst, "define internal i64 @__zl_hw_mask16_to_u16(<16 x i1> %cmp) alwaysinline #0 {")
     emit_line(mut dst, "  %sel = select <16 x i1> %cmp, <16 x i8> <i8 1, i8 2, i8 4, i8 8, i8 16, i8 32, i8 64, i8 -128, i8 1, i8 2, i8 4, i8 8, i8 16, i8 32, i8 64, i8 -128>, <16 x i8> zeroinitializer")
     emit_line(mut dst, "  %lo8 = shufflevector <16 x i8> %sel, <16 x i8> poison, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>")
@@ -367,28 +485,59 @@ fn emit_simd_json_scan64(mut dst: RtByteBuf) with ffi {
     emit_line(mut dst, "")
 
     emit_line(mut dst, "define internal i64 @__zl_hw_prefix_xor64(i64 %m) alwaysinline #0 {")
-    emit_line(mut dst, "  %p = call <16 x i8> @llvm.aarch64.neon.pmull64(i64 %m, i64 -1)")
-    emit_line(mut dst, "  %v = bitcast <16 x i8> %p to <2 x i64>")
-    emit_line(mut dst, "  %r = extractelement <2 x i64> %v, i64 0")
-    emit_line(mut dst, "  ret i64 %r")
+    if is_arm {
+        emit_line(mut dst, "  %p = call <16 x i8> @llvm.aarch64.neon.pmull64(i64 %m, i64 -1)")
+        emit_line(mut dst, "  %v = bitcast <16 x i8> %p to <2 x i64>")
+        emit_line(mut dst, "  %r = extractelement <2 x i64> %v, i64 0")
+        emit_line(mut dst, "  ret i64 %r")
+    } else {
+        emit_line(mut dst, "  %s1 = shl i64 %m, 1")
+        emit_line(mut dst, "  %x1 = xor i64 %m, %s1")
+        emit_line(mut dst, "  %s2 = shl i64 %x1, 2")
+        emit_line(mut dst, "  %x2 = xor i64 %x1, %s2")
+        emit_line(mut dst, "  %s3 = shl i64 %x2, 4")
+        emit_line(mut dst, "  %x3 = xor i64 %x2, %s3")
+        emit_line(mut dst, "  %s4 = shl i64 %x3, 8")
+        emit_line(mut dst, "  %x4 = xor i64 %x3, %s4")
+        emit_line(mut dst, "  %s5 = shl i64 %x4, 16")
+        emit_line(mut dst, "  %x5 = xor i64 %x4, %s5")
+        emit_line(mut dst, "  %s6 = shl i64 %x5, 32")
+        emit_line(mut dst, "  %x6 = xor i64 %x5, %s6")
+        emit_line(mut dst, "  ret i64 %x6")
+    }
     emit_line(mut dst, "}")
     emit_line(mut dst, "")
 
     emit_line(mut dst, "define internal i64 @__zl_hw_pack_mask64(<16 x i1> %c0, <16 x i1> %c1, <16 x i1> %c2, <16 x i1> %c3) alwaysinline #0 {")
-    emit_line(mut dst, "  %b0 = select <16 x i1> %c0, <16 x i8> <i8 1, i8 2, i8 4, i8 8, i8 16, i8 32, i8 64, i8 -128, i8 1, i8 2, i8 4, i8 8, i8 16, i8 32, i8 64, i8 -128>, <16 x i8> zeroinitializer")
-    emit_line(mut dst, "  %b1 = select <16 x i1> %c1, <16 x i8> <i8 1, i8 2, i8 4, i8 8, i8 16, i8 32, i8 64, i8 -128, i8 1, i8 2, i8 4, i8 8, i8 16, i8 32, i8 64, i8 -128>, <16 x i8> zeroinitializer")
-    emit_line(mut dst, "  %b2 = select <16 x i1> %c2, <16 x i8> <i8 1, i8 2, i8 4, i8 8, i8 16, i8 32, i8 64, i8 -128, i8 1, i8 2, i8 4, i8 8, i8 16, i8 32, i8 64, i8 -128>, <16 x i8> zeroinitializer")
-    emit_line(mut dst, "  %b3 = select <16 x i1> %c3, <16 x i8> <i8 1, i8 2, i8 4, i8 8, i8 16, i8 32, i8 64, i8 -128, i8 1, i8 2, i8 4, i8 8, i8 16, i8 32, i8 64, i8 -128>, <16 x i8> zeroinitializer")
-    emit_line(mut dst, "  %p0 = call <16 x i8> @llvm.aarch64.neon.addp.v16i8(<16 x i8> %b0, <16 x i8> %b1)")
-    emit_line(mut dst, "  %p1 = call <16 x i8> @llvm.aarch64.neon.addp.v16i8(<16 x i8> %b2, <16 x i8> %b3)")
-    emit_line(mut dst, "  %q0 = call <16 x i8> @llvm.aarch64.neon.addp.v16i8(<16 x i8> %p0, <16 x i8> %p1)")
-    emit_line(mut dst, "  %r0 = call <16 x i8> @llvm.aarch64.neon.addp.v16i8(<16 x i8> %q0, <16 x i8> %q0)")
-    emit_line(mut dst, "  %v64 = bitcast <16 x i8> %r0 to <2 x i64>")
-    emit_line(mut dst, "  %m = extractelement <2 x i64> %v64, i64 0")
-    emit_line(mut dst, "  ret i64 %m")
+    if is_arm {
+        emit_line(mut dst, "  %b0 = select <16 x i1> %c0, <16 x i8> <i8 1, i8 2, i8 4, i8 8, i8 16, i8 32, i8 64, i8 -128, i8 1, i8 2, i8 4, i8 8, i8 16, i8 32, i8 64, i8 -128>, <16 x i8> zeroinitializer")
+        emit_line(mut dst, "  %b1 = select <16 x i1> %c1, <16 x i8> <i8 1, i8 2, i8 4, i8 8, i8 16, i8 32, i8 64, i8 -128, i8 1, i8 2, i8 4, i8 8, i8 16, i8 32, i8 64, i8 -128>, <16 x i8> zeroinitializer")
+        emit_line(mut dst, "  %b2 = select <16 x i1> %c2, <16 x i8> <i8 1, i8 2, i8 4, i8 8, i8 16, i8 32, i8 64, i8 -128, i8 1, i8 2, i8 4, i8 8, i8 16, i8 32, i8 64, i8 -128>, <16 x i8> zeroinitializer")
+        emit_line(mut dst, "  %b3 = select <16 x i1> %c3, <16 x i8> <i8 1, i8 2, i8 4, i8 8, i8 16, i8 32, i8 64, i8 -128, i8 1, i8 2, i8 4, i8 8, i8 16, i8 32, i8 64, i8 -128>, <16 x i8> zeroinitializer")
+        emit_line(mut dst, "  %p0 = call <16 x i8> @llvm.aarch64.neon.addp.v16i8(<16 x i8> %b0, <16 x i8> %b1)")
+        emit_line(mut dst, "  %p1 = call <16 x i8> @llvm.aarch64.neon.addp.v16i8(<16 x i8> %b2, <16 x i8> %b3)")
+        emit_line(mut dst, "  %q0 = call <16 x i8> @llvm.aarch64.neon.addp.v16i8(<16 x i8> %p0, <16 x i8> %p1)")
+        emit_line(mut dst, "  %r0 = call <16 x i8> @llvm.aarch64.neon.addp.v16i8(<16 x i8> %q0, <16 x i8> %q0)")
+        emit_line(mut dst, "  %v64 = bitcast <16 x i8> %r0 to <2 x i64>")
+        emit_line(mut dst, "  %m = extractelement <2 x i64> %v64, i64 0")
+        emit_line(mut dst, "  ret i64 %m")
+    } else {
+        emit_line(mut dst, "  %m0 = call i64 @__zl_hw_mask16_to_u16(<16 x i1> %c0)")
+        emit_line(mut dst, "  %m1 = call i64 @__zl_hw_mask16_to_u16(<16 x i1> %c1)")
+        emit_line(mut dst, "  %m2 = call i64 @__zl_hw_mask16_to_u16(<16 x i1> %c2)")
+        emit_line(mut dst, "  %m3 = call i64 @__zl_hw_mask16_to_u16(<16 x i1> %c3)")
+        emit_line(mut dst, "  %s1 = shl i64 %m1, 16")
+        emit_line(mut dst, "  %s2 = shl i64 %m2, 32")
+        emit_line(mut dst, "  %s3 = shl i64 %m3, 48")
+        emit_line(mut dst, "  %o0 = or i64 %m0, %s1")
+        emit_line(mut dst, "  %o1 = or i64 %s2, %s3")
+        emit_line(mut dst, "  %m = or i64 %o0, %o1")
+        emit_line(mut dst, "  ret i64 %m")
+    }
     emit_line(mut dst, "}")
     emit_line(mut dst, "")
 
+    let tbl_fn = if is_arm { "@llvm.aarch64.neon.tbl1.v16i8" } else { "@__zl_portable_tbl1" }
     emit_line(mut dst, "define internal i64 @__zl_hw_json_scan64(ptr %p, ptr %out4) alwaysinline #0 {")
     emit_line(mut dst, "  %p1 = getelementptr i8, ptr %p, i64 16")
     emit_line(mut dst, "  %p2 = getelementptr i8, ptr %p, i64 32")
@@ -411,9 +560,11 @@ fn emit_simd_json_scan64(mut dst: RtByteBuf) with ffi {
         rt.buf_push_str(mut ln, ", splat (i8 15)\n  %hi"); rt.buf_push_i64_dec(mut ln, ci)
         rt.buf_push_str(mut ln, " = lshr <16 x i8> %v"); rt.buf_push_i64_dec(mut ln, ci)
         rt.buf_push_str(mut ln, ", splat (i8 4)\n  %sl"); rt.buf_push_i64_dec(mut ln, ci)
-        rt.buf_push_str(mut ln, " = call <16 x i8> @llvm.aarch64.neon.tbl1.v16i8(<16 x i8> <i8 16, i8 0, i8 0, i8 0, i8 0, i8 0, i8 0, i8 0, i8 0, i8 32, i8 40, i8 1, i8 4, i8 34, i8 0, i8 0>, <16 x i8> %lo"); rt.buf_push_i64_dec(mut ln, ci)
+        rt.buf_push_str(mut ln, " = call <16 x i8> "); rt.buf_push_str(mut ln, tbl_fn)
+        rt.buf_push_str(mut ln, "(<16 x i8> <i8 16, i8 0, i8 0, i8 0, i8 0, i8 0, i8 0, i8 0, i8 0, i8 32, i8 40, i8 1, i8 4, i8 34, i8 0, i8 0>, <16 x i8> %lo"); rt.buf_push_i64_dec(mut ln, ci)
         rt.buf_push_str(mut ln, ")\n  %sh"); rt.buf_push_i64_dec(mut ln, ci)
-        rt.buf_push_str(mut ln, " = call <16 x i8> @llvm.aarch64.neon.tbl1.v16i8(<16 x i8> <i8 32, i8 0, i8 20, i8 8, i8 0, i8 3, i8 0, i8 3, i8 0, i8 0, i8 0, i8 0, i8 0, i8 0, i8 0, i8 0>, <16 x i8> %hi"); rt.buf_push_i64_dec(mut ln, ci)
+        rt.buf_push_str(mut ln, " = call <16 x i8> "); rt.buf_push_str(mut ln, tbl_fn)
+        rt.buf_push_str(mut ln, "(<16 x i8> <i8 32, i8 0, i8 20, i8 8, i8 0, i8 3, i8 0, i8 3, i8 0, i8 0, i8 0, i8 0, i8 0, i8 0, i8 0, i8 0>, <16 x i8> %hi"); rt.buf_push_i64_dec(mut ln, ci)
         rt.buf_push_str(mut ln, ")\n  %sa"); rt.buf_push_i64_dec(mut ln, ci)
         rt.buf_push_str(mut ln, " = and <16 x i8> %sl"); rt.buf_push_i64_dec(mut ln, ci)
         rt.buf_push_str(mut ln, ", %sh"); rt.buf_push_i64_dec(mut ln, ci)
@@ -560,7 +711,7 @@ fn emit_simd_base64_helpers(mut dst: RtByteBuf) with ffi {
     emit_line(mut dst, "")
 }
 
-fn emit_simd_cfg_helpers(mut dst: RtByteBuf) with ffi {
+fn emit_simd_cfg_helpers_for(mut dst: RtByteBuf, is_arm: bool) with ffi {
     // 64-byte NEON newline (\n=10, \r=13) + invalid control-char detector.
     // Bad ctrl = ((b < 32) & (b != 9) & (b != 10) & (b != 13)) | (b == 127).
     emit_line(mut dst, "define internal i64 @__zl_hw_scan_nl_ctrl64(ptr %p, ptr %out_ctrl) #0 {")
@@ -808,12 +959,16 @@ fn emit_simd_cfg_helpers(mut dst: RtByteBuf) with ffi {
     emit_line(mut dst, "  %next_esc = zext i1 %ovf_any to i64")
     emit_line(mut dst, "  store i64 %next_esc, ptr %inout_esc, align 8")
 
-    // Unescaped quotes & pmull64 prefix-XOR in-string mask
+    // Unescaped quotes & prefix-XOR in-string mask
     emit_line(mut dst, "  %not_esc = xor i64 %escaped, -1")
     emit_line(mut dst, "  %quote_mask = and i64 %raw_quote, %not_esc")
-    emit_line(mut dst, "  %pm = call <16 x i8> @llvm.aarch64.neon.pmull64(i64 %quote_mask, i64 -1)")
-    emit_line(mut dst, "  %pm_i = bitcast <16 x i8> %pm to i128")
-    emit_line(mut dst, "  %in_str_raw = trunc i128 %pm_i to i64")
+    if is_arm {
+        emit_line(mut dst, "  %pm = call <16 x i8> @llvm.aarch64.neon.pmull64(i64 %quote_mask, i64 -1)")
+        emit_line(mut dst, "  %pm_i = bitcast <16 x i8> %pm to i128")
+        emit_line(mut dst, "  %in_str_raw = trunc i128 %pm_i to i64")
+    } else {
+        emit_line(mut dst, "  %in_str_raw = call i64 @__zl_hw_prefix_xor64(i64 %quote_mask)")
+    }
     emit_line(mut dst, "  %prev_in_str = load i64, ptr %inout_in_str, align 8")
     emit_line(mut dst, "  %in_str = xor i64 %in_str_raw, %prev_in_str")
     emit_line(mut dst, "  %next_in_str = ashr i64 %in_str, 63")
@@ -969,15 +1124,16 @@ fn emit_simd_cfg_helpers(mut dst: RtByteBuf) with ffi {
         let s = d.data.as_const()
         let v = if ci == 0 { "v0" } else if ci == 1 { "v1" } else if ci == 2 { "v2" } else { "v3" }
         let w = if ci == 0 { "w0" } else if ci == 1 { "w1" } else if ci == 2 { "w2" } else { "w3" }
+        let tbl_fn = if is_arm { "@llvm.aarch64.neon.tbl1.v16i8" } else { "@__zl_portable_tbl1" }
         rt.buf_push_str(mut dst, "  %nl"); rt.buf_push_cstr(mut dst, s); emit_line(mut dst, if ci == 0 { " = and <16 x i8> %v0, splat (i8 15)" } else if ci == 1 { " = and <16 x i8> %v1, splat (i8 15)" } else if ci == 2 { " = and <16 x i8> %v2, splat (i8 15)" } else { " = and <16 x i8> %v3, splat (i8 15)" })
         rt.buf_push_str(mut dst, "  %nh"); rt.buf_push_cstr(mut dst, s); rt.buf_push_str(mut dst, " = lshr <16 x i8> %"); rt.buf_push_str(mut dst, v); emit_line(mut dst, ", splat (i8 4)")
-        rt.buf_push_str(mut dst, "  %ml"); rt.buf_push_cstr(mut dst, s); rt.buf_push_str(mut dst, " = call <16 x i8> @llvm.aarch64.neon.tbl1.v16i8(<16 x i8> %tlo0, <16 x i8> %nl"); rt.buf_push_cstr(mut dst, s); emit_line(mut dst, ")")
-        rt.buf_push_str(mut dst, "  %mh"); rt.buf_push_cstr(mut dst, s); rt.buf_push_str(mut dst, " = call <16 x i8> @llvm.aarch64.neon.tbl1.v16i8(<16 x i8> %thi0, <16 x i8> %nh"); rt.buf_push_cstr(mut dst, s); emit_line(mut dst, ")")
+        rt.buf_push_str(mut dst, "  %ml"); rt.buf_push_cstr(mut dst, s); rt.buf_push_str(mut dst, " = call <16 x i8> "); rt.buf_push_str(mut dst, tbl_fn); rt.buf_push_str(mut dst, "(<16 x i8> %tlo0, <16 x i8> %nl"); rt.buf_push_cstr(mut dst, s); emit_line(mut dst, ")")
+        rt.buf_push_str(mut dst, "  %mh"); rt.buf_push_cstr(mut dst, s); rt.buf_push_str(mut dst, " = call <16 x i8> "); rt.buf_push_str(mut dst, tbl_fn); rt.buf_push_str(mut dst, "(<16 x i8> %thi0, <16 x i8> %nh"); rt.buf_push_cstr(mut dst, s); emit_line(mut dst, ")")
         rt.buf_push_str(mut dst, "  %ka"); rt.buf_push_cstr(mut dst, s); rt.buf_push_str(mut dst, " = and <16 x i8> %ml"); rt.buf_push_cstr(mut dst, s); rt.buf_push_str(mut dst, ", %mh"); rt.buf_push_cstr(mut dst, s); emit_line(mut dst, "")
         rt.buf_push_str(mut dst, "  %wl"); rt.buf_push_cstr(mut dst, s); rt.buf_push_str(mut dst, " = and <16 x i8> %"); rt.buf_push_str(mut dst, w); emit_line(mut dst, ", splat (i8 15)")
         rt.buf_push_str(mut dst, "  %wh"); rt.buf_push_cstr(mut dst, s); rt.buf_push_str(mut dst, " = lshr <16 x i8> %"); rt.buf_push_str(mut dst, w); emit_line(mut dst, ", splat (i8 4)")
-        rt.buf_push_str(mut dst, "  %ql"); rt.buf_push_cstr(mut dst, s); rt.buf_push_str(mut dst, " = call <16 x i8> @llvm.aarch64.neon.tbl1.v16i8(<16 x i8> %tlo1, <16 x i8> %wl"); rt.buf_push_cstr(mut dst, s); emit_line(mut dst, ")")
-        rt.buf_push_str(mut dst, "  %qh"); rt.buf_push_cstr(mut dst, s); rt.buf_push_str(mut dst, " = call <16 x i8> @llvm.aarch64.neon.tbl1.v16i8(<16 x i8> %thi1, <16 x i8> %wh"); rt.buf_push_cstr(mut dst, s); emit_line(mut dst, ")")
+        rt.buf_push_str(mut dst, "  %ql"); rt.buf_push_cstr(mut dst, s); rt.buf_push_str(mut dst, " = call <16 x i8> "); rt.buf_push_str(mut dst, tbl_fn); rt.buf_push_str(mut dst, "(<16 x i8> %tlo1, <16 x i8> %wl"); rt.buf_push_cstr(mut dst, s); emit_line(mut dst, ")")
+        rt.buf_push_str(mut dst, "  %qh"); rt.buf_push_cstr(mut dst, s); rt.buf_push_str(mut dst, " = call <16 x i8> "); rt.buf_push_str(mut dst, tbl_fn); rt.buf_push_str(mut dst, "(<16 x i8> %thi1, <16 x i8> %wh"); rt.buf_push_cstr(mut dst, s); emit_line(mut dst, ")")
         rt.buf_push_str(mut dst, "  %kb"); rt.buf_push_cstr(mut dst, s); rt.buf_push_str(mut dst, " = and <16 x i8> %ql"); rt.buf_push_cstr(mut dst, s); rt.buf_push_str(mut dst, ", %qh"); rt.buf_push_cstr(mut dst, s); emit_line(mut dst, "")
         rt.buf_push_str(mut dst, "  %k"); rt.buf_push_cstr(mut dst, s); rt.buf_push_str(mut dst, " = and <16 x i8> %ka"); rt.buf_push_cstr(mut dst, s); rt.buf_push_str(mut dst, ", %kb"); rt.buf_push_cstr(mut dst, s); emit_line(mut dst, "")
         rt.buf_push_str(mut dst, "  %c"); rt.buf_push_cstr(mut dst, s); rt.buf_push_str(mut dst, " = icmp ne <16 x i8> %k"); rt.buf_push_cstr(mut dst, s); emit_line(mut dst, ", zeroinitializer")
@@ -1003,12 +1159,25 @@ fn emit_simd_cfg_helpers(mut dst: RtByteBuf) with ffi {
     emit_line(mut dst, "")
 }
 
+fn emit_simd_runtime_ir_for(mut dst: RtByteBuf, target_arch: i64) with ffi {
+    if target_arch == 0 {
+        emit_simd_decls(mut dst)
+        emit_simd_scalar_helpers(mut dst)
+        emit_simd_swiss_match16(mut dst)
+        emit_simd_sha256_arm_blocks(mut dst)
+        emit_simd_json_scan64_for(mut dst, true)
+        emit_simd_base64_helpers(mut dst)
+        emit_simd_cfg_helpers_for(mut dst, true)
+    } else {
+        emit_simd_decls_portable(mut dst)
+        emit_simd_scalar_common(mut dst)
+        emit_simd_portable_helpers(mut dst)
+        emit_simd_swiss_match16(mut dst)
+        emit_simd_json_scan64_for(mut dst, false)
+        emit_simd_cfg_helpers_for(mut dst, false)
+    }
+}
+
 fn emit_simd_runtime_ir(mut dst: RtByteBuf) with ffi {
-    emit_simd_decls(mut dst)
-    emit_simd_scalar_helpers(mut dst)
-    emit_simd_swiss_match16(mut dst)
-    emit_simd_sha256_arm_blocks(mut dst)
-    emit_simd_json_scan64(mut dst)
-    emit_simd_base64_helpers(mut dst)
-    emit_simd_cfg_helpers(mut dst)
+    emit_simd_runtime_ir_for(mut dst, 0)
 }

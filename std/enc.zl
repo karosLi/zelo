@@ -23,10 +23,12 @@ fn __rt_base64_encode_slice(data: Slice<u8>) -> Vec<u8> {
     let dp = out.as_mut_ptr()
     var i: i64 = 0
     var o: i64 = 0
-    while i + 48 <= n {
-        __zl_hw_b64_enc48(sp.offset(i), dp.offset(o))
-        i = i + 48
-        o = o + 64
+    if __zl_arch_id() == (0 as i32) {
+        while i + 48 <= n {
+            __zl_hw_b64_enc48(sp.offset(i), dp.offset(o))
+            i = i + 48
+            o = o + 64
+        }
     }
     let lut = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".as_ptr()
     while i + 2 < n {
@@ -68,7 +70,7 @@ fn __rt_base64_decode_slice(data: Slice<u8>) -> Vec<u8> {
     var i: i64 = 0
     var o: i64 = 0
     let nblocks = limit >> 6
-    if nblocks > 0 {
+    if nblocks > 0 && __zl_arch_id() == (0 as i32) {
         if __zl_hw_b64_dec64(sp, dp, nblocks) < 0 { return Vec<u8>::new() }
         i = nblocks << 6
         o = nblocks * 48

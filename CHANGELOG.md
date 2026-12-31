@@ -10,6 +10,26 @@ Zelo follows clean `0.x` milestone versioning while evolving before `1.0`. Earli
 
 ---
 
+## [0.4.0] - 2026-12-31
+
+### Pure-Zelo LSP 3.17 Server, Linux x86-64/ARM64 Portable Self-Hosting & CI, and 100k-Unit Spatial Wasm32 Demo
+
+- **Pure-Zelo Language Server (`selfhost/lsp.zl`, `zeloc lsp`)**:
+  - Ring 1, Rank `11` pure-Zelo LSP 3.17 stdio server (zero non-`std.rt` stdlib imports, zero `.js` files in git) supporting `initialize`, `didOpen`/`didChange`/`didSave`/`didClose` with live unsaved buffer override (`selfhost/parser.zl`, `selfhost/sema.zl`, `selfhost/verify.zl`), per-module `publishDiagnostics`, `hover` (typed signatures + Octagon DBM proof witnesses), cross-module `definition`, `documentSymbol`, `inlayHint`, `completion`, `shutdown`, and `exit`.
+  - Includes `--batch` deterministic protocol testing (`tests/lsp_test.zl`) and `--emit-vscode <dir>` on-demand VS Code extension generation. Updated `editors/vscode/README.md` and `editors/vscode/package.json` (`0.4.0`).
+- **Linux (`x86_64` & `aarch64`) Cross-Platform Self-Hosting & Dual-OS CI**:
+  - Added `target_os`/`target_arch` plumbing (`selfhost/ast.zl`, `selfhost/ir_builder.zl`, `selfhost/ir_emit.zl`, `selfhost/zeloc.zl`), universal POSIX `uname`/`stat`/`dirent`/`sockaddr_in`/pthread work-stealing `par for`, portable LLVM IR SIMD fallbacks (`selfhost/simd_ir.zl`, `std/crypto.zl`, `std/enc.zl`), and `--target <host|macos-arm64|linux-x64|linux-arm64|wasm32>`, `--emit-obj`, and `--portable`.
+  - Unified `@link("LLVM")` across `libLLVM.dylib`/`libLLVM.so` with both AArch64 and X86 backends initialized (`selfhost/llvm_c.zl`); regenerated portable `bootstrap/zeloc_stage2.ll.gz` seed (zero Darwin/AArch64 externs, no hardcoded triple/datalayout).
+  - Updated `bootstrap/bootstrap.sh` and `.github/workflows/ci.yml` (`macos-15` + `ubuntu-24.04`); split `tests/metal4_gpu_test.zl` out of `tests/stage2_full.zl` and added `tests/linux_cross_test.zl` verifying ELF64 `.o` emission (`e_machine=62` & `183`).
+- **100,000-Unit Real-Time Spatial WebAssembly Demo (`selfhost/wasm_emit.zl`, `examples/spatial_sim_*.zl`)**:
+  - Expanded direct Wasm32 linear memory from `16` pages (`1 MiB`) to `128` pages (`8 MiB`).
+  - Added pure-Zelo zero-LLVM `examples/spatial_sim_wasm.zl` (`4,635 B` `.wasm`) with `100,000` units, `64×64×2` intrusive `O(1)` spatial grid, expanding-ring exact nearest-neighbor search, and `512×512` phosphor RGBA framebuffer, plus `examples/spatial_sim_server.zl` (`--headless` parity check + HTTP `/sim.wasm` server using `http_respond_bytes`).
+  - Verified in real Headless Chrome V8 WebAssembly at **60 FPS** (`step=0.30ms`, `scanned=742/100000`, `cells=9`).
+- **Verification**:
+  - `zeloc 0.4.0`: portable seed clean, `sh bootstrap/bootstrap.sh --verify` (`Stage-2 == Stage-3`), `./build/zeloc arch --enforce` (`PASS`, `foreign_files: 0`, `std_runtime_lines: 1100`, `selfhost_arch_violations: 0`).
+
+---
+
 ## [0.3.0] - 2026-12-31
 
 ### 5-Ring Clean Architecture, Engineering Iteration Engine, Metal 4 `Q8_1` GGUF & NEON SIMD Domain Stdlib
