@@ -5,6 +5,7 @@ use std.crypto as crypto
 use std.enc as enc
 use std.hash as hash
 use std.json as json
+use std.metal
 use std.sort as sort
 
 struct BoxVal<T> {

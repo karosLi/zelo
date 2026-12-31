@@ -243,36 +243,15 @@ fn __rx_parse_repeat(
     if p >= plen { return s }
     let q = __rx_u8(pat, p)
     if q == 63 {
-        // ? -> SPLIT(atom, after)
+        // ? -> SPLIT(copy, after)
         pos_p.write(0, p + 1)
-        let sp = __rx_emit(mut op, mut a1, mut a2, 4, s, -1)
-        let j = __rx_emit(mut op, mut a1, mut a2, 5, -1, 0)
-        // Reorder by pointing sp.a2 to after
-        a2[sp] = j + 1
-        a1[j] = j + 1
-        // Note: need atom to fall through to after -> wait! atom at atom_end falls to sp!
-        // Fix: use simple prefix rewrite: move atom +1? Simpler: for `?`, emit JMP to sp after atom? No, atom falls into sp!
-        // Instead, just insert a wrapper by rebuilding in place:
-        // Easier & bug-free: make a tiny tail JMP inside atom_start..atom_end?
-        // Actually in Thompson NFA, if we reserve a JMP at atom_start we'd shift. Let's use shift helper!
-        let _ = op.pop(); let _ = a1.pop(); let _ = a2.pop()
-        let _ = op.pop(); let _ = a1.pop(); let _ = a2.pop()
         let copy_start = __rx_clone_slice(mut op, mut a1, mut a2, atom_start, atom_end)
-        let copy_len = atom_end - atom_start
-        // Replace atom_start..atom_end with SPLIT(copy_start, copy_start + copy_len)?
-        // Better: just patch atom_start -> SPLIT(atom_start+1, ...).
-        var ri: i64 = atom_start
+        var ri: i64 = atom_start + 1
         while ri < atom_end {
-            let k = op[copy_start + (ri - atom_start)]
-            let x = a1[copy_start + (ri - atom_start)]
-            let y = a2[copy_start + (ri - atom_start)]
             op[ri] = 5; a1[ri] = copy_start; a2[ri] = 0
-            let _ = k; let _ = x; let _ = y
             ri = ri + 1
         }
-        // Set atom_start to SPLIT(copy_start, op.len())
         op[atom_start] = 4; a1[atom_start] = copy_start; a2[atom_start] = op.len()
-        let _ = copy_len
         return atom_start
     }
     if q == 42 {

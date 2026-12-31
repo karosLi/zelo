@@ -16,10 +16,13 @@ jobs:
         run: brew install llvm
       - name: Verify three-stage self-hosting fixed point (0% Rust, 0% C, 0% ObjC)
         run: sh bootstrap/bootstrap.sh --verify
-      - name: Run pure-Zelo test suites
+      - name: Run mechanical architecture gate
+        run: ./build/zeloc arch --enforce
+      - name: Run pure-Zelo test suites (dev, release, ARM64 MAP_JIT)
         run: |
-          ./build/zeloc test tests/smoke.zl
-          ./build/zeloc test tests/stage2_full.zl
+          ./build/zeloc test --no-cache tests/
+          ./build/zeloc test --release --no-cache tests/
+          ./build/zeloc test --dev --no-cache --backend arm64 tests/arm64_jit_test.zl
       - name: Verify CPU examples, Wasm32 emitter, and LLM frontend check
         run: |
           ./build/zeloc run --release examples/tail_lcg.zl
@@ -33,4 +36,5 @@ jobs:
           ./build/zeloc check examples/llm/qwen_metal4.zl
           ./build/zeloc check examples/llm/openai_server.zl
           ./build/zeloc check benches/pure_zelo_bench.zl
+          ./build/zeloc check benches/game_compute_bench.zl
           sh -n bootstrap/bootstrap.sh

@@ -1,3 +1,357 @@
+// ============================================================================
+// 10. Pure-Zelo POSIX Socket HTTP/1.1 + SSE Server & Client (Darwin arm64)
+//     Darwin struct sockaddr_in: [0]=sin_len(16), [1]=sin_family(2), [2..3]=port_be, [4..7]=addr_be
+// ============================================================================
+
+@trusted_rt
+fn __zl_http_write_all(fd: i32, p: Ptr<u8>, len: i64) -> i64 {
+    var off: i64 = 0
+    while off < len {
+        let w = __zl_c_write(fd, p.offset(off), (len - off) as u64)
+        if w <= 0 {
+            return -1
+        }
+        off = off + w
+    }
+    off
+}
+
+@trusted_rt
+fn __zl_http_state_ptr() -> MutPtr<i64> {
+    let slot = __zl_hw_http_slot()
+    var tbl = slot.read(0)
+    if tbl.is_null() {
+        // 64 connection slots x 4 i64 words (fd, method_ptr, path_ptr, body_ptr) = 2048 bytes
+        tbl = __zl_c_calloc(256 as u64, 8 as u64)
+        slot.write(0, tbl)
+    }
+    MutPtr<i64>::cast(tbl)
+}
+
+@trusted_rt
+fn __zl_http_make_str(src: Ptr<u8>, n: i64) -> str {
+    let dst = __zl_str_alloc_with_len(n)
+    if n > 0 {
+        let _ = __zl_c_memcpy(dst, src, n as u64)
+    }
+    dst.write(n, 0 as u8)
+    str_from_ptr(dst.as_const())
+}
+
+@trusted_rt
+fn __zl_http_find_hdr_end(buf: Ptr<u8>, n: i64) -> i64 {
+    var i: i64 = 0
+    while i + 3 < n {
+        if ((buf.read(i) as i64) & 255) == 13
+            && ((buf.read(i + 1) as i64) & 255) == 10
+            && ((buf.read(i + 2) as i64) & 255) == 13
+            && ((buf.read(i + 3) as i64) & 255) == 10 {
+            return i
+        }
+        i = i + 1
+    }
+    -1
+}
+
+@trusted_rt
+fn __zl_http_parse_clen(buf: Ptr<u8>, hdr_end: i64) -> i64 {
+    var i: i64 = 0
+    while i + 15 < hdr_end {
+        let c0 = (buf.read(i) as i64) & 255
+        if (c0 == 10 || i == 0) {
+            var p = if c0 == 10 { i + 1 } else { i }
+            if p + 15 < hdr_end {
+                // Match case-insensitive "content-length:"
+                let k = "content-length:".as_ptr()
+                var ok = true
+                var j: i64 = 0
+                while j < 15 {
+                    var bc = (buf.read(p + j) as i64) & 255
+                    if bc >= 65 && bc <= 90 { bc = bc + 32 }
+                    if bc != ((k.read(j) as i64) & 255) {
+                        ok = false
+                        break
+                    }
+                    j = j + 1
+                }
+                if ok {
+                    var q = p + 15
+                    while q < hdr_end && (((buf.read(q) as i64) & 255) == 32 || ((buf.read(q) as i64) & 255) == 9) {
+                        q = q + 1
+                    }
+                    var v: i64 = 0
+                    while q < hdr_end {
+                        let d = (buf.read(q) as i64) & 255
+                        if d >= 48 && d <= 57 {
+                            v = v * 10 + (d - 48)
+                            q = q + 1
+                        } else {
+                            break
+                        }
+                    }
+                    return v
+                }
+            }
+        }
+        i = i + 1
+    }
+    0
+}
+
+@trusted_rt
+fn http_listen(port: i64) -> i64 with net.Listen {
+    let fd = __zl_c_socket(2 as i32, 1 as i32, 0 as i32)
+    if fd < (0 as i32) { return -1 }
+    let opt_raw = __zl_c_malloc(4 as u64)
+    MutPtr<i32>::cast(opt_raw).write(0, 1 as i32)
+    let _ = __zl_c_setsockopt(fd, 65535 as i32, 4 as i32, opt_raw.as_const(), 4 as u32)
+    __zl_c_free(opt_raw)
+
+    let addr = __zl_c_calloc(16 as u64, 1 as u64)
+    addr.write(0, 16 as u8)
+    addr.write(1, 2 as u8)
+    addr.write(2, ((port >> 8) & 255) as u8)
+    addr.write(3, (port & 255) as u8)
+    // Bind 127.0.0.1
+    addr.write(4, 127 as u8)
+    addr.write(5, 0 as u8)
+    addr.write(6, 0 as u8)
+    addr.write(7, 1 as u8)
+    let brc = __zl_c_bind(fd, addr.as_const(), 16 as u32)
+    __zl_c_free(addr)
+    if brc < (0 as i32) {
+        let _ = __zl_c_close(fd)
+        return -1
+    }
+    if __zl_c_listen(fd, 64 as i32) < (0 as i32) {
+        let _ = __zl_c_close(fd)
+        return -1
+    }
+    fd as i64
+}
+
+@trusted_rt
+fn http_local_port(server_fd: i64) -> i64 with net.Listen {
+    if server_fd < 0 { return -1 }
+    let addr = __zl_c_calloc(16 as u64, 1 as u64)
+    let alen_raw = __zl_c_malloc(4 as u64)
+    MutPtr<u32>::cast(alen_raw).write(0, 16 as u32)
+    let rc = __zl_c_getsockname(server_fd as i32, addr, MutPtr<u32>::cast(alen_raw))
+    let hi = (addr.read(2) as i64) & 255
+    let lo = (addr.read(3) as i64) & 255
+    __zl_c_free(alen_raw)
+    __zl_c_free(addr)
+    if rc < (0 as i32) { return -1 }
+    (hi << 8) | lo
+}
+
+@trusted_rt
+fn http_accept(server_fd: i64) -> i64 with net.Listen {
+    if server_fd < 0 { return -1 }
+    let cfd = __zl_c_accept(server_fd as i32, MutPtr<u8>::null(), MutPtr<u32>::null())
+    if cfd < (0 as i32) { return -1 }
+
+    var cap: i64 = 65536
+    var buf = __zl_c_malloc(cap as u64)
+    var total: i64 = 0
+    var hdr_end: i64 = -1
+    var need_total: i64 = -1
+    while total < 16777216 {
+        if total + 4096 > cap {
+            cap = cap * 2
+            buf = __zl_c_realloc(buf, cap as u64)
+        }
+        let r = __zl_c_read(cfd, buf.offset(total), (cap - total - 1) as u64)
+        if r <= 0 { break }
+        total = total + r
+        if hdr_end < 0 {
+            hdr_end = __zl_http_find_hdr_end(buf.as_const(), total)
+            if hdr_end >= 0 {
+                let clen = __zl_http_parse_clen(buf.as_const(), hdr_end)
+                need_total = hdr_end + 4 + clen
+            }
+        }
+        if hdr_end >= 0 && total >= need_total {
+            break
+        }
+    }
+    buf.write(total, 0 as u8)
+
+    // Parse request line: METHOD SP PATH SP ...
+    var sp1: i64 = 0
+    while sp1 < total && ((buf.read(sp1) as i64) & 255) != 32 { sp1 = sp1 + 1 }
+    var sp2: i64 = sp1 + 1
+    while sp2 < total && ((buf.read(sp2) as i64) & 255) != 32 && ((buf.read(sp2) as i64) & 255) != 13 { sp2 = sp2 + 1 }
+    let method_s = __zl_http_make_str(buf.as_const(), sp1)
+    let path_len = if sp2 > sp1 + 1 { sp2 - (sp1 + 1) } else { 0 }
+    let path_s = __zl_http_make_str(buf.as_const().offset(sp1 + 1), path_len)
+    let body_off = if hdr_end >= 0 { hdr_end + 4 } else { total }
+    let body_len = if total > body_off { total - body_off } else { 0 }
+    let body_s = __zl_http_make_str(buf.as_const().offset(body_off), body_len)
+    __zl_c_free(buf)
+
+    let tbl = __zl_http_state_ptr()
+    var slot: i64 = 0
+    while slot < 64 {
+        if tbl.read(slot * 4) == 0 {
+            tbl.write(slot * 4, (cfd as i64) + 1)
+            tbl.write(slot * 4 + 1, method_s.as_ptr().addr() as i64)
+            tbl.write(slot * 4 + 2, path_s.as_ptr().addr() as i64)
+            tbl.write(slot * 4 + 3, body_s.as_ptr().addr() as i64)
+            return slot + 1
+        }
+        slot = slot + 1
+    }
+    let _ = __zl_c_close(cfd)
+    -1
+}
+
+@trusted_rt
+fn http_req_method(conn_id: i64) -> str with net.Listen {
+    let slot = conn_id - 1
+    if slot < 0 || slot >= 64 { return "" }
+    let tbl = __zl_http_state_ptr()
+    let p = tbl.read(slot * 4 + 1)
+    if p == 0 { return "" }
+    str_from_ptr(Ptr<u8>::from_addr(p as u64))
+}
+
+@trusted_rt
+fn http_req_path(conn_id: i64) -> str with net.Listen {
+    let slot = conn_id - 1
+    if slot < 0 || slot >= 64 { return "" }
+    let tbl = __zl_http_state_ptr()
+    let p = tbl.read(slot * 4 + 2)
+    if p == 0 { return "" }
+    str_from_ptr(Ptr<u8>::from_addr(p as u64))
+}
+
+@trusted_rt
+fn http_req_body(conn_id: i64) -> str with net.Listen {
+    let slot = conn_id - 1
+    if slot < 0 || slot >= 64 { return "" }
+    let tbl = __zl_http_state_ptr()
+    let p = tbl.read(slot * 4 + 3)
+    if p == 0 { return "" }
+    str_from_ptr(Ptr<u8>::from_addr(p as u64))
+}
+
+@trusted_rt
+fn http_respond(conn_id: i64, status: i64, content_type: str, body: str) -> i64 with net.Listen {
+    let slot = conn_id - 1
+    if slot < 0 || slot >= 64 { return -1 }
+    let tbl = __zl_http_state_ptr()
+    let fd_tag = tbl.read(slot * 4)
+    if fd_tag <= 0 { return -1 }
+    let fd = (fd_tag - 1) as i32
+    let blen = str_len(body.as_ptr())
+    let reason = if status == 200 { "OK" } else if status == 404 { "Not Found" } else if status == 400 { "Bad Request" } else { "Status" }
+    let hdr = "HTTP/1.1 " + __zl_str_from_i64(status) + " " + reason + "\r\nContent-Type: " + content_type + "\r\nContent-Length: " + __zl_str_from_i64(blen) + "\r\nConnection: close\r\n\r\n"
+    let _ = __zl_http_write_all(fd, hdr.as_ptr(), str_len(hdr.as_ptr()))
+    if blen > 0 {
+        let _ = __zl_http_write_all(fd, body.as_ptr(), blen)
+    }
+    let _ = __zl_c_close(fd)
+    tbl.write(slot * 4, 0)
+    0
+}
+
+@trusted_rt
+fn __zl_str_from_i64(v: i64) -> str {
+    let p = __zl_fmt_i64(v)
+    str_from_ptr(p.as_const())
+}
+
+@trusted_rt
+fn http_sse_begin(conn_id: i64) -> i64 with net.Listen {
+    let slot = conn_id - 1
+    if slot < 0 || slot >= 64 { return -1 }
+    let tbl = __zl_http_state_ptr()
+    let fd_tag = tbl.read(slot * 4)
+    if fd_tag <= 0 { return -1 }
+    let fd = (fd_tag - 1) as i32
+    let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
+    __zl_http_write_all(fd, hdr.as_ptr(), str_len(hdr.as_ptr()))
+}
+
+@trusted_rt
+fn http_sse_send(conn_id: i64, data: str) -> i64 with net.Listen {
+    let slot = conn_id - 1
+    if slot < 0 || slot >= 64 { return -1 }
+    let tbl = __zl_http_state_ptr()
+    let fd_tag = tbl.read(slot * 4)
+    if fd_tag <= 0 { return -1 }
+    let fd = (fd_tag - 1) as i32
+    let msg = "data: " + data + "\n\n"
+    __zl_http_write_all(fd, msg.as_ptr(), str_len(msg.as_ptr()))
+}
+
+@trusted_rt
+fn http_sse_end(conn_id: i64) -> i64 with net.Listen {
+    let slot = conn_id - 1
+    if slot < 0 || slot >= 64 { return -1 }
+    let tbl = __zl_http_state_ptr()
+    let fd_tag = tbl.read(slot * 4)
+    if fd_tag <= 0 { return -1 }
+    let fd = (fd_tag - 1) as i32
+    let done = "data: [DONE]\n\n"
+    let _ = __zl_http_write_all(fd, done.as_ptr(), str_len(done.as_ptr()))
+    let _ = __zl_c_close(fd)
+    tbl.write(slot * 4, 0)
+    0
+}
+
+@trusted_rt
+fn http_close(server_fd: i64) -> i64 with net.Listen {
+    if server_fd < 0 { return -1 }
+    __zl_c_close(server_fd as i32) as i64
+}
+
+@trusted_rt
+fn http_post_local(port: i64, path: str, body: str) -> str with net.Connect {
+    let fd = __zl_c_socket(2 as i32, 1 as i32, 0 as i32)
+    if fd < (0 as i32) { return "" }
+    let addr = __zl_c_calloc(16 as u64, 1 as u64)
+    addr.write(0, 16 as u8)
+    addr.write(1, 2 as u8)
+    addr.write(2, ((port >> 8) & 255) as u8)
+    addr.write(3, (port & 255) as u8)
+    addr.write(4, 127 as u8)
+    addr.write(5, 0 as u8)
+    addr.write(6, 0 as u8)
+    addr.write(7, 1 as u8)
+    let crc = __zl_c_connect(fd, addr.as_const(), 16 as u32)
+    __zl_c_free(addr)
+    if crc < (0 as i32) {
+        let _ = __zl_c_close(fd)
+        return ""
+    }
+    let blen = str_len(body.as_ptr())
+    let req = "POST " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: " + __zl_str_from_i64(blen) + "\r\nConnection: close\r\n\r\n" + body
+    let _ = __zl_http_write_all(fd, req.as_ptr(), str_len(req.as_ptr()))
+
+    var cap: i64 = 65536
+    var buf = __zl_c_malloc(cap as u64)
+    var total: i64 = 0
+    while total < 16777216 {
+        if total + 4096 > cap {
+            cap = cap * 2
+            buf = __zl_c_realloc(buf, cap as u64)
+        }
+        let r = __zl_c_read(fd, buf.offset(total), (cap - total - 1) as u64)
+        if r <= 0 { break }
+        total = total + r
+    }
+    let _ = __zl_c_close(fd)
+    buf.write(total, 0 as u8)
+    let hdr_end = __zl_http_find_hdr_end(buf.as_const(), total)
+    let body_off = if hdr_end >= 0 { hdr_end + 4 } else { 0 }
+    let out_len = if total > body_off { total - body_off } else { 0 }
+    let out = __zl_http_make_str(buf.as_const().offset(body_off), out_len)
+    __zl_c_free(buf)
+    out
+}
+
 fn std_http__listen(port: i64) -> i64 with net.Listen { http_listen(port) }
 fn std_http__local_port(server_fd: i64) -> i64 with net.Listen { http_local_port(server_fd) }
 fn std_http__accept(server_fd: i64) -> i64 with net.Listen { http_accept(server_fd) }

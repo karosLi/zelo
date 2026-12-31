@@ -18,19 +18,13 @@ struct ZlGgufCtx {
 
 @trusted_rt
 fn __zl_g_slots() -> MutPtr<i64> {
-    // Store pointer in slot 8 of __zl_hw_vcache_ptr? No, vcache has 9 i64 words (0..8).
-    // Instead keep a single global slot via malloc? Wait: we cannot have top-level mut globals in Zelo.
-    // Reuse a dedicated extra word in __zl_http_state_ptr() at index 255 -> no, we can simply allocate a
-    // single table stored inside __zl_hw_mtl_free_slot() slot 1!
-    // Wait: __zl_http_state_ptr allocates 256*8 bytes; reserve slot index 255 (byte 2040) for gguf table ptr.
-    let tbl = __zl_http_state_ptr()
-    var gp = tbl.read(255)
-    if gp == 0 {
-        let raw = __zl_c_calloc(128 as u64, 8 as u64)
-        gp = raw.addr() as i64
-        tbl.write(255, gp)
+    let slot = __zl_hw_gguf_slot()
+    var tbl = slot.read(0)
+    if tbl.is_null() {
+        tbl = __zl_c_calloc(128 as u64, 8 as u64)
+        slot.write(0, tbl)
     }
-    MutPtr<i64>::from_addr(gp as u64)
+    MutPtr<i64>::cast(tbl)
 }
 
 @trusted_rt

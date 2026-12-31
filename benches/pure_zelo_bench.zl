@@ -5,6 +5,7 @@
 use std.crypto as crypto
 use std.hash as hash
 use std.sort as sort
+use std.metal
 
 fn tail_lcg(steps: i64, state: i64) -> i64 {
     if steps <= 0 {

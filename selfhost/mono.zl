@@ -1331,15 +1331,8 @@ fn monomorphize(mut a: ast.Ast) with ffi {
                         let alen_m = rt.ibuf_get(a.nd, ni)
                         if recv >= 0 && rt.ibuf_get(a.nk, recv) == ast.nk_var() {
                             let rname = rt.ibuf_get(a.na, recv)
-                            var prefix_sid: i64 = -1
-                            var ai: i64 = 0
-                            while ai < a.alias_name.len {
-                                if rt.ibuf_get(a.alias_name, ai) == rname {
-                                    prefix_sid = rt.ibuf_get(a.alias_prefix, ai)
-                                    break
-                                }
-                                ai = ai + 1
-                            }
+                            let rmod = rt.ibuf_get(a.nc, recv)
+                            let prefix_sid = ast.ast_lookup_alias(a, rmod, rname)
                             if prefix_sid >= 0 {
                                 var pb = rt.buf_new(64)
                                 tok.buf_push_sid(mut pb, a.pool, prefix_sid)

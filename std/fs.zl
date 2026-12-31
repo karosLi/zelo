@@ -1,3 +1,341 @@
+// ============================================================================
+// 9. File System Functions (required by `std/fs.zl`, annotated `with fs`)
+// ============================================================================
+
+@trusted_rt
+fn fs_exists(path: str) -> bool with fs.Read {
+    __zl_c_access(path.as_ptr(), 0 as i32) == (0 as i32)
+}
+
+@trusted_rt
+fn fs_file_size(path: str) -> i64 with fs.Read {
+    let fd = __zl_c_open(path.as_ptr(), 0 as i32)
+    if fd < (0 as i32) { return -1 }
+    let sz = __zl_c_lseek(fd, 0, 2 as i32)
+    let _ = __zl_c_close(fd)
+    sz
+}
+
+@trusted_rt
+fn fs_read_str(path: str) -> str with fs.Read {
+    let fd = __zl_c_open(path.as_ptr(), 0 as i32)
+    if fd < (0 as i32) { return "" }
+    let sz = __zl_c_lseek(fd, 0, 2 as i32)
+    let _ = __zl_c_lseek(fd, 0, 0 as i32)
+    if sz <= 0 {
+        let _ = __zl_c_close(fd)
+        return ""
+    }
+    let out = __zl_str_alloc_with_len(sz)
+    var off: i64 = 0
+    while off < sz {
+        let n = __zl_c_read(fd, out.offset(off), (sz - off) as u64)
+        if n <= 0 { break }
+        off = off + n
+    }
+    out.write(off, 0 as u8)
+    let _ = __zl_c_close(fd)
+    out
+}
+
+@trusted_rt
+fn fs_read_str_range(path: str, offset: i64, len: i64) -> str with fs.Read {
+    if len <= 0 || offset < 0 { return "" }
+    let fd = __zl_c_open(path.as_ptr(), 0 as i32)
+    if fd < (0 as i32) { return "" }
+    let _ = __zl_c_lseek(fd, offset, 0 as i32)
+    let out = __zl_str_alloc_with_len(len)
+    var off: i64 = 0
+    while off < len {
+        let n = __zl_c_read(fd, out.offset(off), (len - off) as u64)
+        if n <= 0 { break }
+        off = off + n
+    }
+    out.write(off, 0 as u8)
+    let _ = __zl_c_close(fd)
+    out
+}
+
+@trusted_rt
+fn fs_read_u64_le(path: str, offset: i64) -> i64 with fs.Read {
+    let fd = __zl_c_open(path.as_ptr(), 0 as i32)
+    if fd < (0 as i32) { return 0 }
+    let _ = __zl_c_lseek(fd, offset, 0 as i32)
+    let tmp = __zl_c_malloc(8 as u64)
+    let _ = __zl_c_memset(tmp, 0 as i32, 8 as u64)
+    let _ = __zl_c_read(fd, tmp, 8 as u64)
+    let v = Ptr<i64>::cast(tmp.as_const()).read(0)
+    __zl_c_free(tmp)
+    let _ = __zl_c_close(fd)
+    v
+}
+
+@trusted_rt
+fn fs_read_bytes(path: str) -> Vec<i64> with fs.Read {
+    let sz = fs_file_size(path)
+    if sz <= 0 { return Vec<i64>::new() }
+    let fd = __zl_c_open(path.as_ptr(), 0 as i32)
+    if fd < (0 as i32) { return Vec<i64>::new() }
+    let tmp = __zl_vec_alloc(sz)
+    var off: i64 = 0
+    while off < sz {
+        let n = __zl_c_read(fd, tmp.offset(off), (sz - off) as u64)
+        if n <= 0 { break }
+        off = off + n
+    }
+    let _ = __zl_c_close(fd)
+    var out = Vec<i64>::zeroed(off)
+    var i: i64 = 0
+    while i < off {
+        out[i] = (tmp.read(i) as i64) & 255
+        i = i + 1
+    }
+    __zl_vec_drop(tmp)
+    out
+}
+
+@trusted_rt
+fn fs_read_u8_all(path: str) -> Vec<u8> with fs.Read {
+    let fd = __zl_c_open(path.as_ptr(), 0 as i32)
+    if fd < (0 as i32) { return Vec<u8>::new() }
+    let sz = __zl_c_lseek(fd, 0, 2 as i32)
+    if sz <= 0 {
+        let _ = __zl_c_close(fd)
+        return Vec<u8>::new()
+    }
+    let _ = __zl_c_lseek(fd, 0, 0 as i32)
+    var out = Vec<u8>::with_capacity(sz)
+    var off: i64 = 0
+    while off < sz {
+        let n = __zl_c_read(fd, out.as_mut_ptr().offset(off), (sz - off) as u64)
+        if n <= 0 { break }
+        off = off + n
+    }
+    out.set_len(off)
+    let _ = __zl_c_close(fd)
+    out
+}
+
+@trusted_rt
+fn fs_mmap_ro_u8(path: str) -> Vec<u8> with fs.Read {
+    let fd = __zl_c_open(path.as_ptr(), 0 as i32)
+    if fd < (0 as i32) { return Vec<u8>::new() }
+    let sz = __zl_c_lseek(fd, 0, 2 as i32)
+    if sz >= 65536 {
+        let map = __zl_c_mmap(MutPtr<u8>::null(), sz as u64, 1 as i32, 2 as i32, fd, 0)
+        let _ = __zl_c_close(fd)
+        if !map.is_null() && (map.addr() as i64) != -1 {
+            let _ = __zl_c_madvise(map, sz as u64, 3 as i32)
+            let box = __zl_c_malloc(24 as u64)
+            let ip = MutPtr<i64>::cast(box)
+            ip.write(0, map.addr() as i64)
+            ip.write(1, sz)
+            ip.write(2, 0 - sz)
+            let v = Ptr<Vec<u8> >::cast(box.as_const()).read(0)
+            __zl_c_free(box)
+            return v
+        }
+        return fs_read_u8_all(path)
+    }
+    let _ = __zl_c_close(fd)
+    fs_read_u8_all(path)
+}
+
+@trusted_rt
+fn fs_read_u8_slice(path: str, byte_offset: i64, count: i64) -> Vec<u8> with fs.Read {
+    if count <= 0 || byte_offset < 0 { return Vec<u8>::new() }
+    let fd = __zl_c_open(path.as_ptr(), 0 as i32)
+    if fd < (0 as i32) { return Vec<u8>::new() }
+    let _ = __zl_c_lseek(fd, byte_offset, 0 as i32)
+    var out = Vec<u8>::with_capacity(count)
+    var off: i64 = 0
+    while off < count {
+        let n = __zl_c_read(fd, out.as_mut_ptr().offset(off), (count - off) as u64)
+        if n <= 0 { break }
+        off = off + n
+    }
+    out.set_len(off)
+    let _ = __zl_c_close(fd)
+    out
+}
+
+@trusted_rt
+fn fs_read_u8_into(mut dst: Vec<u8>, dst_offset: i64, path: str, byte_offset: i64, count: i64) -> i64 with fs.Read {
+    if count <= 0 || dst_offset < 0 || byte_offset < 0 { return 0 }
+    if dst_offset + count > dst.len() { return -1 }
+    let fd = __zl_c_open(path.as_ptr(), 0 as i32)
+    if fd < (0 as i32) { return -1 }
+    let _ = __zl_c_lseek(fd, byte_offset, 0 as i32)
+    var off: i64 = 0
+    while off < count {
+        let n = __zl_c_read(fd, dst.as_mut_ptr().offset(dst_offset + off), (count - off) as u64)
+        if n <= 0 { break }
+        off = off + n
+    }
+    let _ = __zl_c_close(fd)
+    off
+}
+
+@trusted_rt
+fn fs_read_f16_slice(path: str, byte_offset: i64, count: i64) -> Vec<f16> with fs.Read {
+    if count <= 0 || byte_offset < 0 { return Vec<f16>::new() }
+    let bytes = count * 2
+    let fd = __zl_c_open(path.as_ptr(), 0 as i32)
+    if fd < (0 as i32) { return Vec<f16>::new() }
+    let _ = __zl_c_lseek(fd, byte_offset, 0 as i32)
+    var out = Vec<f16>::zeroed(count)
+    let raw = MutPtr<u8>::cast(out.as_mut_ptr())
+    var off: i64 = 0
+    while off < bytes {
+        let n = __zl_c_read(fd, raw.offset(off), (bytes - off) as u64)
+        if n <= 0 { break }
+        off = off + n
+    }
+    let _ = __zl_c_close(fd)
+    out
+}
+
+@trusted_rt
+fn fs_read_f32_slice(path: str, byte_offset: i64, count: i64) -> Vec<f32> with fs.Read {
+    if count <= 0 || byte_offset < 0 { return Vec<f32>::new() }
+    let bytes = count * 4
+    let fd = __zl_c_open(path.as_ptr(), 0 as i32)
+    if fd < (0 as i32) { return Vec<f32>::new() }
+    let _ = __zl_c_lseek(fd, byte_offset, 0 as i32)
+    var out = Vec<f32>::zeroed(count)
+    let raw = MutPtr<u8>::cast(out.as_mut_ptr())
+    var off: i64 = 0
+    while off < bytes {
+        let n = __zl_c_read(fd, raw.offset(off), (bytes - off) as u64)
+        if n <= 0 { break }
+        off = off + n
+    }
+    let _ = __zl_c_close(fd)
+    out
+}
+
+@trusted_rt
+fn fs_read_f16_into(mut dst: Vec<f16>, dst_offset: i64, path: str, byte_offset: i64, count: i64) -> i64 with fs.Read {
+    if count <= 0 || dst_offset < 0 || byte_offset < 0 { return 0 }
+    if dst_offset + count > dst.len() { return -1 }
+    let bytes = count * 2
+    let fd = __zl_c_open(path.as_ptr(), 0 as i32)
+    if fd < (0 as i32) { return -1 }
+    let _ = __zl_c_lseek(fd, byte_offset, 0 as i32)
+    let raw = MutPtr<u8>::cast(dst.as_mut_ptr()).offset(dst_offset * 2)
+    var off: i64 = 0
+    while off < bytes {
+        let n = __zl_c_read(fd, raw.offset(off), (bytes - off) as u64)
+        if n <= 0 { break }
+        off = off + n
+    }
+    let _ = __zl_c_close(fd)
+    off / 2
+}
+
+@trusted_rt
+fn fs_read_f32_into(mut dst: Vec<f32>, dst_offset: i64, path: str, byte_offset: i64, count: i64) -> i64 with fs.Read {
+    if count <= 0 || dst_offset < 0 || byte_offset < 0 { return 0 }
+    if dst_offset + count > dst.len() { return -1 }
+    let bytes = count * 4
+    let fd = __zl_c_open(path.as_ptr(), 0 as i32)
+    if fd < (0 as i32) { return -1 }
+    let _ = __zl_c_lseek(fd, byte_offset, 0 as i32)
+    let raw = MutPtr<u8>::cast(dst.as_mut_ptr()).offset(dst_offset * 4)
+    var off: i64 = 0
+    while off < bytes {
+        let n = __zl_c_read(fd, raw.offset(off), (bytes - off) as u64)
+        if n <= 0 { break }
+        off = off + n
+    }
+    let _ = __zl_c_close(fd)
+    off / 4
+}
+
+
+@trusted_rt
+fn fs_write_str(path: str, content: str) -> i64 with fs.Write {
+    let fd = __zl_c_creat(path.as_ptr(), 420 as u32)
+    if fd < (0 as i32) { return -1 }
+    let n = str_len(content)
+    let p = content.as_ptr()
+    var off: i64 = 0
+    while off < n {
+        let w = __zl_c_write(fd, p.offset(off), (n - off) as u64)
+        if w <= 0 {
+            let _ = __zl_c_close(fd)
+            return -1
+        }
+        off = off + w
+    }
+    let _ = __zl_c_close(fd)
+    off
+}
+
+@trusted_rt
+fn fs_write_bytes(path: str, data: Vec<i64>) -> i64 with fs.Write {
+    let fd = __zl_c_creat(path.as_ptr(), 420 as u32)
+    if fd < (0 as i32) { return -1 }
+    let n = data.len()
+    let tmp = __zl_vec_alloc(n)
+    var i: i64 = 0
+    while i < n {
+        tmp.write(i, (data[i] & 255) as u8)
+        i = i + 1
+    }
+    var off: i64 = 0
+    while off < n {
+        let w = __zl_c_write(fd, tmp.offset(off), (n - off) as u64)
+        if w <= 0 {
+            __zl_vec_drop(tmp)
+            let _ = __zl_c_close(fd)
+            return -1
+        }
+        off = off + w
+    }
+    __zl_vec_drop(tmp)
+    let _ = __zl_c_close(fd)
+    off
+}
+
+@trusted_rt
+fn fs_write_f16_vec(path: str, data: Vec<f16>) -> i64 with fs.Write {
+    let fd = __zl_c_creat(path.as_ptr(), 420 as u32)
+    if fd < (0 as i32) { return -1 }
+    let bytes = data.len() * 2
+    let p = Ptr<u8>::cast(data.as_ptr())
+    var off: i64 = 0
+    while off < bytes {
+        let w = __zl_c_write(fd, p.offset(off), (bytes - off) as u64)
+        if w <= 0 {
+            let _ = __zl_c_close(fd)
+            return -1
+        }
+        off = off + w
+    }
+    let _ = __zl_c_close(fd)
+    off / 2
+}
+
+@trusted_rt
+fn fs_write_f32_vec(path: str, data: Vec<f32>) -> i64 with fs.Write {
+    let fd = __zl_c_creat(path.as_ptr(), 420 as u32)
+    if fd < (0 as i32) { return -1 }
+    let bytes = data.len() * 4
+    let p = Ptr<u8>::cast(data.as_ptr())
+    var off: i64 = 0
+    while off < bytes {
+        let w = __zl_c_write(fd, p.offset(off), (bytes - off) as u64)
+        if w <= 0 {
+            let _ = __zl_c_close(fd)
+            return -1
+        }
+        off = off + w
+    }
+    let _ = __zl_c_close(fd)
+    off / 4
+}
+
 fn std_fs__exists(path: str) -> bool with fs.Read { fs_exists(path) }
 fn std_fs__file_size(path: str) -> i64 with fs.Read { fs_file_size(path) }
 fn std_fs__read_str(path: str) -> str with fs.Read { fs_read_str(path) }

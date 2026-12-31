@@ -1,0 +1,990 @@
+// examples/llm/engine.zl
+// Unified Pure-Zelo Apple Silicon Metal 4 LLM Inference Engine (GGUF v2/v3 + Safetensors).
+// Shared by `examples/llm/qwen_metal4.zl` (CLI) and `examples/llm/openai_server.zl` (HTTP/SSE).
+
+use ./safetensors as st
+use ./tokenizer as tok
+use std.fs
+use std.gguf
+use std.metal
+use std.str
+
+// --- GGUF Helpers (absorbed from examples/llm/gguf.zl) ---
+
+fn is_gguf_file(path: str) -> bool with fs.Read {
+    if fs.file_size(path) < 24 { return false }
+    (fs.read_u64_le(path, 0) & 4294967295) == 1179993927
+}
+
+fn align16(x: i64) -> i64 {
+    let rem = x % 16
+    if rem == 0 { x } else { x + (16 - rem) }
+}
+
+fn gguf_type_name(t: i64) -> str {
+    if t == 1 { "f16" }
+    else if t == 2 { "q4_0" }
+    else if t == 3 { "q4_1" }
+    else if t == 6 { "q5_0" }
+    else if t == 7 { "q5_1" }
+    else if t == 8 { "q8_0" }
+    else if t == 12 { "q4_k" }
+    else if t == 13 { "q5_k" }
+    else if t == 14 { "q6_k" }
+    else if t == 30 { "bf16" }
+    else if t == 0 { "f32" }
+    else { "unknown" }
+}
+
+fn gguf_type_bit(t: i64) -> i64 {
+    if t >= 0 && t < 62 { 1 << t } else { 0 }
+}
+
+// --- Shared GPU Preprocessing Kernels ---
+
+fn embed_lookup(mut dst: Vec<f32>, embed_f16: Vec<f16>, token_ids: Vec<i64>, seq_len: i64, d_model: i64) {
+    gpu for (pos, c) in 0..seq_len, 0..d_model {
+        dst[pos * d_model + c] = embed_f16[token_ids[pos] * d_model + c] as f32
+    }
+}
+
+fn transpose_f16_2d(mut dst: Vec<f16>, src: Vec<f16>, rows: i64, cols: i64) {
+    gpu for (r, c) in 0..rows, 0..cols {
+        dst[c * rows + r] = src[r * cols + c]
+    }
+}
+
+fn pack_qkv_f16(
+    mut dst: Vec<f16>, dst_off: i64,
+    wq: Vec<f16>, wk: Vec<f16>, wv: Vec<f16>,
+    rows: i64, cq: i64, ckv: i64,
+) {
+    let total_c = cq + ckv * 2
+    gpu for (r, c) in 0..rows, 0..total_c {
+        dst[dst_off + r * total_c + c] = if c < cq { wq[r * cq + c] }
+            else if c < cq + ckv { wk[r * ckv + (c - cq)] }
+            else { wv[r * ckv + (c - cq - ckv)] }
+    }
+}
+
+fn pack_qkv_u8(
+    mut dst: Vec<u8>, dst_off: i64,
+    wq: Vec<u8>, wk: Vec<u8>, wv: Vec<u8>,
+    rows: i64, cq: i64, ckv: i64,
+) {
+    let total_c = cq + ckv * 2
+    gpu for (r, c) in 0..rows, 0..total_c {
+        dst[dst_off + r * total_c + c] = if c < cq { wq[r * cq + c] }
+            else if c < cq + ckv { wk[r * ckv + (c - cq)] }
+            else { wv[r * ckv + (c - cq - ckv)] }
+    }
+}
+
+fn pack_gu_f16(
+    mut dst: Vec<f16>, dst_off: i64,
+    wg: Vec<f16>, wu: Vec<f16>,
+    rows: i64, cols: i64,
+) {
+    let total_c = cols * 2
+    gpu for (r, c) in 0..rows, 0..total_c {
+        dst[dst_off + r * total_c + c] = if c < cols { wg[r * cols + c] } else { wu[r * cols + (c - cols)] }
+    }
+}
+
+fn pack_gu_u8(
+    mut dst: Vec<u8>, dst_off: i64,
+    wg: Vec<u8>, wu: Vec<u8>,
+    rows: i64, cols: i64,
+) {
+    let total_c = cols * 2
+    gpu for (r, c) in 0..rows, 0..total_c {
+        dst[dst_off + r * total_c + c] = if c < cols { wg[r * cols + c] } else { wu[r * cols + (c - cols)] }
+    }
+}
+
+fn quantize_tied_lm_q8(mut out_q: Vec<u8>, mut out_sc: Vec<f16>, embed: Vec<f16>, vocab_size: i64, d_model: i64) {
+    let blocks = vocab_size / 32
+    gpu for (c, b) in 0..d_model, 0..blocks {
+        var amax: f32 = 0.0
+        for j in 0..32 {
+            let v = embed[(b * 32 + j) * d_model + c] as f32
+            let av = if v < 0.0 { -v } else { v }
+            if av > amax { amax = av }
+        }
+        let sc16 = (if amax > 0.0 { amax / 127.0 } else { 0.0 }) as f16
+        out_sc[c * blocks + b] = sc16
+        let sc = sc16 as f32
+        let inv = if sc > 0.0 { 1.0 / sc } else { 0.0 }
+        let q_base = c * vocab_size + b * 32
+        for j in 0..32 {
+            let x = (embed[(b * 32 + j) * d_model + c] as f32) * inv
+            var r: i64 = if x >= 0.0 { (x + 0.5) as i64 } else { (x - 0.5) as i64 }
+            if r > 127 { r = 127 }
+            if r < -127 { r = -127 }
+            out_q[q_base + j] = (r & 255) as u8
+        }
+    }
+}
+
+fn quantize_tied_lm_q4(mut out_q: Vec<u8>, mut out_sc: Vec<f16>, embed: Vec<f16>, vocab_size: i64, d_model: i64) {
+    let blocks = vocab_size / 32
+    let half_v = vocab_size / 2
+    gpu for (c, b) in 0..d_model, 0..blocks {
+        var amax: f32 = 0.0
+        for j in 0..32 {
+            let v = embed[(b * 32 + j) * d_model + c] as f32
+            let av = if v < 0.0 { -v } else { v }
+            if av > amax { amax = av }
+        }
+        let sc16 = (if amax > 0.0 { amax / 7.0 } else { 0.0 }) as f16
+        out_sc[c * blocks + b] = sc16
+        let sc = sc16 as f32
+        let inv = if sc > 0.0 { 1.0 / sc } else { 0.0 }
+        let q_base = c * half_v + b * 16
+        for p in 0..16 {
+            let x0 = (embed[(b * 32 + p * 2) * d_model + c] as f32) * inv
+            let x1 = (embed[(b * 32 + p * 2 + 1) * d_model + c] as f32) * inv
+            var q0: i64 = if x0 >= 0.0 { (x0 + 0.5) as i64 } else { (x0 - 0.5) as i64 }
+            var q1: i64 = if x1 >= 0.0 { (x1 + 0.5) as i64 } else { (x1 - 0.5) as i64 }
+            if q0 > 7 { q0 = 7 }
+            if q0 < -8 { q0 = -8 }
+            if q1 > 7 { q1 = 7 }
+            if q1 < -8 { q1 = -8 }
+            out_q[q_base + p] = ((q0 + 8) | ((q1 + 8) << 4)) as u8
+        }
+    }
+}
+
+fn precompute_rope(mut rope_cos: Vec<f32>, mut rope_sin: Vec<f32>, max_seq: i64, head_dim: i64, log_theta: f32) {
+    let half_hd = head_dim / 2
+    gpu for (pos, local_p) in 0..max_seq, 0..half_hd {
+        let freq = exp_f32(-log_theta * ((local_p * 2) as f32) / (head_dim as f32))
+        let theta = ((pos as f32) * freq) as f64
+        rope_cos[pos * half_hd + local_p] = cos(theta) as f32
+        rope_sin[pos * half_hd + local_p] = sin(theta) as f32
+    }
+}
+
+fn qkv_rope_cache_write(
+    mut q_out: Vec<f32>, mut k_cache: Vec<f32>, mut v_cache: Vec<f32>,
+    qkv: Vec<f32>, bq_all: Vec<f32>, bk_all: Vec<f32>, bv_all: Vec<f32>,
+    rope_cos: Vec<f32>, rope_sin: Vec<f32>,
+    layer: i64, has_bias: i64, layer_base: i64, pos_offset: i64,
+    seq_len: i64, d_model: i64, kv_dim: i64, head_dim: i64, rope_neox: i64,
+) {
+    let qkv_dim = d_model + kv_dim * 2
+    let half_q = d_model / 2
+    let half_kv = kv_dim / 2
+    let total_pairs = half_q + half_kv
+    let half_hd = head_dim / 2
+    let bq_off = layer * d_model
+    let bkv_off = layer * kv_dim
+    gpu for (row, pair) in 0..seq_len, 0..total_pairs {
+        let row_qkv = row * qkv_dim
+        let pos = pos_offset + row
+        if pair < half_q {
+            let head = pair / half_hd
+            let local_p = pair - head * half_hd
+            let h_off = head * head_dim
+            let c_val = rope_cos[pos * half_hd + local_p]
+            let s_val = rope_sin[pos * half_hd + local_p]
+            let i0 = if rope_neox == 1 { h_off + local_p } else { h_off + local_p * 2 }
+            let i1 = if rope_neox == 1 { i0 + half_hd } else { i0 + 1 }
+            var x0 = qkv[row_qkv + i0]
+            var x1 = qkv[row_qkv + i1]
+            if has_bias == 1 {
+                x0 = x0 + bq_all[bq_off + i0]
+                x1 = x1 + bq_all[bq_off + i1]
+            }
+            q_out[row * d_model + i0] = x0 * c_val - x1 * s_val
+            q_out[row * d_model + i1] = x0 * s_val + x1 * c_val
+        } else {
+            let kpair = pair - half_q
+            let head = kpair / half_hd
+            let local_p = kpair - head * half_hd
+            let h_off = head * head_dim
+            let c_val = rope_cos[pos * half_hd + local_p]
+            let s_val = rope_sin[pos * half_hd + local_p]
+            let i0 = if rope_neox == 1 { h_off + local_p } else { h_off + local_p * 2 }
+            let i1 = if rope_neox == 1 { i0 + half_hd } else { i0 + 1 }
+            var x0 = qkv[row_qkv + d_model + i0]
+            var x1 = qkv[row_qkv + d_model + i1]
+            var v0 = qkv[row_qkv + d_model + kv_dim + i0]
+            var v1 = qkv[row_qkv + d_model + kv_dim + i1]
+            if has_bias == 1 {
+                x0 = x0 + bk_all[bkv_off + i0]
+                x1 = x1 + bk_all[bkv_off + i1]
+                v0 = v0 + bv_all[bkv_off + i0]
+                v1 = v1 + bv_all[bkv_off + i1]
+            }
+            let kv_base = layer_base + pos * kv_dim
+            k_cache[kv_base + i0] = x0 * c_val - x1 * s_val
+            k_cache[kv_base + i1] = x0 * s_val + x1 * c_val
+            v_cache[kv_base + i0] = v0
+            v_cache[kv_base + i1] = v1
+        }
+    }
+}
+
+fn sample_token(logits: Vec<f32>, n: i64, temp_milli: i64, top_p_milli: i64, step_seed: i64) -> i64 {
+    var best_idx: i64 = 0
+    var best_val: f32 = logits[0]
+    for i in 1..n {
+        let v = logits[i]
+        if v > best_val {
+            best_val = v
+            best_idx = i
+        }
+    }
+    if temp_milli <= 0 { return best_idx }
+
+    let inv_temp = 1000.0 / (temp_milli as f32)
+    let top_p = (top_p_milli as f32) / 1000.0
+    let cap_k: i64 = if n < 64 { n } else { 64 }
+    var cand_id = Vec<i64>::zeroed(cap_k)
+    var cand_prob = Vec<f32>::zeroed(cap_k)
+    var k_len: i64 = 0
+    var sum_exp: f32 = 0.0
+    for i in 0..n {
+        let p = exp_f32((logits[i] - best_val) * inv_temp)
+        sum_exp = sum_exp + p
+        if k_len < cap_k || p > cand_prob[cap_k - 1] {
+            let pos = if k_len < cap_k { k_len } else { cap_k - 1 }
+            cand_id[pos] = i
+            cand_prob[pos] = p
+            var j = pos
+            while j > 0 && cand_prob[j] > cand_prob[j - 1] {
+                let tp = cand_prob[j - 1]; cand_prob[j - 1] = cand_prob[j]; cand_prob[j] = tp
+                let ti = cand_id[j - 1]; cand_id[j - 1] = cand_id[j]; cand_id[j] = ti
+                j -= 1
+            }
+            if k_len < cap_k { k_len += 1 }
+        }
+    }
+    let inv_sum = 1.0 / sum_exp
+    var cum: f32 = 0.0
+    var cutoff: i64 = 1
+    for i in 0..k_len {
+        let p = cand_prob[i] * inv_sum
+        cand_prob[i] = p
+        cum = cum + p
+        cutoff = i + 1
+        if cum >= top_p { break }
+    }
+    let r_bits = splitmix64(step_seed * 6364136223846793005 + 1442695040888963407) & 16777215
+    let target = ((r_bits as f32) / 16777216.0) * cum
+    var acc: f32 = 0.0
+    for i in 0..cutoff {
+        acc = acc + cand_prob[i]
+        if acc >= target { return cand_id[i] }
+    }
+    cand_id[0]
+}
+
+// --- Unified Engine State ---
+
+struct LlmEngine {
+    is_gguf: bool,
+    quant_q4: bool,
+    quant_q8: bool,
+    has_qkv_bias: bool,
+    has_bias_i64: i64,
+    tie_emb: bool,
+    use_f16_kv: bool,
+    use_quant_lm: bool,
+    d_model: i64,
+    n_layers: i64,
+    n_heads: i64,
+    n_kv_heads: i64,
+    head_dim: i64,
+    kv_dim: i64,
+    qkv_dim: i64,
+    d_ff: i64,
+    gu_dim: i64,
+    vocab_size: i64,
+    loaded_vocab: i64,
+    bos_id: i64,
+    eos_id: i64,
+    rope_theta: i64,
+    log_theta: f32,
+    rms_eps: f32,
+    rope_neox: i64,
+    load_ms: i64,
+    max_seq: i64,
+    qtag: str,
+
+    id_to_tok: Vec<str>,
+    tok_to_id: Map<str, i64>,
+    merge_rank: Map<i64, i64>,
+    merge_to: Map<i64, i64>,
+
+    embed_f16: Vec<f16>,
+    final_norm: Vec<f32>,
+    gamma1_all: Vec<f32>,
+    gamma2_all: Vec<f32>,
+    bq_all: Vec<f32>,
+    bk_all: Vec<f32>,
+    bv_all: Vec<f32>,
+
+    lm_head_f16: Vec<f16>,
+    lm_head_q: Vec<u8>,
+    lm_head_sc: Vec<f16>,
+    wqkv_f16: Vec<f16>,
+    wo_f16: Vec<f16>,
+    wgu_f16: Vec<f16>,
+    wd_f16: Vec<f16>,
+    wqkv_q: Vec<u8>,
+    wqkv_sc: Vec<f16>,
+    wo_q: Vec<u8>,
+    wo_sc: Vec<f16>,
+    wgu_q: Vec<u8>,
+    wgu_sc: Vec<f16>,
+    wd_q: Vec<u8>,
+    wd_sc: Vec<f16>,
+
+    gguf_w_arena: Vec<u8>,
+    g_qkv_fused: Vec<i64>,
+    g_q_off: Vec<i64>,
+    g_k_off: Vec<i64>,
+    g_v_off: Vec<i64>,
+    g_q_type: Vec<i64>,
+    g_k_type: Vec<i64>,
+    g_v_type: Vec<i64>,
+    g_o_off: Vec<i64>,
+    g_o_type: Vec<i64>,
+    g_gu_fused: Vec<i64>,
+    g_g_off: Vec<i64>,
+    g_u_off: Vec<i64>,
+    g_g_type: Vec<i64>,
+    g_u_type: Vec<i64>,
+    g_d_off: Vec<i64>,
+    g_d_type: Vec<i64>,
+    g_lm_off: i64,
+    g_lm_type: i64,
+
+    k_cache: Vec<f32>,
+    v_cache: Vec<f32>,
+    k_cache_f16: Vec<f16>,
+    v_cache_f16: Vec<f16>,
+    rope_cos: Vec<f32>,
+    rope_sin: Vec<f32>,
+    argmax_bi: Vec<i64>,
+
+    x: Vec<f32>,
+    x_norm: Vec<f16>,
+    qkv_pf: Vec<f32>,
+    q: Vec<f32>,
+    attn_f16: Vec<f16>,
+    proj: Vec<f32>,
+    gu_pf: Vec<f32>,
+    ffn_mid: Vec<f16>,
+    down: Vec<f32>,
+
+    x_dec: Vec<f32>,
+    x_norm_dec: Vec<f16>,
+    qkv_dec: Vec<f32>,
+    q_dec: Vec<f32>,
+    attn_dec_f16: Vec<f16>,
+    proj_dec: Vec<f32>,
+    gu_dec: Vec<f32>,
+    ffn_dec: Vec<f16>,
+    down_dec: Vec<f32>,
+    logits: Vec<f32>,
+}
+
+fn engine_load(model_path: str, tok_path: str) -> Result<LlmEngine, str> with io, clock, fs.Read {
+    let t_load0 = clock_ns()
+    let is_gguf = is_gguf_file(model_path)
+    var g_handle: i64 = 0
+    var hlen: i64 = 0
+    var header = ""
+    var data_base: i64 = 0
+    var d_model: i64 = 0
+    var n_layers: i64 = 0
+    var n_heads: i64 = 0
+    var n_kv_heads: i64 = 0
+    var head_dim: i64 = 0
+    var d_ff: i64 = 0
+    var vocab_size: i64 = 0
+    var rope_theta: i64 = 10000
+    var bos_id: i64 = 1
+    var eos_id: i64 = 2
+    var quant_q4 = false
+    var quant_q8 = false
+    var has_qkv_bias = false
+    var tie_emb = false
+    var rms_eps: f32 = 0.00001
+    var rope_neox: i64 = 1
+    var use_f16_kv = false
+    var quant_tied_flag = false
+
+    if is_gguf {
+        g_handle = gguf_open(model_path)
+        if g_handle <= 0 {
+            return Result<LlmEngine, str>::Err(f"failed to open GGUF model {model_path}")
+        }
+        let arch = gguf_meta_str(g_handle, "general.architecture")
+        d_model = gguf_meta_i64(g_handle, f"{arch}.embedding_length", 0)
+        n_layers = gguf_meta_i64(g_handle, f"{arch}.block_count", 0)
+        n_heads = gguf_meta_i64(g_handle, f"{arch}.attention.head_count", 0)
+        n_kv_heads = gguf_meta_i64(g_handle, f"{arch}.attention.head_count_kv", n_heads)
+        head_dim = if n_heads > 0 { d_model / n_heads } else { 0 }
+        d_ff = gguf_meta_i64(g_handle, f"{arch}.feed_forward_length", 0)
+        vocab_size = gguf_tensor_dim(g_handle, "token_embd.weight", 1)
+        rope_theta = gguf_meta_f64(g_handle, f"{arch}.rope.freq_base", 10000.0) as i64
+        bos_id = gguf_meta_i64(g_handle, "tokenizer.ggml.bos_token_id", 1)
+        eos_id = gguf_meta_i64(g_handle, "tokenizer.ggml.eos_token_id", 2)
+        let qmode = gguf_quant_mode(g_handle)
+        quant_q4 = qmode == 4
+        quant_q8 = qmode == 8
+        has_qkv_bias = gguf_has_tensor(g_handle, "blk.0.attn_q.bias")
+        tie_emb = !gguf_has_tensor(g_handle, "output.weight")
+        let eps_f = gguf_meta_f64(g_handle, f"{arch}.attention.layer_norm_rms_epsilon", 0.00001)
+        rms_eps = if eps_f > 0.0 { eps_f as f32 } else { 0.00001 }
+        rope_neox = if arch == "llama" { 0 } else { 1 }
+        use_f16_kv = true
+    } else {
+        hlen = st.st_header_len(model_path)
+        if hlen <= 0 {
+            return Result<LlmEngine, str>::Err(f"failed to read safetensors header from {model_path}")
+        }
+        header = st.st_read_header(model_path, hlen)
+        data_base = 8 + hlen
+        d_model = st.st_meta_i64(header, "d_model")
+        n_layers = st.st_meta_i64(header, "n_layers")
+        n_heads = st.st_meta_i64(header, "n_heads")
+        n_kv_heads = st.st_meta_i64(header, "n_kv_heads")
+        head_dim = st.st_meta_i64(header, "head_dim")
+        d_ff = st.st_meta_i64(header, "d_ff")
+        vocab_size = st.st_meta_i64(header, "vocab_size")
+        rope_theta = st.st_meta_i64(header, "rope_theta")
+        bos_id = st.st_meta_i64(header, "bos_id")
+        eos_id = st.st_meta_i64(header, "eos_id")
+        quant_q4 = st.st_meta_i64(header, "quant_q4") == 1
+        quant_q8 = !quant_q4 && st.st_meta_i64(header, "quant_q8") == 1
+        has_qkv_bias = st.st_meta_i64(header, "has_qkv_bias") == 1
+        tie_emb = st.st_meta_i64(header, "tie_word_embeddings") == 1
+        let eps_e6_raw = st.st_meta_i64(header, "rms_norm_eps_e6")
+        rms_eps = if eps_e6_raw > 0 { (eps_e6_raw as f32) * 0.000001 } else { 0.00001 }
+        rope_neox = if st.st_meta_i64(header, "rope_neox") == 1 { 1 } else { 0 }
+        use_f16_kv = st.st_meta_i64(header, "kv_f16") == 1
+        quant_tied_flag = tie_emb && (quant_q4 || quant_q8) && ((vocab_size % 32) == 0) && st.st_meta_i64(header, "quant_tied_lm_head") == 1
+    }
+
+    let kv_dim = n_kv_heads * head_dim
+    let qkv_dim = d_model + kv_dim * 2
+    let gu_dim = d_ff * 2
+    let log_theta = ln_f32(rope_theta as f32)
+    let has_bias_i64: i64 = if has_qkv_bias { 1 } else { 0 }
+
+    var id_to_tok = Vec<str>::with_capacity(vocab_size + 8)
+    let tok_to_id = Map<str, i64>::with_capacity(vocab_size * 2)
+    let merge_rank = Map<i64, i64>::with_capacity(vocab_size * 2)
+    let merge_to = Map<i64, i64>::with_capacity(vocab_size * 2)
+    let loaded_vocab = if is_gguf && tok_path == "auto" {
+        gguf_load_bpe_into(g_handle, id_to_tok, tok_to_id, merge_rank, merge_to)
+    } else {
+        tok.tok_load(tok_path, mut id_to_tok, tok_to_id, merge_rank, merge_to)
+    }
+
+    var embed_f16 = Vec<f16>::zeroed(if is_gguf { vocab_size * d_model } else { 1 })
+    var final_norm = Vec<f32>::zeroed(if is_gguf { d_model } else { 1 })
+    if is_gguf {
+        let _le = gguf_load_embed_f16_into(embed_f16, 0, g_handle, "token_embd.weight")
+        let _ln = gguf_load_1d_f32_into(final_norm, 0, g_handle, "output_norm.weight")
+    } else {
+        embed_f16 = st.st_load_f16(model_path, data_base, header, "model.embed_tokens.weight")
+        final_norm = st.st_load_f32(model_path, data_base, header, "model.norm.weight")
+    }
+
+    let is_quant = !is_gguf && (quant_q8 || quant_q4)
+    let use_quant_lm = is_quant && (!tie_emb || quant_tied_flag)
+    var lm_head_f16 = Vec<f16>::zeroed(if !is_gguf && !use_quant_lm { d_model * vocab_size } else { 1 })
+    var lm_head_q = Vec<u8>::zeroed(if !is_gguf && quant_q4 && use_quant_lm { d_model * (vocab_size / 2) } else if !is_gguf && quant_q8 && use_quant_lm { d_model * vocab_size } else { 1 })
+    var lm_head_sc = Vec<f16>::zeroed(if !is_gguf && use_quant_lm { d_model * (vocab_size / 32) } else { 1 })
+    if !is_gguf {
+        if tie_emb {
+            if quant_tied_flag && quant_q4 {
+                quantize_tied_lm_q4(mut lm_head_q, mut lm_head_sc, embed_f16, vocab_size, d_model)
+            } else if quant_tied_flag && quant_q8 {
+                quantize_tied_lm_q8(mut lm_head_q, mut lm_head_sc, embed_f16, vocab_size, d_model)
+            } else {
+                transpose_f16_2d(mut lm_head_f16, embed_f16, vocab_size, d_model)
+            }
+        } else if quant_q4 {
+            let _ = st.st_load_u8_into(mut lm_head_q, 0, model_path, data_base, header, "lm_head.weight.q4")
+            let _ = st.st_load_f16_into(mut lm_head_sc, 0, model_path, data_base, header, "lm_head.weight.scale")
+        } else if quant_q8 {
+            let _ = st.st_load_u8_into(mut lm_head_q, 0, model_path, data_base, header, "lm_head.weight.q8")
+            let _ = st.st_load_f16_into(mut lm_head_sc, 0, model_path, data_base, header, "lm_head.weight.scale")
+        } else {
+            let _ = st.st_load_f16_into(mut lm_head_f16, 0, model_path, data_base, header, "lm_head.weight")
+        }
+    }
+
+    var gamma1_all = Vec<f32>::zeroed(n_layers * d_model)
+    var gamma2_all = Vec<f32>::zeroed(n_layers * d_model)
+    var bq_all = Vec<f32>::zeroed(if has_qkv_bias { n_layers * d_model } else { 1 })
+    var bk_all = Vec<f32>::zeroed(if has_qkv_bias { n_layers * kv_dim } else { 1 })
+    var bv_all = Vec<f32>::zeroed(if has_qkv_bias { n_layers * kv_dim } else { 1 })
+
+    let q_div: i64 = if quant_q4 { 2 } else { 1 }
+    var wqkv_f16 = Vec<f16>::zeroed(if !is_gguf && !is_quant { n_layers * d_model * qkv_dim } else { 1 })
+    var wo_f16 = Vec<f16>::zeroed(if !is_gguf && !is_quant { n_layers * d_model * d_model } else { 1 })
+    var wgu_f16 = Vec<f16>::zeroed(if !is_gguf && !is_quant { n_layers * d_model * gu_dim } else { 1 })
+    var wd_f16 = Vec<f16>::zeroed(if !is_gguf && !is_quant { n_layers * d_ff * d_model } else { 1 })
+    var wqkv_q = Vec<u8>::zeroed(if !is_gguf && is_quant { n_layers * d_model * (qkv_dim / q_div) } else { 1 })
+    var wqkv_sc = Vec<f16>::zeroed(if !is_gguf && is_quant { n_layers * d_model * (qkv_dim / 32) } else { 1 })
+    var wo_q = Vec<u8>::zeroed(if !is_gguf && is_quant { n_layers * d_model * (d_model / q_div) } else { 1 })
+    var wo_sc = Vec<f16>::zeroed(if !is_gguf && is_quant { n_layers * d_model * (d_model / 32) } else { 1 })
+    var wgu_q = Vec<u8>::zeroed(if !is_gguf && is_quant { n_layers * d_model * (gu_dim / q_div) } else { 1 })
+    var wgu_sc = Vec<f16>::zeroed(if !is_gguf && is_quant { n_layers * d_model * (gu_dim / 32) } else { 1 })
+    var wd_q = Vec<u8>::zeroed(if !is_gguf && is_quant { n_layers * d_ff * (d_model / q_div) } else { 1 })
+    var wd_sc = Vec<f16>::zeroed(if !is_gguf && is_quant { n_layers * d_ff * (d_model / 32) } else { 1 })
+
+    var stg_wq_f16 = Vec<f16>::zeroed(if !is_gguf && !is_quant { d_model * d_model } else { 1 })
+    var stg_wk_f16 = Vec<f16>::zeroed(if !is_gguf && !is_quant { d_model * kv_dim } else { 1 })
+    var stg_wv_f16 = Vec<f16>::zeroed(if !is_gguf && !is_quant { d_model * kv_dim } else { 1 })
+    var stg_wg_f16 = Vec<f16>::zeroed(if !is_gguf && !is_quant { d_model * d_ff } else { 1 })
+    var stg_wu_f16 = Vec<f16>::zeroed(if !is_gguf && !is_quant { d_model * d_ff } else { 1 })
+    var stg_wq_q = Vec<u8>::zeroed(if !is_gguf && is_quant { d_model * (d_model / q_div) } else { 1 })
+    var stg_wk_q = Vec<u8>::zeroed(if !is_gguf && is_quant { d_model * (kv_dim / q_div) } else { 1 })
+    var stg_wv_q = Vec<u8>::zeroed(if !is_gguf && is_quant { d_model * (kv_dim / q_div) } else { 1 })
+    var stg_wg_q = Vec<u8>::zeroed(if !is_gguf && is_quant { d_model * (d_ff / q_div) } else { 1 })
+    var stg_wu_q = Vec<u8>::zeroed(if !is_gguf && is_quant { d_model * (d_ff / q_div) } else { 1 })
+    var stg_wq_sc = Vec<f16>::zeroed(if !is_gguf && is_quant { d_model * (d_model / 32) } else { 1 })
+    var stg_wk_sc = Vec<f16>::zeroed(if !is_gguf && is_quant { d_model * (kv_dim / 32) } else { 1 })
+    var stg_wv_sc = Vec<f16>::zeroed(if !is_gguf && is_quant { d_model * (kv_dim / 32) } else { 1 })
+    var stg_wg_sc = Vec<f16>::zeroed(if !is_gguf && is_quant { d_model * (d_ff / 32) } else { 1 })
+    var stg_wu_sc = Vec<f16>::zeroed(if !is_gguf && is_quant { d_model * (d_ff / 32) } else { 1 })
+
+    let g_meta_n = if is_gguf { n_layers } else { 1 }
+    var g_qkv_fused = Vec<i64>::zeroed(g_meta_n)
+    var g_q_off = Vec<i64>::zeroed(g_meta_n)
+    var g_k_off = Vec<i64>::zeroed(g_meta_n)
+    var g_v_off = Vec<i64>::zeroed(g_meta_n)
+    var g_q_type = Vec<i64>::zeroed(g_meta_n)
+    var g_k_type = Vec<i64>::zeroed(g_meta_n)
+    var g_v_type = Vec<i64>::zeroed(g_meta_n)
+    var g_o_off = Vec<i64>::zeroed(g_meta_n)
+    var g_o_type = Vec<i64>::zeroed(g_meta_n)
+    var g_gu_fused = Vec<i64>::zeroed(g_meta_n)
+    var g_g_off = Vec<i64>::zeroed(g_meta_n)
+    var g_u_off = Vec<i64>::zeroed(g_meta_n)
+    var g_g_type = Vec<i64>::zeroed(g_meta_n)
+    var g_u_type = Vec<i64>::zeroed(g_meta_n)
+    var g_d_off = Vec<i64>::zeroed(g_meta_n)
+    var g_d_type = Vec<i64>::zeroed(g_meta_n)
+    var g_lm_off: i64 = 0
+    var g_lm_type: i64 = 1
+    var gguf_arena_bytes: i64 = 1
+
+    if is_gguf {
+        var cur_off: i64 = 0
+        for layer in 0..n_layers {
+            let tq = gguf_tensor_type(g_handle, f"blk.{layer}.attn_q.weight")
+            let tk = gguf_tensor_type(g_handle, f"blk.{layer}.attn_k.weight")
+            let tv = gguf_tensor_type(g_handle, f"blk.{layer}.attn_v.weight")
+            let bq = gguf_tensor_bytes(g_handle, f"blk.{layer}.attn_q.weight")
+            let bk = gguf_tensor_bytes(g_handle, f"blk.{layer}.attn_k.weight")
+            let bv = gguf_tensor_bytes(g_handle, f"blk.{layer}.attn_v.weight")
+            g_q_type[layer] = tq; g_k_type[layer] = tk; g_v_type[layer] = tv
+            if tq == tk && tk == tv {
+                g_qkv_fused[layer] = 1
+                g_q_off[layer] = cur_off; g_k_off[layer] = cur_off + bq; g_v_off[layer] = cur_off + bq + bk
+                cur_off = align16(cur_off + bq + bk + bv)
+            } else {
+                g_qkv_fused[layer] = 0
+                g_q_off[layer] = cur_off; cur_off = align16(cur_off + bq)
+                g_k_off[layer] = cur_off; cur_off = align16(cur_off + bk)
+                g_v_off[layer] = cur_off; cur_off = align16(cur_off + bv)
+            }
+            g_o_type[layer] = gguf_tensor_type(g_handle, f"blk.{layer}.attn_output.weight")
+            g_o_off[layer] = cur_off
+            cur_off = align16(cur_off + gguf_tensor_bytes(g_handle, f"blk.{layer}.attn_output.weight"))
+            let tg = gguf_tensor_type(g_handle, f"blk.{layer}.ffn_gate.weight")
+            let tu = gguf_tensor_type(g_handle, f"blk.{layer}.ffn_up.weight")
+            let bg = gguf_tensor_bytes(g_handle, f"blk.{layer}.ffn_gate.weight")
+            let bu = gguf_tensor_bytes(g_handle, f"blk.{layer}.ffn_up.weight")
+            g_g_type[layer] = tg; g_u_type[layer] = tu
+            if tg == tu {
+                g_gu_fused[layer] = 1
+                g_g_off[layer] = cur_off; g_u_off[layer] = cur_off + bg
+                cur_off = align16(cur_off + bg + bu)
+            } else {
+                g_gu_fused[layer] = 0
+                g_g_off[layer] = cur_off; cur_off = align16(cur_off + bg)
+                g_u_off[layer] = cur_off; cur_off = align16(cur_off + bu)
+            }
+            g_d_type[layer] = gguf_tensor_type(g_handle, f"blk.{layer}.ffn_down.weight")
+            g_d_off[layer] = cur_off
+            cur_off = align16(cur_off + gguf_tensor_bytes(g_handle, f"blk.{layer}.ffn_down.weight"))
+        }
+        let lm_name = if tie_emb { "token_embd.weight" } else { "output.weight" }
+        g_lm_type = gguf_tensor_type(g_handle, lm_name)
+        g_lm_off = cur_off
+        gguf_arena_bytes = align16(cur_off + gguf_tensor_bytes(g_handle, lm_name))
+    }
+
+    var gguf_w_arena = Vec<u8>::with_capacity(1)
+    let _ = gguf_init_raw_arena_u8(gguf_w_arena, gguf_arena_bytes)
+    let q_ext = if quant_q4 { "q4" } else { "q8" }
+    for layer in 0..n_layers {
+        if is_gguf {
+            let _g1 = gguf_load_1d_f32_into(gamma1_all, layer * d_model, g_handle, f"blk.{layer}.attn_norm.weight")
+            let _g2 = gguf_load_1d_f32_into(gamma2_all, layer * d_model, g_handle, f"blk.{layer}.ffn_norm.weight")
+            if has_qkv_bias {
+                let _bq = gguf_load_1d_f32_into(bq_all, layer * d_model, g_handle, f"blk.{layer}.attn_q.bias")
+                let _bk = gguf_load_1d_f32_into(bk_all, layer * kv_dim, g_handle, f"blk.{layer}.attn_k.bias")
+                let _bv = gguf_load_1d_f32_into(bv_all, layer * kv_dim, g_handle, f"blk.{layer}.attn_v.bias")
+            }
+            let _nq = gguf_copy_raw_into(gguf_w_arena, g_q_off[layer], g_handle, f"blk.{layer}.attn_q.weight")
+            let _nk = gguf_copy_raw_into(gguf_w_arena, g_k_off[layer], g_handle, f"blk.{layer}.attn_k.weight")
+            let _nv = gguf_copy_raw_into(gguf_w_arena, g_v_off[layer], g_handle, f"blk.{layer}.attn_v.weight")
+            let _no = gguf_copy_raw_into(gguf_w_arena, g_o_off[layer], g_handle, f"blk.{layer}.attn_output.weight")
+            let _ng = gguf_copy_raw_into(gguf_w_arena, g_g_off[layer], g_handle, f"blk.{layer}.ffn_gate.weight")
+            let _nu = gguf_copy_raw_into(gguf_w_arena, g_u_off[layer], g_handle, f"blk.{layer}.ffn_up.weight")
+            let _nd = gguf_copy_raw_into(gguf_w_arena, g_d_off[layer], g_handle, f"blk.{layer}.ffn_down.weight")
+        } else {
+            st.st_load_f32_into(mut gamma1_all, layer * d_model, model_path, data_base, header, f"model.layers.{layer}.input_layernorm.weight")
+            st.st_load_f32_into(mut gamma2_all, layer * d_model, model_path, data_base, header, f"model.layers.{layer}.post_attention_layernorm.weight")
+            if has_qkv_bias {
+                st.st_load_f32_into(mut bq_all, layer * d_model, model_path, data_base, header, f"model.layers.{layer}.self_attn.q_proj.bias")
+                st.st_load_f32_into(mut bk_all, layer * kv_dim, model_path, data_base, header, f"model.layers.{layer}.self_attn.k_proj.bias")
+                st.st_load_f32_into(mut bv_all, layer * kv_dim, model_path, data_base, header, f"model.layers.{layer}.self_attn.v_proj.bias")
+            }
+            if is_quant {
+                st.st_load_u8_into(mut stg_wq_q, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.q_proj.weight.{q_ext}")
+                st.st_load_f16_into(mut stg_wq_sc, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.q_proj.weight.scale")
+                st.st_load_u8_into(mut stg_wk_q, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.k_proj.weight.{q_ext}")
+                st.st_load_f16_into(mut stg_wk_sc, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.k_proj.weight.scale")
+                st.st_load_u8_into(mut stg_wv_q, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.v_proj.weight.{q_ext}")
+                st.st_load_f16_into(mut stg_wv_sc, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.v_proj.weight.scale")
+                pack_qkv_u8(mut wqkv_q, layer * d_model * (qkv_dim / q_div), stg_wq_q, stg_wk_q, stg_wv_q, d_model, d_model / q_div, kv_dim / q_div)
+                pack_qkv_f16(mut wqkv_sc, layer * d_model * (qkv_dim / 32), stg_wq_sc, stg_wk_sc, stg_wv_sc, d_model, d_model / 32, kv_dim / 32)
+                st.st_load_u8_into(mut wo_q, layer * d_model * (d_model / q_div), model_path, data_base, header, f"model.layers.{layer}.self_attn.o_proj.weight.{q_ext}")
+                st.st_load_f16_into(mut wo_sc, layer * d_model * (d_model / 32), model_path, data_base, header, f"model.layers.{layer}.self_attn.o_proj.weight.scale")
+                st.st_load_u8_into(mut stg_wg_q, 0, model_path, data_base, header, f"model.layers.{layer}.mlp.gate_proj.weight.{q_ext}")
+                st.st_load_f16_into(mut stg_wg_sc, 0, model_path, data_base, header, f"model.layers.{layer}.mlp.gate_proj.weight.scale")
+                st.st_load_u8_into(mut stg_wu_q, 0, model_path, data_base, header, f"model.layers.{layer}.mlp.up_proj.weight.{q_ext}")
+                st.st_load_f16_into(mut stg_wu_sc, 0, model_path, data_base, header, f"model.layers.{layer}.mlp.up_proj.weight.scale")
+                pack_gu_u8(mut wgu_q, layer * d_model * (gu_dim / q_div), stg_wg_q, stg_wu_q, d_model, d_ff / q_div)
+                pack_gu_f16(mut wgu_sc, layer * d_model * (gu_dim / 32), stg_wg_sc, stg_wu_sc, d_model, d_ff / 32)
+                st.st_load_u8_into(mut wd_q, layer * d_ff * (d_model / q_div), model_path, data_base, header, f"model.layers.{layer}.mlp.down_proj.weight.{q_ext}")
+                st.st_load_f16_into(mut wd_sc, layer * d_ff * (d_model / 32), model_path, data_base, header, f"model.layers.{layer}.mlp.down_proj.weight.scale")
+                gpu_sync()
+            } else {
+                st.st_load_f16_into(mut stg_wq_f16, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.q_proj.weight")
+                st.st_load_f16_into(mut stg_wk_f16, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.k_proj.weight")
+                st.st_load_f16_into(mut stg_wv_f16, 0, model_path, data_base, header, f"model.layers.{layer}.self_attn.v_proj.weight")
+                pack_qkv_f16(mut wqkv_f16, layer * d_model * qkv_dim, stg_wq_f16, stg_wk_f16, stg_wv_f16, d_model, d_model, kv_dim)
+                st.st_load_f16_into(mut wo_f16, layer * d_model * d_model, model_path, data_base, header, f"model.layers.{layer}.self_attn.o_proj.weight")
+                st.st_load_f16_into(mut stg_wg_f16, 0, model_path, data_base, header, f"model.layers.{layer}.mlp.gate_proj.weight")
+                st.st_load_f16_into(mut stg_wu_f16, 0, model_path, data_base, header, f"model.layers.{layer}.mlp.up_proj.weight")
+                pack_gu_f16(mut wgu_f16, layer * d_model * gu_dim, stg_wg_f16, stg_wu_f16, d_model, d_ff)
+                st.st_load_f16_into(mut wd_f16, layer * d_ff * d_model, model_path, data_base, header, f"model.layers.{layer}.mlp.down_proj.weight")
+                gpu_sync()
+            }
+        }
+    }
+    if is_gguf {
+        let lm_name = if tie_emb { "token_embd.weight" } else { "output.weight" }
+        let _nlm = gguf_copy_raw_into(gguf_w_arena, g_lm_off, g_handle, lm_name)
+        gguf_close(g_handle)
+    }
+    if !is_gguf && tie_emb { gpu_sync() }
+    let load_ms = (clock_ns() - t_load0) / 1000000
+    let qtag = if is_gguf { gguf_type_name(g_q_type[0]) } else if quant_q4 { "q4_0" } else if quant_q8 { "q8_0" } else { "f16" }
+
+    Result<LlmEngine, str>::Ok(LlmEngine {
+        is_gguf: is_gguf, quant_q4: quant_q4, quant_q8: quant_q8,
+        has_qkv_bias: has_qkv_bias, has_bias_i64: has_bias_i64,
+        tie_emb: tie_emb, use_f16_kv: use_f16_kv, use_quant_lm: use_quant_lm,
+        d_model: d_model, n_layers: n_layers, n_heads: n_heads, n_kv_heads: n_kv_heads,
+        head_dim: head_dim, kv_dim: kv_dim, qkv_dim: qkv_dim, d_ff: d_ff, gu_dim: gu_dim,
+        vocab_size: vocab_size, loaded_vocab: loaded_vocab, bos_id: bos_id, eos_id: eos_id,
+        rope_theta: rope_theta, log_theta: log_theta, rms_eps: rms_eps, rope_neox: rope_neox,
+        load_ms: load_ms, max_seq: 1, qtag: qtag,
+        id_to_tok: id_to_tok, tok_to_id: tok_to_id, merge_rank: merge_rank, merge_to: merge_to,
+        embed_f16: embed_f16, final_norm: final_norm, gamma1_all: gamma1_all, gamma2_all: gamma2_all,
+        bq_all: bq_all, bk_all: bk_all, bv_all: bv_all,
+        lm_head_f16: lm_head_f16, lm_head_q: lm_head_q, lm_head_sc: lm_head_sc,
+        wqkv_f16: wqkv_f16, wo_f16: wo_f16, wgu_f16: wgu_f16, wd_f16: wd_f16,
+        wqkv_q: wqkv_q, wqkv_sc: wqkv_sc, wo_q: wo_q, wo_sc: wo_sc,
+        wgu_q: wgu_q, wgu_sc: wgu_sc, wd_q: wd_q, wd_sc: wd_sc,
+        gguf_w_arena: gguf_w_arena,
+        g_qkv_fused: g_qkv_fused, g_q_off: g_q_off, g_k_off: g_k_off, g_v_off: g_v_off,
+        g_q_type: g_q_type, g_k_type: g_k_type, g_v_type: g_v_type,
+        g_o_off: g_o_off, g_o_type: g_o_type,
+        g_gu_fused: g_gu_fused, g_g_off: g_g_off, g_u_off: g_u_off,
+        g_g_type: g_g_type, g_u_type: g_u_type,
+        g_d_off: g_d_off, g_d_type: g_d_type, g_lm_off: g_lm_off, g_lm_type: g_lm_type,
+        k_cache: Vec<f32>::zeroed(1), v_cache: Vec<f32>::zeroed(1),
+        k_cache_f16: Vec<f16>::zeroed(1), v_cache_f16: Vec<f16>::zeroed(1),
+        rope_cos: Vec<f32>::zeroed(1), rope_sin: Vec<f32>::zeroed(1),
+        argmax_bi: Vec<i64>::zeroed(1),
+        x: Vec<f32>::zeroed(1), x_norm: Vec<f16>::zeroed(1),
+        qkv_pf: Vec<f32>::zeroed(1), q: Vec<f32>::zeroed(1),
+        attn_f16: Vec<f16>::zeroed(1), proj: Vec<f32>::zeroed(1),
+        gu_pf: Vec<f32>::zeroed(1), ffn_mid: Vec<f16>::zeroed(1), down: Vec<f32>::zeroed(1),
+        x_dec: Vec<f32>::zeroed(1), x_norm_dec: Vec<f16>::zeroed(1),
+        qkv_dec: Vec<f32>::zeroed(1), q_dec: Vec<f32>::zeroed(1),
+        attn_dec_f16: Vec<f16>::zeroed(1), proj_dec: Vec<f32>::zeroed(1),
+        gu_dec: Vec<f32>::zeroed(1), ffn_dec: Vec<f16>::zeroed(1), down_dec: Vec<f32>::zeroed(1),
+        logits: Vec<f32>::zeroed(1),
+    })
+}
+
+fn engine_encode(eng: LlmEngine, prompt: str, is_chat: bool, mut out_ids: Vec<i64>) -> i64 {
+    if is_chat {
+        tok.bpe_encode_chat("You are a helpful, concise AI assistant.", prompt, eng.tok_to_id, eng.merge_rank, eng.merge_to, mut out_ids)
+    } else {
+        tok.bpe_encode(prompt, eng.tok_to_id, eng.merge_rank, eng.merge_to, eng.bos_id, mut out_ids)
+    }
+}
+
+fn engine_alloc_scratch(mut eng: LlmEngine, max_prompt: i64, max_seq: i64) {
+    eng.max_seq = max_seq
+    let d = eng.d_model
+    let kv = eng.kv_dim
+    let qkv = eng.qkv_dim
+    let ff = eng.d_ff
+    let gu = eng.gu_dim
+    eng.k_cache = Vec<f32>::zeroed(if eng.use_f16_kv { 1 } else { eng.n_layers * max_seq * kv })
+    eng.v_cache = Vec<f32>::zeroed(if eng.use_f16_kv { 1 } else { eng.n_layers * max_seq * kv })
+    eng.k_cache_f16 = Vec<f16>::zeroed(if eng.use_f16_kv { eng.n_layers * max_seq * kv } else { 1 })
+    eng.v_cache_f16 = Vec<f16>::zeroed(if eng.use_f16_kv { eng.n_layers * max_seq * kv } else { 1 })
+    eng.rope_cos = Vec<f32>::zeroed(max_seq * (eng.head_dim / 2))
+    eng.rope_sin = Vec<f32>::zeroed(max_seq * (eng.head_dim / 2))
+    precompute_rope(mut eng.rope_cos, mut eng.rope_sin, max_seq, eng.head_dim, eng.log_theta)
+    eng.argmax_bi = Vec<i64>::zeroed((eng.vocab_size + 255) / 256)
+
+    eng.x = Vec<f32>::zeroed(max_prompt * d)
+    eng.x_norm = Vec<f16>::zeroed(max_prompt * d)
+    eng.qkv_pf = Vec<f32>::zeroed(max_prompt * qkv)
+    eng.q = Vec<f32>::zeroed(max_prompt * d)
+    eng.attn_f16 = Vec<f16>::zeroed(max_prompt * d)
+    eng.proj = Vec<f32>::zeroed(max_prompt * d)
+    eng.gu_pf = Vec<f32>::zeroed(max_prompt * gu)
+    eng.ffn_mid = Vec<f16>::zeroed(max_prompt * ff)
+    eng.down = Vec<f32>::zeroed(max_prompt * d)
+
+    eng.x_dec = Vec<f32>::zeroed(d)
+    eng.x_norm_dec = Vec<f16>::zeroed(d)
+    eng.qkv_dec = Vec<f32>::zeroed(qkv)
+    eng.q_dec = Vec<f32>::zeroed(d)
+    eng.attn_dec_f16 = Vec<f16>::zeroed(d)
+    eng.proj_dec = Vec<f32>::zeroed(d)
+    eng.gu_dec = Vec<f32>::zeroed(gu)
+    eng.ffn_dec = Vec<f16>::zeroed(ff)
+    eng.down_dec = Vec<f32>::zeroed(d)
+    eng.logits = Vec<f32>::zeroed(eng.vocab_size)
+}
+
+fn engine_matmul_lm(eng: LlmEngine) {
+    if eng.is_gguf {
+        gpu_matmul_gguf_off(eng.logits, 0, eng.x_norm_dec, 0, eng.gguf_w_arena, eng.g_lm_off, eng.g_lm_type, 1, eng.vocab_size, eng.d_model)
+    } else if eng.quant_q4 && eng.use_quant_lm {
+        gpu_matmul_q4_off(eng.logits, 0, eng.x_norm_dec, 0, eng.lm_head_q, 0, eng.lm_head_sc, 0, 1, eng.vocab_size, eng.d_model)
+    } else if eng.quant_q8 && eng.use_quant_lm {
+        gpu_matmul_q8_off(eng.logits, 0, eng.x_norm_dec, 0, eng.lm_head_q, 0, eng.lm_head_sc, 0, 1, eng.vocab_size, eng.d_model)
+    } else {
+        gpu_matmul_f16_off(eng.logits, 0, eng.x_norm_dec, 0, eng.lm_head_f16, 0, 1, eng.vocab_size, eng.d_model)
+    }
+}
+
+fn engine_matmul_lin(
+    eng: LlmEngine,
+    dst: Vec<f32>, src: Vec<f16>,
+    g_off: i64, g_type: i64,
+    w_f16: Vec<f16>, w_q: Vec<u8>, w_sc: Vec<f16>,
+    layer: i64, m: i64, n: i64, k: i64,
+) {
+    if eng.is_gguf {
+        gpu_matmul_gguf_off(dst, 0, src, 0, eng.gguf_w_arena, g_off, g_type, m, n, k)
+    } else if eng.quant_q4 {
+        gpu_matmul_q4_off(dst, 0, src, 0, w_q, layer * k * (n / 2), w_sc, layer * k * (n / 32), m, n, k)
+    } else if eng.quant_q8 {
+        gpu_matmul_q8_off(dst, 0, src, 0, w_q, layer * k * n, w_sc, layer * k * (n / 32), m, n, k)
+    } else {
+        gpu_matmul_f16_off(dst, 0, src, 0, w_f16, layer * k * n, m, n, k)
+    }
+}
+
+fn engine_warmup(mut eng: LlmEngine, warm_len: i64, greedy_argmax: bool) {
+    var dummy_ids = Vec<i64>::zeroed(warm_len)
+    for i in 0..warm_len { dummy_ids[i] = eng.bos_id }
+    embed_lookup(mut eng.x, eng.embed_f16, dummy_ids, warm_len, eng.d_model)
+    gpu_rms_norm_f16(eng.x_norm, 0, eng.x, 0, eng.gamma1_all, 0, warm_len, eng.d_model, eng.rms_eps)
+    if eng.is_gguf {
+        var seen_qkv: i64 = 0
+        var seen_o: i64 = 0
+        var seen_gu: i64 = 0
+        var seen_d: i64 = 0
+        for wl in 0..eng.n_layers {
+            let tq = eng.g_q_type[wl]; let tk = eng.g_k_type[wl]; let tv = eng.g_v_type[wl]
+            let bitq = gguf_type_bit(tq) | gguf_type_bit(tk) | gguf_type_bit(tv)
+            if wl == 0 || (seen_qkv & bitq) == 0 {
+                seen_qkv = seen_qkv | bitq
+                if eng.g_qkv_fused[wl] == 1 {
+                    gpu_matmul_gguf_off(eng.qkv_pf, 0, eng.x_norm, 0, eng.gguf_w_arena, eng.g_q_off[wl], tq, warm_len, eng.qkv_dim, eng.d_model)
+                } else {
+                    gpu_matmul_gguf_qkv_off(eng.qkv_pf, 0, eng.x_norm, 0, eng.gguf_w_arena, eng.g_q_off[wl], tq, eng.d_model, eng.g_k_off[wl], tk, eng.kv_dim, eng.g_v_off[wl], tv, eng.kv_dim, warm_len, eng.d_model)
+                }
+                gpu_matmul_gguf_qkv_rope_f16(eng.q_dec, eng.k_cache_f16, eng.v_cache_f16, eng.qkv_dec, eng.x_norm_dec, 0, eng.gguf_w_arena, eng.g_q_off[wl], tq, eng.g_k_off[wl], tk, eng.g_v_off[wl], tv, eng.bq_all, eng.bk_all, eng.bv_all, eng.rope_cos, eng.rope_sin, wl, eng.has_bias_i64, 0, 0, eng.d_model, eng.kv_dim, eng.head_dim, eng.rope_neox)
+            }
+            let to = eng.g_o_type[wl]
+            if wl == 0 || (seen_o & gguf_type_bit(to)) == 0 {
+                seen_o = seen_o | gguf_type_bit(to)
+                gpu_matmul_gguf_off(eng.proj, 0, eng.attn_f16, 0, eng.gguf_w_arena, eng.g_o_off[wl], to, warm_len, eng.d_model, eng.d_model)
+                gpu_matmul_gguf_off(eng.proj_dec, 0, eng.attn_dec_f16, 0, eng.gguf_w_arena, eng.g_o_off[wl], to, 1, eng.d_model, eng.d_model)
+            }
+            let tg = eng.g_g_type[wl]; let tu = eng.g_u_type[wl]
+            let bitg = gguf_type_bit(tg) | gguf_type_bit(tu)
+            if wl == 0 || (seen_gu & bitg) == 0 {
+                seen_gu = seen_gu | bitg
+                if eng.g_gu_fused[wl] == 1 {
+                    gpu_matmul_gguf_off(eng.gu_pf, 0, eng.x_norm, 0, eng.gguf_w_arena, eng.g_g_off[wl], tg, warm_len, eng.gu_dim, eng.d_model)
+                } else {
+                    gpu_matmul_gguf_gu_off(eng.gu_pf, 0, eng.x_norm, 0, eng.gguf_w_arena, eng.g_g_off[wl], tg, eng.d_ff, eng.g_u_off[wl], tu, eng.d_ff, warm_len, eng.d_model)
+                }
+                gpu_matmul_gguf_gu_swiglu_f16(eng.ffn_dec, 0, eng.gu_dec, eng.x_norm_dec, 0, eng.gguf_w_arena, eng.g_g_off[wl], tg, eng.g_u_off[wl], tu, eng.d_ff, eng.d_model)
+            }
+            let td = eng.g_d_type[wl]
+            if wl == 0 || (seen_d & gguf_type_bit(td)) == 0 {
+                seen_d = seen_d | gguf_type_bit(td)
+                gpu_matmul_gguf_off(eng.down, 0, eng.ffn_mid, 0, eng.gguf_w_arena, eng.g_d_off[wl], td, warm_len, eng.d_model, eng.d_ff)
+                gpu_matmul_gguf_off(eng.down_dec, 0, eng.ffn_dec, 0, eng.gguf_w_arena, eng.g_d_off[wl], td, 1, eng.d_model, eng.d_ff)
+            }
+        }
+    } else {
+        for wl in 0..eng.n_layers {
+            engine_matmul_lin(eng, eng.qkv_pf, eng.x_norm, 0, 0, eng.wqkv_f16, eng.wqkv_q, eng.wqkv_sc, wl, warm_len, eng.qkv_dim, eng.d_model)
+            engine_matmul_lin(eng, eng.proj, eng.attn_f16, 0, 0, eng.wo_f16, eng.wo_q, eng.wo_sc, wl, warm_len, eng.d_model, eng.d_model)
+            engine_matmul_lin(eng, eng.gu_pf, eng.x_norm, 0, 0, eng.wgu_f16, eng.wgu_q, eng.wgu_sc, wl, warm_len, eng.gu_dim, eng.d_model)
+            engine_matmul_lin(eng, eng.down, eng.ffn_mid, 0, 0, eng.wd_f16, eng.wd_q, eng.wd_sc, wl, warm_len, eng.d_model, eng.d_ff)
+        }
+        engine_matmul_lin(eng, eng.qkv_dec, eng.x_norm_dec, 0, 0, eng.wqkv_f16, eng.wqkv_q, eng.wqkv_sc, 0, 1, eng.qkv_dim, eng.d_model)
+        engine_matmul_lin(eng, eng.proj_dec, eng.attn_dec_f16, 0, 0, eng.wo_f16, eng.wo_q, eng.wo_sc, 0, 1, eng.d_model, eng.d_model)
+        engine_matmul_lin(eng, eng.gu_dec, eng.x_norm_dec, 0, 0, eng.wgu_f16, eng.wgu_q, eng.wgu_sc, 0, 1, eng.gu_dim, eng.d_model)
+        engine_matmul_lin(eng, eng.down_dec, eng.ffn_dec, 0, 0, eng.wd_f16, eng.wd_q, eng.wd_sc, 0, 1, eng.d_model, eng.d_ff)
+    }
+    if eng.use_f16_kv {
+        gpu_qkv_rope_cache_f16(eng.q, eng.k_cache_f16, eng.v_cache_f16, eng.qkv_pf, eng.bq_all, eng.bk_all, eng.bv_all, eng.rope_cos, eng.rope_sin, 0, eng.has_bias_i64, 0, 0, warm_len, eng.d_model, eng.kv_dim, eng.head_dim, eng.rope_neox)
+        gpu_flash_attn_f16kv(eng.attn_f16, 0, eng.q, 0, eng.k_cache_f16, eng.v_cache_f16, 0, warm_len, warm_len, 0, eng.n_heads, eng.n_kv_heads, eng.head_dim)
+        gpu_flash_attn_f16kv(eng.attn_dec_f16, 0, eng.q_dec, 0, eng.k_cache_f16, eng.v_cache_f16, 0, 1, 1, 0, eng.n_heads, eng.n_kv_heads, eng.head_dim)
+    } else {
+        qkv_rope_cache_write(mut eng.q, mut eng.k_cache, mut eng.v_cache, eng.qkv_pf, eng.bq_all, eng.bk_all, eng.bv_all, eng.rope_cos, eng.rope_sin, 0, eng.has_bias_i64, 0, 0, warm_len, eng.d_model, eng.kv_dim, eng.head_dim, eng.rope_neox)
+        gpu_flash_attn_f32kv(eng.attn_f16, 0, eng.q, 0, eng.k_cache, eng.v_cache, 0, warm_len, warm_len, 0, eng.n_heads, eng.n_kv_heads, eng.head_dim)
+        gpu_flash_attn_f32kv(eng.attn_dec_f16, 0, eng.q_dec, 0, eng.k_cache, eng.v_cache, 0, 1, 1, 0, eng.n_heads, eng.n_kv_heads, eng.head_dim)
+    }
+    gpu_residual_rms_norm_f16(eng.x_norm, eng.x, eng.proj, eng.gamma2_all, 0, warm_len, eng.d_model, eng.rms_eps)
+    gpu_swiglu_f16(eng.ffn_mid, eng.gu_pf, warm_len, eng.d_ff)
+    gpu_swiglu_f16(eng.ffn_dec, eng.gu_dec, 1, eng.d_ff)
+    gpu_embed_rms_norm_f16(eng.x_norm_dec, eng.x_dec, eng.embed_f16, eng.gamma1_all, eng.bos_id, eng.d_model, eng.rms_eps)
+    engine_matmul_lm(eng)
+    if greedy_argmax { gpu_argmax_f32(eng.argmax_bi, eng.logits, eng.vocab_size) }
+    if warm_len < 16 {
+        for _wi in 0..2 {
+            let _ = engine_decode_step(mut eng, eng.bos_id, 0, if greedy_argmax { 0 } else { 1000 }, 900, 1)
+        }
+    }
+    gpu_sync()
+}
+
+fn engine_prefill(mut eng: LlmEngine, all_ids: Vec<i64>, prompt_len: i64, temp_milli: i64, top_p_milli: i64) -> i64 {
+    embed_lookup(mut eng.x, eng.embed_f16, all_ids, prompt_len, eng.d_model)
+    gpu_rms_norm_f16(eng.x_norm, 0, eng.x, 0, eng.gamma1_all, 0, prompt_len, eng.d_model, eng.rms_eps)
+    for layer in 0..eng.n_layers {
+        let l_kv_base = layer * eng.max_seq * eng.kv_dim
+        if eng.is_gguf && eng.g_qkv_fused[layer] == 0 {
+            gpu_matmul_gguf_qkv_off(eng.qkv_pf, 0, eng.x_norm, 0, eng.gguf_w_arena, eng.g_q_off[layer], eng.g_q_type[layer], eng.d_model, eng.g_k_off[layer], eng.g_k_type[layer], eng.kv_dim, eng.g_v_off[layer], eng.g_v_type[layer], eng.kv_dim, prompt_len, eng.d_model)
+        } else {
+            engine_matmul_lin(eng, eng.qkv_pf, eng.x_norm, eng.g_q_off[layer], eng.g_q_type[layer], eng.wqkv_f16, eng.wqkv_q, eng.wqkv_sc, layer, prompt_len, eng.qkv_dim, eng.d_model)
+        }
+        if eng.use_f16_kv {
+            gpu_qkv_rope_cache_f16(eng.q, eng.k_cache_f16, eng.v_cache_f16, eng.qkv_pf, eng.bq_all, eng.bk_all, eng.bv_all, eng.rope_cos, eng.rope_sin, layer, eng.has_bias_i64, l_kv_base, 0, prompt_len, eng.d_model, eng.kv_dim, eng.head_dim, eng.rope_neox)
+            gpu_flash_attn_f16kv(eng.attn_f16, 0, eng.q, 0, eng.k_cache_f16, eng.v_cache_f16, l_kv_base, prompt_len, prompt_len, 0, eng.n_heads, eng.n_kv_heads, eng.head_dim)
+        } else {
+            qkv_rope_cache_write(mut eng.q, mut eng.k_cache, mut eng.v_cache, eng.qkv_pf, eng.bq_all, eng.bk_all, eng.bv_all, eng.rope_cos, eng.rope_sin, layer, eng.has_bias_i64, l_kv_base, 0, prompt_len, eng.d_model, eng.kv_dim, eng.head_dim, eng.rope_neox)
+            gpu_flash_attn_f32kv(eng.attn_f16, 0, eng.q, 0, eng.k_cache, eng.v_cache, l_kv_base, prompt_len, prompt_len, 0, eng.n_heads, eng.n_kv_heads, eng.head_dim)
+        }
+        engine_matmul_lin(eng, eng.proj, eng.attn_f16, eng.g_o_off[layer], eng.g_o_type[layer], eng.wo_f16, eng.wo_q, eng.wo_sc, layer, prompt_len, eng.d_model, eng.d_model)
+        gpu_residual_rms_norm_f16(eng.x_norm, eng.x, eng.proj, eng.gamma2_all, layer * eng.d_model, prompt_len, eng.d_model, eng.rms_eps)
+        if eng.is_gguf && eng.g_gu_fused[layer] == 0 {
+            gpu_matmul_gguf_gu_off(eng.gu_pf, 0, eng.x_norm, 0, eng.gguf_w_arena, eng.g_g_off[layer], eng.g_g_type[layer], eng.d_ff, eng.g_u_off[layer], eng.g_u_type[layer], eng.d_ff, prompt_len, eng.d_model)
+        } else {
+            engine_matmul_lin(eng, eng.gu_pf, eng.x_norm, eng.g_g_off[layer], eng.g_g_type[layer], eng.wgu_f16, eng.wgu_q, eng.wgu_sc, layer, prompt_len, eng.gu_dim, eng.d_model)
+        }
+        gpu_swiglu_f16(eng.ffn_mid, eng.gu_pf, prompt_len, eng.d_ff)
+        engine_matmul_lin(eng, eng.down, eng.ffn_mid, eng.g_d_off[layer], eng.g_d_type[layer], eng.wd_f16, eng.wd_q, eng.wd_sc, layer, prompt_len, eng.d_model, eng.d_ff)
+        if layer + 1 < eng.n_layers {
+            gpu_residual_rms_norm_f16(eng.x_norm, eng.x, eng.down, eng.gamma1_all, (layer + 1) * eng.d_model, prompt_len, eng.d_model, eng.rms_eps)
+        } else {
+            gpu_residual_rms_norm_f16_off(eng.x_norm_dec, 0, eng.x, prompt_len - 1, eng.down, eng.final_norm, 0, 1, eng.d_model, eng.rms_eps)
+        }
+    }
+    engine_matmul_lm(eng)
+    if temp_milli <= 0 { gpu_argmax_f32(eng.argmax_bi, eng.logits, eng.vocab_size) }
+    gpu_sync()
+    if temp_milli <= 0 { eng.argmax_bi[0] } else { sample_token(eng.logits, eng.vocab_size, temp_milli, top_p_milli, 1) }
+}
+
+fn engine_decode_step(mut eng: LlmEngine, prev_tok: i64, cur_pos: i64, temp_milli: i64, top_p_milli: i64, rng_step: i64) -> i64 {
+    let cur_len = cur_pos + 1
+    let n_layers = eng.n_layers
+    let d_model = eng.d_model
+    let kv_dim = eng.kv_dim
+    let qkv_dim = eng.qkv_dim
+    let head_dim = eng.head_dim
+    let n_heads = eng.n_heads
+    let n_kv_heads = eng.n_kv_heads
+    let d_ff = eng.d_ff
+    let gu_dim = eng.gu_dim
+    let max_seq = eng.max_seq
+    let rms_eps = eng.rms_eps
+    let rope_neox = eng.rope_neox
+    let has_bias_i64 = eng.has_bias_i64
+    let is_gguf = eng.is_gguf
+    let use_f16_kv = eng.use_f16_kv
+    let stride_kv = max_seq * kv_dim
+    gpu_embed_rms_norm_f16(eng.x_norm_dec, eng.x_dec, eng.embed_f16, eng.gamma1_all, prev_tok, d_model, rms_eps)
+    for layer in 0..n_layers {
+        let l_kv_base = layer * stride_kv
+        if is_gguf && use_f16_kv {
+            gpu_matmul_gguf_qkv_rope_f16(eng.q_dec, eng.k_cache_f16, eng.v_cache_f16, eng.qkv_dec, eng.x_norm_dec, 0, eng.gguf_w_arena, eng.g_q_off[layer], eng.g_q_type[layer], eng.g_k_off[layer], eng.g_k_type[layer], eng.g_v_off[layer], eng.g_v_type[layer], eng.bq_all, eng.bk_all, eng.bv_all, eng.rope_cos, eng.rope_sin, layer, has_bias_i64, l_kv_base, cur_pos, d_model, kv_dim, head_dim, rope_neox)
+            gpu_flash_attn_f16kv(eng.attn_dec_f16, 0, eng.q_dec, 0, eng.k_cache_f16, eng.v_cache_f16, l_kv_base, 1, cur_len, cur_pos, n_heads, n_kv_heads, head_dim)
+        } else {
+            if is_gguf && eng.g_qkv_fused[layer] == 0 {
+                gpu_matmul_gguf_qkv_off(eng.qkv_dec, 0, eng.x_norm_dec, 0, eng.gguf_w_arena, eng.g_q_off[layer], eng.g_q_type[layer], d_model, eng.g_k_off[layer], eng.g_k_type[layer], kv_dim, eng.g_v_off[layer], eng.g_v_type[layer], kv_dim, 1, d_model)
+            } else {
+                engine_matmul_lin(eng, eng.qkv_dec, eng.x_norm_dec, eng.g_q_off[layer], eng.g_q_type[layer], eng.wqkv_f16, eng.wqkv_q, eng.wqkv_sc, layer, 1, qkv_dim, d_model)
+            }
+            if use_f16_kv {
+                gpu_qkv_rope_cache_f16(eng.q_dec, eng.k_cache_f16, eng.v_cache_f16, eng.qkv_dec, eng.bq_all, eng.bk_all, eng.bv_all, eng.rope_cos, eng.rope_sin, layer, has_bias_i64, l_kv_base, cur_pos, 1, d_model, kv_dim, head_dim, rope_neox)
+                gpu_flash_attn_f16kv(eng.attn_dec_f16, 0, eng.q_dec, 0, eng.k_cache_f16, eng.v_cache_f16, l_kv_base, 1, cur_len, cur_pos, n_heads, n_kv_heads, head_dim)
+            } else {
+                qkv_rope_cache_write(mut eng.q_dec, mut eng.k_cache, mut eng.v_cache, eng.qkv_dec, eng.bq_all, eng.bk_all, eng.bv_all, eng.rope_cos, eng.rope_sin, layer, has_bias_i64, l_kv_base, cur_pos, 1, d_model, kv_dim, head_dim, rope_neox)
+                gpu_flash_attn_f32kv(eng.attn_dec_f16, 0, eng.q_dec, 0, eng.k_cache, eng.v_cache, l_kv_base, 1, cur_len, cur_pos, n_heads, n_kv_heads, head_dim)
+            }
+        }
+        engine_matmul_lin(eng, eng.proj_dec, eng.attn_dec_f16, eng.g_o_off[layer], eng.g_o_type[layer], eng.wo_f16, eng.wo_q, eng.wo_sc, layer, 1, d_model, d_model)
+        gpu_residual_rms_norm_f16(eng.x_norm_dec, eng.x_dec, eng.proj_dec, eng.gamma2_all, layer * d_model, 1, d_model, rms_eps)
+        if is_gguf {
+            gpu_matmul_gguf_gu_swiglu_f16(eng.ffn_dec, 0, eng.gu_dec, eng.x_norm_dec, 0, eng.gguf_w_arena, eng.g_g_off[layer], eng.g_g_type[layer], eng.g_u_off[layer], eng.g_u_type[layer], d_ff, d_model)
+        } else {
+            engine_matmul_lin(eng, eng.gu_dec, eng.x_norm_dec, eng.g_g_off[layer], eng.g_g_type[layer], eng.wgu_f16, eng.wgu_q, eng.wgu_sc, layer, 1, gu_dim, d_model)
+            gpu_swiglu_f16(eng.ffn_dec, eng.gu_dec, 1, d_ff)
+        }
+        engine_matmul_lin(eng, eng.down_dec, eng.ffn_dec, eng.g_d_off[layer], eng.g_d_type[layer], eng.wd_f16, eng.wd_q, eng.wd_sc, layer, 1, d_model, d_ff)
+        if layer + 1 < n_layers {
+            gpu_residual_rms_norm_f16(eng.x_norm_dec, eng.x_dec, eng.down_dec, eng.gamma1_all, (layer + 1) * d_model, 1, d_model, rms_eps)
+        } else {
+            gpu_residual_rms_norm_f16(eng.x_norm_dec, eng.x_dec, eng.down_dec, eng.final_norm, 0, 1, d_model, rms_eps)
+        }
+    }
+    engine_matmul_lm(eng)
+    if temp_milli <= 0 { gpu_argmax_f32(eng.argmax_bi, eng.logits, eng.vocab_size) }
+    gpu_sync()
+    if temp_milli <= 0 { eng.argmax_bi[0] } else { sample_token(eng.logits, eng.vocab_size, temp_milli, top_p_milli, rng_step) }
+}

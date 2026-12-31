@@ -1,4 +1,5 @@
 // examples/transformer_metal4.zl
+use std.metal
 // Complete Qwen/Llama-style Transformer Prefill Block written in 100% pure Zelo on Apple Silicon Metal 4!
 // Pipeline (all zero-copy Unified Memory on GPU):
 //   1. Pre-Attention RMSNorm (`Vec<f32>` -> `Vec<f16>`)

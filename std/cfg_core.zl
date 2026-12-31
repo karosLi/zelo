@@ -1,0 +1,491 @@
+// std/cfg_core.zl — Shared zero-copy byte, UTF-8, FNV-1a, IEEE-754, and hash helpers
+// for `std/toml.zl` and `std/yaml.zl` (zero C runtime, zero per-node malloc).
+
+@trusted_rt
+fn __cfg_u8(rp: Ptr<u8>, p: i64) -> i64 { (rp.read(p) as i64) & 255 }
+
+@trusted_rt
+fn __cfg_is_hws(b: i64) -> bool { b == 32 || b == 9 }
+
+@trusted_rt
+fn __cfg_is_digit(b: i64) -> bool { b >= 48 && b <= 57 }
+
+@trusted_rt
+fn __cfg_bad_ctrl(b: i64) -> bool {
+    (b < 32 && b != 9 && b != 10 && b != 13) || b == 127
+}
+
+@trusted_rt
+fn __cfg_hex(b: i64) -> i64 {
+    if b >= 48 && b <= 57 { return b - 48 }
+    let lo = b | 32
+    if lo >= 97 && lo <= 102 { return lo - 87 }
+    -1
+}
+
+@trusted_rt
+fn __cfg_skip_hws(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
+    var p = p0
+    while p < end {
+        let b = (rp.read(p) as i64) & 255
+        if b == 32 || b == 9 { p = p + 1 } else { break }
+    }
+    p
+}
+
+@trusted_rt
+fn __cfg_fnv_bytes(rp: Ptr<u8>, off: i64, len: i64) -> i64 {
+    var h: i64 = 0xcbf29ce484222325
+    var i: i64 = 0
+    while i < len {
+        h = (h ^ ((rp.read(off + i) as i64) & 255)) * 0x100000001b3
+        i = i + 1
+    }
+    h
+}
+
+@trusted_rt
+fn __cfg_bytes_eq(rp: Ptr<u8>, o1: i64, l1: i64, o2: i64, l2: i64) -> bool {
+    if l1 != l2 { return false }
+    if l1 == 0 { return true }
+    __zl_c_memcmp(rp.offset(o1), rp.offset(o2), l1 as u64) == (0 as i32)
+}
+
+@trusted_rt
+fn __cfg_bytes_eq_str(rp: Ptr<u8>, off: i64, len: i64, s: str) -> bool {
+    let sn = str_len(s)
+    if len != sn { return false }
+    if len == 0 { return true }
+    __zl_c_memcmp(rp.offset(off), s.as_ptr(), len as u64) == (0 as i32)
+}
+
+@trusted_rt
+fn __cfg_push_utf8(mut buf: Vec<u8>, cp: i64) {
+    if cp < 0x80 {
+        buf.push(cp as u8)
+    } else if cp < 0x800 {
+        buf.push((0xC0 | ((cp >> 6) & 0x1F)) as u8)
+        buf.push((0x80 | (cp & 0x3F)) as u8)
+    } else if cp < 0x10000 {
+        buf.push((0xE0 | ((cp >> 12) & 0x0F)) as u8)
+        buf.push((0x80 | ((cp >> 6) & 0x3F)) as u8)
+        buf.push((0x80 | (cp & 0x3F)) as u8)
+    } else {
+        buf.push((0xF0 | ((cp >> 18) & 0x07)) as u8)
+        buf.push((0x80 | ((cp >> 12) & 0x3F)) as u8)
+        buf.push((0x80 | ((cp >> 6) & 0x3F)) as u8)
+        buf.push((0x80 | (cp & 0x3F)) as u8)
+    }
+}
+
+@trusted_rt
+fn __cfg_str_from_slice(rp: Ptr<u8>, off: i64, len: i64) -> str {
+    let out = __zl_str_alloc_with_len(len)
+    if len > 0 { let _ = __zl_c_memcpy(out, rp.offset(off), len as u64) }
+    out
+}
+
+@trusted_rt
+fn __cfg_f64_to_bits(v: f64) -> i64 {
+    let tmp = __zl_c_malloc(8 as u64)
+    MutPtr<f64>::cast(tmp).write(0, v)
+    let b = Ptr<i64>::cast(tmp.as_const()).read(0)
+    __zl_c_free(tmp)
+    b
+}
+
+@trusted_rt
+fn __cfg_bits_to_f64(b: i64) -> f64 {
+    let tmp = __zl_c_malloc(8 as u64)
+    MutPtr<i64>::cast(tmp).write(0, b)
+    let v = Ptr<f64>::cast(tmp.as_const()).read(0)
+    __zl_c_free(tmp)
+    v
+}
+
+@trusted_rt
+fn __cfg_parse_f64_bytes(rp: Ptr<u8>, off: i64, len: i64, strip_underscore: bool) -> f64 {
+    if len <= 0 { return 0.0 }
+    let tmp = __zl_c_malloc((len + 1) as u64)
+    var ti: i64 = 0
+    var i: i64 = 0
+    while i < len {
+        let b = (rp.read(off + i) as i64) & 255
+        if !strip_underscore || b != 95 {
+            tmp.write(ti, b as u8)
+            ti = ti + 1
+        }
+        i = i + 1
+    }
+    tmp.write(ti, 0 as u8)
+    let ep = MutPtr<Ptr<u8>>::cast(__zl_c_malloc(8 as u64))
+    let v = __zl_c_strtod(tmp.as_const(), ep)
+    __zl_c_free(MutPtr<u8>::cast(ep))
+    __zl_c_free(tmp)
+    v
+}
+
+@trusted_rt
+fn __cfg_ht_key(parent: i64, kp: Ptr<u8>, klen: i64) -> i64 {
+    var h: i64 = (0xcbf29ce484222325 ^ (parent * 0x9e3779b97f4a7c15)) * 0x100000001b3
+    var i: i64 = 0
+    while i < klen {
+        h = (h ^ ((kp.read(i) as i64) & 255)) * 0x100000001b3
+        i = i + 1
+    }
+    h
+}
+
+@trusted_rt
+fn __cfg_fast_dq_arr_64(rp: Ptr<u8>, vp: i64, le: i64, blk_start: i64, quote_mask: i64) -> i64 {
+    var qm = (quote_mask >> (vp - blk_start)) & ((1 << (le - vp)) - 1)
+    if vp >= le || (rp.read(vp) as i64) != 91 { return -1 }
+    var p = vp + 1
+    var first = true
+    while p < le {
+        while p < le && (rp.read(p) as i64) == 32 { p = p + 1 }
+        if p >= le { return -1 }
+        if (rp.read(p) as i64) == 93 {
+            p = p + 1
+            while p < le && (rp.read(p) as i64) == 32 { p = p + 1 }
+            return if p == le { 1 } else { -1 }
+        }
+        if !first {
+            if (rp.read(p) as i64) != 44 { return -1 }
+            p = p + 1
+            while p < le && (rp.read(p) as i64) == 32 { p = p + 1 }
+            if p < le && (rp.read(p) as i64) == 93 {
+                p = p + 1
+                while p < le && (rp.read(p) as i64) == 32 { p = p + 1 }
+                return if p == le { 1 } else { -1 }
+            }
+        }
+        if p >= le || (rp.read(p) as i64) != 34 { return -1 }
+        let bit0 = p - vp
+        let m_after = qm & ~((1 << (bit0 + 1)) - 1)
+        if m_after == 0 { return -1 }
+        let rel1 = __zl_hw_ctz64(m_after)
+        p = vp + rel1 + 1
+        first = false
+    }
+    -1
+}
+
+// --- Unified flat-node arena DOM (shared by `std/toml.zl` and `std/yaml.zl`) ---
+// Node kinds: 0=null, 1=bool, 2=int, 3=float, 4=str, 6=datetime(toml), 7=array, 8=table/map.
+
+struct CfgDom {
+    rp: Ptr<u8>,
+    n: i64,
+    arena: Vec<u8>,
+    n_kind: Vec<i64>,
+    n_flags: Vec<i64>,
+    n_val: Vec<i64>,
+    n_extra: Vec<i64>,
+    n_in_ar: Vec<i64>,
+    n_koff: Vec<i64>,
+    n_klen: Vec<i64>,
+    n_kin_ar: Vec<i64>,
+    n_next: Vec<i64>,
+    n_cnt: Vec<i64>,
+    ht_parent: Vec<i64>,
+    ht_child: Vec<i64>,
+    ht_used: i64,
+    anc_off: Vec<i64>,
+    anc_len: Vec<i64>,
+    anc_node: Vec<i64>,
+    valid: i64,
+}
+
+@trusted_rt
+fn __cfg_dom_add(
+    mut d: CfgDom,
+    kind: i64,
+    flags: i64,
+    val: i64,
+    extra: i64,
+    in_ar: i64,
+    koff: i64,
+    klen: i64,
+    kin_ar: i64,
+) -> i64 {
+    let id = d.n_kind.len()
+    d.n_kind.push(kind)
+    d.n_flags.push(flags)
+    d.n_val.push(val)
+    d.n_extra.push(extra)
+    d.n_in_ar.push(in_ar)
+    d.n_koff.push(koff)
+    d.n_klen.push(klen)
+    d.n_kin_ar.push(kin_ar)
+    d.n_next.push(-1)
+    d.n_cnt.push(0)
+    id
+}
+
+@trusted_rt
+fn __cfg_dom_new(rp: Ptr<u8>, n: i64, add_root_table: bool) -> CfgDom {
+    var d = CfgDom {
+        rp: rp,
+        n: n,
+        arena: Vec<u8>::with_capacity(256),
+        n_kind: Vec<i64>::with_capacity(64),
+        n_flags: Vec<i64>::with_capacity(64),
+        n_val: Vec<i64>::with_capacity(64),
+        n_extra: Vec<i64>::with_capacity(64),
+        n_in_ar: Vec<i64>::with_capacity(64),
+        n_koff: Vec<i64>::with_capacity(64),
+        n_klen: Vec<i64>::with_capacity(64),
+        n_kin_ar: Vec<i64>::with_capacity(64),
+        n_next: Vec<i64>::with_capacity(64),
+        n_cnt: Vec<i64>::with_capacity(64),
+        ht_parent: Vec<i64>::zeroed(64),
+        ht_child: Vec<i64>::zeroed(64),
+        ht_used: 0,
+        anc_off: Vec<i64>::new(),
+        anc_len: Vec<i64>::new(),
+        anc_node: Vec<i64>::new(),
+        valid: 1,
+    }
+    var i: i64 = 0
+    while i < 64 { d.ht_parent[i] = -1; i = i + 1 }
+    if add_root_table {
+        let _ = __cfg_dom_add(mut d, 8, 1, -1, -1, 0, 0, 0, 0)
+    }
+    d
+}
+
+@trusted_rt
+fn __cfg_dom_key_ptr(d: CfgDom, nid: i64) -> Ptr<u8> {
+    if d.n_kin_ar[nid] != 0 { d.arena.as_ptr().offset(d.n_koff[nid]) } else { d.rp.offset(d.n_koff[nid]) }
+}
+
+@trusted_rt
+fn __cfg_dom_str_ptr(d: CfgDom, nid: i64) -> Ptr<u8> {
+    if d.n_in_ar[nid] != 0 { d.arena.as_ptr().offset(d.n_val[nid]) } else { d.rp.offset(d.n_val[nid]) }
+}
+
+@trusted_rt
+fn __cfg_dom_key_eq_ptr(d: CfgDom, nid: i64, kp: Ptr<u8>, klen: i64) -> bool {
+    if d.n_klen[nid] != klen { return false }
+    if klen == 0 { return true }
+    __zl_c_memcmp(__cfg_dom_key_ptr(d, nid), kp, klen as u64) == (0 as i32)
+}
+
+@trusted_rt
+fn __cfg_dom_ht_grow(mut d: CfgDom) {
+    let old_cap = d.ht_parent.len()
+    let new_cap = old_cap * 2
+    let mask = new_cap - 1
+    var np = Vec<i64>::zeroed(new_cap)
+    var nc = Vec<i64>::zeroed(new_cap)
+    var i: i64 = 0
+    while i < new_cap { np[i] = -1; i = i + 1 }
+    i = 0
+    while i < old_cap {
+        let p_id = d.ht_parent[i]
+        if p_id >= 0 {
+            let cid = d.ht_child[i]
+            var slot = __cfg_ht_key(p_id, __cfg_dom_key_ptr(d, cid), d.n_klen[cid]) & mask
+            while np[slot] >= 0 { slot = (slot + 1) & mask }
+            np[slot] = p_id
+            nc[slot] = cid
+        }
+        i = i + 1
+    }
+    d.ht_parent = np
+    d.ht_child = nc
+}
+
+@trusted_rt
+fn __cfg_dom_ht_put(mut d: CfgDom, parent: i64, child: i64) {
+    if (d.ht_used + 1) * 2 >= d.ht_parent.len() { __cfg_dom_ht_grow(mut d) }
+    let mask = d.ht_parent.len() - 1
+    var slot = __cfg_ht_key(parent, __cfg_dom_key_ptr(d, child), d.n_klen[child]) & mask
+    while d.ht_parent[slot] >= 0 { slot = (slot + 1) & mask }
+    d.ht_parent[slot] = parent
+    d.ht_child[slot] = child
+    d.ht_used = d.ht_used + 1
+}
+
+@trusted_rt
+fn __cfg_dom_find_child(d: CfgDom, parent: i64, kp: Ptr<u8>, klen: i64) -> i64 {
+    if parent < 0 || parent >= d.n_kind.len() || d.n_cnt[parent] <= 0 { return -1 }
+    let mask = d.ht_parent.len() - 1
+    var slot = __cfg_ht_key(parent, kp, klen) & mask
+    var best: i64 = -1
+    while true {
+        let p_id = d.ht_parent[slot]
+        if p_id < 0 { break }
+        if p_id == parent {
+            let cid = d.ht_child[slot]
+            if __cfg_dom_key_eq_ptr(d, cid, kp, klen) { best = cid }
+        }
+        slot = (slot + 1) & mask
+    }
+    best
+}
+
+@trusted_rt
+fn __cfg_dom_attach(mut d: CfgDom, parent: i64, child: i64) {
+    let first = d.n_val[parent]
+    let last = d.n_extra[parent]
+    if first < 0 { d.n_val[parent] = child } else { d.n_next[last] = child }
+    d.n_extra[parent] = child
+    d.n_cnt[parent] = d.n_cnt[parent] + 1
+    if d.n_kind[parent] == 8 { __cfg_dom_ht_put(mut d, parent, child) }
+}
+
+@trusted_rt
+fn __cfg_dom_resolve_path(d: CfgDom, path: str) -> i64 {
+    if d.n_kind.len() == 0 { return -1 }
+    let pn = str_len(path)
+    if pn == 0 { return 0 }
+    let pp = path.as_ptr()
+    var cur: i64 = 0
+    var i: i64 = 0
+    while i < pn && cur >= 0 {
+        let s = i
+        while i < pn && ((pp.read(i) as i64) & 255) != 46 { i = i + 1 }
+        let slen = i - s
+        if i < pn { i = i + 1 }
+        let k = d.n_kind[cur]
+        if k == 8 {
+            cur = __cfg_dom_find_child(d, cur, pp.offset(s), slen)
+        } else if k == 7 {
+            var idx: i64 = 0
+            var j: i64 = 0
+            while j < slen {
+                let ch = (pp.read(s + j) as i64) & 255
+                if ch < 48 || ch > 57 { return -1 }
+                idx = idx * 10 + (ch - 48)
+                j = j + 1
+            }
+            var c = d.n_val[cur]
+            var k_i: i64 = 0
+            while c >= 0 && k_i < idx { c = d.n_next[c]; k_i = k_i + 1 }
+            cur = c
+        } else {
+            return -1
+        }
+    }
+    cur
+}
+
+@trusted_rt
+fn __cfg_json_esc_push(mut out: Vec<u8>, p: Ptr<u8>, len: i64) {
+    out.push(34 as u8)
+    var i: i64 = 0
+    while i < len {
+        let b = (p.read(i) as i64) & 255
+        if b == 34 { out.push(92 as u8); out.push(34 as u8) }
+        else if b == 92 { out.push(92 as u8); out.push(92 as u8) }
+        else if b == 10 { out.push(92 as u8); out.push(110 as u8) }
+        else if b == 13 { out.push(92 as u8); out.push(114 as u8) }
+        else if b == 9 { out.push(92 as u8); out.push(116 as u8) }
+        else if b < 32 {
+            let hx = "0123456789abcdef".as_ptr()
+            out.push(92 as u8); out.push(117 as u8); out.push(48 as u8); out.push(48 as u8)
+            out.push(hx.read((b >> 4) & 15)); out.push(hx.read(b & 15))
+        } else { out.push(b as u8) }
+        i = i + 1
+    }
+    out.push(34 as u8)
+}
+
+@trusted_rt
+fn __cfg_push_raw_str(mut out: Vec<u8>, s: str) {
+    let n = str_len(s)
+    let p = s.as_ptr()
+    var i: i64 = 0
+    while i < n { out.push(p.read(i)); i = i + 1 }
+}
+
+@trusted_rt
+fn __cfg_b_push_i64(mut buf: Vec<u8>, val: i64) {
+    let s = __zl_fmt_i64(val)
+    __cfg_push_raw_str(mut buf, s.as_const())
+    __zl_c_free(s.offset(-16))
+}
+
+@trusted_rt
+fn __cfg_b_push_f64(mut buf: Vec<u8>, val: f64) {
+    let s = __zl_fmt_f64(val)
+    __cfg_push_raw_str(mut buf, s.as_const())
+    __zl_c_free(s.offset(-16))
+}
+
+@trusted_rt
+fn __cfg_dom_emit_json(d: CfgDom, nid: i64, mut out: Vec<u8>) {
+    let k = d.n_kind[nid]
+    if k == 0 { __cfg_push_raw_str(mut out, "null") }
+    else if k == 1 {
+        __cfg_push_raw_str(mut out, if d.n_val[nid] != 0 { "true" } else { "false" })
+    } else if k == 2 {
+        __cfg_b_push_i64(mut out, d.n_val[nid])
+    } else if k == 3 {
+        let f = __cfg_bits_to_f64(d.n_val[nid])
+        if !(f == f) || f > 1.79e308 || f < -1.79e308 { __cfg_push_raw_str(mut out, "null") }
+        else { __cfg_b_push_f64(mut out, f) }
+    } else if k == 4 || k == 6 {
+        __cfg_json_esc_push(mut out, __cfg_dom_str_ptr(d, nid), d.n_extra[nid])
+    } else if k == 7 {
+        out.push(91 as u8)
+        var c = d.n_val[nid]
+        var first = true
+        while c >= 0 {
+            if !first { out.push(44 as u8) }
+            first = false
+            __cfg_dom_emit_json(d, c, mut out)
+            c = d.n_next[c]
+        }
+        out.push(93 as u8)
+    } else if k == 8 {
+        out.push(123 as u8)
+        var c = d.n_val[nid]
+        var first = true
+        while c >= 0 {
+            if !first { out.push(44 as u8) }
+            first = false
+            __cfg_json_esc_push(mut out, __cfg_dom_key_ptr(d, c), d.n_klen[c])
+            out.push(58 as u8)
+            __cfg_dom_emit_json(d, c, mut out)
+            c = d.n_next[c]
+        }
+        out.push(125 as u8)
+    }
+}
+
+@trusted_rt
+fn __cfg_dom_child_at(d: CfgDom, parent: i64, idx: i64) -> i64 {
+    if idx < 0 || parent < 0 || parent >= d.n_kind.len() { return -1 }
+    var c = d.n_val[parent]
+    var i: i64 = 0
+    while c >= 0 && i < idx { c = d.n_next[c]; i = i + 1 }
+    c
+}
+
+@trusted_rt
+fn __cfg_dom_get_i64(d: CfgDom, id: i64, def: i64) -> i64 {
+    if id >= 0 && d.n_kind[id] == 2 { d.n_val[id] } else { def }
+}
+
+@trusted_rt
+fn __cfg_dom_get_bool(d: CfgDom, id: i64, def: bool) -> bool {
+    if id >= 0 && d.n_kind[id] == 1 { d.n_val[id] != 0 } else { def }
+}
+
+@trusted_rt
+fn __cfg_dom_get_f64(d: CfgDom, id: i64, def: f64) -> f64 {
+    if id >= 0 && d.n_kind[id] == 3 { return __cfg_bits_to_f64(d.n_val[id]) }
+    if id >= 0 && d.n_kind[id] == 2 { return d.n_val[id] as f64 }
+    def
+}
+
+@trusted_rt
+fn __cfg_dom_get_str(d: CfgDom, id: i64) -> str {
+    if id >= 0 && (d.n_kind[id] == 4 || d.n_kind[id] == 6) {
+        return __cfg_str_from_slice(__cfg_dom_str_ptr(d, id), 0, d.n_extra[id])
+    }
+    ""
+}

@@ -1,3 +1,152 @@
+// ============================================================================
+// 7. Strict RFC 4648 Base64 Encode/Decode
+// ============================================================================
+
+@trusted_rt
+fn __zl_b64_char(idx: i64) -> u8 {
+    if idx < 26 { return (65 + idx) as u8 }
+    if idx < 52 { return (97 + idx - 26) as u8 }
+    if idx < 62 { return (48 + idx - 52) as u8 }
+    if idx == 62 { return 43 as u8 }
+    47 as u8
+}
+
+@trusted_rt
+fn __zl_b64_val(c: i64) -> i64 {
+    if c >= 65 && c <= 90 { return c - 65 }
+    if c >= 97 && c <= 122 { return c - 71 }
+    if c >= 48 && c <= 57 { return c + 4 }
+    if c == 43 { return 62 }
+    if c == 47 { return 63 }
+    -1
+}
+
+@trusted_rt
+fn __zl_b64_dec_byte(c: i64) -> i64 {
+    if c >= 65 && c <= 90 { return c - 65 }
+    if c >= 97 && c <= 122 { return c - 71 }
+    if c >= 48 && c <= 57 { return c + 4 }
+    if c == 43 { return 62 }
+    if c == 47 { return 63 }
+    -1
+}
+
+@trusted_rt
+fn __rt_base64_encode_slice(data: Slice<u8>) -> Vec<u8> {
+    let n = data.len()
+    if n <= 0 { return Vec<u8>::new() }
+    let out_len = ((n + 2) / 3) * 4
+    var out = Vec<u8>::with_capacity(out_len)
+    out.set_len(out_len)
+    let sp = data.as_ptr()
+    let dp = out.as_mut_ptr()
+    var i: i64 = 0
+    var o: i64 = 0
+    // `__zl_hw_b64_enc48` reads 16 bytes at offset 36 (up to byte 52), so guard with `i + 52 <= n`.
+    while i + 52 <= n {
+        __zl_hw_b64_enc48(sp.offset(i), dp.offset(o))
+        i = i + 48
+        o = o + 64
+    }
+    let lut = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".as_ptr()
+    while i + 12 <= n {
+        let t0 = (((sp.read(i) as i64) & 255) << 16) | (((sp.read(i + 1) as i64) & 255) << 8) | ((sp.read(i + 2) as i64) & 255)
+        let t1 = (((sp.read(i + 3) as i64) & 255) << 16) | (((sp.read(i + 4) as i64) & 255) << 8) | ((sp.read(i + 5) as i64) & 255)
+        let t2 = (((sp.read(i + 6) as i64) & 255) << 16) | (((sp.read(i + 7) as i64) & 255) << 8) | ((sp.read(i + 8) as i64) & 255)
+        let t3 = (((sp.read(i + 9) as i64) & 255) << 16) | (((sp.read(i + 10) as i64) & 255) << 8) | ((sp.read(i + 11) as i64) & 255)
+        dp.write(o + 0, lut.read((t0 >> 18) & 63))
+        dp.write(o + 1, lut.read((t0 >> 12) & 63))
+        dp.write(o + 2, lut.read((t0 >> 6) & 63))
+        dp.write(o + 3, lut.read(t0 & 63))
+        dp.write(o + 4, lut.read((t1 >> 18) & 63))
+        dp.write(o + 5, lut.read((t1 >> 12) & 63))
+        dp.write(o + 6, lut.read((t1 >> 6) & 63))
+        dp.write(o + 7, lut.read(t1 & 63))
+        dp.write(o + 8, lut.read((t2 >> 18) & 63))
+        dp.write(o + 9, lut.read((t2 >> 12) & 63))
+        dp.write(o + 10, lut.read((t2 >> 6) & 63))
+        dp.write(o + 11, lut.read(t2 & 63))
+        dp.write(o + 12, lut.read((t3 >> 18) & 63))
+        dp.write(o + 13, lut.read((t3 >> 12) & 63))
+        dp.write(o + 14, lut.read((t3 >> 6) & 63))
+        dp.write(o + 15, lut.read(t3 & 63))
+        i = i + 12
+        o = o + 16
+    }
+    while i + 2 < n {
+        let t = (((sp.read(i) as i64) & 255) << 16) | (((sp.read(i + 1) as i64) & 255) << 8) | ((sp.read(i + 2) as i64) & 255)
+        dp.write(o + 0, lut.read((t >> 18) & 63))
+        dp.write(o + 1, lut.read((t >> 12) & 63))
+        dp.write(o + 2, lut.read((t >> 6) & 63))
+        dp.write(o + 3, lut.read(t & 63))
+        i = i + 3
+        o = o + 4
+    }
+    if i < n {
+        let b0 = (sp.read(i) as i64) & 255
+        let has1 = i + 1 < n
+        let b1 = if has1 { (sp.read(i + 1) as i64) & 255 } else { 0 }
+        let t = (b0 << 16) | (b1 << 8)
+        dp.write(o + 0, lut.read((t >> 18) & 63))
+        dp.write(o + 1, lut.read((t >> 12) & 63))
+        dp.write(o + 2, if has1 { lut.read((t >> 6) & 63) } else { 61 as u8 })
+        dp.write(o + 3, 61 as u8)
+    }
+    out
+}
+
+@trusted_rt
+fn __rt_base64_decode_slice(data: Slice<u8>) -> Vec<u8> {
+    let n = data.len()
+    if n == 0 || (n & 3) != 0 { return Vec<u8>::new() }
+    let sp = data.as_ptr()
+    var pad: i64 = 0
+    if ((sp.read(n - 1) as i64) & 255) == 61 { pad = pad + 1 }
+    if ((sp.read(n - 2) as i64) & 255) == 61 { pad = pad + 1 }
+    let out_len = (n / 4) * 3 - pad
+    var out = Vec<u8>::with_capacity(out_len)
+    out.set_len(out_len)
+    let dp = out.as_mut_ptr()
+
+    let limit = if pad > 0 { n - 4 } else { n }
+    var i: i64 = 0
+    var o: i64 = 0
+    while i + 64 <= limit {
+        let rc = __zl_hw_b64_dec64(sp.offset(i), dp.offset(o))
+        if rc < 0 { return Vec<u8>::new() }
+        i = i + 64
+        o = o + 48
+    }
+    while i < limit {
+        let v0 = __zl_b64_dec_byte((sp.read(i + 0) as i64) & 255)
+        let v1 = __zl_b64_dec_byte((sp.read(i + 1) as i64) & 255)
+        let v2 = __zl_b64_dec_byte((sp.read(i + 2) as i64) & 255)
+        let v3 = __zl_b64_dec_byte((sp.read(i + 3) as i64) & 255)
+        if (v0 | v1 | v2 | v3) < 0 { return Vec<u8>::new() }
+        let t = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3
+        dp.write(o + 0, ((t >> 16) & 255) as u8)
+        dp.write(o + 1, ((t >> 8) & 255) as u8)
+        dp.write(o + 2, (t & 255) as u8)
+        i = i + 4
+        o = o + 3
+    }
+    if pad > 0 {
+        let c0 = (sp.read(n - 4) as i64) & 255
+        let c1 = (sp.read(n - 3) as i64) & 255
+        let c2 = (sp.read(n - 2) as i64) & 255
+        let v0 = __zl_b64_dec_byte(c0)
+        let v1 = __zl_b64_dec_byte(c1)
+        if (v0 | v1) < 0 { return Vec<u8>::new() }
+        let p2 = c2 == 61
+        let v2 = if p2 { 0 } else { __zl_b64_dec_byte(c2) }
+        if v2 < 0 { return Vec<u8>::new() }
+        let t = (v0 << 18) | (v1 << 12) | (v2 << 6)
+        dp.write(o, ((t >> 16) & 255) as u8); o = o + 1
+        if !p2 { dp.write(o, ((t >> 8) & 255) as u8) }
+    }
+    out
+}
+
 // Pure-Zelo Encoding Standard Library (externalized from zelo-syntax/src/stdlib.rs).
 // Dispatches Base64 encoding/decoding to the ARM64 NEON runtime helpers.
 

@@ -1,4 +1,5 @@
 // examples/gpu_gemm_2d.zl
+use std.metal
 // Showcases Zelo v0.3 Apple Silicon Metal 4 GPU compute:
 //   1. First-class 2D GPU grid: `gpu for (r, c) in 0..N, 0..N` (16x16 Metal tiles + Octagon 2D bounds proof!)
 //   2. Hardware `simdgroup_float8x8` 64x64 tiled shared-memory GEMM: `gpu_matmul_f32(C, A, B, N, N, N)`

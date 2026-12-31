@@ -8,6 +8,25 @@ All notable changes to **Zelo** (`karosLi/zelo`) are documented in this file.
 
 ---
 
+## [3.0.0] - 2026-12-31
+
+### 5-Ring Clean Architecture, Codebase Slimming & Mechanical `zeloc arch --enforce` Gate
+
+- **5-Ring Acyclic Architecture & Mechanical Gate (`selfhost/arch.zl`, `CONTRIBUTING.md`, `.github/workflows/ci.yml`)**:
+  - Enforced strict 5-Ring layering: Ring 0 (`std/rt.zl`), Ring 1 (`selfhost/*.zl`, zero non-`rt` stdlib imports, acyclic DAG rank check), Ring 2 (`std/runtime.zl` + core stdlib), Ring 3 (`std/cfg_core.zl` + `std/toml.zl` + `std/yaml.zl` + `std/regex.zl` + `std/csv.zl` + `std/spatial.zl`), Ring 4 (`std/metal.zl` + `std/metal_msl.zl` + `std/gguf.zl` + `std/gguf_rt.zl`).
+  - Added `./build/zeloc arch --enforce` verifying `foreign_files == 0`, `selfhost_arch_violations == 0`, `dead_msl_kernels == 0`, `missing_msl_kernels == 0`, `runtime_domain_leaks == 0`, `selfhost_gguf_hooks == 0`, `std_runtime_lines <= 1100`, `std_metal_msl_bytes <= 210000`, `max_file_lines <= 4500`, `avg_bytes_per_line_non_msl <= 45`, `zl_lines <= 40000`, and `zl_bytes <= 1760000`.
+- **Codebase Slimming & De-duplication (Zero Code Golf, `38 B/line` non-MSL)**:
+  - Total `.zl` footprint: **`43,532 L / 2,003,788 B`** (`v2.10.0`) → **`~39,810 L / ~1,755 KB`** (**`-3,722 L`**, **`-248 KB`**, **`-12.4%` bytes**; settled cleanly at `~39.8K L / 1.75 MB` preserving vertical readability rather than forcing code golf).
+  - **`std/runtime.zl`**: **`3,650 → 1,082 L`** (**`-70.4%`**) — extracted HTTP/crypto/base64/radix-sort/JSON/fs into their owning `std/*` modules.
+  - **`std/metal_msl.zl`**: **`294,752 → 204,247 B`** (**`-30.7%`**) — deleted 9 dead MSL kernels and unified 4× repeated 6-type 4-row quantized dot-product loops into 6 `always_inline` `zl_dot4_t*` helpers (`xcrun metal -O2 -c` compiles cleanly in `0.47s`).
+  - **`selfhost/ir_emit.zl`**: **`5,955 → 4,447 L`** (**`-25.3%`**) — extracted typed IR builder primitives into `selfhost/ir_builder.zl` and vector/escape-loop matchers into `selfhost/ir_loop_match.zl`; deleted orphaned `selfhost/lexer.zl` (`-532 L`).
+  - **`examples/llm/`**: **`2,633 → 1,443 L`** (**`-45.2%`**) — unified `qwen_metal4.zl`, `openai_server.zl`, and deleted `gguf.zl` onto single `examples/llm/engine.zl`.
+  - **`std/toml.zl` + `std/yaml.zl` → `std/cfg_core.zl`**: extracted shared DOM/builder/UTF-8/FNV-1a helpers (**`-1,020 L`** combined); deduplicated `std/spatial.zl` (**`1,012 → 593 L`**) and `selfhost/verify.zl` (**`1,996 → 1,803 L`**).
+- **Bug Fixes**:
+  - Fixed `zeloc test` false-positive bug (`selfhost/tools.zl`), `--backend arm64` directory mode (`selfhost/zeloc.zl`), GGUF vs HTTP slot-255 memory corruption (`selfhost/simd_ir.zl`), module-scoped generic alias lookup (`selfhost/mono.zl`), `nk_match` leading diverging-arm type inference (`selfhost/sema.zl`), and removed `needs_gguf` compiler magic hooks.
+
+---
+
 ## [2.10.0] - 2026-12-31
 
 ### Exact `std.spatial` (`126.7×–2,626.0×` Game Target Search), `Vec` Fill Vectorizer & `aligned_alloc`

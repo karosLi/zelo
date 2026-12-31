@@ -8,17 +8,17 @@ Repository: [`https://github.com/karosLi/zelo`](https://github.com/karosLi/zelo)
 
 ---
 
-## Pure-Zelo Architecture
+## Pure-Zelo 5-Ring Architecture
 
-- **Self-Hosted Compiler (`selfhost/*.zl`)**:
-  - Lexer, parser, generics monomorphizer (`mono.zl`), semantic checker (`sema.zl`), Antoine Miné Octagon DBM static bounds/contract verifier (`verify.zl`), LLVM 22 IR emitter (`ir_emit.zl`), ARM64 NEON/Crypto/CRC32C intrinsic emitter (`simd_ir.zl`), MSL kernel emitter (`msl_emit.zl`), direct Wasm32 binary emitter (`wasm_emit.zl`), direct ARM64 `MAP_JIT` fast runner (`arm64_emit.zl`, `--backend auto|arm64|llvm`), and `zeloc fmt`/`test` (`tools.zl`).
+- **Ring 0 — Minimal Syscall/Alloc Core (`std/rt.zl`)**: Pure-Zelo allocator, buffers, POSIX directory/file primitives, and process IO shared by compiler and runtime.
+- **Ring 1 — Self-Hosted Compiler (`selfhost/*.zl`)**:
+  - Acyclic DAG-enforced compiler pipeline: `tok.zl`, `ast.zl`, `parser.zl`, `sema.zl`, generics monomorphizer (`mono.zl`), Antoine Miné Octagon DBM static verifier (`verify.zl`), `simd_ir.zl`, `msl_emit.zl`, typed IR builder primitives (`ir_builder.zl`), vector/escape-loop matchers (`ir_loop_match.zl`), LLVM 22 IR emitter (`ir_emit.zl`), direct Wasm32 emitter (`wasm_emit.zl`), direct ARM64 `MAP_JIT` fast runner (`arm64_emit.zl`, `--backend auto|arm64|llvm`), `tools.zl`, and mechanical architecture gate (`arch.zl`).
   - Verified **three-stage byte-for-byte fixed point**: `Stage-2 (build/zeloc) == Stage-3 (build/s3/zeloc)`.
-- **Zero-C CPU Runtime & Stdlib (`std/*.zl`)**:
-  - Hardware-accelerated pure-Zelo `std/runtime.zl` (16 KiB VM-page-aligned `aligned_alloc` allocator, O(1)-header `str`, 16B-aligned NEON SwissTable `Map`, CRC32C, SHA-256, RFC 4648 Base64, JSON tape parser, sort, POSIX fs, CLI `arg_*`, `clock_gettime`, `-lm` math prelude, and Darwin POSIX socket HTTP/1.1 + SSE server/client).
-  - Exact 2D uniform-grid spatial index (`std/spatial.zl`: `SpatialGrid2D` `u32`/`u64` CSR + `DynamicGrid2D` O(1)-update intrusive linked list with exact smallest-index tie-breaking).
-  - Pure-Zelo `mmap` GGUF v2/v3 loader (`std/gguf_rt.zl`) supporting `F32`, `F16`, `BF16`, `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q8_0`, `Q4_K`, `Q6_K` and direct BPE tokenizer loading.
-- **Zero-`.m` Apple Silicon Metal 4 GPU Engine (`std/metal.zl` + `std/metal_msl.zl`)**:
-  - Direct Objective-C runtime ABI (`sel_registerName`, `objc_getClass`, typed `objc_msgSend`) with 16-slot `MTLLibrary` cache, 256-slot PSO cache, persistent `MTLCommandBuffer` / `MTLComputeCommandEncoder` batching, 64-slot zero-copy 16 KiB `newBufferWithBytesNoCopy:` cache, and embedded Metal 4 MSL kernels (`mpp::matmul2d`, fused SRAM-MPP GGUF prefill, FlashAttention GQA, quantized GEMV, RMSNorm, RoPE, SwiGLU, Argmax, EmbedOne).
+- **Ring 2–3 — Zero-C CPU Runtime & Domain Stdlib (`std/*.zl`)**:
+  - De-monolithed `std/runtime.zl` (`1,082 L`, `-70.4%`) plus dedicated modules for HTTP/1.1 + SSE, crypto (CRC32C/SHA-256/Base64), JSON tape, radix sort, POSIX fs, `std/cfg_core.zl` (shared DOM/builder/UTF-8/FNV-1a core for `std/toml.zl` & `std/yaml.zl`), `std/regex.zl`, `std/csv.zl`, and `std/spatial.zl`.
+- **Ring 4 — Zero-`.m` Apple Silicon Metal 4 GPU & GGUF (`std/metal.zl`, `std/metal_msl.zl`, `std/gguf*.zl`)**:
+  - Direct Objective-C runtime ABI with 16-slot `MTLLibrary` cache, 256-slot PSO cache, persistent command/encoder batching, 64-slot zero-copy 16 KiB `newBufferWithBytesNoCopy:` cache, and deduplicated Metal 4 MSL kernels (`204 KB`, `-30.7%`, `zl_dot4_t*` `always_inline` helpers, `mpp::matmul2d`, fused SRAM-MPP GGUF prefill, FlashAttention GQA, quantized GEMV, RMSNorm, RoPE, SwiGLU, Argmax).
+  - Unified LLM inference engine `examples/llm/engine.zl` powering thin `qwen_metal4.zl` and `openai_server.zl` frontends (`1,443 L`, `-45.2%`).
   - Binaries link **only** macOS system libraries (`Metal.framework`, `Foundation.framework`, `libobjc.A.dylib`, `libSystem.B.dylib`).
 
 ---
@@ -31,9 +31,11 @@ Requires macOS Apple Silicon and Homebrew `llvm` (`libLLVM.dylib`).
 # 1. Three-stage clean-room self-hosting bootstrap & fixed-point verification
 sh bootstrap/bootstrap.sh --verify
 
-# 2. Run pure-Zelo unit & integration tests (including Metal 4 GEMM)
-./build/zeloc test tests/smoke.zl
-./build/zeloc test tests/stage2_full.zl
+# 2. Enforce 5-Ring architecture, DAG, MSL & size invariants
+./build/zeloc arch --enforce
+
+# 3. Run pure-Zelo unit & integration tests (including Metal 4 GEMM)
+./build/zeloc test --no-cache tests/
 
 # 3. Run pure-Zelo CPU + Metal 4 GPU benchmark suite
 ./build/zeloc run --release benches/pure_zelo_bench.zl

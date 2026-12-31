@@ -502,7 +502,7 @@ fn sema_node(mut a: ast.Ast, mut s: Sema, nid: i64) -> i64 with ffi {
                 }
             }
             let aty = sema_node(mut a, mut s, arm_body)
-            if ai == 0 {
+            if ai == 0 || arm_out_ty == ast.ty_void() {
                 arm_out_ty = aty
             }
             sema_pop_scope(mut s)

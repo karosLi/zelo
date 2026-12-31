@@ -10,6 +10,7 @@ use ./wasm_emit as wasm_emit
 use ./arm64_emit as arm64_emit
 use ./llvm_c as llvm_c
 use ./tools as tools
+use ./arch as arch
 
 // Stage 2 Pure-Zelo Self-Hosting Compiler CLI (`zeloc` v2.9.0).
 // Features:
@@ -383,19 +384,7 @@ fn finish_frontend(input_path: Ptr<u8>, mut a: ast.Ast, is_wasm: bool, no_c_runt
         if rt_path >= 0 {
             parser.parse_file_recursive(mut a, rt_path, entry_dir, 0)
         }
-        if a.needs_gguf != 0 {
-            let gg_sid = tok.str_intern_cstr(mut a.pool, "gguf_rt".as_ptr())
-            let gg_path = parser.locate_std_file(mut a, entry_dir, gg_sid)
-            if gg_path >= 0 {
-                parser.parse_file_recursive(mut a, gg_path, entry_dir, 0)
-            }
-        }
         if a.needs_metal != 0 {
-            let msl_sid = tok.str_intern_cstr(mut a.pool, "metal_msl".as_ptr())
-            let msl_path = parser.locate_std_file(mut a, entry_dir, msl_sid)
-            if msl_path >= 0 {
-                parser.parse_file_recursive(mut a, msl_path, entry_dir, 0)
-            }
             let mtl_sid = tok.str_intern_cstr(mut a.pool, "metal".as_ptr())
             let mtl_path = parser.locate_std_file(mut a, entry_dir, mtl_sid)
             if mtl_path >= 0 {
@@ -502,10 +491,12 @@ fn run_single_test_file(
     }
     var starts = rt.ibuf_new(32)
     var lens = rt.ibuf_new(32)
-    let count = tools.tool_test_list_fns(src, mut starts, mut lens)
+    var has_ret = rt.ibuf_new(32)
+    let count = tools.tool_test_list_fns(src, mut starts, mut lens, mut has_ret)
     if count == 0 {
         rt.ibuf_free(mut starts)
         rt.ibuf_free(mut lens)
+        rt.ibuf_free(mut has_ret)
         rt.buf_free(mut src)
         if !quiet_empty {
             var summary = rt.buf_new(128)
@@ -555,7 +546,7 @@ fn run_single_test_file(
 
     if !obj_loaded {
         var harness = rt.buf_new(src.len + 512)
-        tools.tool_test_emit_harness(src, starts, lens, mut harness)
+        tools.tool_test_emit_harness(src, starts, lens, has_ret, mut harness)
         var a = ast.ast_new()
         if compile_frontend_buf(path, harness, mut a) != 0 {
             ast.ast_free(mut a)
@@ -566,6 +557,7 @@ fn run_single_test_file(
             rt.buf_free(mut mkey_hex)
             rt.ibuf_free(mut starts)
             rt.ibuf_free(mut lens)
+            rt.ibuf_free(mut has_ret)
             rt.buf_free(mut src)
             return 1
         }
@@ -580,6 +572,7 @@ fn run_single_test_file(
             rt.buf_free(mut mkey_hex)
             rt.ibuf_free(mut starts)
             rt.ibuf_free(mut lens)
+            rt.ibuf_free(mut has_ret)
             rt.buf_free(mut src)
             return 1
         }
@@ -598,6 +591,7 @@ fn run_single_test_file(
 
     rt.ibuf_free(mut starts)
     rt.ibuf_free(mut lens)
+    rt.ibuf_free(mut has_ret)
     rt.buf_free(mut src)
 
     var sub_argv = rt.buf_new(32)
@@ -633,6 +627,7 @@ fn print_proofs_summary(a: ast.Ast) with ffi {
 fn print_usage() with ffi {
     rt.println_s("Usage:")
     rt.println_s("  zeloc --version")
+    rt.println_s("  zeloc arch [--enforce]")
     rt.println_s("  zeloc check <input.zl>")
     rt.println_s("  zeloc proofs <input.zl>")
     rt.println_s("  zeloc fmt [--check] <file.zl>")
@@ -640,6 +635,31 @@ fn print_usage() with ffi {
     rt.println_s("  zeloc emit-ir <input.zl> [-o <out.ll>]")
     rt.println_s("  zeloc build [--release|--dev] [--no-cache] [--lto] [--no-c-runtime] [--target wasm32] <input.zl> -o <out>")
     rt.println_s("  zeloc run [--release|--dev] [--no-cache] [--backend auto|arm64|llvm] <input.zl> [--] [args...]")
+}
+
+fn run_test_file_with_backend(
+    fp: Ptr<u8>,
+    is_dev: bool,
+    no_cache: bool,
+    backend_mode: i64,
+    is_batch: bool,
+) -> i64 with ffi {
+    var trc: i64 = -999999
+    if backend_mode == 1 || (backend_mode == 0 && is_dev && no_cache) {
+        var ta = ast.ast_new()
+        if compile_frontend(fp, mut ta, false, false) == 0 {
+            trc = arm64_emit.arm64_jit_run_tests(ta, fp)
+        }
+        ast.ast_free(mut ta)
+        if trc == -999999 && backend_mode == 1 {
+            rt.println_s("zeloc: --backend arm64 does not support this test file")
+            return 1
+        }
+    }
+    if trc == -999999 {
+        trc = run_single_test_file(fp, is_dev, no_cache, is_batch)
+    }
+    trc
 }
 
 fn main() -> i64 with ffi {
@@ -650,8 +670,15 @@ fn main() -> i64 with ffi {
     }
     let cmd = rt.argv_cstr(1)
     if cstr_eq(cmd, "--version".as_ptr()) || cstr_eq(cmd, "-V".as_ptr()) {
-        rt.println_s("zeloc 2.10.0 (stage2 pure-zelo self-hosted, std-spatial-2d, arm64-map-jit, lazy-dfa-regex, strict-ieee754-simd, block-filter-argmin, metal4-q8_1-msl, octagon-dbm, llvm-22, wasm32)")
+        rt.println_s("zeloc 3.0.0 (stage2 pure-zelo 5-ring clean-arch, arch-gate, std-spatial-2d, arm64-map-jit, lazy-dfa-regex, strict-ieee754-simd, metal4-q8_1-msl, octagon-dbm, llvm-22, wasm32)")
         return 0
+    }
+    if cstr_eq(cmd, "arch".as_ptr()) {
+        var enforce = false
+        if argc >= 3 && cstr_eq(rt.argv_cstr(2), "--enforce".as_ptr()) {
+            enforce = true
+        }
+        return arch.run_arch_check(enforce)
     }
 
     if cstr_eq(cmd, "fmt".as_ptr()) {
@@ -720,7 +747,7 @@ fn main() -> i64 with ffi {
                     var di: i64 = 0
                     while di < dir_offs.len {
                         let fp = dir_bytes.data.as_const().offset(rt.ibuf_get(dir_offs, di))
-                        let trc = run_single_test_file(fp, is_dev, no_cache, true)
+                        let trc = run_test_file_with_backend(fp, is_dev, no_cache, backend_mode, true)
                         if trc != 0 { overall_rc = trc }
                         di = di + 1
                     }
@@ -728,21 +755,7 @@ fn main() -> i64 with ffi {
                 rt.ibuf_free(mut dir_offs)
                 rt.buf_free(mut dir_bytes)
             } else {
-                var trc: i64 = -999999
-                if backend_mode == 1 || (backend_mode == 0 && is_dev && no_cache) {
-                    var ta = ast.ast_new()
-                    if compile_frontend(tp, mut ta, false, false) == 0 {
-                        trc = arm64_emit.arm64_jit_run_tests(ta, tp)
-                    }
-                    ast.ast_free(mut ta)
-                    if trc == -999999 && backend_mode == 1 {
-                        rt.println_s("zeloc: --backend arm64 does not support this test file")
-                        trc = 1
-                    }
-                }
-                if trc == -999999 {
-                    trc = run_single_test_file(tp, is_dev, no_cache, false)
-                }
+                let trc = run_test_file_with_backend(tp, is_dev, no_cache, backend_mode, false)
                 if trc != 0 { overall_rc = trc }
             }
             i = i + 1

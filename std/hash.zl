@@ -1,3 +1,50 @@
+// ============================================================================
+// 5. Castagnoli CRC-32C (0x82F63B78)
+// ============================================================================
+
+@trusted_rt
+fn __rt_crc32c_slice(data: Slice<u8>) -> u32 {
+    let n = data.len()
+    let p = data.as_ptr()
+    var crc: i32 = -1 as i32
+    var i: i64 = 0
+    while i + 2048 <= n {
+        var c0: i32 = crc
+        var c1: i32 = 0 as i32
+        var c2: i32 = 0 as i32
+        var c3: i32 = 0 as i32
+        var s: i64 = 0
+        while s < 512 {
+            c0 = __zl_hw_crc32cx(c0, __zl_hw_load_u64_u(p, i + s))
+            c1 = __zl_hw_crc32cx(c1, __zl_hw_load_u64_u(p, i + 512 + s))
+            c2 = __zl_hw_crc32cx(c2, __zl_hw_load_u64_u(p, i + 1024 + s))
+            c3 = __zl_hw_crc32cx(c3, __zl_hw_load_u64_u(p, i + 1536 + s))
+            s = s + 8
+        }
+        let f = __zl_hw_pmull64_lo((c0 as i64) & 0xffffffff, 0x19b1afbc4)
+            ^ __zl_hw_pmull64_lo((c1 as i64) & 0xffffffff, 0x170076fa)
+            ^ __zl_hw_pmull64_lo((c2 as i64) & 0xffffffff, 0xdd7e3b0c)
+        crc = __zl_hw_crc32cx(0 as i32, f) ^ c3
+        i = i + 2048
+    }
+    while i + 32 <= n {
+        crc = __zl_hw_crc32cx(crc, __zl_hw_load_u64_u(p, i))
+        crc = __zl_hw_crc32cx(crc, __zl_hw_load_u64_u(p, i + 8))
+        crc = __zl_hw_crc32cx(crc, __zl_hw_load_u64_u(p, i + 16))
+        crc = __zl_hw_crc32cx(crc, __zl_hw_load_u64_u(p, i + 24))
+        i = i + 32
+    }
+    while i + 8 <= n {
+        crc = __zl_hw_crc32cx(crc, __zl_hw_load_u64_u(p, i))
+        i = i + 8
+    }
+    while i < n {
+        crc = __zl_hw_crc32cb(crc, (p.read(i) as i32) & (255 as i32))
+        i = i + 1
+    }
+    (crc ^ (-1 as i32)) as u32
+}
+
 fn std_hash__splitmix64(x: i64) -> i64 { splitmix64(x) }
 fn std_hash__fnv1a_i64(x: i64) -> i64 {
     var h: i64 = 2166136261

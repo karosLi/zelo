@@ -1,4 +1,6 @@
 // std/yaml.zl — 100% Pure-Zelo Zero-Copy NEON YAML 1.2 Core Schema Parser & Serializer.
+use std.fs as fs
+use std.cfg_core
 //
 // Two-tier architecture (zero C YAML runtime, zero per-node malloc):
 //   - Tier 1 (`mode == 1`): 64-byte ARM64 NEON (`__zl_hw_scan_nl_ctrl64`) strictly-validated
@@ -15,14 +17,8 @@
 // Low-level byte & character helpers
 // ============================================================================
 
-@trusted_rt
-fn __yl_u8(rp: Ptr<u8>, p: i64) -> i64 { (rp.read(p) as i64) & 255 }
 
-@trusted_rt
-fn __yl_is_hws(b: i64) -> bool { b == 32 || b == 9 }
 
-@trusted_rt
-fn __yl_is_digit(b: i64) -> bool { b >= 48 && b <= 57 }
 
 @trusted_rt
 fn __yl_is_bare_key(b: i64) -> bool {
@@ -31,112 +27,14 @@ fn __yl_is_bare_key(b: i64) -> bool {
     ((m >> (b & 63)) & 1) != 0
 }
 
-@trusted_rt
-fn __yl_bad_ctrl(b: i64) -> bool {
-    (b < 32 && b != 9 && b != 10 && b != 13) || b == 127
-}
 
-@trusted_rt
-fn __yl_hex(b: i64) -> i64 {
-    if b >= 48 && b <= 57 { return b - 48 }
-    let lo = b | 32
-    if lo >= 97 && lo <= 102 { return lo - 87 }
-    -1
-}
 
-@trusted_rt
-fn __yl_skip_hws(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
-    var p = p0
-    while p < end {
-        let b = (rp.read(p) as i64) & 255
-        if b == 32 || b == 9 { p = p + 1 } else { break }
-    }
-    p
-}
 
-@trusted_rt
-fn __yl_bytes_eq(rp: Ptr<u8>, o1: i64, l1: i64, o2: i64, l2: i64) -> bool {
-    if l1 != l2 { return false }
-    if l1 == 0 { return true }
-    __zl_c_memcmp(rp.offset(o1), rp.offset(o2), l1 as u64) == (0 as i32)
-}
 
-@trusted_rt
-fn __yl_bytes_eq_str(rp: Ptr<u8>, off: i64, len: i64, s: str) -> bool {
-    let sn = str_len(s)
-    if len != sn { return false }
-    if len == 0 { return true }
-    __zl_c_memcmp(rp.offset(off), s.as_ptr(), len as u64) == (0 as i32)
-}
 
-@trusted_rt
-fn __yl_fnv_bytes(rp: Ptr<u8>, off: i64, len: i64) -> i64 {
-    var h: i64 = 0xcbf29ce484222325
-    var i: i64 = 0
-    while i < len {
-        h = (h ^ ((rp.read(off + i) as i64) & 255)) * 0x100000001b3
-        i = i + 1
-    }
-    h
-}
 
-@trusted_rt
-fn __yl_str_from_slice(rp: Ptr<u8>, off: i64, len: i64) -> str {
-    let out = __zl_str_alloc_with_len(len)
-    if len > 0 { let _ = __zl_c_memcpy(out, rp.offset(off), len as u64) }
-    out
-}
 
-@trusted_rt
-fn __yl_push_utf8(mut buf: Vec<u8>, cp: i64) {
-    if cp < 0x80 {
-        buf.push(cp as u8)
-    } else if cp < 0x800 {
-        buf.push((0xC0 | ((cp >> 6) & 0x1F)) as u8)
-        buf.push((0x80 | (cp & 0x3F)) as u8)
-    } else if cp < 0x10000 {
-        buf.push((0xE0 | ((cp >> 12) & 0x0F)) as u8)
-        buf.push((0x80 | ((cp >> 6) & 0x3F)) as u8)
-        buf.push((0x80 | (cp & 0x3F)) as u8)
-    } else {
-        buf.push((0xF0 | ((cp >> 18) & 0x07)) as u8)
-        buf.push((0x80 | ((cp >> 12) & 0x3F)) as u8)
-        buf.push((0x80 | ((cp >> 6) & 0x3F)) as u8)
-        buf.push((0x80 | (cp & 0x3F)) as u8)
-    }
-}
 
-@trusted_rt
-fn __yl_f64_to_bits(v: f64) -> i64 {
-    let tmp = __zl_c_malloc(8 as u64)
-    MutPtr<f64>::cast(tmp).write(0, v)
-    let b = Ptr<i64>::cast(tmp.as_const()).read(0)
-    __zl_c_free(tmp)
-    b
-}
-
-@trusted_rt
-fn __yl_bits_to_f64(b: i64) -> f64 {
-    let tmp = __zl_c_malloc(8 as u64)
-    MutPtr<i64>::cast(tmp).write(0, b)
-    let v = Ptr<f64>::cast(tmp.as_const()).read(0)
-    __zl_c_free(tmp)
-    v
-}
-
-@trusted_rt
-fn __yl_parse_f64_bytes(rp: Ptr<u8>, off: i64, len: i64) -> f64 {
-    if len <= 0 { return 0.0 }
-    let tmp = __zl_c_malloc((len + 1) as u64)
-    var i: i64 = 0
-    while i < len { tmp.write(i, rp.read(off + i)); i = i + 1 }
-    tmp.write(len, 0 as u8)
-    let ep = MutPtr<Ptr<u8>>::cast(__zl_c_malloc(8 as u64))
-    let v = __zl_c_strtod(tmp.as_const(), ep)
-    __zl_c_free(MutPtr<u8>::cast(ep))
-    __zl_c_free(tmp)
-    v
-}
 
 @trusted_rt
 fn __yl_strip_comment_eol(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
@@ -144,25 +42,25 @@ fn __yl_strip_comment_eol(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
     var in_dq = false
     var in_sq = false
     while p < end {
-        let b = __yl_u8(rp, p)
+        let b = __cfg_u8(rp, p)
         if in_dq {
             if b == 92 { p = p + 2; continue }
             if b == 34 { in_dq = false }
         } else if in_sq {
             if b == 39 {
-                if p + 1 < end && __yl_u8(rp, p + 1) == 39 { p = p + 2; continue }
+                if p + 1 < end && __cfg_u8(rp, p + 1) == 39 { p = p + 2; continue }
                 in_sq = false
             }
         } else {
             if b == 34 { in_dq = true }
             else if b == 39 { in_sq = true }
-            else if b == 35 && (p == p0 || __yl_is_hws(__yl_u8(rp, p - 1))) {
+            else if b == 35 && (p == p0 || __cfg_is_hws(__cfg_u8(rp, p - 1))) {
                 break
             }
         }
         p = p + 1
     }
-    while p > p0 && __yl_is_hws(__yl_u8(rp, p - 1)) { p = p - 1 }
+    while p > p0 && __cfg_is_hws(__cfg_u8(rp, p - 1)) { p = p - 1 }
     p
 }
 
@@ -175,7 +73,7 @@ fn __yl_scan_dq_end(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
             p = p + 32
         } else {
             let pos = p + __zl_hw_ctz64(m)
-            let b = __yl_u8(rp, pos)
+            let b = __cfg_u8(rp, pos)
             if b == 34 { return pos + 1 }
             if b == 92 {
                 if pos + 1 >= end { return -1 }
@@ -186,12 +84,12 @@ fn __yl_scan_dq_end(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
         }
     }
     while p < end {
-        let b = __yl_u8(rp, p)
+        let b = __cfg_u8(rp, p)
         if b == 34 { return p + 1 }
         if b == 92 {
             if p + 1 >= end { return -1 }
             p = p + 2
-        } else if __yl_bad_ctrl(b) {
+        } else if __cfg_bad_ctrl(b) {
             return -1
         } else {
             p = p + 1
@@ -209,21 +107,21 @@ fn __yl_scan_sq_end(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
             p = p + 32
         } else {
             let pos = p + __zl_hw_ctz64(m)
-            let b = __yl_u8(rp, pos)
+            let b = __cfg_u8(rp, pos)
             if b == 39 {
-                if pos + 1 < end && __yl_u8(rp, pos + 1) == 39 { p = pos + 2; continue }
+                if pos + 1 < end && __cfg_u8(rp, pos + 1) == 39 { p = pos + 2; continue }
                 return pos + 1
             }
             return -1
         }
     }
     while p < end {
-        let b = __yl_u8(rp, p)
+        let b = __cfg_u8(rp, p)
         if b == 39 {
-            if p + 1 < end && __yl_u8(rp, p + 1) == 39 { p = p + 2; continue }
+            if p + 1 < end && __cfg_u8(rp, p + 1) == 39 { p = p + 2; continue }
             return p + 1
         }
-        if __yl_bad_ctrl(b) { return -1 }
+        if __cfg_bad_ctrl(b) { return -1 }
         p = p + 1
     }
     -1
@@ -241,27 +139,27 @@ fn __yl_scan_sq_end(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
 fn __yl_tier1_val_ok(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
     // Returns 1 ok, -1 invalid, -2 fallback to Tier 2
     if p0 >= end { return 1 }
-    let c = __yl_u8(rp, p0)
+    let c = __cfg_u8(rp, p0)
     if c == 38 || c == 42 || c == 124 || c == 62 || c == 123 || c == 63 { return -2 }
     if c == 34 {
         let ve = __yl_scan_dq_end(rp, p0, end)
         if ve < 0 { return -2 }
-        let tp = __yl_skip_hws(rp, ve, end)
-        if tp < end && __yl_u8(rp, tp) != 35 { return -1 }
+        let tp = __cfg_skip_hws(rp, ve, end)
+        if tp < end && __cfg_u8(rp, tp) != 35 { return -1 }
         return 1
     }
     if c == 39 {
         let ve = __yl_scan_sq_end(rp, p0, end)
         if ve < 0 { return -2 }
-        let tp = __yl_skip_hws(rp, ve, end)
-        if tp < end && __yl_u8(rp, tp) != 35 { return -1 }
+        let tp = __cfg_skip_hws(rp, ve, end)
+        if tp < end && __cfg_u8(rp, tp) != 35 { return -1 }
         return 1
     }
     if c == 91 {
         // Single-line flow array (SWAR scan inside quoted elements)
         var p = p0 + 1
         while p < end {
-            let b = __yl_u8(rp, p)
+            let b = __cfg_u8(rp, p)
             if b == 34 {
                 p = p + 1
                 while p + 8 <= end {
@@ -271,11 +169,11 @@ fn __yl_tier1_val_ok(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
                     let m = (((xq - 0x0101010101010101) & (~xq)) | ((xb - 0x0101010101010101) & (~xb))) & -9187201950435737472
                     if m == 0 { p = p + 8; continue }
                     let hit = p + (__zl_hw_ctz64(m) >> 3)
-                    if __yl_u8(rp, hit) == 34 { p = hit + 1; break }
+                    if __cfg_u8(rp, hit) == 34 { p = hit + 1; break }
                     p = hit + 2
                 }
-                while p < end && __yl_u8(rp, p - 1) != 34 {
-                    let qb = __yl_u8(rp, p)
+                while p < end && __cfg_u8(rp, p - 1) != 34 {
+                    let qb = __cfg_u8(rp, p)
                     if qb == 92 { p = p + 2 }
                     else if qb == 34 { p = p + 1; break }
                     else { p = p + 1 }
@@ -283,14 +181,14 @@ fn __yl_tier1_val_ok(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
                 continue
             } else if b == 39 {
                 p = p + 1
-                while p < end && __yl_u8(rp, p) != 39 { p = p + 1 }
+                while p < end && __cfg_u8(rp, p) != 39 { p = p + 1 }
                 if p < end { p = p + 1 }
                 continue
             } else if b == 91 || b == 123 {
                 return -2
             } else if b == 93 {
-                let tp = __yl_skip_hws(rp, p + 1, end)
-                if tp < end && __yl_u8(rp, tp) != 35 { return -1 }
+                let tp = __cfg_skip_hws(rp, p + 1, end)
+                if tp < end && __cfg_u8(rp, tp) != 35 { return -1 }
                 return 1
             }
             p = p + 1
@@ -308,60 +206,28 @@ fn __yl_tier1_val_ok(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
         let m = (((x1 - 0x0101010101010101) & (~x1)) | ((x2 - 0x0101010101010101) & (~x2)) | ((x3 - 0x0101010101010101) & (~x3)) | ((x4 - 0x0101010101010101) & (~x4))) & -9187201950435737472
         if m == 0 { p = p + 8; continue }
         let hit = p + (__zl_hw_ctz64(m) >> 3)
-        let b = __yl_u8(rp, hit)
-        if b == 35 && hit > p0 && __yl_is_hws(__yl_u8(rp, hit - 1)) { return 1 }
-        if b == 58 && (hit + 1 >= end || __yl_is_hws(__yl_u8(rp, hit + 1))) { return -2 }
+        let b = __cfg_u8(rp, hit)
+        if b == 35 && hit > p0 && __cfg_is_hws(__cfg_u8(rp, hit - 1)) { return 1 }
+        if b == 58 && (hit + 1 >= end || __cfg_is_hws(__cfg_u8(rp, hit + 1))) { return -2 }
         if b == 38 || b == 42 { return -2 }
         p = hit + 1
     }
     while p < end {
-        let b = __yl_u8(rp, p)
-        if b == 35 && p > p0 && __yl_is_hws(__yl_u8(rp, p - 1)) { break }
-        if b == 58 && (p + 1 >= end || __yl_is_hws(__yl_u8(rp, p + 1))) { return -2 }
+        let b = __cfg_u8(rp, p)
+        if b == 35 && p > p0 && __cfg_is_hws(__cfg_u8(rp, p - 1)) { break }
+        if b == 58 && (p + 1 >= end || __cfg_is_hws(__cfg_u8(rp, p + 1))) { return -2 }
         if b == 38 || b == 42 { return -2 }
         p = p + 1
     }
     1
 }
 
-@trusted_rt
-fn __yl_fast_dq_arr_64(rp: Ptr<u8>, vp: i64, le: i64, blk_start: i64, quote_mask: i64) -> i64 {
-    if le < vp + 2 || __yl_u8(rp, le - 1) != 93 { return 0 }
-    var p = vp + 1
-    while p < le && __yl_is_hws(__yl_u8(rp, p)) { p = p + 1 }
-    if p == le - 1 { return 1 }
-    var qm = quote_mask
-    while p < le - 1 {
-        if __yl_u8(rp, p) != 34 { return 0 }
-        let bit_open = p - blk_start
-        let after_mask: i64 = if bit_open >= 63 { 0 } else { (-1) << (bit_open + 1) }
-        qm = qm & after_mask
-        if qm == 0 { return 0 }
-        let bit_close = __zl_hw_ctz64(qm)
-        let close_p = blk_start + bit_close
-        if close_p >= le - 1 { return 0 }
-        qm = qm & (qm - 1)
-        p = close_p + 1
-        if p == le - 1 { return 1 }
-        if p + 2 < le && __yl_u8(rp, p) == 44 && __yl_u8(rp, p + 1) == 32 && __yl_u8(rp, p + 2) == 34 {
-            p = p + 2
-            continue
-        }
-        while p < le && __yl_is_hws(__yl_u8(rp, p)) { p = p + 1 }
-        if p == le - 1 { return 1 }
-        if __yl_u8(rp, p) != 44 { return 0 }
-        p = p + 1
-        while p < le && __yl_is_hws(__yl_u8(rp, p)) { p = p + 1 }
-        if p == le - 1 { return 1 }
-    }
-    if p == le - 1 { 1 } else { 0 }
-}
 
 @trusted_rt
 fn __yl_try_flat_seq(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<i64>, mut hints_out: Vec<i64>) -> i64 {
     if n <= 0 || n > 0x7fffffff { return -2 }
     var pos: i64 = 0
-    if n >= 3 && __yl_u8(rp, 0) == 0xEF && __yl_u8(rp, 1) == 0xBB && __yl_u8(rp, 2) == 0xBF {
+    if n >= 3 && __cfg_u8(rp, 0) == 0xEF && __cfg_u8(rp, 1) == 0xBB && __cfg_u8(rp, 2) == 0xBF {
         pos = 3
     }
     let cfg_box = __zl_c_calloc(7 as u64, 8 as u64)
@@ -424,9 +290,9 @@ fn __yl_try_flat_seq(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
                 have_cfg_blk = false
                 var p = if blk > ls { blk } else { ls }
                 while p < n {
-                    let b = __yl_u8(rp, p)
+                    let b = __cfg_u8(rp, p)
                     if b == 10 || b == 13 { le = p; blk = p + 1; break }
-                    if __yl_bad_ctrl(b) { res = -1; break }
+                    if __cfg_bad_ctrl(b) { res = -1; break }
                     p = p + 1
                 }
                 if res < 0 { break }
@@ -442,22 +308,22 @@ fn __yl_try_flat_seq(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
             if plen0 > 0 && ls + plen0 < le
                 && (Ptr<i64>::cast(rp.offset(ls)).read(0) & tpl_pm0.read(0)) == tpl_pw0.read(0)
                 && (plen0 <= 8 || (Ptr<i64>::cast(rp.offset(ls + 8)).read(0) & tpl_pm1.read(0)) == tpl_pw1.read(0))
-                && !__yl_is_hws(__yl_u8(rp, ls + plen0)) {
+                && !__cfg_is_hws(__cfg_u8(rp, ls + plen0)) {
                 let slen = ls - item_start
                 if slen < 0 || slen > 0x00ffffff { res = -2; break }
                 spans.push(((slen & 0x00ffffff) << 32) | (item_start & 0xffffffff))
                 let vp0 = ls + plen0
-                let vc0 = __yl_u8(rp, vp0)
+                let vc0 = __cfg_u8(rp, vp0)
                 var val_ok0 = false
                 if have_cfg_blk && vp0 >= cur_blk_start && le <= cur_blk_start + 64 && le > vp0 {
                     let v_bit = vp0 - cur_blk_start
                     let e_bit = le - cur_blk_start
                     let hi_m: i64 = if e_bit == 64 { -1 } else { (1 << e_bit) - 1 }
                     let wmask = hi_m & (~((1 << v_bit) - 1))
-                    if vc0 == 34 && le >= vp0 + 2 && (bs_mask & wmask) == 0 && __yl_u8(rp, le - 1) == 34
+                    if vc0 == 34 && le >= vp0 + 2 && (bs_mask & wmask) == 0 && __cfg_u8(rp, le - 1) == 34
                         && ((quote_mask & wmask) == ((1 << v_bit) | (1 << (e_bit - 1)))) {
                         val_ok0 = true
-                    } else if vc0 == 91 && (bs_mask & wmask) == 0 && __yl_fast_dq_arr_64(rp, vp0, le, cur_blk_start, quote_mask) == 1 {
+                    } else if vc0 == 91 && (bs_mask & wmask) == 0 && __cfg_fast_dq_arr_64(rp, vp0, le, cur_blk_start, quote_mask) == 1 {
                         val_ok0 = true
                     }
                 }
@@ -474,19 +340,19 @@ fn __yl_try_flat_seq(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
                 if plen > 0 && ls + plen < le
                     && (Ptr<i64>::cast(rp.offset(ls)).read(0) & tpl_pm0.read(n_keys)) == tpl_pw0.read(n_keys)
                     && (plen <= 8 || (Ptr<i64>::cast(rp.offset(ls + 8)).read(0) & tpl_pm1.read(n_keys)) == tpl_pw1.read(n_keys))
-                    && !__yl_is_hws(__yl_u8(rp, ls + plen)) {
+                    && !__cfg_is_hws(__cfg_u8(rp, ls + plen)) {
                     let vp = ls + plen
-                    let vc = __yl_u8(rp, vp)
+                    let vc = __cfg_u8(rp, vp)
                     var val_ok = false
                     if have_cfg_blk && vp >= cur_blk_start && le <= cur_blk_start + 64 && le > vp {
                         let v_bit = vp - cur_blk_start
                         let e_bit = le - cur_blk_start
                         let hi_m: i64 = if e_bit == 64 { -1 } else { (1 << e_bit) - 1 }
                         let wmask = hi_m & (~((1 << v_bit) - 1))
-                        if vc == 34 && le >= vp + 2 && (bs_mask & wmask) == 0 && __yl_u8(rp, le - 1) == 34
+                        if vc == 34 && le >= vp + 2 && (bs_mask & wmask) == 0 && __cfg_u8(rp, le - 1) == 34
                             && ((quote_mask & wmask) == ((1 << v_bit) | (1 << (e_bit - 1)))) {
                             val_ok = true
-                        } else if vc == 91 && (bs_mask & wmask) == 0 && __yl_fast_dq_arr_64(rp, vp, le, cur_blk_start, quote_mask) == 1 {
+                        } else if vc == 91 && (bs_mask & wmask) == 0 && __cfg_fast_dq_arr_64(rp, vp, le, cur_blk_start, quote_mask) == 1 {
                             val_ok = true
                         }
                     }
@@ -514,26 +380,26 @@ fn __yl_try_flat_seq(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
         if !fast_done {
         if item_start >= 0 && map_indent > 0 && map_indent <= 7 && ls + 8 <= le
             && (Ptr<i64>::cast(rp.offset(ls)).read(0) & ind_mask) == ind_spaces
-            && __yl_u8(rp, ls + map_indent) != 32 && __yl_u8(rp, ls + map_indent) != 9 {
+            && __cfg_u8(rp, ls + map_indent) != 32 && __cfg_u8(rp, ls + map_indent) != 9 {
             ind = map_indent
             p = ls + map_indent
         } else {
-            while p < le && __yl_u8(rp, p) == 32 { p = p + 1 }
-            if p < le && __yl_u8(rp, p) == 9 { res = -2; break }
+            while p < le && __cfg_u8(rp, p) == 32 { p = p + 1 }
+            if p < le && __cfg_u8(rp, p) == 9 { res = -2; break }
             ind = p - ls
         }
         }
 
-        if !fast_done && p < le && __yl_u8(rp, p) != 35 {
-            let b0 = __yl_u8(rp, p)
+        if !fast_done && p < le && __cfg_u8(rp, p) != 35 {
+            let b0 = __cfg_u8(rp, p)
             // Skip directives/doc markers cleanly -> Tier 2
-            if b0 == 37 || (p + 3 <= le && b0 == 45 && __yl_u8(rp, p + 1) == 45 && __yl_u8(rp, p + 2) == 45)
-                || (p + 3 <= le && b0 == 46 && __yl_u8(rp, p + 1) == 46 && __yl_u8(rp, p + 2) == 46) {
+            if b0 == 37 || (p + 3 <= le && b0 == 45 && __cfg_u8(rp, p + 1) == 45 && __cfg_u8(rp, p + 2) == 45)
+                || (p + 3 <= le && b0 == 46 && __cfg_u8(rp, p + 1) == 46 && __cfg_u8(rp, p + 2) == 46) {
                 res = -2
                 break
             }
 
-            if b0 == 45 && p + 1 < le && __yl_u8(rp, p + 1) == 32 {
+            if b0 == 45 && p + 1 < le && __cfg_u8(rp, p + 1) == 32 {
                 // Sequence item start: "- key: val"
                 if seq_indent < 0 {
                     seq_indent = ind
@@ -564,13 +430,13 @@ fn __yl_try_flat_seq(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
                     if slen < 0 || slen > 0x00ffffff { res = -2; break }
                     spans.push(((slen & 0x00ffffff) << 32) | (item_start & 0xffffffff))
                 }
-                let kp = __yl_skip_hws(rp, p + 2, le)
-                if kp >= le || !__yl_is_bare_key(__yl_u8(rp, kp)) { res = -2; break }
+                let kp = __cfg_skip_hws(rp, p + 2, le)
+                if kp >= le || !__yl_is_bare_key(__cfg_u8(rp, kp)) { res = -2; break }
                 var ke = kp
-                while ke < le && __yl_is_bare_key(__yl_u8(rp, ke)) { ke = ke + 1 }
-                if ke >= le || __yl_u8(rp, ke) != 58 { res = -2; break }
-                if ke + 1 < le && __yl_u8(rp, ke + 1) != 32 { res = -2; break }
-                let vp = __yl_skip_hws(rp, ke + 1, le)
+                while ke < le && __yl_is_bare_key(__cfg_u8(rp, ke)) { ke = ke + 1 }
+                if ke >= le || __cfg_u8(rp, ke) != 58 { res = -2; break }
+                if ke + 1 < le && __cfg_u8(rp, ke + 1) != 32 { res = -2; break }
+                let vp = __cfg_skip_hws(rp, ke + 1, le)
                 if vp >= le { res = -2; break }
                 if !has_tpl && n_keys > 0 && n_keys <= 32 {
                     let ti = n_keys - 1
@@ -603,7 +469,7 @@ fn __yl_try_flat_seq(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
                 }
                 ko_arr.write(0, kp)
                 kl_arr.write(0, klen0)
-                kh_arr.write(0, if kw0 != 0 { kw0 } else { __yl_fnv_bytes(rp, kp, klen0) })
+                kh_arr.write(0, if kw0 != 0 { kw0 } else { __cfg_fnv_bytes(rp, kp, klen0) })
                 kw_arr.write(0, kw0)
                 if !has_tpl {
                     let plen0 = vp - ls
@@ -626,10 +492,10 @@ fn __yl_try_flat_seq(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
                 if has_root_key || ind != 0 { res = -2; break }
                 if !__yl_is_bare_key(b0) { res = -2; break }
                 var ke = p
-                while ke < le && __yl_is_bare_key(__yl_u8(rp, ke)) { ke = ke + 1 }
-                if ke >= le || __yl_u8(rp, ke) != 58 { res = -2; break }
-                let after = __yl_skip_hws(rp, ke + 1, le)
-                if after < le && __yl_u8(rp, after) != 35 { res = -2; break }
+                while ke < le && __yl_is_bare_key(__cfg_u8(rp, ke)) { ke = ke + 1 }
+                if ke >= le || __cfg_u8(rp, ke) != 58 { res = -2; break }
+                let after = __cfg_skip_hws(rp, ke + 1, le)
+                if after < le && __cfg_u8(rp, after) != 35 { res = -2; break }
                 root_off = p
                 root_len = ke - p
                 has_root_key = true
@@ -641,9 +507,9 @@ fn __yl_try_flat_seq(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
                 }
                 if !__yl_is_bare_key(b0) { res = -2; break }
                 var ke = p
-                while ke < le && __yl_is_bare_key(__yl_u8(rp, ke)) { ke = ke + 1 }
-                if ke >= le || __yl_u8(rp, ke) != 58 { res = -2; break }
-                if ke + 1 < le && __yl_u8(rp, ke + 1) != 32 { res = -2; break }
+                while ke < le && __yl_is_bare_key(__cfg_u8(rp, ke)) { ke = ke + 1 }
+                if ke >= le || __cfg_u8(rp, ke) != 58 { res = -2; break }
+                if ke + 1 < le && __cfg_u8(rp, ke + 1) != 32 { res = -2; break }
                 let klen = ke - p
                 let kw: i64 = if klen >= 1 && klen <= 7 && p + 8 <= n {
                     let km = (1 << (klen << 3)) - 1
@@ -657,14 +523,14 @@ fn __yl_try_flat_seq(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
                     n_keys = n_keys + 1
                 } else {
                     schema_ok = false
-                    let kh: i64 = if kw != 0 { kw } else { __yl_fnv_bytes(rp, p, klen) }
+                    let kh: i64 = if kw != 0 { kw } else { __cfg_fnv_bytes(rp, p, klen) }
                     var di: i64 = 0
                     while di < n_keys {
                         let dkw = kw_arr.read(di)
                         let dup = if kw != 0 && dkw != 0 {
                             dkw == kw
                         } else {
-                            kh_arr.read(di) == kh && __yl_bytes_eq(rp, ko_arr.read(di), kl_arr.read(di), p, klen)
+                            kh_arr.read(di) == kh && __cfg_bytes_eq(rp, ko_arr.read(di), kl_arr.read(di), p, klen)
                         }
                         if dup {
                             res = -1
@@ -681,7 +547,7 @@ fn __yl_try_flat_seq(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
                     n_keys = n_keys + 1
                 }
 
-                let vp = __yl_skip_hws(rp, ke + 1, le)
+                let vp = __cfg_skip_hws(rp, ke + 1, le)
                 if vp >= le { res = -2; break }
                 if !has_tpl && n_keys > 0 && n_keys <= 32 {
                     let ti = n_keys - 1
@@ -704,8 +570,8 @@ fn __yl_try_flat_seq(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
         }
 
         var next_ls = le
-        if next_ls < n && __yl_u8(rp, next_ls) == 13 {
-            if next_ls + 1 < n && __yl_u8(rp, next_ls + 1) == 10 {
+        if next_ls < n && __cfg_u8(rp, next_ls) == 13 {
+            if next_ls + 1 < n && __cfg_u8(rp, next_ls + 1) == 10 {
                 if nl_mask != 0 && cur_blk_start + __zl_hw_ctz64(nl_mask) == next_ls + 1 {
                     nl_mask = nl_mask & (nl_mask - 1)
                 } else if blk == next_ls + 1 {
@@ -715,7 +581,7 @@ fn __yl_try_flat_seq(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
             } else {
                 next_ls = next_ls + 1
             }
-        } else if next_ls < n && __yl_u8(rp, next_ls) == 10 {
+        } else if next_ls < n && __cfg_u8(rp, next_ls) == 10 {
             next_ls = next_ls + 1
         }
         ls = next_ls
@@ -755,15 +621,15 @@ fn __yl_try_flat_seq(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
 fn __yl_span_scan_range(rp: Ptr<u8>, start: i64, end: i64, map_indent: i64, kp: Ptr<u8>, kn: i64, kp0: i64, kword: i64, kmask: i64) -> i64 {
     var p = start
     while p < end {
-        if __yl_u8(rp, p) == kp0 && p + kn < end {
+        if __cfg_u8(rp, p) == kp0 && p + kn < end {
             let matched = if kn >= 1 && kn <= 7 && p + 8 <= end {
                 (Ptr<i64>::cast(rp.offset(p)).read(0) & kmask) == kword
             } else {
                 kn == 0 || __zl_c_memcmp(rp.offset(p), kp, kn as u64) == (0 as i32)
             }
-            if matched && __yl_u8(rp, p + kn) == 58 {
+            if matched && __cfg_u8(rp, p + kn) == 58 {
                 var vp = p + kn + 1
-                while vp < end && __yl_u8(rp, vp) == 32 { vp = vp + 1 }
+                while vp < end && __cfg_u8(rp, vp) == 32 { vp = vp + 1 }
                 return vp
             }
         }
@@ -779,15 +645,15 @@ fn __yl_span_scan_range(rp: Ptr<u8>, start: i64, end: i64, map_indent: i64, kp: 
                 break
             }
         }
-        while nl < end && __yl_u8(rp, nl) != 10 { nl = nl + 1 }
+        while nl < end && __cfg_u8(rp, nl) != 10 { nl = nl + 1 }
         if nl >= end { return -1 }
         let next = nl + 1
-        if map_indent > 0 && next + map_indent < end && __yl_u8(rp, next) == 32 && __yl_u8(rp, next + map_indent) != 32 && __yl_u8(rp, next + map_indent) != 10 && __yl_u8(rp, next + map_indent) != 13 {
+        if map_indent > 0 && next + map_indent < end && __cfg_u8(rp, next) == 32 && __cfg_u8(rp, next + map_indent) != 32 && __cfg_u8(rp, next + map_indent) != 10 && __cfg_u8(rp, next + map_indent) != 13 {
             p = next + map_indent
         } else {
             p = next
             while p < end {
-                let b = __yl_u8(rp, p)
+                let b = __cfg_u8(rp, p)
                 if b == 32 || b == 10 || b == 13 { p = p + 1 } else { break }
             }
         }
@@ -801,14 +667,14 @@ fn __yl_span_find_val_off(rp: Ptr<u8>, off: i64, slen: i64, map_indent: i64, hin
     let end = off + slen
     let kn = str_len(key)
     let kp = key.as_ptr()
-    let kp0 = if kn > 0 { __yl_u8(kp, 0) } else { 0 }
+    let kp0 = if kn > 0 { __cfg_u8(kp, 0) } else { 0 }
     var kword: i64 = 0
     var kmask: i64 = 0
     if kn >= 1 && kn <= 7 {
         kmask = (1 << (kn << 3)) - 1
         var ki: i64 = 0
         while ki < kn {
-            kword = kword | (__yl_u8(kp, ki) << (ki << 3))
+            kword = kword | (__cfg_u8(kp, ki) << (ki << 3))
             ki = ki + 1
         }
         if hints.len() == 16 {
@@ -818,7 +684,7 @@ fn __yl_span_find_val_off(rp: Ptr<u8>, off: i64, slen: i64, map_indent: i64, hin
                 if hints[hi] == qk {
                     var start = off + hints[8 + hi] - 16
                     if start > off && start < end {
-                        while start < end && __yl_u8(rp, start) != 10 { start = start + 1 }
+                        while start < end && __cfg_u8(rp, start) != 10 { start = start + 1 }
                         if start + 1 + map_indent < end {
                             start = start + 1 + map_indent
                             let r = __yl_span_scan_range(rp, start, end, map_indent, kp, kn, kp0, kword, kmask)
@@ -841,13 +707,13 @@ fn __yl_span_i64(rp: Ptr<u8>, off: i64, slen: i64, map_indent: i64, hints: Vec<i
     if p < 0 { return def }
     let end = off + slen
     var neg = false
-    let c0 = __yl_u8(rp, p)
+    let c0 = __cfg_u8(rp, p)
     if c0 == 45 { neg = true; p = p + 1 }
     else if c0 == 43 { p = p + 1 }
     var acc: i64 = 0
     var seen = false
     while p < end {
-        let b = __yl_u8(rp, p)
+        let b = __cfg_u8(rp, p)
         if b >= 48 && b <= 57 { acc = acc * 10 + (b - 48); seen = true; p = p + 1 }
         else { break }
     }
@@ -860,8 +726,8 @@ fn __yl_span_bool(rp: Ptr<u8>, off: i64, slen: i64, map_indent: i64, hints: Vec<
     let p = __yl_span_find_val_off(rp, off, slen, map_indent, hints, key)
     if p < 0 { return def }
     let end = off + slen
-    if p + 4 <= end && __yl_u8(rp, p) == 116 && __yl_u8(rp, p + 1) == 114 && __yl_u8(rp, p + 2) == 117 && __yl_u8(rp, p + 3) == 101 { return true }
-    if p + 5 <= end && __yl_u8(rp, p) == 102 && __yl_u8(rp, p + 1) == 97 && __yl_u8(rp, p + 2) == 108 && __yl_u8(rp, p + 3) == 115 && __yl_u8(rp, p + 4) == 101 { return false }
+    if p + 4 <= end && __cfg_u8(rp, p) == 116 && __cfg_u8(rp, p + 1) == 114 && __cfg_u8(rp, p + 2) == 117 && __cfg_u8(rp, p + 3) == 101 { return true }
+    if p + 5 <= end && __cfg_u8(rp, p) == 102 && __cfg_u8(rp, p + 1) == 97 && __cfg_u8(rp, p + 2) == 108 && __cfg_u8(rp, p + 3) == 115 && __cfg_u8(rp, p + 4) == 101 { return false }
     def
 }
 
@@ -872,12 +738,12 @@ fn __yl_span_f64(rp: Ptr<u8>, off: i64, slen: i64, map_indent: i64, hints: Vec<i
     let end = off + slen
     var e = p
     while e < end {
-        let b = __yl_u8(rp, e)
+        let b = __cfg_u8(rp, e)
         if b == 10 || b == 13 || b == 32 || b == 35 { break }
         e = e + 1
     }
     if e <= p { return def }
-    __yl_parse_f64_bytes(rp, p, e - p)
+    __cfg_parse_f64_bytes(rp, p, e - p, false)
 }
 
 @trusted_rt
@@ -885,193 +751,48 @@ fn __yl_span_str(rp: Ptr<u8>, off: i64, slen: i64, map_indent: i64, hints: Vec<i
     let p = __yl_span_find_val_off(rp, off, slen, map_indent, hints, key)
     if p < 0 { return "" }
     let end = off + slen
-    let c = __yl_u8(rp, p)
+    let c = __cfg_u8(rp, p)
     if c == 34 {
         let ve = __yl_scan_dq_end(rp, p, end)
         if ve < 0 { return "" }
-        return __yl_str_from_slice(rp, p + 1, ve - p - 2)
+        return __cfg_str_from_slice(rp, p + 1, ve - p - 2)
     }
     if c == 39 {
         let ve = __yl_scan_sq_end(rp, p, end)
         if ve < 0 { return "" }
-        return __yl_str_from_slice(rp, p + 1, ve - p - 2)
+        return __cfg_str_from_slice(rp, p + 1, ve - p - 2)
     }
     var le = p
-    while le < end && __yl_u8(rp, le) != 10 && __yl_u8(rp, le) != 13 { le = le + 1 }
+    while le < end && __cfg_u8(rp, le) != 10 && __cfg_u8(rp, le) != 13 { le = le + 1 }
     let ve = __yl_strip_comment_eol(rp, p, le)
-    __yl_str_from_slice(rp, p, ve - p)
+    __cfg_str_from_slice(rp, p, ve - p)
 }
 
 // ============================================================================
 // Tier 2: Full General YAML 1.2 Flat-Node Arena DOM
 // ============================================================================
 
-struct YamlDom {
-    rp: Ptr<u8>,
-    n: i64,
-    arena: Vec<u8>,
-    n_kind: Vec<i64>,
-    n_val: Vec<i64>,
-    n_extra: Vec<i64>,
-    n_in_ar: Vec<i64>,
-    n_koff: Vec<i64>,
-    n_klen: Vec<i64>,
-    n_kin_ar: Vec<i64>,
-    n_next: Vec<i64>,
-    n_cnt: Vec<i64>,
-    ht_parent: Vec<i64>,
-    ht_child: Vec<i64>,
-    ht_used: i64,
-    // Anchors: name -> node_id
-    anc_off: Vec<i64>,
-    anc_len: Vec<i64>,
-    anc_node: Vec<i64>,
-    valid: i64,
-}
+
+
+
+
+
+
+
+
 
 @trusted_rt
-fn __yl_dom_new(rp: Ptr<u8>, n: i64) -> YamlDom {
-    var d = YamlDom {
-        rp: rp,
-        n: n,
-        arena: Vec<u8>::with_capacity(256),
-        n_kind: Vec<i64>::with_capacity(64),
-        n_val: Vec<i64>::with_capacity(64),
-        n_extra: Vec<i64>::with_capacity(64),
-        n_in_ar: Vec<i64>::with_capacity(64),
-        n_koff: Vec<i64>::with_capacity(64),
-        n_klen: Vec<i64>::with_capacity(64),
-        n_kin_ar: Vec<i64>::with_capacity(64),
-        n_next: Vec<i64>::with_capacity(64),
-        n_cnt: Vec<i64>::with_capacity(64),
-        ht_parent: Vec<i64>::zeroed(64),
-        ht_child: Vec<i64>::zeroed(64),
-        ht_used: 0,
-        anc_off: Vec<i64>::new(),
-        anc_len: Vec<i64>::new(),
-        anc_node: Vec<i64>::new(),
-        valid: 1,
-    }
-    var i: i64 = 0
-    while i < 64 { d.ht_parent[i] = -1; i = i + 1 }
-    d
-}
-
-@trusted_rt
-fn __yl_dom_add(mut d: YamlDom, kind: i64, val: i64, extra: i64, in_ar: i64, koff: i64, klen: i64, kin_ar: i64) -> i64 {
-    let id = d.n_kind.len()
-    d.n_kind.push(kind)
-    d.n_val.push(val)
-    d.n_extra.push(extra)
-    d.n_in_ar.push(in_ar)
-    d.n_koff.push(koff)
-    d.n_klen.push(klen)
-    d.n_kin_ar.push(kin_ar)
-    d.n_next.push(-1)
-    d.n_cnt.push(0)
-    id
-}
-
-@trusted_rt
-fn __yl_dom_key_ptr(d: YamlDom, nid: i64) -> Ptr<u8> {
-    if d.n_kin_ar[nid] != 0 { d.arena.as_ptr().offset(d.n_koff[nid]) } else { d.rp.offset(d.n_koff[nid]) }
-}
-
-@trusted_rt
-fn __yl_dom_str_ptr(d: YamlDom, nid: i64) -> Ptr<u8> {
-    if d.n_in_ar[nid] != 0 { d.arena.as_ptr().offset(d.n_val[nid]) } else { d.rp.offset(d.n_val[nid]) }
-}
-
-@trusted_rt
-fn __yl_dom_ht_hash(parent: i64, kp: Ptr<u8>, klen: i64) -> i64 {
-    var h: i64 = (0xcbf29ce484222325 ^ (parent * -7046029254386353131)) * 0x100000001b3
-    var i: i64 = 0
-    while i < klen {
-        h = (h ^ ((kp.read(i) as i64) & 255)) * 0x100000001b3
-        i = i + 1
-    }
-    h
-}
-
-@trusted_rt
-fn __yl_dom_ht_grow(mut d: YamlDom) {
-    let old_cap = d.ht_parent.len()
-    let new_cap = old_cap * 2
-    let mask = new_cap - 1
-    var np = Vec<i64>::zeroed(new_cap)
-    var nc = Vec<i64>::zeroed(new_cap)
-    var i: i64 = 0
-    while i < new_cap { np[i] = -1; i = i + 1 }
-    i = 0
-    while i < old_cap {
-        let p_id = d.ht_parent[i]
-        if p_id >= 0 {
-            let cid = d.ht_child[i]
-            var slot = __yl_dom_ht_hash(p_id, __yl_dom_key_ptr(d, cid), d.n_klen[cid]) & mask
-            while np[slot] >= 0 { slot = (slot + 1) & mask }
-            np[slot] = p_id
-            nc[slot] = cid
-        }
-        i = i + 1
-    }
-    d.ht_parent = np
-    d.ht_child = nc
-}
-
-@trusted_rt
-fn __yl_dom_ht_put(mut d: YamlDom, parent: i64, child: i64) {
-    if (d.ht_used + 1) * 2 >= d.ht_parent.len() { __yl_dom_ht_grow(mut d) }
-    let mask = d.ht_parent.len() - 1
-    var slot = __yl_dom_ht_hash(parent, __yl_dom_key_ptr(d, child), d.n_klen[child]) & mask
-    while d.ht_parent[slot] >= 0 { slot = (slot + 1) & mask }
-    d.ht_parent[slot] = parent
-    d.ht_child[slot] = child
-    d.ht_used = d.ht_used + 1
-}
-
-@trusted_rt
-fn __yl_dom_find_child(d: YamlDom, parent: i64, kp: Ptr<u8>, klen: i64) -> i64 {
-    if parent < 0 || parent >= d.n_kind.len() || d.n_cnt[parent] <= 0 { return -1 }
-    let mask = d.ht_parent.len() - 1
-    var slot = __yl_dom_ht_hash(parent, kp, klen) & mask
-    var best: i64 = -1
-    while true {
-        let p_id = d.ht_parent[slot]
-        if p_id < 0 { break }
-        if p_id == parent {
-            let cid = d.ht_child[slot]
-            if d.n_klen[cid] == klen && (klen == 0 || __zl_c_memcmp(__yl_dom_key_ptr(d, cid), kp, klen as u64) == (0 as i32)) {
-                best = cid
-            }
-        }
-        slot = (slot + 1) & mask
-    }
-    best
-}
-
-@trusted_rt
-fn __yl_dom_attach(mut d: YamlDom, parent: i64, child: i64) {
-    let first = d.n_val[parent]
-    let last = d.n_extra[parent]
-    if first < 0 { d.n_val[parent] = child }
-    else { d.n_next[last] = child }
-    d.n_extra[parent] = child
-    d.n_cnt[parent] = d.n_cnt[parent] + 1
-    if d.n_kind[parent] == 8 { __yl_dom_ht_put(mut d, parent, child) }
-}
-
-@trusted_rt
-fn __yl_dom_add_anchor(mut d: YamlDom, off: i64, len: i64, nid: i64) {
+fn __yl_dom_add_anchor(mut d: CfgDom, off: i64, len: i64, nid: i64) {
     d.anc_off.push(off)
     d.anc_len.push(len)
     d.anc_node.push(nid)
 }
 
 @trusted_rt
-fn __yl_dom_find_anchor(d: YamlDom, off: i64, len: i64) -> i64 {
+fn __yl_dom_find_anchor(d: CfgDom, off: i64, len: i64) -> i64 {
     var i = d.anc_off.len() - 1
     while i >= 0 {
-        if __yl_bytes_eq(d.rp, d.anc_off[i], d.anc_len[i], off, len) {
+        if __cfg_bytes_eq(d.rp, d.anc_off[i], d.anc_len[i], off, len) {
             return d.anc_node[i]
         }
         i = i - 1
@@ -1080,43 +801,43 @@ fn __yl_dom_find_anchor(d: YamlDom, off: i64, len: i64) -> i64 {
 }
 
 @trusted_rt
-fn __yl_dom_clone(mut d: YamlDom, src: i64, koff: i64, klen: i64, kin_ar: i64) -> i64 {
+fn __yl_dom_clone(mut d: CfgDom, src: i64, koff: i64, klen: i64, kin_ar: i64) -> i64 {
     let k = d.n_kind[src]
     if k == 7 || k == 8 {
-        let nid = __yl_dom_add(mut d, k, -1, -1, 0, koff, klen, kin_ar)
+        let nid = __cfg_dom_add(mut d, k, 0, -1, -1, 0, koff, klen, kin_ar)
         var c = d.n_val[src]
         while c >= 0 {
             let ck = __yl_dom_clone(mut d, c, d.n_koff[c], d.n_klen[c], d.n_kin_ar[c])
-            __yl_dom_attach(mut d, nid, ck)
+            __cfg_dom_attach(mut d, nid, ck)
             c = d.n_next[c]
         }
         return nid
     }
-    __yl_dom_add(mut d, k, d.n_val[src], d.n_extra[src], d.n_in_ar[src], koff, klen, kin_ar)
+    __cfg_dom_add(mut d, k, 0, d.n_val[src], d.n_extra[src], d.n_in_ar[src], koff, klen, kin_ar)
 }
 
 @trusted_rt
-fn __yl_dom_merge_from(mut d: YamlDom, target_map: i64, src_map: i64) {
+fn __yl_dom_merge_from(mut d: CfgDom, target_map: i64, src_map: i64) {
     if src_map < 0 || d.n_kind[src_map] != 8 { return }
     var c = d.n_val[src_map]
     while c >= 0 {
-        let kp = __yl_dom_key_ptr(d, c)
+        let kp = __cfg_dom_key_ptr(d, c)
         let kl = d.n_klen[c]
-        if __yl_dom_find_child(d, target_map, kp, kl) < 0 {
+        if __cfg_dom_find_child(d, target_map, kp, kl) < 0 {
             let cl = __yl_dom_clone(mut d, c, d.n_koff[c], kl, d.n_kin_ar[c])
-            __yl_dom_attach(mut d, target_map, cl)
+            __cfg_dom_attach(mut d, target_map, cl)
         }
         c = d.n_next[c]
     }
 }
 
 @trusted_rt
-fn __yl_dom_parse_dq(mut d: YamlDom, p0: i64, end: i64, out_info: MutPtr<i64>) -> i64 {
+fn __yl_dom_parse_dq(mut d: CfgDom, p0: i64, end: i64, out_info: MutPtr<i64>) -> i64 {
     let rp = d.rp
     var p = p0 + 1
     var has_esc = false
     while p < end {
-        let b = __yl_u8(rp, p)
+        let b = __cfg_u8(rp, p)
         if b == 34 {
             if !has_esc {
                 out_info.write(0, p0 + 1)
@@ -1132,7 +853,7 @@ fn __yl_dom_parse_dq(mut d: YamlDom, p0: i64, end: i64, out_info: MutPtr<i64>) -
     let start = d.arena.len()
     p = p0 + 1
     while p < end {
-        let b = __yl_u8(rp, p)
+        let b = __cfg_u8(rp, p)
         if b == 34 {
             out_info.write(0, start)
             out_info.write(1, d.arena.len() - start)
@@ -1141,7 +862,7 @@ fn __yl_dom_parse_dq(mut d: YamlDom, p0: i64, end: i64, out_info: MutPtr<i64>) -
         }
         if b == 92 {
             if p + 1 >= end { return -1 }
-            let e = __yl_u8(rp, p + 1)
+            let e = __cfg_u8(rp, p + 1)
             if e == 110 { d.arena.push(10 as u8); p = p + 2 }
             else if e == 114 { d.arena.push(13 as u8); p = p + 2 }
             else if e == 116 { d.arena.push(9 as u8); p = p + 2 }
@@ -1154,12 +875,12 @@ fn __yl_dom_parse_dq(mut d: YamlDom, p0: i64, end: i64, out_info: MutPtr<i64>) -
                 var cp: i64 = 0
                 var hi: i64 = 0
                 while hi < nd {
-                    let hx = __yl_hex(__yl_u8(rp, p + 2 + hi))
+                    let hx = __cfg_hex(__cfg_u8(rp, p + 2 + hi))
                     if hx < 0 { return -1 }
                     cp = (cp << 4) | hx
                     hi = hi + 1
                 }
-                __yl_push_utf8(mut d.arena, cp)
+                __cfg_push_utf8(mut d.arena, cp)
                 p = p + 2 + nd
             } else {
                 d.arena.push(e as u8)
@@ -1174,14 +895,14 @@ fn __yl_dom_parse_dq(mut d: YamlDom, p0: i64, end: i64, out_info: MutPtr<i64>) -
 }
 
 @trusted_rt
-fn __yl_dom_parse_sq(mut d: YamlDom, p0: i64, end: i64, out_info: MutPtr<i64>) -> i64 {
+fn __yl_dom_parse_sq(mut d: CfgDom, p0: i64, end: i64, out_info: MutPtr<i64>) -> i64 {
     let rp = d.rp
     var p = p0 + 1
     var has_esc = false
     while p < end {
-        let b = __yl_u8(rp, p)
+        let b = __cfg_u8(rp, p)
         if b == 39 {
-            if p + 1 < end && __yl_u8(rp, p + 1) == 39 { has_esc = true; break }
+            if p + 1 < end && __cfg_u8(rp, p + 1) == 39 { has_esc = true; break }
             if !has_esc {
                 out_info.write(0, p0 + 1)
                 out_info.write(1, p - (p0 + 1))
@@ -1195,9 +916,9 @@ fn __yl_dom_parse_sq(mut d: YamlDom, p0: i64, end: i64, out_info: MutPtr<i64>) -
     let start = d.arena.len()
     p = p0 + 1
     while p < end {
-        let b = __yl_u8(rp, p)
+        let b = __cfg_u8(rp, p)
         if b == 39 {
-            if p + 1 < end && __yl_u8(rp, p + 1) == 39 {
+            if p + 1 < end && __cfg_u8(rp, p + 1) == 39 {
                 d.arena.push(39 as u8)
                 p = p + 2
             } else {
@@ -1215,86 +936,86 @@ fn __yl_dom_parse_sq(mut d: YamlDom, p0: i64, end: i64, out_info: MutPtr<i64>) -
 }
 
 @trusted_rt
-fn __yl_dom_make_plain_scalar(mut d: YamlDom, off: i64, len: i64, koff: i64, klen: i64, kin_ar: i64) -> i64 {
+fn __yl_dom_make_plain_scalar(mut d: CfgDom, off: i64, len: i64, koff: i64, klen: i64, kin_ar: i64) -> i64 {
     let rp = d.rp
-    if len == 0 { return __yl_dom_add(mut d, 0, 0, 0, 0, koff, klen, kin_ar) }
-    if len == 1 && __yl_u8(rp, off) == 126 { return __yl_dom_add(mut d, 0, 0, 0, 0, koff, klen, kin_ar) }
-    if len == 4 && __yl_bytes_eq_str(rp, off, 4, "null") { return __yl_dom_add(mut d, 0, 0, 0, 0, koff, klen, kin_ar) }
-    if len == 4 && __yl_bytes_eq_str(rp, off, 4, "true") { return __yl_dom_add(mut d, 1, 1, 0, 0, koff, klen, kin_ar) }
-    if len == 5 && __yl_bytes_eq_str(rp, off, 5, "false") { return __yl_dom_add(mut d, 1, 0, 0, 0, koff, klen, kin_ar) }
-    if __yl_bytes_eq_str(rp, off, len, ".inf") || __yl_bytes_eq_str(rp, off, len, "+.inf") {
-        return __yl_dom_add(mut d, 3, 0x7FF0000000000000, 0, 0, koff, klen, kin_ar)
+    if len == 0 { return __cfg_dom_add(mut d, 0, 0, 0, 0, 0, koff, klen, kin_ar) }
+    if len == 1 && __cfg_u8(rp, off) == 126 { return __cfg_dom_add(mut d, 0, 0, 0, 0, 0, koff, klen, kin_ar) }
+    if len == 4 && __cfg_bytes_eq_str(rp, off, 4, "null") { return __cfg_dom_add(mut d, 0, 0, 0, 0, 0, koff, klen, kin_ar) }
+    if len == 4 && __cfg_bytes_eq_str(rp, off, 4, "true") { return __cfg_dom_add(mut d, 1, 0, 1, 0, 0, koff, klen, kin_ar) }
+    if len == 5 && __cfg_bytes_eq_str(rp, off, 5, "false") { return __cfg_dom_add(mut d, 1, 0, 0, 0, 0, koff, klen, kin_ar) }
+    if __cfg_bytes_eq_str(rp, off, len, ".inf") || __cfg_bytes_eq_str(rp, off, len, "+.inf") {
+        return __cfg_dom_add(mut d, 3, 0, 0x7FF0000000000000, 0, 0, koff, klen, kin_ar)
     }
-    if __yl_bytes_eq_str(rp, off, len, "-.inf") {
-        return __yl_dom_add(mut d, 3, -4503599627370496, 0, 0, koff, klen, kin_ar)
+    if __cfg_bytes_eq_str(rp, off, len, "-.inf") {
+        return __cfg_dom_add(mut d, 3, 0, -4503599627370496, 0, 0, koff, klen, kin_ar)
     }
-    if __yl_bytes_eq_str(rp, off, len, ".nan") {
-        return __yl_dom_add(mut d, 3, 0x7FF8000000000000, 0, 0, koff, klen, kin_ar)
+    if __cfg_bytes_eq_str(rp, off, len, ".nan") {
+        return __cfg_dom_add(mut d, 3, 0, 0x7FF8000000000000, 0, 0, koff, klen, kin_ar)
     }
     // Check hex (0x) / oct (0o)
-    if len >= 3 && __yl_u8(rp, off) == 48 {
-        let b1 = __yl_u8(rp, off + 1)
+    if len >= 3 && __cfg_u8(rp, off) == 48 {
+        let b1 = __cfg_u8(rp, off + 1)
         if b1 == 120 || b1 == 111 {
             let base: i64 = if b1 == 120 { 16 } else { 8 }
             var acc: i64 = 0
             var i: i64 = 2
             var ok = true
             while i < len {
-                let hx = __yl_hex(__yl_u8(rp, off + i))
+                let hx = __cfg_hex(__cfg_u8(rp, off + i))
                 if hx < 0 || hx >= base { ok = false; break }
                 acc = acc * base + hx
                 i = i + 1
             }
-            if ok { return __yl_dom_add(mut d, 2, acc, 0, 0, koff, klen, kin_ar) }
+            if ok { return __cfg_dom_add(mut d, 2, 0, acc, 0, 0, koff, klen, kin_ar) }
         }
     }
     // Check decimal int or float
     var p = off
     var neg = false
-    let c0 = __yl_u8(rp, p)
+    let c0 = __cfg_u8(rp, p)
     if c0 == 45 { neg = true; p = p + 1 } else if c0 == 43 { p = p + 1 }
-    if p < off + len && __yl_is_digit(__yl_u8(rp, p)) {
+    if p < off + len && __cfg_is_digit(__cfg_u8(rp, p)) {
         var acc: i64 = 0
         var is_int = true
         var is_flt = false
         while p < off + len {
-            let b = __yl_u8(rp, p)
-            if __yl_is_digit(b) {
+            let b = __cfg_u8(rp, p)
+            if __cfg_is_digit(b) {
                 if is_int { acc = acc * 10 + (b - 48) }
                 p = p + 1
             } else if b == 46 && !is_flt {
                 is_int = false; is_flt = true; p = p + 1
             } else if (b == 101 || b == 69) && p + 1 < off + len {
                 is_int = false; is_flt = true; p = p + 1
-                if p < off + len && (__yl_u8(rp, p) == 43 || __yl_u8(rp, p) == 45) { p = p + 1 }
+                if p < off + len && (__cfg_u8(rp, p) == 43 || __cfg_u8(rp, p) == 45) { p = p + 1 }
             } else {
                 is_int = false; is_flt = false; break
             }
         }
         if is_int {
-            return __yl_dom_add(mut d, 2, if neg { 0 - acc } else { acc }, 0, 0, koff, klen, kin_ar)
+            return __cfg_dom_add(mut d, 2, 0, if neg { 0 - acc } else { acc }, 0, 0, koff, klen, kin_ar)
         }
         if is_flt {
-            return __yl_dom_add(mut d, 3, __yl_f64_to_bits(__yl_parse_f64_bytes(rp, off, len)), 0, 0, koff, klen, kin_ar)
+            return __cfg_dom_add(mut d, 3, 0, __cfg_f64_to_bits(__cfg_parse_f64_bytes(rp, off, len, false)), 0, 0, koff, klen, kin_ar)
         }
     }
-    __yl_dom_add(mut d, 4, off, len, 0, koff, klen, kin_ar)
+    __cfg_dom_add(mut d, 4, 0, off, len, 0, koff, klen, kin_ar)
 }
 
 @trusted_rt
-fn __yl_dom_parse_flow(mut d: YamlDom, p0: i64, end: i64, koff: i64, klen: i64, kin_ar: i64, out_nid: MutPtr<i64>) -> i64 {
+fn __yl_dom_parse_flow(mut d: CfgDom, p0: i64, end: i64, koff: i64, klen: i64, kin_ar: i64, out_nid: MutPtr<i64>) -> i64 {
     let rp = d.rp
-    var p = __yl_skip_hws(rp, p0, end)
-    while p < end && (__yl_u8(rp, p) == 10 || __yl_u8(rp, p) == 13 || __yl_is_hws(__yl_u8(rp, p))) { p = p + 1 }
+    var p = __cfg_skip_hws(rp, p0, end)
+    while p < end && (__cfg_u8(rp, p) == 10 || __cfg_u8(rp, p) == 13 || __cfg_is_hws(__cfg_u8(rp, p))) { p = p + 1 }
     if p >= end { return -1 }
-    let c = __yl_u8(rp, p)
+    let c = __cfg_u8(rp, p)
     let info = MutPtr<i64>::cast(__zl_c_malloc(24 as u64))
 
     if c == 42 {
         // Alias `*name`
         __zl_c_free(MutPtr<u8>::cast(info))
         var ae = p + 1
-        while ae < end && __yl_is_bare_key(__yl_u8(rp, ae)) { ae = ae + 1 }
+        while ae < end && __yl_is_bare_key(__cfg_u8(rp, ae)) { ae = ae + 1 }
         let src = __yl_dom_find_anchor(d, p + 1, ae - (p + 1))
         if src < 0 { return -1 }
         out_nid.write(0, __yl_dom_clone(mut d, src, koff, klen, kin_ar))
@@ -1303,69 +1024,69 @@ fn __yl_dom_parse_flow(mut d: YamlDom, p0: i64, end: i64, koff: i64, klen: i64, 
     if c == 34 {
         let pe = __yl_dom_parse_dq(mut d, p, end, info)
         if pe < 0 { __zl_c_free(MutPtr<u8>::cast(info)); return -1 }
-        out_nid.write(0, __yl_dom_add(mut d, 4, info.read(0), info.read(1), info.read(2), koff, klen, kin_ar))
+        out_nid.write(0, __cfg_dom_add(mut d, 4, 0, info.read(0), info.read(1), info.read(2), koff, klen, kin_ar))
         __zl_c_free(MutPtr<u8>::cast(info))
         return pe
     }
     if c == 39 {
         let pe = __yl_dom_parse_sq(mut d, p, end, info)
         if pe < 0 { __zl_c_free(MutPtr<u8>::cast(info)); return -1 }
-        out_nid.write(0, __yl_dom_add(mut d, 4, info.read(0), info.read(1), info.read(2), koff, klen, kin_ar))
+        out_nid.write(0, __cfg_dom_add(mut d, 4, 0, info.read(0), info.read(1), info.read(2), koff, klen, kin_ar))
         __zl_c_free(MutPtr<u8>::cast(info))
         return pe
     }
     if c == 91 {
         __zl_c_free(MutPtr<u8>::cast(info))
-        let arr = __yl_dom_add(mut d, 7, -1, -1, 0, koff, klen, kin_ar)
+        let arr = __cfg_dom_add(mut d, 7, 0, -1, -1, 0, koff, klen, kin_ar)
         p = p + 1
         let cn = MutPtr<i64>::cast(__zl_c_malloc(8 as u64))
         while p < end {
-            while p < end && (__yl_is_hws(__yl_u8(rp, p)) || __yl_u8(rp, p) == 10 || __yl_u8(rp, p) == 13) { p = p + 1 }
+            while p < end && (__cfg_is_hws(__cfg_u8(rp, p)) || __cfg_u8(rp, p) == 10 || __cfg_u8(rp, p) == 13) { p = p + 1 }
             if p >= end { __zl_c_free(MutPtr<u8>::cast(cn)); return -1 }
-            if __yl_u8(rp, p) == 93 { __zl_c_free(MutPtr<u8>::cast(cn)); out_nid.write(0, arr); return p + 1 }
+            if __cfg_u8(rp, p) == 93 { __zl_c_free(MutPtr<u8>::cast(cn)); out_nid.write(0, arr); return p + 1 }
             p = __yl_dom_parse_flow(mut d, p, end, 0, 0, 0, cn)
             if p < 0 { __zl_c_free(MutPtr<u8>::cast(cn)); return -1 }
-            __yl_dom_attach(mut d, arr, cn.read(0))
-            while p < end && __yl_is_hws(__yl_u8(rp, p)) { p = p + 1 }
-            if p < end && __yl_u8(rp, p) == 44 { p = p + 1 }
-            else if p < end && __yl_u8(rp, p) == 93 { __zl_c_free(MutPtr<u8>::cast(cn)); out_nid.write(0, arr); return p + 1 }
+            __cfg_dom_attach(mut d, arr, cn.read(0))
+            while p < end && __cfg_is_hws(__cfg_u8(rp, p)) { p = p + 1 }
+            if p < end && __cfg_u8(rp, p) == 44 { p = p + 1 }
+            else if p < end && __cfg_u8(rp, p) == 93 { __zl_c_free(MutPtr<u8>::cast(cn)); out_nid.write(0, arr); return p + 1 }
             else { __zl_c_free(MutPtr<u8>::cast(cn)); return -1 }
         }
         __zl_c_free(MutPtr<u8>::cast(cn))
         return -1
     }
     if c == 123 {
-        let map = __yl_dom_add(mut d, 8, -1, -1, 0, koff, klen, kin_ar)
+        let map = __cfg_dom_add(mut d, 8, 0, -1, -1, 0, koff, klen, kin_ar)
         p = p + 1
         let vn = MutPtr<i64>::cast(__zl_c_malloc(8 as u64))
         while p < end {
-            while p < end && (__yl_is_hws(__yl_u8(rp, p)) || __yl_u8(rp, p) == 10 || __yl_u8(rp, p) == 13) { p = p + 1 }
+            while p < end && (__cfg_is_hws(__cfg_u8(rp, p)) || __cfg_u8(rp, p) == 10 || __cfg_u8(rp, p) == 13) { p = p + 1 }
             if p >= end { __zl_c_free(MutPtr<u8>::cast(vn)); __zl_c_free(MutPtr<u8>::cast(info)); return -1 }
-            if __yl_u8(rp, p) == 125 { __zl_c_free(MutPtr<u8>::cast(vn)); __zl_c_free(MutPtr<u8>::cast(info)); out_nid.write(0, map); return p + 1 }
+            if __cfg_u8(rp, p) == 125 { __zl_c_free(MutPtr<u8>::cast(vn)); __zl_c_free(MutPtr<u8>::cast(info)); out_nid.write(0, map); return p + 1 }
             var cko = p
             var ckl: i64 = 0
             var cka: i64 = 0
-            if __yl_u8(rp, p) == 34 {
+            if __cfg_u8(rp, p) == 34 {
                 p = __yl_dom_parse_dq(mut d, p, end, info)
                 if p < 0 { __zl_c_free(MutPtr<u8>::cast(vn)); __zl_c_free(MutPtr<u8>::cast(info)); return -1 }
                 cko = info.read(0); ckl = info.read(1); cka = info.read(2)
-            } else if __yl_u8(rp, p) == 39 {
+            } else if __cfg_u8(rp, p) == 39 {
                 p = __yl_dom_parse_sq(mut d, p, end, info)
                 if p < 0 { __zl_c_free(MutPtr<u8>::cast(vn)); __zl_c_free(MutPtr<u8>::cast(info)); return -1 }
                 cko = info.read(0); ckl = info.read(1); cka = info.read(2)
             } else {
-                while p < end && __yl_u8(rp, p) != 58 && __yl_u8(rp, p) != 125 { p = p + 1 }
+                while p < end && __cfg_u8(rp, p) != 58 && __cfg_u8(rp, p) != 125 { p = p + 1 }
                 ckl = p - cko
-                while ckl > 0 && __yl_is_hws(__yl_u8(rp, cko + ckl - 1)) { ckl = ckl - 1 }
+                while ckl > 0 && __cfg_is_hws(__cfg_u8(rp, cko + ckl - 1)) { ckl = ckl - 1 }
             }
-            while p < end && __yl_is_hws(__yl_u8(rp, p)) { p = p + 1 }
-            if p >= end || __yl_u8(rp, p) != 58 { __zl_c_free(MutPtr<u8>::cast(vn)); __zl_c_free(MutPtr<u8>::cast(info)); return -1 }
+            while p < end && __cfg_is_hws(__cfg_u8(rp, p)) { p = p + 1 }
+            if p >= end || __cfg_u8(rp, p) != 58 { __zl_c_free(MutPtr<u8>::cast(vn)); __zl_c_free(MutPtr<u8>::cast(info)); return -1 }
             p = __yl_dom_parse_flow(mut d, p + 1, end, cko, ckl, cka, vn)
             if p < 0 { __zl_c_free(MutPtr<u8>::cast(vn)); __zl_c_free(MutPtr<u8>::cast(info)); return -1 }
-            __yl_dom_attach(mut d, map, vn.read(0))
-            while p < end && __yl_is_hws(__yl_u8(rp, p)) { p = p + 1 }
-            if p < end && __yl_u8(rp, p) == 44 { p = p + 1 }
-            else if p < end && __yl_u8(rp, p) == 125 { __zl_c_free(MutPtr<u8>::cast(vn)); __zl_c_free(MutPtr<u8>::cast(info)); out_nid.write(0, map); return p + 1 }
+            __cfg_dom_attach(mut d, map, vn.read(0))
+            while p < end && __cfg_is_hws(__cfg_u8(rp, p)) { p = p + 1 }
+            if p < end && __cfg_u8(rp, p) == 44 { p = p + 1 }
+            else if p < end && __cfg_u8(rp, p) == 125 { __zl_c_free(MutPtr<u8>::cast(vn)); __zl_c_free(MutPtr<u8>::cast(info)); out_nid.write(0, map); return p + 1 }
             else { __zl_c_free(MutPtr<u8>::cast(vn)); __zl_c_free(MutPtr<u8>::cast(info)); return -1 }
         }
         __zl_c_free(MutPtr<u8>::cast(vn)); __zl_c_free(MutPtr<u8>::cast(info))
@@ -1374,12 +1095,12 @@ fn __yl_dom_parse_flow(mut d: YamlDom, p0: i64, end: i64, koff: i64, klen: i64, 
     __zl_c_free(MutPtr<u8>::cast(info))
     var pe = p
     while pe < end {
-        let b = __yl_u8(rp, pe)
+        let b = __cfg_u8(rp, pe)
         if b == 44 || b == 93 || b == 125 || b == 10 || b == 13 { break }
         pe = pe + 1
     }
     var trim = pe
-    while trim > p && __yl_is_hws(__yl_u8(rp, trim - 1)) { trim = trim - 1 }
+    while trim > p && __cfg_is_hws(__cfg_u8(rp, trim - 1)) { trim = trim - 1 }
     out_nid.write(0, __yl_dom_make_plain_scalar(mut d, p, trim - p, koff, klen, kin_ar))
     pe
 }
@@ -1387,27 +1108,27 @@ fn __yl_dom_parse_flow(mut d: YamlDom, p0: i64, end: i64, koff: i64, klen: i64, 
 @trusted_rt
 fn __yl_dom_find_line_end(rp: Ptr<u8>, ls: i64, n: i64) -> i64 {
     var p = ls
-    while p < n && __yl_u8(rp, p) != 10 && __yl_u8(rp, p) != 13 { p = p + 1 }
+    while p < n && __cfg_u8(rp, p) != 10 && __cfg_u8(rp, p) != 13 { p = p + 1 }
     p
 }
 
 @trusted_rt
 fn __yl_dom_next_line(rp: Ptr<u8>, le: i64, n: i64) -> i64 {
     var p = le
-    if p < n && __yl_u8(rp, p) == 13 { p = p + 1 }
-    if p < n && __yl_u8(rp, p) == 10 { p = p + 1 }
+    if p < n && __cfg_u8(rp, p) == 13 { p = p + 1 }
+    if p < n && __cfg_u8(rp, p) == 10 { p = p + 1 }
     p
 }
 
 @trusted_rt
-fn __yl_dom_parse_block_scalar(mut d: YamlDom, style: i64, header_p: i64, header_end: i64, ls_after: i64, parent_ind: i64, koff: i64, klen: i64, kin_ar: i64, out_nid: MutPtr<i64>) -> i64 {
+fn __yl_dom_parse_block_scalar(mut d: CfgDom, style: i64, header_p: i64, header_end: i64, ls_after: i64, parent_ind: i64, koff: i64, klen: i64, kin_ar: i64, out_nid: MutPtr<i64>) -> i64 {
     // style: 124='|' literal, 62='>' folded
     let rp = d.rp
     var chomp: i64 = 0 // 0=clip, -1=strip, 1=keep
     var explicit_ind: i64 = -1
     var hp = header_p
     while hp < header_end {
-        let b = __yl_u8(rp, hp)
+        let b = __cfg_u8(rp, hp)
         if b == 45 { chomp = -1; hp = hp + 1 }
         else if b == 43 { chomp = 1; hp = hp + 1 }
         else if b >= 49 && b <= 57 { explicit_ind = b - 48; hp = hp + 1 }
@@ -1422,7 +1143,7 @@ fn __yl_dom_parse_block_scalar(mut d: YamlDom, style: i64, header_p: i64, header
     while p < d.n {
         let le = __yl_dom_find_line_end(rp, p, d.n)
         var sp = p
-        while sp < le && __yl_u8(rp, sp) == 32 { sp = sp + 1 }
+        while sp < le && __cfg_u8(rp, sp) == 32 { sp = sp + 1 }
         if sp == le {
             trailing_nl = trailing_nl + 1
             p = __yl_dom_next_line(rp, le, d.n)
@@ -1467,15 +1188,15 @@ fn __yl_dom_parse_block_scalar(mut d: YamlDom, style: i64, header_p: i64, header
         while ti <= trailing_nl { d.arena.push(10 as u8); ti = ti + 1 }
     }
 
-    out_nid.write(0, __yl_dom_add(mut d, 4, start, d.arena.len() - start, 1, koff, klen, kin_ar))
+    out_nid.write(0, __cfg_dom_add(mut d, 4, 0, start, d.arena.len() - start, 1, koff, klen, kin_ar))
     p
 }
 
 @trusted_rt
-fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> YamlDom {
-    var d = __yl_dom_new(rp, n)
+fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
+    var d = __cfg_dom_new(rp, n, false)
     var p: i64 = 0
-    if n >= 3 && __yl_u8(rp, 0) == 0xEF && __yl_u8(rp, 1) == 0xBB && __yl_u8(rp, 2) == 0xBF { p = 3 }
+    if n >= 3 && __cfg_u8(rp, 0) == 0xEF && __cfg_u8(rp, 1) == 0xBB && __cfg_u8(rp, 2) == 0xBF { p = 3 }
 
     // Stack of open block containers (node_id, indent, kind)
     var stk_node = Vec<i64>::new()
@@ -1502,20 +1223,20 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> YamlDom {
         let le = __yl_dom_find_line_end(rp, ls, n)
         let next_p = __yl_dom_next_line(rp, le, n)
         var q = ls
-        while q < le && __yl_u8(rp, q) == 32 { q = q + 1 }
-        if q == le || __yl_u8(rp, q) == 35 { p = next_p; continue }
+        while q < le && __cfg_u8(rp, q) == 32 { q = q + 1 }
+        if q == le || __cfg_u8(rp, q) == 35 { p = next_p; continue }
         let ind = q - ls
-        let b0 = __yl_u8(rp, q)
+        let b0 = __cfg_u8(rp, q)
 
         // Directives & document markers
         if b0 == 37 { p = next_p; continue }
-        if q + 3 <= le && b0 == 46 && __yl_u8(rp, q + 1) == 46 && __yl_u8(rp, q + 2) == 46 {
-            if q + 3 == le || __yl_is_hws(__yl_u8(rp, q + 3)) { break }
+        if q + 3 <= le && b0 == 46 && __cfg_u8(rp, q + 1) == 46 && __cfg_u8(rp, q + 2) == 46 {
+            if q + 3 == le || __cfg_is_hws(__cfg_u8(rp, q + 3)) { break }
         }
-        if q + 3 <= le && b0 == 45 && __yl_u8(rp, q + 1) == 45 && __yl_u8(rp, q + 2) == 45 {
-            if q + 3 == le || __yl_is_hws(__yl_u8(rp, q + 3)) {
-                let after = __yl_skip_hws(rp, q + 3, le)
-                if after < le && __yl_u8(rp, after) != 35 && root_id < 0 {
+        if q + 3 <= le && b0 == 45 && __cfg_u8(rp, q + 1) == 45 && __cfg_u8(rp, q + 2) == 45 {
+            if q + 3 == le || __cfg_is_hws(__cfg_u8(rp, q + 3)) {
+                let after = __cfg_skip_hws(rp, q + 3, le)
+                if after < le && __cfg_u8(rp, after) != 35 && root_id < 0 {
                     let ve = __yl_strip_comment_eol(rp, after, le)
                     root_id = __yl_dom_make_plain_scalar(mut d, after, ve - after, 0, 0, 0)
                     break
@@ -1531,33 +1252,33 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> YamlDom {
             let tk = stk_kind[top]
             if ind < ti {
                 let _ = stk_node.pop(); let _ = stk_ind.pop(); let _ = stk_kind.pop(); let _ = stk_merge.pop()
-            } else if ind == ti && tk == 7 && !(b0 == 45 && (q + 1 == le || __yl_u8(rp, q + 1) == 32)) {
+            } else if ind == ti && tk == 7 && !(b0 == 45 && (q + 1 == le || __cfg_u8(rp, q + 1) == 32)) {
                 let _ = stk_node.pop(); let _ = stk_ind.pop(); let _ = stk_kind.pop(); let _ = stk_merge.pop()
             } else {
                 break
             }
         }
 
-        let is_seq_item = b0 == 45 && (q + 1 == le || __yl_u8(rp, q + 1) == 32)
+        let is_seq_item = b0 == 45 && (q + 1 == le || __cfg_u8(rp, q + 1) == 32)
         if is_seq_item {
             var cur_seq: i64 = -1
             if stk_node.len() > 0 && stk_kind[stk_node.len() - 1] == 7 && stk_ind[stk_node.len() - 1] == ind {
                 cur_seq = stk_node[stk_node.len() - 1]
             } else {
-                cur_seq = __yl_dom_add(mut d, 7, -1, -1, 0, pending_koff, pending_klen, pending_kin_ar)
+                cur_seq = __cfg_dom_add(mut d, 7, 0, -1, -1, 0, pending_koff, pending_klen, pending_kin_ar)
                 if pending_parent >= 0 {
-                    __yl_dom_attach(mut d, pending_parent, cur_seq)
+                    __cfg_dom_attach(mut d, pending_parent, cur_seq)
                     pending_parent = -1
                 } else if root_id < 0 {
                     root_id = cur_seq
                 } else if stk_node.len() > 0 {
-                    __yl_dom_attach(mut d, stk_node[stk_node.len() - 1], cur_seq)
+                    __cfg_dom_attach(mut d, stk_node[stk_node.len() - 1], cur_seq)
                 }
                 if pending_anc_off >= 0 { __yl_dom_add_anchor(mut d, pending_anc_off, pending_anc_len, cur_seq); pending_anc_off = -1 }
                 stk_node.push(cur_seq); stk_ind.push(ind); stk_kind.push(7); stk_merge.push(-1)
             }
-            let iq = __yl_skip_hws(rp, q + 1, le)
-            if iq >= le || __yl_u8(rp, iq) == 35 {
+            let iq = __cfg_skip_hws(rp, q + 1, le)
+            if iq >= le || __cfg_u8(rp, iq) == 35 {
                 pending_parent = cur_seq; pending_koff = 0; pending_klen = 0; pending_kin_ar = 0; pending_ind = ind
                 p = next_p; continue
             }
@@ -1565,32 +1286,32 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> YamlDom {
             let ik_end = __yl_strip_comment_eol(rp, iq, le)
             var colon: i64 = -1
             var cp = iq
-            if __yl_u8(rp, cp) == 34 {
+            if __cfg_u8(rp, cp) == 34 {
                 let qe = __yl_scan_dq_end(rp, cp, ik_end)
-                if qe > 0 && qe < ik_end && __yl_u8(rp, __yl_skip_hws(rp, qe, ik_end)) == 58 {
-                    colon = __yl_skip_hws(rp, qe, ik_end)
+                if qe > 0 && qe < ik_end && __cfg_u8(rp, __cfg_skip_hws(rp, qe, ik_end)) == 58 {
+                    colon = __cfg_skip_hws(rp, qe, ik_end)
                 }
-            } else if __yl_u8(rp, cp) == 39 {
+            } else if __cfg_u8(rp, cp) == 39 {
                 let qe = __yl_scan_sq_end(rp, cp, ik_end)
-                if qe > 0 && qe < ik_end && __yl_u8(rp, __yl_skip_hws(rp, qe, ik_end)) == 58 {
-                    colon = __yl_skip_hws(rp, qe, ik_end)
+                if qe > 0 && qe < ik_end && __cfg_u8(rp, __cfg_skip_hws(rp, qe, ik_end)) == 58 {
+                    colon = __cfg_skip_hws(rp, qe, ik_end)
                 }
             } else {
                 while cp < ik_end {
-                    let cb = __yl_u8(rp, cp)
-                    if cb == 58 && (cp + 1 == ik_end || __yl_u8(rp, cp + 1) == 32) { colon = cp; break }
+                    let cb = __cfg_u8(rp, cp)
+                    if cb == 58 && (cp + 1 == ik_end || __cfg_u8(rp, cp + 1) == 32) { colon = cp; break }
                     cp = cp + 1
                 }
             }
             if colon < 0 {
                 // Plain scalar / flow sequence item
                 let _ = __yl_dom_parse_flow(mut d, iq, ik_end, 0, 0, 0, vn)
-                __yl_dom_attach(mut d, cur_seq, vn.read(0))
+                __cfg_dom_attach(mut d, cur_seq, vn.read(0))
                 p = next_p; continue
             }
             // Compact mapping inside sequence item
-            let imap = __yl_dom_add(mut d, 8, -1, -1, 0, 0, 0, 0)
-            __yl_dom_attach(mut d, cur_seq, imap)
+            let imap = __cfg_dom_add(mut d, 8, 0, -1, -1, 0, 0, 0, 0)
+            __cfg_dom_attach(mut d, cur_seq, imap)
             let map_ind = iq - ls
             stk_node.push(imap); stk_ind.push(map_ind); stk_kind.push(8); stk_merge.push(-1)
             q = iq
@@ -1601,14 +1322,14 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> YamlDom {
         if stk_node.len() > 0 && stk_kind[stk_node.len() - 1] == 8 && stk_ind[stk_node.len() - 1] == (q - ls) {
             cur_map = stk_node[stk_node.len() - 1]
         } else {
-            cur_map = __yl_dom_add(mut d, 8, -1, -1, 0, pending_koff, pending_klen, pending_kin_ar)
+            cur_map = __cfg_dom_add(mut d, 8, 0, -1, -1, 0, pending_koff, pending_klen, pending_kin_ar)
             if pending_parent >= 0 {
-                __yl_dom_attach(mut d, pending_parent, cur_map)
+                __cfg_dom_attach(mut d, pending_parent, cur_map)
                 pending_parent = -1
             } else if root_id < 0 {
                 root_id = cur_map
             } else if stk_node.len() > 0 {
-                __yl_dom_attach(mut d, stk_node[stk_node.len() - 1], cur_map)
+                __cfg_dom_attach(mut d, stk_node[stk_node.len() - 1], cur_map)
             }
             if pending_anc_off >= 0 { __yl_dom_add_anchor(mut d, pending_anc_off, pending_anc_len, cur_map); pending_anc_off = -1 }
             stk_node.push(cur_map); stk_ind.push(q - ls); stk_kind.push(8); stk_merge.push(-1)
@@ -1619,41 +1340,41 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> YamlDom {
         var klen: i64 = 0
         var kin_ar: i64 = 0
         var kp = q
-        if b0 == 34 || __yl_u8(rp, q) == 34 {
+        if b0 == 34 || __cfg_u8(rp, q) == 34 {
             kp = __yl_dom_parse_dq(mut d, q, le, info)
             if kp < 0 { d.valid = 0; break }
             koff = info.read(0); klen = info.read(1); kin_ar = info.read(2)
-        } else if b0 == 39 || __yl_u8(rp, q) == 39 {
+        } else if b0 == 39 || __cfg_u8(rp, q) == 39 {
             kp = __yl_dom_parse_sq(mut d, q, le, info)
             if kp < 0 { d.valid = 0; break }
             koff = info.read(0); klen = info.read(1); kin_ar = info.read(2)
         } else {
             while kp < le {
-                let cb = __yl_u8(rp, kp)
-                if cb == 58 && (kp + 1 == le || __yl_u8(rp, kp + 1) == 32 || __yl_u8(rp, kp + 1) == 9) { break }
+                let cb = __cfg_u8(rp, kp)
+                if cb == 58 && (kp + 1 == le || __cfg_u8(rp, kp + 1) == 32 || __cfg_u8(rp, kp + 1) == 9) { break }
                 kp = kp + 1
             }
             klen = kp - q
-            while klen > 0 && __yl_is_hws(__yl_u8(rp, q + klen - 1)) { klen = klen - 1 }
+            while klen > 0 && __cfg_is_hws(__cfg_u8(rp, q + klen - 1)) { klen = klen - 1 }
         }
-        kp = __yl_skip_hws(rp, kp, le)
-        if kp >= le || __yl_u8(rp, kp) != 58 { d.valid = 0; break }
-        let vp = __yl_skip_hws(rp, kp + 1, le)
+        kp = __cfg_skip_hws(rp, kp, le)
+        if kp >= le || __cfg_u8(rp, kp) != 58 { d.valid = 0; break }
+        let vp = __cfg_skip_hws(rp, kp + 1, le)
 
         // Optional anchor `&name`
         var anc_off: i64 = -1
         var anc_len: i64 = 0
         var vv = vp
-        if vv < le && __yl_u8(rp, vv) == 38 {
+        if vv < le && __cfg_u8(rp, vv) == 38 {
             var ae = vv + 1
-            while ae < le && __yl_is_bare_key(__yl_u8(rp, ae)) { ae = ae + 1 }
+            while ae < le && __yl_is_bare_key(__cfg_u8(rp, ae)) { ae = ae + 1 }
             anc_off = vv + 1
             anc_len = ae - (vv + 1)
-            vv = __yl_skip_hws(rp, ae, le)
+            vv = __cfg_skip_hws(rp, ae, le)
         }
 
         // Empty value -> nested block container follows
-        if vv >= le || __yl_u8(rp, vv) == 35 {
+        if vv >= le || __cfg_u8(rp, vv) == 35 {
             pending_parent = cur_map
             pending_koff = koff; pending_klen = klen; pending_kin_ar = kin_ar
             pending_anc_off = anc_off; pending_anc_len = anc_len
@@ -1661,28 +1382,28 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> YamlDom {
             p = next_p; continue
         }
 
-        let vb = __yl_u8(rp, vv)
+        let vb = __cfg_u8(rp, vv)
         // Block scalar `|` or `>`
         if vb == 124 || vb == 62 {
             let np = __yl_dom_parse_block_scalar(mut d, vb, vv + 1, le, next_p, q - ls, koff, klen, kin_ar, vn)
-            __yl_dom_attach(mut d, cur_map, vn.read(0))
+            __cfg_dom_attach(mut d, cur_map, vn.read(0))
             if anc_off >= 0 { __yl_dom_add_anchor(mut d, anc_off, anc_len, vn.read(0)) }
             p = np; continue
         }
 
         // Merge key `<<: *a` or `<<: [*a1, *a2]`
-        if klen == 2 && kin_ar == 0 && __yl_u8(rp, koff) == 60 && __yl_u8(rp, koff + 1) == 60 {
+        if klen == 2 && kin_ar == 0 && __cfg_u8(rp, koff) == 60 && __cfg_u8(rp, koff + 1) == 60 {
             if vb == 42 {
                 var ae = vv + 1
-                while ae < le && __yl_is_bare_key(__yl_u8(rp, ae)) { ae = ae + 1 }
+                while ae < le && __yl_is_bare_key(__cfg_u8(rp, ae)) { ae = ae + 1 }
                 let src = __yl_dom_find_anchor(d, vv + 1, ae - (vv + 1))
                 if src >= 0 { merge_target.push(cur_map); merge_src.push(src) }
             } else if vb == 91 {
                 var fp = vv + 1
-                while fp < le && __yl_u8(rp, fp) != 93 {
-                    if __yl_u8(rp, fp) == 42 {
+                while fp < le && __cfg_u8(rp, fp) != 93 {
+                    if __cfg_u8(rp, fp) == 42 {
                         var ae = fp + 1
-                        while ae < le && __yl_is_bare_key(__yl_u8(rp, ae)) { ae = ae + 1 }
+                        while ae < le && __yl_is_bare_key(__cfg_u8(rp, ae)) { ae = ae + 1 }
                         let src = __yl_dom_find_anchor(d, fp + 1, ae - (fp + 1))
                         if src >= 0 { merge_target.push(cur_map); merge_src.push(src) }
                         fp = ae
@@ -1696,11 +1417,11 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> YamlDom {
         if vb == 34 || vb == 39 || vb == 91 || vb == 123 || vb == 42 {
             let pe = __yl_dom_parse_flow(mut d, vv, vend, koff, klen, kin_ar, vn)
             if pe < 0 { d.valid = 0; break }
-            __yl_dom_attach(mut d, cur_map, vn.read(0))
+            __cfg_dom_attach(mut d, cur_map, vn.read(0))
             if anc_off >= 0 { __yl_dom_add_anchor(mut d, anc_off, anc_len, vn.read(0)) }
         } else {
             let nid = __yl_dom_make_plain_scalar(mut d, vv, vend - vv, koff, klen, kin_ar)
-            __yl_dom_attach(mut d, cur_map, nid)
+            __cfg_dom_attach(mut d, cur_map, nid)
             if anc_off >= 0 { __yl_dom_add_anchor(mut d, anc_off, anc_len, nid) }
         }
         p = next_p
@@ -1718,7 +1439,7 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> YamlDom {
 
     if d.valid != 0 && root_id < 0 {
         // Empty YAML document -> valid null node 0
-        let _ = __yl_dom_add(mut d, 0, 0, 0, 0, 0, 0, 0)
+        let _ = __cfg_dom_add(mut d, 0, 0, 0, 0, 0, 0, 0, 0)
     } else if root_id > 0 {
         // Ensure node 0 is accessible via `root_idx` — store in anc_node? Keep root_id field?
         // Actually in Tier 2, root is always node 0 because we create it first for blocks/scalars!
@@ -1726,122 +1447,9 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> YamlDom {
     d
 }
 
-@trusted_rt
-fn __yl_dom_resolve_path(d: YamlDom, path: str) -> i64 {
-    if d.valid == 0 || d.n_kind.len() == 0 { return -1 }
-    let pn = str_len(path)
-    if pn == 0 { return 0 }
-    let pp = path.as_ptr()
-    var cur: i64 = 0
-    var i: i64 = 0
-    while i < pn && cur >= 0 {
-        let s = i
-        while i < pn && ((pp.read(i) as i64) & 255) != 46 { i = i + 1 }
-        let slen = i - s
-        if i < pn { i = i + 1 }
-        let k = d.n_kind[cur]
-        if k == 8 {
-            cur = __yl_dom_find_child(d, cur, pp.offset(s), slen)
-        } else if k == 7 {
-            var idx: i64 = 0
-            var j: i64 = 0
-            while j < slen {
-                let ch = (pp.read(s + j) as i64) & 255
-                if ch < 48 || ch > 57 { return -1 }
-                idx = idx * 10 + (ch - 48)
-                j = j + 1
-            }
-            var c = d.n_val[cur]
-            var k_i: i64 = 0
-            while c >= 0 && k_i < idx { c = d.n_next[c]; k_i = k_i + 1 }
-            cur = c
-        } else {
-            return -1
-        }
-    }
-    cur
-}
 
-@trusted_rt
-fn __yl_json_esc_push(mut out: Vec<u8>, p: Ptr<u8>, len: i64) {
-    out.push(34 as u8)
-    var i: i64 = 0
-    while i < len {
-        let b = (p.read(i) as i64) & 255
-        if b == 34 { out.push(92 as u8); out.push(34 as u8) }
-        else if b == 92 { out.push(92 as u8); out.push(92 as u8) }
-        else if b == 10 { out.push(92 as u8); out.push(110 as u8) }
-        else if b == 13 { out.push(92 as u8); out.push(114 as u8) }
-        else if b == 9 { out.push(92 as u8); out.push(116 as u8) }
-        else if b < 32 {
-            let hx = "0123456789abcdef".as_ptr()
-            out.push(92 as u8); out.push(117 as u8); out.push(48 as u8); out.push(48 as u8)
-            out.push(hx.read((b >> 4) & 15)); out.push(hx.read(b & 15))
-        } else { out.push(b as u8) }
-        i = i + 1
-    }
-    out.push(34 as u8)
-}
 
-@trusted_rt
-fn __yl_push_raw_str(mut out: Vec<u8>, s: str) {
-    let n = str_len(s)
-    let p = s.as_ptr()
-    var i: i64 = 0
-    while i < n { out.push(p.read(i)); i = i + 1 }
-}
 
-@trusted_rt
-fn __yl_dom_emit_json(d: YamlDom, nid: i64, mut out: Vec<u8>) {
-    let k = d.n_kind[nid]
-    if k == 0 { __yl_push_raw_str(mut out, "null") }
-    else if k == 1 {
-        if d.n_val[nid] != 0 { __yl_push_raw_str(mut out, "true") }
-        else { __yl_push_raw_str(mut out, "false") }
-    } else if k == 2 {
-        let s = __zl_fmt_i64(d.n_val[nid])
-        __yl_push_raw_str(mut out, s.as_const())
-        __zl_c_free(s.offset(-16))
-    } else if k == 3 {
-        let f = __yl_bits_to_f64(d.n_val[nid])
-        if !(f == f) || f > 1.79e308 || f < -1.79e308 { __yl_push_raw_str(mut out, "null") }
-        else {
-            let s = __zl_fmt_f64(f)
-            __yl_push_raw_str(mut out, s.as_const())
-            __zl_c_free(s.offset(-16))
-        }
-    } else if k == 4 {
-        __yl_json_esc_push(mut out, __yl_dom_str_ptr(d, nid), d.n_extra[nid])
-    } else if k == 7 {
-        out.push(91 as u8)
-        var c = d.n_val[nid]
-        var first = true
-        while c >= 0 {
-            if !first { out.push(44 as u8) }
-            first = false
-            __yl_dom_emit_json(d, c, mut out)
-            c = d.n_next[c]
-        }
-        out.push(93 as u8)
-    } else if k == 8 {
-        out.push(123 as u8)
-        var c = d.n_val[nid]
-        var first = true
-        while c >= 0 {
-            if !first { out.push(44 as u8) }
-            first = false
-            __yl_json_esc_push(mut out, __yl_dom_key_ptr(d, c), d.n_klen[c])
-            out.push(58 as u8)
-            __yl_dom_emit_json(d, c, mut out)
-            c = d.n_next[c]
-        }
-        out.push(125 as u8)
-    }
-}
-
-// ============================================================================
-// Public `YamlDoc` & `YamlBuilder` API
-// ============================================================================
 
 struct YamlDoc {
     // mode: 0=invalid, 1=Tier-1 NEON lazy sequence-of-mappings tape, 2=Tier-2 full DOM
@@ -1853,7 +1461,7 @@ struct YamlDoc {
     root_off: i64,
     root_len: i64,
     map_indent: i64,
-    dom: YamlDom,
+    dom: CfgDom,
 }
 
 @trusted_rt
@@ -1884,7 +1492,7 @@ fn __yl_parse_raw_slice(view: Slice<u8>, owned: Vec<u8>) -> YamlDoc {
             root_off: sec_out[0],
             root_len: sec_out[1],
             map_indent: sec_out[2],
-            dom: __yl_dom_new(rp, 0),
+            dom: __cfg_dom_new(rp, 0, false),
         }
     }
     if r == -1 {
@@ -1897,7 +1505,7 @@ fn __yl_parse_raw_slice(view: Slice<u8>, owned: Vec<u8>) -> YamlDoc {
             root_off: -1,
             root_len: 0,
             map_indent: 0,
-            dom: __yl_dom_new(rp, 0),
+            dom: __cfg_dom_new(rp, 0, false),
         }
     }
     let dom = __yl_dom_parse_all(rp, n)
@@ -1928,20 +1536,20 @@ impl YamlDoc {
     }
     fn path_len(self, path: str) -> i64 {
         if self.mode == 1 {
-            if self.root_off >= 0 && __yl_bytes_eq_str(__yl_doc_raw(self), self.root_off, self.root_len, path) {
+            if self.root_off >= 0 && __cfg_bytes_eq_str(__yl_doc_raw(self), self.root_off, self.root_len, path) {
                 return self.spans.len()
             }
             return 0
         }
         if self.mode == 2 {
-            let id = __yl_dom_resolve_path(self.dom, path)
+            let id = __cfg_dom_resolve_path(self.dom, path)
             if id >= 0 { return self.dom.n_cnt[id] }
         }
         0
     }
     fn path_kind(self, path: str) -> i64 {
         if self.mode == 2 {
-            let id = __yl_dom_resolve_path(self.dom, path)
+            let id = __cfg_dom_resolve_path(self.dom, path)
             if id >= 0 { return self.dom.n_kind[id] }
         }
         0
@@ -1974,75 +1582,27 @@ impl YamlDoc {
         }
         ""
     }
-    fn get_i64(self, key: str, def: i64) -> i64 {
-        if self.mode == 2 {
-            let id = __yl_dom_find_child(self.dom, 0, key.as_ptr(), str_len(key))
-            if id >= 0 && self.dom.n_kind[id] == 2 { return self.dom.n_val[id] }
-        }
-        def
+    fn key_id(self, key: str) -> i64 {
+        if self.mode == 2 { __cfg_dom_find_child(self.dom, 0, key.as_ptr(), str_len(key)) } else { -1 }
     }
-    fn get_f64(self, key: str, def: f64) -> f64 {
-        if self.mode == 2 {
-            let id = __yl_dom_find_child(self.dom, 0, key.as_ptr(), str_len(key))
-            if id >= 0 && self.dom.n_kind[id] == 3 { return __yl_bits_to_f64(self.dom.n_val[id]) }
-            if id >= 0 && self.dom.n_kind[id] == 2 { return self.dom.n_val[id] as f64 }
-        }
-        def
+    fn path_id(self, path: str) -> i64 {
+        if self.mode == 2 { __cfg_dom_resolve_path(self.dom, path) } else { -1 }
     }
-    fn get_bool(self, key: str, def: bool) -> bool {
-        if self.mode == 2 {
-            let id = __yl_dom_find_child(self.dom, 0, key.as_ptr(), str_len(key))
-            if id >= 0 && self.dom.n_kind[id] == 1 { return self.dom.n_val[id] != 0 }
-        }
-        def
-    }
-    fn get_str(self, key: str) -> str {
-        if self.mode == 2 {
-            let id = __yl_dom_find_child(self.dom, 0, key.as_ptr(), str_len(key))
-            if id >= 0 && self.dom.n_kind[id] == 4 {
-                return __yl_str_from_slice(__yl_dom_str_ptr(self.dom, id), 0, self.dom.n_extra[id])
-            }
-        }
-        ""
-    }
-    fn get_path_i64(self, path: str, def: i64) -> i64 {
-        if self.mode == 2 {
-            let id = __yl_dom_resolve_path(self.dom, path)
-            if id >= 0 && self.dom.n_kind[id] == 2 { return self.dom.n_val[id] }
-        }
-        def
-    }
-    fn get_path_bool(self, path: str, def: bool) -> bool {
-        if self.mode == 2 {
-            let id = __yl_dom_resolve_path(self.dom, path)
-            if id >= 0 && self.dom.n_kind[id] == 1 { return self.dom.n_val[id] != 0 }
-        }
-        def
-    }
-    fn get_path_f64(self, path: str, def: f64) -> f64 {
-        if self.mode == 2 {
-            let id = __yl_dom_resolve_path(self.dom, path)
-            if id >= 0 && self.dom.n_kind[id] == 3 { return __yl_bits_to_f64(self.dom.n_val[id]) }
-            if id >= 0 && self.dom.n_kind[id] == 2 { return self.dom.n_val[id] as f64 }
-        }
-        def
-    }
-    fn get_path_str(self, path: str) -> str {
-        if self.mode == 2 {
-            let id = __yl_dom_resolve_path(self.dom, path)
-            if id >= 0 && self.dom.n_kind[id] == 4 {
-                return __yl_str_from_slice(__yl_dom_str_ptr(self.dom, id), 0, self.dom.n_extra[id])
-            }
-        }
-        ""
-    }
+    fn get_i64(self, key: str, def: i64) -> i64 { __cfg_dom_get_i64(self.dom, self.key_id(key), def) }
+    fn get_f64(self, key: str, def: f64) -> f64 { __cfg_dom_get_f64(self.dom, self.key_id(key), def) }
+    fn get_bool(self, key: str, def: bool) -> bool { __cfg_dom_get_bool(self.dom, self.key_id(key), def) }
+    fn get_str(self, key: str) -> str { __cfg_dom_get_str(self.dom, self.key_id(key)) }
+    fn get_path_i64(self, path: str, def: i64) -> i64 { __cfg_dom_get_i64(self.dom, self.path_id(path), def) }
+    fn get_path_bool(self, path: str, def: bool) -> bool { __cfg_dom_get_bool(self.dom, self.path_id(path), def) }
+    fn get_path_f64(self, path: str, def: f64) -> f64 { __cfg_dom_get_f64(self.dom, self.path_id(path), def) }
+    fn get_path_str(self, path: str) -> str { __cfg_dom_get_str(self.dom, self.path_id(path)) }
     fn at_str(self, idx: i64) -> str {
         if self.mode == 2 && idx >= 0 && self.dom.n_kind.len() > 0 && self.dom.n_kind[0] == 7 {
             var c = self.dom.n_val[0]
             var i: i64 = 0
             while c >= 0 && i < idx { c = self.dom.n_next[c]; i = i + 1 }
             if c >= 0 && self.dom.n_kind[c] == 4 {
-                return __yl_str_from_slice(__yl_dom_str_ptr(self.dom, c), 0, self.dom.n_extra[c])
+                return __cfg_str_from_slice(__cfg_dom_str_ptr(self.dom, c), 0, self.dom.n_extra[c])
             }
         }
         ""
@@ -2064,12 +1624,12 @@ impl YamlDoc {
         if self.mode == 1 {
             let d = __yl_dom_parse_all(__yl_doc_raw(self), __yl_doc_raw_len(self))
             if d.valid == 0 || d.n_kind.len() == 0 { return "" }
-            __yl_dom_emit_json(d, 0, mut out)
+            __cfg_dom_emit_json(d, 0, mut out)
         } else {
             if self.dom.valid == 0 || self.dom.n_kind.len() == 0 { return "" }
-            __yl_dom_emit_json(self.dom, 0, mut out)
+            __cfg_dom_emit_json(self.dom, 0, mut out)
         }
-        __yl_str_from_slice(out.as_ptr(), 0, out.len())
+        __cfg_str_from_slice(out.as_ptr(), 0, out.len())
     }
 }
 
@@ -2102,100 +1662,88 @@ fn __yl_b_needs_quote(s: str) -> bool {
 @trusted_rt
 fn __yl_b_push_val_str(mut buf: Vec<u8>, s: str) {
     if __yl_b_needs_quote(s) {
-        __yl_json_esc_push(mut buf, s.as_ptr(), str_len(s))
+        __cfg_json_esc_push(mut buf, s.as_ptr(), str_len(s))
     } else {
-        __yl_push_raw_str(mut buf, s)
+        __cfg_push_raw_str(mut buf, s)
     }
 }
 
-@trusted_rt
-fn __yl_b_push_i64(mut buf: Vec<u8>, val: i64) {
-    let s = __zl_fmt_i64(val)
-    __yl_push_raw_str(mut buf, s.as_const())
-    __zl_c_free(s.offset(-16))
-}
 
-@trusted_rt
-fn __yl_b_push_f64(mut buf: Vec<u8>, val: f64) {
-    let s = __zl_fmt_f64(val)
-    __yl_push_raw_str(mut buf, s.as_const())
-    __zl_c_free(s.offset(-16))
-}
 
 impl YamlBuilder {
     fn comment(mut self, text: str) {
         __yl_b_indent(mut self.buf, self.indent)
-        __yl_push_raw_str(mut self.buf, "# ")
-        __yl_push_raw_str(mut self.buf, text)
+        __cfg_push_raw_str(mut self.buf, "# ")
+        __cfg_push_raw_str(mut self.buf, text)
         self.buf.push(10 as u8)
     }
     fn kv_str(mut self, key: str, val: str) {
         __yl_b_indent(mut self.buf, self.indent)
-        __yl_push_raw_str(mut self.buf, key)
-        __yl_push_raw_str(mut self.buf, ": ")
+        __cfg_push_raw_str(mut self.buf, key)
+        __cfg_push_raw_str(mut self.buf, ": ")
         __yl_b_push_val_str(mut self.buf, val)
         self.buf.push(10 as u8)
     }
     fn kv_i64(mut self, key: str, val: i64) {
         __yl_b_indent(mut self.buf, self.indent)
-        __yl_push_raw_str(mut self.buf, key)
-        __yl_push_raw_str(mut self.buf, ": ")
-        __yl_b_push_i64(mut self.buf, val)
+        __cfg_push_raw_str(mut self.buf, key)
+        __cfg_push_raw_str(mut self.buf, ": ")
+        __cfg_b_push_i64(mut self.buf, val)
         self.buf.push(10 as u8)
     }
     fn kv_f64(mut self, key: str, val: f64) {
         __yl_b_indent(mut self.buf, self.indent)
-        __yl_push_raw_str(mut self.buf, key)
-        __yl_push_raw_str(mut self.buf, ": ")
-        __yl_b_push_f64(mut self.buf, val)
+        __cfg_push_raw_str(mut self.buf, key)
+        __cfg_push_raw_str(mut self.buf, ": ")
+        __cfg_b_push_f64(mut self.buf, val)
         self.buf.push(10 as u8)
     }
     fn kv_bool(mut self, key: str, val: bool) {
         __yl_b_indent(mut self.buf, self.indent)
-        __yl_push_raw_str(mut self.buf, key)
-        __yl_push_raw_str(mut self.buf, if val { ": true\n" } else { ": false\n" })
+        __cfg_push_raw_str(mut self.buf, key)
+        __cfg_push_raw_str(mut self.buf, if val { ": true\n" } else { ": false\n" })
     }
     fn kv_null(mut self, key: str) {
         __yl_b_indent(mut self.buf, self.indent)
-        __yl_push_raw_str(mut self.buf, key)
-        __yl_push_raw_str(mut self.buf, ": null\n")
+        __cfg_push_raw_str(mut self.buf, key)
+        __cfg_push_raw_str(mut self.buf, ": null\n")
     }
     fn begin_seq(mut self, key: str) {
         __yl_b_indent(mut self.buf, self.indent)
-        __yl_push_raw_str(mut self.buf, key)
-        __yl_push_raw_str(mut self.buf, ":\n")
+        __cfg_push_raw_str(mut self.buf, key)
+        __cfg_push_raw_str(mut self.buf, ":\n")
         self.indent = self.indent + 2
     }
     fn item_str(mut self, val: str) {
         __yl_b_indent(mut self.buf, self.indent)
-        __yl_push_raw_str(mut self.buf, "- ")
+        __cfg_push_raw_str(mut self.buf, "- ")
         __yl_b_push_val_str(mut self.buf, val)
         self.buf.push(10 as u8)
     }
     fn item_i64(mut self, val: i64) {
         __yl_b_indent(mut self.buf, self.indent)
-        __yl_push_raw_str(mut self.buf, "- ")
-        __yl_b_push_i64(mut self.buf, val)
+        __cfg_push_raw_str(mut self.buf, "- ")
+        __cfg_b_push_i64(mut self.buf, val)
         self.buf.push(10 as u8)
     }
     fn item_bool(mut self, val: bool) {
         __yl_b_indent(mut self.buf, self.indent)
-        __yl_push_raw_str(mut self.buf, if val { "- true\n" } else { "- false\n" })
+        __cfg_push_raw_str(mut self.buf, if val { "- true\n" } else { "- false\n" })
     }
     fn end_seq(mut self) {
         if self.indent >= 2 { self.indent = self.indent - 2 }
     }
     fn begin_map(mut self, key: str) {
         __yl_b_indent(mut self.buf, self.indent)
-        __yl_push_raw_str(mut self.buf, key)
-        __yl_push_raw_str(mut self.buf, ":\n")
+        __cfg_push_raw_str(mut self.buf, key)
+        __cfg_push_raw_str(mut self.buf, ":\n")
         self.indent = self.indent + 2
     }
     fn end_map(mut self) {
         if self.indent >= 2 { self.indent = self.indent - 2 }
     }
     fn finish(self) -> str {
-        __yl_str_from_slice(self.buf.as_ptr(), 0, self.buf.len())
+        __cfg_str_from_slice(self.buf.as_ptr(), 0, self.buf.len())
     }
 }
 

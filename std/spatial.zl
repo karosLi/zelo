@@ -60,132 +60,193 @@ fn __sp_clamp_bits(grid_bits: i64) -> i64 {
 fn __sp_pow2_teams(num_teams: i64) -> i64 {
     var nt: i64 = 1
     let target = if num_teams < 1 { 1 } else { num_teams }
-    while nt < target {
-        nt = nt << 1
-    }
+    while nt < target { nt = nt << 1 }
     nt
-}
-
-fn std_spatial__grid_i16(num_teams: i64, grid_bits: i64, capacity: i64) -> SpatialGrid2D {
-    let bits = __sp_clamp_bits(grid_bits)
-    let gdim = (1 as i64) << bits
-    let cshift = 16 - bits
-    let csz = (1 as i64) << cshift
-    let nt = __sp_pow2_teams(num_teams)
-    let tb = nt * ((1 as i64) << (bits * 2))
-    let cap = if capacity < 0 { 0 } else { capacity }
-    SpatialGrid2D {
-        grid_bits: bits,
-        grid_dim: gdim,
-        cell_shift: cshift,
-        cell_sz: csz,
-        min_x: -32768,
-        min_y: -32768,
-        num_teams: nt,
-        team_mask: nt - 1,
-        total_buckets: tb,
-        mode_i16: 1,
-        offs: Vec<u32>::zeroed(tb + 1),
-        counts: Vec<u32>::zeroed(tb),
-        entries: Vec<u64>::with_capacity(cap),
-        gx: Vec<i64>::new(),
-        gy: Vec<i64>::new(),
-        gidx: Vec<u32>::new(),
-    }
-}
-
-fn std_spatial__grid_soa(num_teams: i64, grid_bits: i64, capacity: i64) -> SpatialGrid2D {
-    let bits = __sp_clamp_bits(grid_bits)
-    let gdim = (1 as i64) << bits
-    let nt = __sp_pow2_teams(num_teams)
-    let tb = nt * ((1 as i64) << (bits * 2))
-    let cap = if capacity < 0 { 0 } else { capacity }
-    SpatialGrid2D {
-        grid_bits: bits,
-        grid_dim: gdim,
-        cell_shift: 0,
-        cell_sz: 1,
-        min_x: 0,
-        min_y: 0,
-        num_teams: nt,
-        team_mask: nt - 1,
-        total_buckets: tb,
-        mode_i16: 0,
-        offs: Vec<u32>::zeroed(tb + 1),
-        counts: Vec<u32>::zeroed(tb),
-        entries: Vec<u64>::new(),
-        gx: Vec<i64>::with_capacity(cap),
-        gy: Vec<i64>::with_capacity(cap),
-        gidx: Vec<u32>::with_capacity(cap),
-    }
 }
 
 @trusted_rt
 fn __sp_fill_i32(p: MutPtr<i32>, n: i64, val: i32) {
     var i: i64 = 0
-    while i < n {
-        p.write(i, val)
-        i = i + 1
+    while i < n { p.write(i, val); i = i + 1 }
+}
+
+@trusted_rt
+fn __sp_ring_min_d(cx: i64, cy: i64, r: i64, gmax: i64, csz: i64, qux: i64, quy: i64) -> i64 {
+    var mmin: i64 = 9223372036854775807
+    if cx - r >= 0 {
+        let hi_x = (cx - r + 1) * csz - 1
+        let d = if qux > hi_x { qux - hi_x } else { 0 }
+        if d < mmin { mmin = d }
+    }
+    if cx + r <= gmax {
+        let lo_x = (cx + r) * csz
+        let d = if qux < lo_x { lo_x - qux } else { 0 }
+        if d < mmin { mmin = d }
+    }
+    if cy - r >= 0 {
+        let hi_y = (cy - r + 1) * csz - 1
+        let d = if quy > hi_y { quy - hi_y } else { 0 }
+        if d < mmin { mmin = d }
+    }
+    if cy + r <= gmax {
+        let lo_y = (cy + r) * csz
+        let d = if quy < lo_y { lo_y - quy } else { 0 }
+        if d < mmin { mmin = d }
+    }
+    mmin
+}
+
+fn __sp_max_r(cx: i64, cy: i64, gmax: i64) -> i64 {
+    var mr = cx
+    if gmax - cx > mr { mr = gmax - cx }
+    if cy > mr { mr = cy }
+    if gmax - cy > mr { mr = gmax - cy }
+    mr
+}
+
+fn __sp_clamp_cell(v: i64, gmax: i64) -> i64 {
+    if v < 0 { 0 } else if v > gmax { gmax } else { v }
+}
+
+@trusted_rt
+fn __sp_prefix_sum_u32(cnt_p: MutPtr<u32>, off_p: MutPtr<u32>, tb: i64) -> i64 {
+    var sum: i64 = 0
+    var b: i64 = 0
+    while b < tb {
+        let c = cnt_p.read(b) as i64
+        off_p.write(b, sum as u32)
+        cnt_p.write(b, sum as u32)
+        sum = sum + c
+        b = b + 1
+    }
+    off_p.write(tb, sum as u32)
+    sum
+}
+
+@trusted_rt
+fn __sp_scan_packed_cell(
+    off_p: Ptr<u32>, ent_p: Ptr<u64>, b: i64, qx: i64, qy: i64,
+    best_d2_p: MutPtr<i64>, best_idx_p: MutPtr<i64>,
+) {
+    var best_d2 = best_d2_p.read(0)
+    var best_idx = best_idx_p.read(0)
+    var p = off_p.read(b) as i64
+    let e = off_p.read(b + 1) as i64
+    while p < e {
+        let ent = ent_p.read(p)
+        let xy = (ent & (4294967295 as u64)) as i64
+        let ui = (ent >> (32 as u64)) as i64
+        let dx = ((xy & 65535) - 32768) - qx
+        let dy = (((xy >> 16) & 65535) - 32768) - qy
+        let d2 = dx * dx + dy * dy
+        if d2 < best_d2 || (d2 == best_d2 && ui < best_idx) {
+            best_d2 = d2
+            best_idx = ui
+        }
+        p = p + 1
+    }
+    best_d2_p.write(0, best_d2)
+    best_idx_p.write(0, best_idx)
+}
+
+@trusted_rt
+fn __sp_scan_soa_cell(
+    off_p: Ptr<u32>, gxp: Ptr<i64>, gyp: Ptr<i64>, gip: Ptr<u32>, b: i64, qx: i64, qy: i64,
+    best_d2_p: MutPtr<i64>, best_idx_p: MutPtr<i64>,
+) {
+    var best_d2 = best_d2_p.read(0)
+    var best_idx = best_idx_p.read(0)
+    var p = off_p.read(b) as i64
+    let e = off_p.read(b + 1) as i64
+    while p < e {
+        let dx = gxp.read(p) - qx
+        let dy = gyp.read(p) - qy
+        let d2 = dx * dx + dy * dy
+        let ui = gip.read(p) as i64
+        if d2 < best_d2 || (d2 == best_d2 && ui < best_idx) {
+            best_d2 = d2
+            best_idx = ui
+        }
+        p = p + 1
+    }
+    best_d2_p.write(0, best_d2)
+    best_idx_p.write(0, best_idx)
+}
+
+@trusted_rt
+fn __sp_scan_dyn_cell(
+    head_p: Ptr<i32>, next_p: Ptr<i32>, uxy_p: Ptr<u32>, b: i64, qx: i64, qy: i64,
+    best_d2_p: MutPtr<i64>, best_idx_p: MutPtr<i64>,
+) {
+    var best_d2 = best_d2_p.read(0)
+    var best_idx = best_idx_p.read(0)
+    var u = head_p.read(b) as i64
+    while u >= 0 {
+        let xy = uxy_p.read(u) as i64
+        let dx = ((xy & 65535) - 32768) - qx
+        let dy = (((xy >> 16) & 65535) - 32768) - qy
+        let d2 = dx * dx + dy * dy
+        if d2 < best_d2 || (d2 == best_d2 && u < best_idx) {
+            best_d2 = d2
+            best_idx = u
+        }
+        u = next_p.read(u) as i64
+    }
+    best_d2_p.write(0, best_d2)
+    best_idx_p.write(0, best_idx)
+}
+
+fn std_spatial__grid_i16(num_teams: i64, grid_bits: i64, capacity: i64) -> SpatialGrid2D {
+    let bits = __sp_clamp_bits(grid_bits)
+    let nt = __sp_pow2_teams(num_teams)
+    let tb = nt * ((1 as i64) << (bits * 2))
+    let cap = if capacity < 0 { 0 } else { capacity }
+    SpatialGrid2D {
+        grid_bits: bits, grid_dim: (1 as i64) << bits,
+        cell_shift: 16 - bits, cell_sz: (1 as i64) << (16 - bits),
+        min_x: -32768, min_y: -32768, num_teams: nt, team_mask: nt - 1,
+        total_buckets: tb, mode_i16: 1,
+        offs: Vec<u32>::zeroed(tb + 1), counts: Vec<u32>::zeroed(tb),
+        entries: Vec<u64>::with_capacity(cap),
+        gx: Vec<i64>::new(), gy: Vec<i64>::new(), gidx: Vec<u32>::new(),
+    }
+}
+
+fn std_spatial__grid_soa(num_teams: i64, grid_bits: i64, capacity: i64) -> SpatialGrid2D {
+    let bits = __sp_clamp_bits(grid_bits)
+    let nt = __sp_pow2_teams(num_teams)
+    let tb = nt * ((1 as i64) << (bits * 2))
+    let cap = if capacity < 0 { 0 } else { capacity }
+    SpatialGrid2D {
+        grid_bits: bits, grid_dim: (1 as i64) << bits,
+        cell_shift: 0, cell_sz: 1,
+        min_x: 0, min_y: 0, num_teams: nt, team_mask: nt - 1,
+        total_buckets: tb, mode_i16: 0,
+        offs: Vec<u32>::zeroed(tb + 1), counts: Vec<u32>::zeroed(tb),
+        entries: Vec<u64>::new(),
+        gx: Vec<i64>::with_capacity(cap), gy: Vec<i64>::with_capacity(cap), gidx: Vec<u32>::with_capacity(cap),
     }
 }
 
 @trusted_rt
 fn std_spatial__dynamic_grid_i16(num_teams: i64, grid_bits: i64, capacity: i64) -> DynamicGrid2D {
     let bits = __sp_clamp_bits(grid_bits)
-    let gdim = (1 as i64) << bits
-    let cshift = 16 - bits
-    let csz = (1 as i64) << cshift
     let nt = __sp_pow2_teams(num_teams)
     let tb = nt * ((1 as i64) << (bits * 2))
     let cap = if capacity < 0 { 0 } else { capacity }
-    var head = Vec<i32>::with_capacity(tb)
-    head.set_len(tb)
+    var head = Vec<i32>::with_capacity(tb); head.set_len(tb)
     __sp_fill_i32(head.as_mut_ptr(), tb, -1 as i32)
-    var next = Vec<i32>::with_capacity(cap)
-    next.set_len(cap)
+    var next = Vec<i32>::with_capacity(cap); next.set_len(cap)
     __sp_fill_i32(next.as_mut_ptr(), cap, -1 as i32)
-    var prev = Vec<i32>::with_capacity(cap)
-    prev.set_len(cap)
+    var prev = Vec<i32>::with_capacity(cap); prev.set_len(cap)
     __sp_fill_i32(prev.as_mut_ptr(), cap, -1 as i32)
-    var ubucket = Vec<i32>::with_capacity(cap)
-    ubucket.set_len(cap)
+    var ubucket = Vec<i32>::with_capacity(cap); ubucket.set_len(cap)
     __sp_fill_i32(ubucket.as_mut_ptr(), cap, -1 as i32)
-    var uxy = Vec<u32>::zeroed(cap)
     DynamicGrid2D {
-        grid_bits: bits,
-        grid_dim: gdim,
-        cell_shift: cshift,
-        cell_sz: csz,
-        num_teams: nt,
-        team_mask: nt - 1,
-        total_buckets: tb,
-        cap: cap,
-        head: head,
-        next: next,
-        prev: prev,
-        ubucket: ubucket,
-        uxy: uxy,
-    }
-}
-
-@trusted_rt
-fn __sp_ensure_entries_cap(mut g: SpatialGrid2D, need: i64) {
-    if g.entries.cap() >= need { return }
-    var extra = need - g.entries.len()
-    var grown = Vec<u64>::with_capacity(need)
-    g.entries = grown
-}
-
-@trusted_rt
-fn __sp_ensure_soa_cap(mut g: SpatialGrid2D, need: i64) {
-    if g.gx.cap() < need {
-        g.gx = Vec<i64>::with_capacity(need)
-    }
-    if g.gy.cap() < need {
-        g.gy = Vec<i64>::with_capacity(need)
-    }
-    if g.gidx.cap() < need {
-        g.gidx = Vec<u32>::with_capacity(need)
+        grid_bits: bits, grid_dim: (1 as i64) << bits,
+        cell_shift: 16 - bits, cell_sz: (1 as i64) << (16 - bits),
+        num_teams: nt, team_mask: nt - 1, total_buckets: tb, cap: cap,
+        head: head, next: next, prev: prev, ubucket: ubucket, uxy: Vec<u32>::zeroed(cap),
     }
 }
 
@@ -206,44 +267,26 @@ impl SpatialGrid2D {
         var i: i64 = 0
         while i < n {
             let row = pp.read(i)
-            let hp = (row >> 40) & 255
-            if hp > 0 {
+            if ((row >> 40) & 255) > 0 {
                 let team = ((row >> 32) & 255) & tmask
-                let ux = row & 65535
-                let uy = (row >> 16) & 65535
-                let b = (team << bits2) | ((uy >> cshift) << bits) | (ux >> cshift)
+                let b = (team << bits2) | ((((row >> 16) & 65535) >> cshift) << bits) | ((row & 65535) >> cshift)
                 cnt_p.write(b, cnt_p.read(b) + (1 as u32))
             }
             i = i + 1
         }
-
-        var sum: i64 = 0
-        var b: i64 = 0
-        while b < tb {
-            let c = cnt_p.read(b) as i64
-            off_p.write(b, sum as u32)
-            cnt_p.write(b, sum as u32)
-            sum = sum + c
-            b = b + 1
-        }
-        off_p.write(tb, sum as u32)
-        if self.entries.cap() < sum {
-            self.entries = Vec<u64>::with_capacity(sum)
-        }
+        let sum = __sp_prefix_sum_u32(cnt_p, off_p, tb)
+        if self.entries.cap() < sum { self.entries = Vec<u64>::with_capacity(sum) }
         self.entries.set_len(sum)
         let ent_p = self.entries.as_mut_ptr()
 
         i = 0
         while i < n {
             let row = pp.read(i)
-            let hp = (row >> 40) & 255
-            if hp > 0 {
+            if ((row >> 40) & 255) > 0 {
                 let team = ((row >> 32) & 255) & tmask
-                let ux = row & 65535
-                let uy = (row >> 16) & 65535
-                let bucket = (team << bits2) | ((uy >> cshift) << bits) | (ux >> cshift)
-                let dst = cnt_p.read(bucket) as i64
-                cnt_p.write(bucket, (dst + 1) as u32)
+                let b = (team << bits2) | ((((row >> 16) & 65535) >> cshift) << bits) | ((row & 65535) >> cshift)
+                let dst = cnt_p.read(b) as i64
+                cnt_p.write(b, (dst + 1) as u32)
                 ent_p.write(dst, ((i as u64) << (32 as u64)) | ((row as u64) & (4294967295 as u64)))
             }
             i = i + 1
@@ -253,191 +296,57 @@ impl SpatialGrid2D {
     @trusted_rt
     fn query_packed(self, qx: i64, qy: i64, enemy_team: i64) -> SpatialHit {
         let bits = self.grid_bits
-        let gdim = self.grid_dim
-        let gmax = gdim - 1
+        let gmax = self.grid_dim - 1
         let cshift = self.cell_shift
         let csz = self.cell_sz
         let tbase = (enemy_team & self.team_mask) << (bits * 2)
         let off_p = self.offs.as_ptr()
         let ent_p = self.entries.as_ptr()
-
         let qux = qx + 32768
         let quy = qy + 32768
-        var cx = qux >> cshift
-        var cy = quy >> cshift
-        if cx < 0 { cx = 0 } else if cx > gmax { cx = gmax }
-        if cy < 0 { cy = 0 } else if cy > gmax { cy = gmax }
-
-        var max_r = cx
-        if gmax - cx > max_r { max_r = gmax - cx }
-        if cy > max_r { max_r = cy }
-        if gmax - cy > max_r { max_r = gmax - cy }
-
-        var best_d2: i64 = 9223372036854775807
-        var best_idx: i64 = -1
+        let cx = __sp_clamp_cell(qux >> cshift, gmax)
+        let cy = __sp_clamp_cell(quy >> cshift, gmax)
+        let max_r = __sp_max_r(cx, cy, gmax)
+        var best = Vec<i64>::with_capacity(2); best.set_len(2)
+        let bp = best.as_mut_ptr()
+        bp.write(0, 9223372036854775807)
+        bp.write(1, -1)
 
         var r: i64 = 0
         while r <= max_r {
             if r > 0 {
-                var mmin: i64 = 9223372036854775807
-                if cx - r >= 0 {
-                    let hi_x = (cx - r + 1) * csz - 1
-                    let d = if qux > hi_x { qux - hi_x } else { 0 }
-                    if d < mmin { mmin = d }
-                }
-                if cx + r <= gmax {
-                    let lo_x = (cx + r) * csz
-                    let d = if qux < lo_x { lo_x - qux } else { 0 }
-                    if d < mmin { mmin = d }
-                }
-                if cy - r >= 0 {
-                    let hi_y = (cy - r + 1) * csz - 1
-                    let d = if quy > hi_y { quy - hi_y } else { 0 }
-                    if d < mmin { mmin = d }
-                }
-                if cy + r <= gmax {
-                    let lo_y = (cy + r) * csz
-                    let d = if quy < lo_y { lo_y - quy } else { 0 }
-                    if d < mmin { mmin = d }
-                }
-                if mmin > 0 && mmin * mmin > best_d2 {
-                    break
-                }
+                let mmin = __sp_ring_min_d(cx, cy, r, gmax, csz, qux, quy)
+                if mmin > 0 && mmin * mmin > bp.read(0) { break }
             }
-
             if r == 0 {
-                let b = tbase | (cy << bits) | cx
-                var p = off_p.read(b) as i64
-                let e = off_p.read(b + 1) as i64
-                while p < e {
-                    let ent = ent_p.read(p)
-                    let xy = (ent & (4294967295 as u64)) as i64
-                    let ui = (ent >> (32 as u64)) as i64
-                    let x = (xy & 65535) - 32768
-                    let y = ((xy >> 16) & 65535) - 32768
-                    let dx = x - qx
-                    let dy = y - qy
-                    let d2 = dx * dx + dy * dy
-                    if d2 < best_d2 || (d2 == best_d2 && ui < best_idx) {
-                        best_d2 = d2
-                        best_idx = ui
-                    }
-                    p = p + 1
-                }
+                __sp_scan_packed_cell(off_p, ent_p, tbase | (cy << bits) | cx, qx, qy, bp, bp.offset(1))
             } else {
-                var x0 = cx - r
-                var x1 = cx + r
-                if x0 < 0 { x0 = 0 }
-                if x1 > gmax { x1 = gmax }
-                var y_in0 = cy - r + 1
-                var y_in1 = cy + r - 1
-                if y_in0 < 0 { y_in0 = 0 }
-                if y_in1 > gmax { y_in1 = gmax }
-
-                // Top row
+                let x0 = __sp_clamp_cell(cx - r, gmax)
+                let x1 = __sp_clamp_cell(cx + r, gmax)
                 if cy - r >= 0 {
                     let row_off = tbase | ((cy - r) << bits)
                     var gx = x0
-                    while gx <= x1 {
-                        let b = row_off | gx
-                        var p = off_p.read(b) as i64
-                        let e = off_p.read(b + 1) as i64
-                        while p < e {
-                            let ent = ent_p.read(p)
-                            let xy = (ent & (4294967295 as u64)) as i64
-                            let ui = (ent >> (32 as u64)) as i64
-                            let x = (xy & 65535) - 32768
-                            let y = ((xy >> 16) & 65535) - 32768
-                            let dx = x - qx
-                            let dy = y - qy
-                            let d2 = dx * dx + dy * dy
-                            if d2 < best_d2 || (d2 == best_d2 && ui < best_idx) {
-                                best_d2 = d2
-                                best_idx = ui
-                            }
-                            p = p + 1
-                        }
-                        gx = gx + 1
-                    }
+                    while gx <= x1 { __sp_scan_packed_cell(off_p, ent_p, row_off | gx, qx, qy, bp, bp.offset(1)); gx = gx + 1 }
                 }
-                // Bottom row
                 if cy + r <= gmax {
                     let row_off = tbase | ((cy + r) << bits)
                     var gx = x0
-                    while gx <= x1 {
-                        let b = row_off | gx
-                        var p = off_p.read(b) as i64
-                        let e = off_p.read(b + 1) as i64
-                        while p < e {
-                            let ent = ent_p.read(p)
-                            let xy = (ent & (4294967295 as u64)) as i64
-                            let ui = (ent >> (32 as u64)) as i64
-                            let x = (xy & 65535) - 32768
-                            let y = ((xy >> 16) & 65535) - 32768
-                            let dx = x - qx
-                            let dy = y - qy
-                            let d2 = dx * dx + dy * dy
-                            if d2 < best_d2 || (d2 == best_d2 && ui < best_idx) {
-                                best_d2 = d2
-                                best_idx = ui
-                            }
-                            p = p + 1
-                        }
-                        gx = gx + 1
-                    }
+                    while gx <= x1 { __sp_scan_packed_cell(off_p, ent_p, row_off | gx, qx, qy, bp, bp.offset(1)); gx = gx + 1 }
                 }
-                // Left & right interior columns
                 if cx - r >= 0 || cx + r <= gmax {
-                    var gy = y_in0
-                    while gy <= y_in1 {
+                    var gy = __sp_clamp_cell(cy - r + 1, gmax)
+                    let y1 = __sp_clamp_cell(cy + r - 1, gmax)
+                    while gy <= y1 {
                         let row_off = tbase | (gy << bits)
-                        if cx - r >= 0 {
-                            let b = row_off | (cx - r)
-                            var p = off_p.read(b) as i64
-                            let e = off_p.read(b + 1) as i64
-                            while p < e {
-                                let ent = ent_p.read(p)
-                                let xy = (ent & (4294967295 as u64)) as i64
-                                let ui = (ent >> (32 as u64)) as i64
-                                let x = (xy & 65535) - 32768
-                                let y = ((xy >> 16) & 65535) - 32768
-                                let dx = x - qx
-                                let dy = y - qy
-                                let d2 = dx * dx + dy * dy
-                                if d2 < best_d2 || (d2 == best_d2 && ui < best_idx) {
-                                    best_d2 = d2
-                                    best_idx = ui
-                                }
-                                p = p + 1
-                            }
-                        }
-                        if cx + r <= gmax {
-                            let b = row_off | (cx + r)
-                            var p = off_p.read(b) as i64
-                            let e = off_p.read(b + 1) as i64
-                            while p < e {
-                                let ent = ent_p.read(p)
-                                let xy = (ent & (4294967295 as u64)) as i64
-                                let ui = (ent >> (32 as u64)) as i64
-                                let x = (xy & 65535) - 32768
-                                let y = ((xy >> 16) & 65535) - 32768
-                                let dx = x - qx
-                                let dy = y - qy
-                                let d2 = dx * dx + dy * dy
-                                if d2 < best_d2 || (d2 == best_d2 && ui < best_idx) {
-                                    best_d2 = d2
-                                    best_idx = ui
-                                }
-                                p = p + 1
-                            }
-                        }
+                        if cx - r >= 0 { __sp_scan_packed_cell(off_p, ent_p, row_off | (cx - r), qx, qy, bp, bp.offset(1)) }
+                        if cx + r <= gmax { __sp_scan_packed_cell(off_p, ent_p, row_off | (cx + r), qx, qy, bp, bp.offset(1)) }
                         gy = gy + 1
                     }
                 }
             }
             r = r + 1
         }
-        SpatialHit { idx: best_idx, d2: best_d2 }
+        SpatialHit { idx: bp.read(1), d2: bp.read(0) }
     }
 
     @trusted_rt
@@ -445,105 +354,62 @@ impl SpatialGrid2D {
         let n = xs.len()
         let bits = self.grid_bits
         let bits2 = bits * 2
-        let gdim = self.grid_dim
-        let gmax = gdim - 1
+        let gmax = self.grid_dim - 1
         let tmask = self.team_mask
         let tb = self.total_buckets
-        let xp = xs.as_ptr()
-        let yp = ys.as_ptr()
-        let tp = teams.as_ptr()
-        let hp = hps.as_ptr()
-        let cnt_p = self.counts.as_mut_ptr()
-        let off_p = self.offs.as_mut_ptr()
+        let xp = xs.as_ptr(); let yp = ys.as_ptr(); let tp = teams.as_ptr(); let hp = hps.as_ptr()
+        let cnt_p = self.counts.as_mut_ptr(); let off_p = self.offs.as_mut_ptr()
         let _ = __zl_c_memset(MutPtr<u8>::cast(cnt_p), 0 as i32, (tb * 4) as u64)
 
-        var mn_x: i64 = 9223372036854775807
-        var mx_x: i64 = -9223372036854775807
-        var mn_y: i64 = 9223372036854775807
-        var mx_y: i64 = -9223372036854775807
+        var mn_x: i64 = 9223372036854775807; var mx_x: i64 = -9223372036854775807
+        var mn_y: i64 = 9223372036854775807; var mx_y: i64 = -9223372036854775807
         var alive: i64 = 0
         var i: i64 = 0
         while i < n {
             if ((hp.read(i) as i64) & 255) > 0 {
-                let x = xp.read(i)
-                let y = yp.read(i)
-                if x < mn_x { mn_x = x }
-                if x > mx_x { mx_x = x }
-                if y < mn_y { mn_y = y }
-                if y > mx_y { mx_y = y }
+                let x = xp.read(i); let y = yp.read(i)
+                if x < mn_x { mn_x = x }; if x > mx_x { mx_x = x }
+                if y < mn_y { mn_y = y }; if y > mx_y { mx_y = y }
                 alive = alive + 1
             }
             i = i + 1
         }
         if alive == 0 {
-            self.min_x = 0
-            self.min_y = 0
-            self.cell_shift = 0
-            self.cell_sz = 1
+            self.min_x = 0; self.min_y = 0; self.cell_shift = 0; self.cell_sz = 1
             let _ = __zl_c_memset(MutPtr<u8>::cast(off_p), 0 as i32, ((tb + 1) * 4) as u64)
-            self.gx.set_len(0)
-            self.gy.set_len(0)
-            self.gidx.set_len(0)
+            self.gx.set_len(0); self.gy.set_len(0); self.gidx.set_len(0)
             return
         }
-        let span_x = mx_x - mn_x
-        let span_y = mx_y - mn_y
-        let max_span = if span_x > span_y { span_x } else { span_y }
+        let max_span = if mx_x - mn_x > mx_y - mn_y { mx_x - mn_x } else { mx_y - mn_y }
         var cshift: i64 = 0
-        while cshift < 60 && (max_span >> cshift) > gmax {
-            cshift = cshift + 1
-        }
-        self.min_x = mn_x
-        self.min_y = mn_y
-        self.cell_shift = cshift
-        self.cell_sz = (1 as i64) << cshift
+        while cshift < 60 && (max_span >> cshift) > gmax { cshift = cshift + 1 }
+        self.min_x = mn_x; self.min_y = mn_y; self.cell_shift = cshift; self.cell_sz = (1 as i64) << cshift
 
         i = 0
         while i < n {
             if ((hp.read(i) as i64) & 255) > 0 {
                 let team = ((tp.read(i) as i64) & 255) & tmask
-                let cx = (xp.read(i) - mn_x) >> cshift
-                let cy = (yp.read(i) - mn_y) >> cshift
-                let b = (team << bits2) | (cy << bits) | cx
+                let b = (team << bits2) | (((yp.read(i) - mn_y) >> cshift) << bits) | ((xp.read(i) - mn_x) >> cshift)
                 cnt_p.write(b, cnt_p.read(b) + (1 as u32))
             }
             i = i + 1
         }
-
-        var sum: i64 = 0
-        var b: i64 = 0
-        while b < tb {
-            let c = cnt_p.read(b) as i64
-            off_p.write(b, sum as u32)
-            cnt_p.write(b, sum as u32)
-            sum = sum + c
-            b = b + 1
-        }
-        off_p.write(tb, sum as u32)
+        let sum = __sp_prefix_sum_u32(cnt_p, off_p, tb)
         if self.gx.cap() < sum { self.gx = Vec<i64>::with_capacity(sum) }
         if self.gy.cap() < sum { self.gy = Vec<i64>::with_capacity(sum) }
         if self.gidx.cap() < sum { self.gidx = Vec<u32>::with_capacity(sum) }
-        self.gx.set_len(sum)
-        self.gy.set_len(sum)
-        self.gidx.set_len(sum)
-        let gxp = self.gx.as_mut_ptr()
-        let gyp = self.gy.as_mut_ptr()
-        let gip = self.gidx.as_mut_ptr()
+        self.gx.set_len(sum); self.gy.set_len(sum); self.gidx.set_len(sum)
+        let gxp = self.gx.as_mut_ptr(); let gyp = self.gy.as_mut_ptr(); let gip = self.gidx.as_mut_ptr()
 
         i = 0
         while i < n {
             if ((hp.read(i) as i64) & 255) > 0 {
-                let x = xp.read(i)
-                let y = yp.read(i)
+                let x = xp.read(i); let y = yp.read(i)
                 let team = ((tp.read(i) as i64) & 255) & tmask
-                let cx = (x - mn_x) >> cshift
-                let cy = (y - mn_y) >> cshift
-                let bucket = (team << bits2) | (cy << bits) | cx
-                let dst = cnt_p.read(bucket) as i64
-                cnt_p.write(bucket, (dst + 1) as u32)
-                gxp.write(dst, x)
-                gyp.write(dst, y)
-                gip.write(dst, i as u32)
+                let b = (team << bits2) | (((y - mn_y) >> cshift) << bits) | ((x - mn_x) >> cshift)
+                let dst = cnt_p.read(b) as i64
+                cnt_p.write(b, (dst + 1) as u32)
+                gxp.write(dst, x); gyp.write(dst, y); gip.write(dst, i as u32)
             }
             i = i + 1
         }
@@ -552,215 +418,84 @@ impl SpatialGrid2D {
     @trusted_rt
     fn query_soa(self, qx: i64, qy: i64, enemy_team: i64) -> SpatialHit {
         let bits = self.grid_bits
-        let gdim = self.grid_dim
-        let gmax = gdim - 1
+        let gmax = self.grid_dim - 1
         let cshift = self.cell_shift
         let csz = self.cell_sz
-        let mn_x = self.min_x
-        let mn_y = self.min_y
         let tbase = (enemy_team & self.team_mask) << (bits * 2)
         let off_p = self.offs.as_ptr()
-        let gxp = self.gx.as_ptr()
-        let gyp = self.gy.as_ptr()
-        let gip = self.gidx.as_ptr()
-
-        let qux = qx - mn_x
-        let quy = qy - mn_y
-        var cx = qux >> cshift
-        var cy = quy >> cshift
-        if cx < 0 { cx = 0 } else if cx > gmax { cx = gmax }
-        if cy < 0 { cy = 0 } else if cy > gmax { cy = gmax }
-
-        var max_r = cx
-        if gmax - cx > max_r { max_r = gmax - cx }
-        if cy > max_r { max_r = cy }
-        if gmax - cy > max_r { max_r = gmax - cy }
-
-        var best_d2: i64 = 9223372036854775807
-        var best_idx: i64 = -1
+        let gxp = self.gx.as_ptr(); let gyp = self.gy.as_ptr(); let gip = self.gidx.as_ptr()
+        let qux = qx - self.min_x; let quy = qy - self.min_y
+        let cx = __sp_clamp_cell(qux >> cshift, gmax)
+        let cy = __sp_clamp_cell(quy >> cshift, gmax)
+        let max_r = __sp_max_r(cx, cy, gmax)
+        var best = Vec<i64>::with_capacity(2); best.set_len(2)
+        let bp = best.as_mut_ptr()
+        bp.write(0, 9223372036854775807)
+        bp.write(1, -1)
 
         var r: i64 = 0
         while r <= max_r {
             if r > 0 {
-                var mmin: i64 = 9223372036854775807
-                if cx - r >= 0 {
-                    let hi_x = (cx - r + 1) * csz - 1
-                    let d = if qux > hi_x { qux - hi_x } else { 0 }
-                    if d < mmin { mmin = d }
-                }
-                if cx + r <= gmax {
-                    let lo_x = (cx + r) * csz
-                    let d = if qux < lo_x { lo_x - qux } else { 0 }
-                    if d < mmin { mmin = d }
-                }
-                if cy - r >= 0 {
-                    let hi_y = (cy - r + 1) * csz - 1
-                    let d = if quy > hi_y { quy - hi_y } else { 0 }
-                    if d < mmin { mmin = d }
-                }
-                if cy + r <= gmax {
-                    let lo_y = (cy + r) * csz
-                    let d = if quy < lo_y { lo_y - quy } else { 0 }
-                    if d < mmin { mmin = d }
-                }
-                if mmin > 0 && mmin * mmin > best_d2 {
-                    break
-                }
+                let mmin = __sp_ring_min_d(cx, cy, r, gmax, csz, qux, quy)
+                if mmin > 0 && mmin * mmin > bp.read(0) { break }
             }
-
             if r == 0 {
-                let b = tbase | (cy << bits) | cx
-                var p = off_p.read(b) as i64
-                let e = off_p.read(b + 1) as i64
-                while p < e {
-                    let dx = gxp.read(p) - qx
-                    let dy = gyp.read(p) - qy
-                    let d2 = dx * dx + dy * dy
-                    let ui = gip.read(p) as i64
-                    if d2 < best_d2 || (d2 == best_d2 && ui < best_idx) {
-                        best_d2 = d2
-                        best_idx = ui
-                    }
-                    p = p + 1
-                }
+                __sp_scan_soa_cell(off_p, gxp, gyp, gip, tbase | (cy << bits) | cx, qx, qy, bp, bp.offset(1))
             } else {
-                var x0 = cx - r
-                var x1 = cx + r
-                if x0 < 0 { x0 = 0 }
-                if x1 > gmax { x1 = gmax }
-                var y_in0 = cy - r + 1
-                var y_in1 = cy + r - 1
-                if y_in0 < 0 { y_in0 = 0 }
-                if y_in1 > gmax { y_in1 = gmax }
-
+                let x0 = __sp_clamp_cell(cx - r, gmax)
+                let x1 = __sp_clamp_cell(cx + r, gmax)
                 if cy - r >= 0 {
                     let row_off = tbase | ((cy - r) << bits)
                     var gx = x0
-                    while gx <= x1 {
-                        let b = row_off | gx
-                        var p = off_p.read(b) as i64
-                        let e = off_p.read(b + 1) as i64
-                        while p < e {
-                            let dx = gxp.read(p) - qx
-                            let dy = gyp.read(p) - qy
-                            let d2 = dx * dx + dy * dy
-                            let ui = gip.read(p) as i64
-                            if d2 < best_d2 || (d2 == best_d2 && ui < best_idx) {
-                                best_d2 = d2
-                                best_idx = ui
-                            }
-                            p = p + 1
-                        }
-                        gx = gx + 1
-                    }
+                    while gx <= x1 { __sp_scan_soa_cell(off_p, gxp, gyp, gip, row_off | gx, qx, qy, bp, bp.offset(1)); gx = gx + 1 }
                 }
                 if cy + r <= gmax {
                     let row_off = tbase | ((cy + r) << bits)
                     var gx = x0
-                    while gx <= x1 {
-                        let b = row_off | gx
-                        var p = off_p.read(b) as i64
-                        let e = off_p.read(b + 1) as i64
-                        while p < e {
-                            let dx = gxp.read(p) - qx
-                            let dy = gyp.read(p) - qy
-                            let d2 = dx * dx + dy * dy
-                            let ui = gip.read(p) as i64
-                            if d2 < best_d2 || (d2 == best_d2 && ui < best_idx) {
-                                best_d2 = d2
-                                best_idx = ui
-                            }
-                            p = p + 1
-                        }
-                        gx = gx + 1
-                    }
+                    while gx <= x1 { __sp_scan_soa_cell(off_p, gxp, gyp, gip, row_off | gx, qx, qy, bp, bp.offset(1)); gx = gx + 1 }
                 }
                 if cx - r >= 0 || cx + r <= gmax {
-                    var gy = y_in0
-                    while gy <= y_in1 {
+                    var gy = __sp_clamp_cell(cy - r + 1, gmax)
+                    let y1 = __sp_clamp_cell(cy + r - 1, gmax)
+                    while gy <= y1 {
                         let row_off = tbase | (gy << bits)
-                        if cx - r >= 0 {
-                            let b = row_off | (cx - r)
-                            var p = off_p.read(b) as i64
-                            let e = off_p.read(b + 1) as i64
-                            while p < e {
-                                let dx = gxp.read(p) - qx
-                                let dy = gyp.read(p) - qy
-                                let d2 = dx * dx + dy * dy
-                                let ui = gip.read(p) as i64
-                                if d2 < best_d2 || (d2 == best_d2 && ui < best_idx) {
-                                    best_d2 = d2
-                                    best_idx = ui
-                                }
-                                p = p + 1
-                            }
-                        }
-                        if cx + r <= gmax {
-                            let b = row_off | (cx + r)
-                            var p = off_p.read(b) as i64
-                            let e = off_p.read(b + 1) as i64
-                            while p < e {
-                                let dx = gxp.read(p) - qx
-                                let dy = gyp.read(p) - qy
-                                let d2 = dx * dx + dy * dy
-                                let ui = gip.read(p) as i64
-                                if d2 < best_d2 || (d2 == best_d2 && ui < best_idx) {
-                                    best_d2 = d2
-                                    best_idx = ui
-                                }
-                                p = p + 1
-                            }
-                        }
+                        if cx - r >= 0 { __sp_scan_soa_cell(off_p, gxp, gyp, gip, row_off | (cx - r), qx, qy, bp, bp.offset(1)) }
+                        if cx + r <= gmax { __sp_scan_soa_cell(off_p, gxp, gyp, gip, row_off | (cx + r), qx, qy, bp, bp.offset(1)) }
                         gy = gy + 1
                     }
                 }
             }
             r = r + 1
         }
-        SpatialHit { idx: best_idx, d2: best_d2 }
+        SpatialHit { idx: bp.read(1), d2: bp.read(0) }
     }
 }
 
 impl DynamicGrid2D {
     @trusted_rt
     fn reset_from_packed(mut self, packed: Slice<i64>) {
-        let n = packed.len()
         let bits = self.grid_bits
         let bits2 = bits * 2
         let cshift = self.cell_shift
         let tmask = self.team_mask
-        let tb = self.total_buckets
-        let head_p = self.head.as_mut_ptr()
-        let next_p = self.next.as_mut_ptr()
-        let prev_p = self.prev.as_mut_ptr()
-        let ub_p = self.ubucket.as_mut_ptr()
-        let uxy_p = self.uxy.as_mut_ptr()
-        let pp = packed.as_ptr()
-
-        __sp_fill_i32(head_p, tb, -1 as i32)
-        let lim = if n < self.cap { n } else { self.cap }
+        let head_p = self.head.as_mut_ptr(); let next_p = self.next.as_mut_ptr()
+        let prev_p = self.prev.as_mut_ptr(); let ub_p = self.ubucket.as_mut_ptr()
+        let uxy_p = self.uxy.as_mut_ptr(); let pp = packed.as_ptr()
+        __sp_fill_i32(head_p, self.total_buckets, -1 as i32)
+        let lim = if packed.len() < self.cap { packed.len() } else { self.cap }
         var i: i64 = 0
         while i < lim {
             let row = pp.read(i)
-            let hp = (row >> 40) & 255
-            if hp > 0 {
+            if ((row >> 40) & 255) > 0 {
                 let team = ((row >> 32) & 255) & tmask
-                let ux = row & 65535
-                let uy = (row >> 16) & 65535
-                let b = (team << bits2) | ((uy >> cshift) << bits) | (ux >> cshift)
+                let b = (team << bits2) | ((((row >> 16) & 65535) >> cshift) << bits) | ((row & 65535) >> cshift)
                 let old_h = head_p.read(b)
-                prev_p.write(i, -1 as i32)
-                next_p.write(i, old_h)
-                if old_h >= (0 as i32) {
-                    prev_p.write(old_h as i64, i as i32)
-                }
-                head_p.write(b, i as i32)
-                ub_p.write(i, b as i32)
+                prev_p.write(i, -1 as i32); next_p.write(i, old_h)
+                if old_h >= (0 as i32) { prev_p.write(old_h as i64, i as i32) }
+                head_p.write(b, i as i32); ub_p.write(i, b as i32)
                 uxy_p.write(i, (row & 4294967295) as u32)
             } else {
-                prev_p.write(i, -1 as i32)
-                next_p.write(i, -1 as i32)
-                ub_p.write(i, -1 as i32)
+                prev_p.write(i, -1 as i32); next_p.write(i, -1 as i32); ub_p.write(i, -1 as i32)
             }
             i = i + 1
         }
@@ -769,244 +504,90 @@ impl DynamicGrid2D {
     @trusted_rt
     fn remove(mut self, idx: i64) {
         if idx < 0 || idx >= self.cap { return }
-        let head_p = self.head.as_mut_ptr()
-        let next_p = self.next.as_mut_ptr()
-        let prev_p = self.prev.as_mut_ptr()
-        let ub_p = self.ubucket.as_mut_ptr()
+        let head_p = self.head.as_mut_ptr(); let next_p = self.next.as_mut_ptr()
+        let prev_p = self.prev.as_mut_ptr(); let ub_p = self.ubucket.as_mut_ptr()
         let old_b = ub_p.read(idx) as i64
         if old_b < 0 { return }
-        let pr = prev_p.read(idx)
-        let nx = next_p.read(idx)
-        if pr >= (0 as i32) {
-            next_p.write(pr as i64, nx)
-        } else {
-            head_p.write(old_b, nx)
-        }
-        if nx >= (0 as i32) {
-            prev_p.write(nx as i64, pr)
-        }
-        prev_p.write(idx, -1 as i32)
-        next_p.write(idx, -1 as i32)
-        ub_p.write(idx, -1 as i32)
+        let pr = prev_p.read(idx); let nx = next_p.read(idx)
+        if pr >= (0 as i32) { next_p.write(pr as i64, nx) } else { head_p.write(old_b, nx) }
+        if nx >= (0 as i32) { prev_p.write(nx as i64, pr) }
+        prev_p.write(idx, -1 as i32); next_p.write(idx, -1 as i32); ub_p.write(idx, -1 as i32)
     }
 
     @trusted_rt
     fn upsert_packed(mut self, idx: i64, row: i64) {
         if idx < 0 || idx >= self.cap { return }
-        let head_p = self.head.as_mut_ptr()
-        let next_p = self.next.as_mut_ptr()
-        let prev_p = self.prev.as_mut_ptr()
-        let ub_p = self.ubucket.as_mut_ptr()
-        let uxy_p = self.uxy.as_mut_ptr()
-        let hp = (row >> 40) & 255
-        if hp <= 0 {
-            self.remove(idx)
-            return
-        }
-        let bits = self.grid_bits
-        let bits2 = bits * 2
-        let cshift = self.cell_shift
+        if ((row >> 40) & 255) <= 0 { self.remove(idx); return }
+        let bits = self.grid_bits; let bits2 = bits * 2; let cshift = self.cell_shift
         let team = ((row >> 32) & 255) & self.team_mask
-        let ux = row & 65535
-        let uy = (row >> 16) & 65535
-        let new_b = (team << bits2) | ((uy >> cshift) << bits) | (ux >> cshift)
-        uxy_p.write(idx, (row & 4294967295) as u32)
+        let new_b = (team << bits2) | ((((row >> 16) & 65535) >> cshift) << bits) | ((row & 65535) >> cshift)
+        self.uxy.as_mut_ptr().write(idx, (row & 4294967295) as u32)
+        let ub_p = self.ubucket.as_mut_ptr()
         let old_b = ub_p.read(idx) as i64
-        if old_b == new_b {
-            return
-        }
+        if old_b == new_b { return }
+        let head_p = self.head.as_mut_ptr(); let next_p = self.next.as_mut_ptr(); let prev_p = self.prev.as_mut_ptr()
         if old_b >= 0 {
-            let pr = prev_p.read(idx)
-            let nx = next_p.read(idx)
-            if pr >= (0 as i32) {
-                next_p.write(pr as i64, nx)
-            } else {
-                head_p.write(old_b, nx)
-            }
-            if nx >= (0 as i32) {
-                prev_p.write(nx as i64, pr)
-            }
+            let pr = prev_p.read(idx); let nx = next_p.read(idx)
+            if pr >= (0 as i32) { next_p.write(pr as i64, nx) } else { head_p.write(old_b, nx) }
+            if nx >= (0 as i32) { prev_p.write(nx as i64, pr) }
         }
         let old_h = head_p.read(new_b)
-        prev_p.write(idx, -1 as i32)
-        next_p.write(idx, old_h)
-        if old_h >= (0 as i32) {
-            prev_p.write(old_h as i64, idx as i32)
-        }
-        head_p.write(new_b, idx as i32)
-        ub_p.write(idx, new_b as i32)
+        prev_p.write(idx, -1 as i32); next_p.write(idx, old_h)
+        if old_h >= (0 as i32) { prev_p.write(old_h as i64, idx as i32) }
+        head_p.write(new_b, idx as i32); ub_p.write(idx, new_b as i32)
     }
 
     @trusted_rt
     fn query_packed(self, qx: i64, qy: i64, enemy_team: i64) -> SpatialHit {
         let bits = self.grid_bits
-        let gdim = self.grid_dim
-        let gmax = gdim - 1
+        let gmax = self.grid_dim - 1
         let cshift = self.cell_shift
         let csz = self.cell_sz
         let tbase = (enemy_team & self.team_mask) << (bits * 2)
-        let head_p = self.head.as_ptr()
-        let next_p = self.next.as_ptr()
-        let uxy_p = self.uxy.as_ptr()
-
-        let qux = qx + 32768
-        let quy = qy + 32768
-        var cx = qux >> cshift
-        var cy = quy >> cshift
-        if cx < 0 { cx = 0 } else if cx > gmax { cx = gmax }
-        if cy < 0 { cy = 0 } else if cy > gmax { cy = gmax }
-
-        var max_r = cx
-        if gmax - cx > max_r { max_r = gmax - cx }
-        if cy > max_r { max_r = cy }
-        if gmax - cy > max_r { max_r = gmax - cy }
-
-        var best_d2: i64 = 9223372036854775807
-        var best_idx: i64 = -1
+        let head_p = self.head.as_ptr(); let next_p = self.next.as_ptr(); let uxy_p = self.uxy.as_ptr()
+        let qux = qx + 32768; let quy = qy + 32768
+        let cx = __sp_clamp_cell(qux >> cshift, gmax)
+        let cy = __sp_clamp_cell(quy >> cshift, gmax)
+        let max_r = __sp_max_r(cx, cy, gmax)
+        var best = Vec<i64>::with_capacity(2); best.set_len(2)
+        let bp = best.as_mut_ptr()
+        bp.write(0, 9223372036854775807)
+        bp.write(1, -1)
 
         var r: i64 = 0
         while r <= max_r {
             if r > 0 {
-                var mmin: i64 = 9223372036854775807
-                if cx - r >= 0 {
-                    let hi_x = (cx - r + 1) * csz - 1
-                    let d = if qux > hi_x { qux - hi_x } else { 0 }
-                    if d < mmin { mmin = d }
-                }
-                if cx + r <= gmax {
-                    let lo_x = (cx + r) * csz
-                    let d = if qux < lo_x { lo_x - qux } else { 0 }
-                    if d < mmin { mmin = d }
-                }
-                if cy - r >= 0 {
-                    let hi_y = (cy - r + 1) * csz - 1
-                    let d = if quy > hi_y { quy - hi_y } else { 0 }
-                    if d < mmin { mmin = d }
-                }
-                if cy + r <= gmax {
-                    let lo_y = (cy + r) * csz
-                    let d = if quy < lo_y { lo_y - quy } else { 0 }
-                    if d < mmin { mmin = d }
-                }
-                if mmin > 0 && mmin * mmin > best_d2 {
-                    break
-                }
+                let mmin = __sp_ring_min_d(cx, cy, r, gmax, csz, qux, quy)
+                if mmin > 0 && mmin * mmin > bp.read(0) { break }
             }
-
             if r == 0 {
-                let b = tbase | (cy << bits) | cx
-                var u = head_p.read(b) as i64
-                while u >= 0 {
-                    let xy = uxy_p.read(u) as i64
-                    let x = (xy & 65535) - 32768
-                    let y = ((xy >> 16) & 65535) - 32768
-                    let dx = x - qx
-                    let dy = y - qy
-                    let d2 = dx * dx + dy * dy
-                    if d2 < best_d2 || (d2 == best_d2 && u < best_idx) {
-                        best_d2 = d2
-                        best_idx = u
-                    }
-                    u = next_p.read(u) as i64
-                }
+                __sp_scan_dyn_cell(head_p, next_p, uxy_p, tbase | (cy << bits) | cx, qx, qy, bp, bp.offset(1))
             } else {
-                var x0 = cx - r
-                var x1 = cx + r
-                if x0 < 0 { x0 = 0 }
-                if x1 > gmax { x1 = gmax }
-                var y_in0 = cy - r + 1
-                var y_in1 = cy + r - 1
-                if y_in0 < 0 { y_in0 = 0 }
-                if y_in1 > gmax { y_in1 = gmax }
-
+                let x0 = __sp_clamp_cell(cx - r, gmax)
+                let x1 = __sp_clamp_cell(cx + r, gmax)
                 if cy - r >= 0 {
                     let row_off = tbase | ((cy - r) << bits)
                     var gx = x0
-                    while gx <= x1 {
-                        let b = row_off | gx
-                        var u = head_p.read(b) as i64
-                        while u >= 0 {
-                            let xy = uxy_p.read(u) as i64
-                            let x = (xy & 65535) - 32768
-                            let y = ((xy >> 16) & 65535) - 32768
-                            let dx = x - qx
-                            let dy = y - qy
-                            let d2 = dx * dx + dy * dy
-                            if d2 < best_d2 || (d2 == best_d2 && u < best_idx) {
-                                best_d2 = d2
-                                best_idx = u
-                            }
-                            u = next_p.read(u) as i64
-                        }
-                        gx = gx + 1
-                    }
+                    while gx <= x1 { __sp_scan_dyn_cell(head_p, next_p, uxy_p, row_off | gx, qx, qy, bp, bp.offset(1)); gx = gx + 1 }
                 }
                 if cy + r <= gmax {
                     let row_off = tbase | ((cy + r) << bits)
                     var gx = x0
-                    while gx <= x1 {
-                        let b = row_off | gx
-                        var u = head_p.read(b) as i64
-                        while u >= 0 {
-                            let xy = uxy_p.read(u) as i64
-                            let x = (xy & 65535) - 32768
-                            let y = ((xy >> 16) & 65535) - 32768
-                            let dx = x - qx
-                            let dy = y - qy
-                            let d2 = dx * dx + dy * dy
-                            if d2 < best_d2 || (d2 == best_d2 && u < best_idx) {
-                                best_d2 = d2
-                                best_idx = u
-                            }
-                            u = next_p.read(u) as i64
-                        }
-                        gx = gx + 1
-                    }
+                    while gx <= x1 { __sp_scan_dyn_cell(head_p, next_p, uxy_p, row_off | gx, qx, qy, bp, bp.offset(1)); gx = gx + 1 }
                 }
                 if cx - r >= 0 || cx + r <= gmax {
-                    var gy = y_in0
-                    while gy <= y_in1 {
+                    var gy = __sp_clamp_cell(cy - r + 1, gmax)
+                    let y1 = __sp_clamp_cell(cy + r - 1, gmax)
+                    while gy <= y1 {
                         let row_off = tbase | (gy << bits)
-                        if cx - r >= 0 {
-                            let b = row_off | (cx - r)
-                            var u = head_p.read(b) as i64
-                            while u >= 0 {
-                                let xy = uxy_p.read(u) as i64
-                                let x = (xy & 65535) - 32768
-                                let y = ((xy >> 16) & 65535) - 32768
-                                let dx = x - qx
-                                let dy = y - qy
-                                let d2 = dx * dx + dy * dy
-                                if d2 < best_d2 || (d2 == best_d2 && u < best_idx) {
-                                    best_d2 = d2
-                                    best_idx = u
-                                }
-                                u = next_p.read(u) as i64
-                            }
-                        }
-                        if cx + r <= gmax {
-                            let b = row_off | (cx + r)
-                            var u = head_p.read(b) as i64
-                            while u >= 0 {
-                                let xy = uxy_p.read(u) as i64
-                                let x = (xy & 65535) - 32768
-                                let y = ((xy >> 16) & 65535) - 32768
-                                let dx = x - qx
-                                let dy = y - qy
-                                let d2 = dx * dx + dy * dy
-                                if d2 < best_d2 || (d2 == best_d2 && u < best_idx) {
-                                    best_d2 = d2
-                                    best_idx = u
-                                }
-                                u = next_p.read(u) as i64
-                            }
-                        }
+                        if cx - r >= 0 { __sp_scan_dyn_cell(head_p, next_p, uxy_p, row_off | (cx - r), qx, qy, bp, bp.offset(1)) }
+                        if cx + r <= gmax { __sp_scan_dyn_cell(head_p, next_p, uxy_p, row_off | (cx + r), qx, qy, bp, bp.offset(1)) }
                         gy = gy + 1
                     }
                 }
             }
             r = r + 1
         }
-        SpatialHit { idx: best_idx, d2: best_d2 }
+        SpatialHit { idx: bp.read(1), d2: bp.read(0) }
     }
 }

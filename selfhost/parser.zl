@@ -1191,13 +1191,6 @@ fn parse_primary(mut p: Parser, mut a: ast.Ast, allow_struct_lit: bool) -> i64 w
             return parse_struct_lit(mut p, mut a, name_sid, line)
         }
         if p_kind(p) == tok.tok_lparen() {
-            if p_has_prefix_cstr(a.pool, name_sid, "gpu_".as_ptr()) {
-                a.needs_metal = 1
-                a.needs_std_runtime = 1
-            } else if p_has_prefix_cstr(a.pool, name_sid, "gguf_".as_ptr()) {
-                a.needs_gguf = 1
-                a.needs_std_runtime = 1
-            }
             let astart = parse_call_args(mut p, mut a)
             let alen = parse_call_args_count(a, astart)
             return ast.ast_add_node(mut a, ast.nk_call(), name_sid, astart, alen, ast.ck_unresolved(), line)
