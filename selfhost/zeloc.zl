@@ -1385,7 +1385,7 @@ fn main() -> i64 with ffi {
             var mi: i64 = 0
             while mi < a.mod_path.len {
                 var slice_ir = rt.buf_new(8192)
-                let n_owned = ir_emit.emit_module_slice_ir(a, mi, mut slice_ir)
+                let n_owned = ir_emit.emit_module_slice_ir(a, mi, is_dev, mut slice_ir)
                 if n_owned == 0 && mi != 0 {
                     rt.buf_free(mut slice_ir)
                     mi = mi + 1
@@ -1423,12 +1423,13 @@ fn main() -> i64 with ffi {
                 mi = mi + 1
             }
 
+            let slice_pipeline = if is_dev { "".as_ptr() } else { pipeline }
             let crc = llvm_c.compile_slices_parallel(
                 miss_ir_ptrs,
                 miss_ir_lens,
                 miss_obj_ptrs,
                 miss_ir_ptrs.len,
-                pipeline,
+                slice_pipeline,
                 cg_level,
             )
             if crc == 0 {

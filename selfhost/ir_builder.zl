@@ -769,7 +769,7 @@ fn emit_ir_header_structs_externs(mut e: Emitter, a: ast.Ast, emit_argv_globals:
 
 fn emit_ir_finalize(mut e: Emitter, a: ast.Ast, emit_main: bool, mut out: RtByteBuf) with ffi {
     if a.needs_std_runtime != 0 && e.used_simd_ir {
-        let simd_arch = if a.target_arch == 0 && a.target_os >= 0 { 0 } else { 1 }
+        let simd_arch = if a.target_os < 0 { 1 } else if a.target_arch == 0 { 0 } else { 2 }
         simd_ir.emit_simd_runtime_ir_for(mut e.fns, simd_arch)
     }
     if a.needs_std_runtime != 0 {
@@ -836,6 +836,8 @@ fn emit_ir_finalize(mut e: Emitter, a: ast.Ast, emit_main: bool, mut out: RtByte
         rt.buf_push_str(mut e.fns, "attributes #0 = { nounwind \"target-cpu\"=\"apple-m4\" \"target-features\"=\"+neon,+crc,+sha2,+aes,+lse,+fullfp16,+dotprod\" }\n")
     } else if a.target_os == 1 && a.target_arch == 0 {
         rt.buf_push_str(mut e.fns, "attributes #0 = { nounwind \"target-features\"=\"+neon,+crc,+sha2,+aes,+lse\" }\n")
+    } else if a.target_os == 1 && a.target_arch == 1 {
+        rt.buf_push_str(mut e.fns, "attributes #0 = { nounwind \"target-features\"=\"+sse4.2,+ssse3,+popcnt,+avx,+avx2,+bmi,+bmi2,+fma,+lzcnt,+pclmul\" }\n")
     } else {
         rt.buf_push_str(mut e.fns, "attributes #0 = { nounwind }\n")
     }

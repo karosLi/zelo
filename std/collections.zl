@@ -37,136 +37,76 @@ impl<T: Ord> BinaryHeap<T> {
         }
         Some(self.data[0])
     }
+    fn sift_down_last(mut self, new_len: i64) {
+        let last = self.data[new_len]
+        var idx: i64 = 0
+        let full_limit = (new_len - 1) >> 2
+        while idx < full_limit {
+            let c0 = (idx << 2) + 1
+            let gc = (c0 << 2) + 1
+            if gc < new_len {
+                __rt_prefetch_vec(self.data, gc)
+                __rt_prefetch_vec(self.data, gc + 8)
+            }
+            let v0 = self.data[c0]
+            let v1 = self.data[c0 + 1]
+            let v2 = self.data[c0 + 2]
+            let v3 = self.data[c0 + 3]
+            let g10 = Ord::cmp(v1, v0) > 0
+            let b01 = if g10 { c0 + 1 } else { c0 }
+            let m01 = if g10 { v1 } else { v0 }
+            let g32 = Ord::cmp(v3, v2) > 0
+            let b23 = if g32 { c0 + 3 } else { c0 + 2 }
+            let m23 = if g32 { v3 } else { v2 }
+            let g23 = Ord::cmp(m23, m01) > 0
+            let best = if g23 { b23 } else { b01 }
+            let best_v = if g23 { m23 } else { m01 }
+            if Ord::cmp(last, best_v) >= 0 {
+                self.data[idx] = last
+                return
+            }
+            self.data[idx] = best_v
+            idx = best
+        }
+        let c0 = (idx << 2) + 1
+        if c0 < new_len {
+            var best = c0
+            var best_v = self.data[c0]
+            let c1 = c0 + 1
+            if c1 < new_len {
+                let v1 = self.data[c1]
+                if Ord::cmp(v1, best_v) > 0 { best = c1; best_v = v1 }
+                let c2 = c0 + 2
+                if c2 < new_len {
+                    let v2 = self.data[c2]
+                    if Ord::cmp(v2, best_v) > 0 { best = c2; best_v = v2 }
+                }
+            }
+            if Ord::cmp(last, best_v) < 0 {
+                self.data[idx] = best_v
+                idx = best
+            }
+        }
+        self.data[idx] = last
+    }
     fn pop_or(mut self, default_val: T) -> T {
-        let dlen = self.data.len()
-        if self.size <= 0 || self.size > dlen {
+        if self.size <= 0 || self.size > self.data.len() {
             return default_val
         }
         let top = self.data[0]
         let new_len = self.size - 1
         self.size = new_len
-        if new_len <= 0 {
-            return top
-        }
-        let last = self.data[new_len]
-        var idx: i64 = 0
-        let full_limit = (new_len - 1) >> 2
-        while idx < full_limit {
-            let c0 = (idx << 2) + 1
-            let gc = (c0 << 2) + 1
-            if gc < new_len {
-                __rt_prefetch_vec(self.data, gc)
-                __rt_prefetch_vec(self.data, gc + 8)
-            }
-            let v0 = self.data[c0]
-            let v1 = self.data[c0 + 1]
-            let v2 = self.data[c0 + 2]
-            let v3 = self.data[c0 + 3]
-            let g10 = Ord::cmp(v1, v0) > 0
-            let b01 = if g10 { c0 + 1 } else { c0 }
-            let m01 = if g10 { v1 } else { v0 }
-            let g32 = Ord::cmp(v3, v2) > 0
-            let b23 = if g32 { c0 + 3 } else { c0 + 2 }
-            let m23 = if g32 { v3 } else { v2 }
-            let g23 = Ord::cmp(m23, m01) > 0
-            let best = if g23 { b23 } else { b01 }
-            let best_v = if g23 { m23 } else { m01 }
-            self.data[idx] = best_v
-            idx = best
-        }
-        let c0 = (idx << 2) + 1
-        if c0 < new_len {
-            var best = c0
-            var best_v = self.data[c0]
-            let c1 = c0 + 1
-            if c1 < new_len {
-                let v1 = self.data[c1]
-                if Ord::cmp(v1, best_v) > 0 { best = c1; best_v = v1 }
-                let c2 = c0 + 2
-                if c2 < new_len {
-                    let v2 = self.data[c2]
-                    if Ord::cmp(v2, best_v) > 0 { best = c2; best_v = v2 }
-                }
-            }
-            self.data[idx] = best_v
-            idx = best
-        }
-        while idx > 0 {
-            let parent = (idx - 1) >> 2
-            let pv = self.data[parent]
-            if Ord::cmp(last, pv) <= 0 {
-                break
-            }
-            self.data[idx] = pv
-            idx = parent
-        }
-        self.data[idx] = last
+        if new_len > 0 { self.sift_down_last(new_len) }
         top
     }
     fn pop(mut self) -> Option<T> {
-        let dlen = self.data.len()
-        if self.size <= 0 || self.size > dlen {
+        if self.size <= 0 || self.size > self.data.len() {
             return None
         }
         let top = self.data[0]
         let new_len = self.size - 1
         self.size = new_len
-        if new_len <= 0 {
-            return Some(top)
-        }
-        let last = self.data[new_len]
-        var idx: i64 = 0
-        let full_limit = (new_len - 1) >> 2
-        while idx < full_limit {
-            let c0 = (idx << 2) + 1
-            let gc = (c0 << 2) + 1
-            if gc < new_len {
-                __rt_prefetch_vec(self.data, gc)
-                __rt_prefetch_vec(self.data, gc + 8)
-            }
-            let v0 = self.data[c0]
-            let v1 = self.data[c0 + 1]
-            let v2 = self.data[c0 + 2]
-            let v3 = self.data[c0 + 3]
-            let g10 = Ord::cmp(v1, v0) > 0
-            let b01 = if g10 { c0 + 1 } else { c0 }
-            let m01 = if g10 { v1 } else { v0 }
-            let g32 = Ord::cmp(v3, v2) > 0
-            let b23 = if g32 { c0 + 3 } else { c0 + 2 }
-            let m23 = if g32 { v3 } else { v2 }
-            let g23 = Ord::cmp(m23, m01) > 0
-            let best = if g23 { b23 } else { b01 }
-            let best_v = if g23 { m23 } else { m01 }
-            self.data[idx] = best_v
-            idx = best
-        }
-        let c0 = (idx << 2) + 1
-        if c0 < new_len {
-            var best = c0
-            var best_v = self.data[c0]
-            let c1 = c0 + 1
-            if c1 < new_len {
-                let v1 = self.data[c1]
-                if Ord::cmp(v1, best_v) > 0 { best = c1; best_v = v1 }
-                let c2 = c0 + 2
-                if c2 < new_len {
-                    let v2 = self.data[c2]
-                    if Ord::cmp(v2, best_v) > 0 { best = c2; best_v = v2 }
-                }
-            }
-            self.data[idx] = best_v
-            idx = best
-        }
-        while idx > 0 {
-            let parent = (idx - 1) >> 2
-            let pv = self.data[parent]
-            if Ord::cmp(last, pv) <= 0 {
-                break
-            }
-            self.data[idx] = pv
-            idx = parent
-        }
-        self.data[idx] = last
+        if new_len > 0 { self.sift_down_last(new_len) }
         Some(top)
     }
 }

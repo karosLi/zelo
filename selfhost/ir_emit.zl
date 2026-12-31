@@ -4176,7 +4176,7 @@ fn emit_module_ir(a: ast.Ast, mut out: RtByteBuf) with ffi {
 
 
 
-fn emit_module_slice_ir(a: ast.Ast, slice_mod: i64, mut out: RtByteBuf) -> i64 with ffi {
+fn emit_module_slice_ir(a: ast.Ast, slice_mod: i64, is_dev: bool, mut out: RtByteBuf) -> i64 with ffi {
     var e = irb.em_new()
     e.track_refs = true
     let has_reach = a.fn_reach.len == a.fn_name.len
@@ -4202,18 +4202,20 @@ fn emit_module_slice_ir(a: ast.Ast, slice_mod: i64, mut out: RtByteBuf) -> i64 w
         oi = oi + 1
     }
     var avail = rt.ibuf_new(32)
-    var ri: i64 = 0
-    while ri < e.ref_fns.len {
-        let cf = rt.ibuf_get(e.ref_fns, ri)
-        if rt.ibuf_get(a.fn_mod, cf) != slice_mod && irb.fn_can_inline_across_mod(a, cf) {
-            rt.ibuf_push(mut avail, cf)
+    if !is_dev {
+        var ri: i64 = 0
+        while ri < e.ref_fns.len {
+            let cf = rt.ibuf_get(e.ref_fns, ri)
+            if rt.ibuf_get(a.fn_mod, cf) != slice_mod && irb.fn_can_inline_across_mod(a, cf) {
+                rt.ibuf_push(mut avail, cf)
+            }
+            ri = ri + 1
         }
-        ri = ri + 1
-    }
-    var ai: i64 = 0
-    while ai < avail.len {
-        emit_fn_def(mut e, a, rt.ibuf_get(avail, ai), "define available_externally ")
-        ai = ai + 1
+        var ai: i64 = 0
+        while ai < avail.len {
+            emit_fn_def(mut e, a, rt.ibuf_get(avail, ai), "define available_externally ")
+            ai = ai + 1
+        }
     }
     var di: i64 = 0
     while di < e.ref_fns.len {

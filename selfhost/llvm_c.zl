@@ -350,21 +350,23 @@ fn compile_ir_to_obj_worker(
         0 as u32,
     )
 
-    let pb_opts = llvm_create_pass_builder_options()
-    let pass_err = llvm_run_passes(module, pass_pipeline, tm, pb_opts)
-    llvm_dispose_pass_builder_options(pb_opts)
-    if !pass_err.is_null() {
-        let em = llvm_get_error_message(pass_err)
-        print_err_msg("zeloc: LLVMRunPasses failed: ".as_ptr(), em)
-        if !em.is_null() { llvm_dispose_error_message(em) }
-        llvm_dispose_target_machine(tm)
-        llvm_dispose_message(triple)
-        llvm_dispose_message(cpu)
-        llvm_dispose_message(feat)
-        llvm_dispose_module(module)
-        llvm_context_dispose(ctx)
-        rt.buf_free(mut slots)
-        return 1
+    if rt.cstr_len(pass_pipeline) > 0 {
+        let pb_opts = llvm_create_pass_builder_options()
+        let pass_err = llvm_run_passes(module, pass_pipeline, tm, pb_opts)
+        llvm_dispose_pass_builder_options(pb_opts)
+        if !pass_err.is_null() {
+            let em = llvm_get_error_message(pass_err)
+            print_err_msg("zeloc: LLVMRunPasses failed: ".as_ptr(), em)
+            if !em.is_null() { llvm_dispose_error_message(em) }
+            llvm_dispose_target_machine(tm)
+            llvm_dispose_message(triple)
+            llvm_dispose_message(cpu)
+            llvm_dispose_message(feat)
+            llvm_dispose_module(module)
+            llvm_context_dispose(ctx)
+            rt.buf_free(mut slots)
+            return 1
+        }
     }
 
     pp_err.write(0, MutPtr<u8>::null())
@@ -458,21 +460,23 @@ fn compile_ir_to_buf_for_triple(
         0 as u32,
     )
 
-    let pb_opts = llvm_create_pass_builder_options()
-    let pass_err = llvm_run_passes(module, pass_pipeline, tm, pb_opts)
-    llvm_dispose_pass_builder_options(pb_opts)
-    if !pass_err.is_null() {
-        let em = llvm_get_error_message(pass_err)
-        print_err_msg("zeloc: LLVMRunPasses failed: ".as_ptr(), em)
-        if !em.is_null() { llvm_dispose_error_message(em) }
-        llvm_dispose_target_machine(tm)
-        if !triple_own.is_null() { llvm_dispose_message(triple_own) }
-        if !cpu_own.is_null() { llvm_dispose_message(cpu_own) }
-        if !feat_own.is_null() { llvm_dispose_message(feat_own) }
-        llvm_dispose_module(module)
-        llvm_context_dispose(ctx)
-        rt.buf_free(mut slots)
-        return 1
+    if rt.cstr_len(pass_pipeline) > 0 {
+        let pb_opts = llvm_create_pass_builder_options()
+        let pass_err = llvm_run_passes(module, pass_pipeline, tm, pb_opts)
+        llvm_dispose_pass_builder_options(pb_opts)
+        if !pass_err.is_null() {
+            let em = llvm_get_error_message(pass_err)
+            print_err_msg("zeloc: LLVMRunPasses failed: ".as_ptr(), em)
+            if !em.is_null() { llvm_dispose_error_message(em) }
+            llvm_dispose_target_machine(tm)
+            if !triple_own.is_null() { llvm_dispose_message(triple_own) }
+            if !cpu_own.is_null() { llvm_dispose_message(cpu_own) }
+            if !feat_own.is_null() { llvm_dispose_message(feat_own) }
+            llvm_dispose_module(module)
+            llvm_context_dispose(ctx)
+            rt.buf_free(mut slots)
+            return 1
+        }
     }
 
     pp_err.write(0, MutPtr<u8>::null())

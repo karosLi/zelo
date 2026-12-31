@@ -572,7 +572,7 @@ fn __zl_vec_alloc(byte_cap: i64) -> MutPtr<u8> {
             var i: i64 = cnt - 1
             while i >= 0 {
                 let c_cap = vc.read(1 + i * 2 + 1)
-                if c_cap >= byte_cap && (byte_cap >= 4096 || c_cap <= 16384) {
+                if c_cap >= byte_cap && c_cap <= byte_cap * 2 {
                     let p = MutPtr<u8>::from_addr(vc.read(1 + i * 2) as u64)
                     let last = cnt - 1
                     if i < last {
@@ -586,7 +586,7 @@ fn __zl_vec_alloc(byte_cap: i64) -> MutPtr<u8> {
             }
         }
     }
-    if byte_cap >= 256 && byte_cap <= 4194304 {
+    if byte_cap >= 16384 && byte_cap <= 16777216 {
         let aligned_cap = (byte_cap + 16383) & (-16384)
         let p = __zl_c_aligned_alloc(16384 as u64, aligned_cap as u64)
         if !p.is_null() {
@@ -612,7 +612,7 @@ fn __zl_vec_alloc_zeroed(byte_cap: i64) -> MutPtr<u8> {
             var i: i64 = cnt - 1
             while i >= 0 {
                 let c_cap = vc.read(1 + i * 2 + 1)
-                if c_cap >= byte_cap && (byte_cap >= 4096 || c_cap <= 16384) {
+                if c_cap >= byte_cap && c_cap <= byte_cap * 2 {
                     let p = MutPtr<u8>::from_addr(vc.read(1 + i * 2) as u64)
                     let last = cnt - 1
                     if i < last {
@@ -627,7 +627,7 @@ fn __zl_vec_alloc_zeroed(byte_cap: i64) -> MutPtr<u8> {
             }
         }
     }
-    if byte_cap >= 256 && byte_cap <= 4194304 {
+    if byte_cap >= 16384 && byte_cap <= 16777216 {
         let aligned_cap = (byte_cap + 16383) & (-16384)
         let ap = __zl_c_aligned_alloc(16384 as u64, aligned_cap as u64)
         if !ap.is_null() {
@@ -699,18 +699,25 @@ fn __zl_vec_drop_cap(ptr: MutPtr<u8>, byte_cap: i64) {
         let vc = __zl_hw_vcache_ptr()
         if !vc.is_null() {
             let cnt = vc.read(0)
-            if cnt < 4 {
+            if cnt < 7 {
                 vc.write(1 + cnt * 2, ptr.addr() as i64)
                 vc.write(1 + cnt * 2 + 1, byte_cap)
                 vc.write(0, cnt + 1)
                 return
             }
-            let old_p = MutPtr<u8>::from_addr(vc.read(1) as u64)
-            if !old_p.is_null() {
-                __zl_c_free(old_p)
+            var ev: i64 = 0
+            var min_c = vc.read(2)
+            var j: i64 = 1
+            while j < 7 {
+                let cj = vc.read(1 + j * 2 + 1)
+                if cj < min_c { min_c = cj; ev = j }
+                j = j + 1
             }
-            vc.write(1, ptr.addr() as i64)
-            vc.write(2, byte_cap)
+            if byte_cap < min_c { ev = 0 }
+            let old_p = MutPtr<u8>::from_addr(vc.read(1 + ev * 2) as u64)
+            if !old_p.is_null() { __zl_c_free(old_p) }
+            vc.write(1 + ev * 2, ptr.addr() as i64)
+            vc.write(1 + ev * 2 + 1, byte_cap)
             return
         }
     }
@@ -724,8 +731,8 @@ fn __zl_vec_drop_cap(ptr: MutPtr<u8>, byte_cap: i64) {
 
 struct ZlSwissMap {
     ctrl: MutPtr<u8>,
-    keys: MutPtr<i64>,
-    vals: MutPtr<i64>,
+    kv: MutPtr<i64>,
+    slab_bytes: i64,
     cap: i64,
     len: i64,
     tombstones: i64,
@@ -734,19 +741,17 @@ struct ZlSwissMap {
 @trusted_rt
 fn __zl_map_with_cap_i64(init_cap: i64) -> MutPtr<ZlSwissMap> {
     var cap: i64 = 16
-    while cap < init_cap {
-        cap = cap * 2
-    }
-    let ctrl = __zl_vec_alloc(cap + 16)
+    while cap < init_cap { cap = cap * 2 }
+    let slab_bytes = cap * 17 + 16
+    let slab = __zl_vec_alloc(slab_bytes)
+    let ctrl = slab.offset(cap * 16)
     let _ = __zl_c_memset(ctrl, 128 as i32, (cap + 16) as u64)
-    let keys = MutPtr<i64>::cast(__zl_vec_alloc(cap * 8))
-    let vals = MutPtr<i64>::cast(__zl_vec_alloc(cap * 8))
     let raw = __zl_c_malloc(48 as u64)
     let p = MutPtr<MutPtr<u8>>::cast(raw)
-    p.write(0, ctrl)
-    p.write(1, MutPtr<u8>::cast(keys))
-    p.write(2, MutPtr<u8>::cast(vals))
     let pi = MutPtr<i64>::cast(raw)
+    p.write(0, ctrl)
+    p.write(1, slab)
+    pi.write(2, slab_bytes)
     pi.write(3, cap)
     pi.write(4, 0)
     pi.write(5, 0)
@@ -754,9 +759,7 @@ fn __zl_map_with_cap_i64(init_cap: i64) -> MutPtr<ZlSwissMap> {
 }
 
 @trusted_rt
-fn __zl_map_new_i64() -> MutPtr<ZlSwissMap> {
-    __zl_map_with_cap_i64(16)
-}
+fn __zl_map_new_i64() -> MutPtr<ZlSwissMap> { __zl_map_with_cap_i64(16) }
 
 @trusted_rt
 fn __zl_map_len(m: Ptr<ZlSwissMap>) -> i64 {
@@ -778,7 +781,8 @@ fn __zl_map_clear(m: MutPtr<ZlSwissMap>) {
 fn __zl_map_drop(m: MutPtr<ZlSwissMap>) {
     if m.is_null() { return }
     let pp = MutPtr<MutPtr<u8>>::cast(MutPtr<u8>::cast(m))
-    __zl_vec_drop(pp.read(0)); __zl_vec_drop(pp.read(1)); __zl_vec_drop(pp.read(2))
+    let pi = MutPtr<i64>::cast(MutPtr<u8>::cast(m))
+    __zl_vec_drop_cap(pp.read(1), pi.read(2))
     __zl_c_free(MutPtr<u8>::cast(m))
 }
 
@@ -787,31 +791,27 @@ fn __zl_map_rehash_i64(m: MutPtr<ZlSwissMap>, new_cap: i64) {
     let pp = MutPtr<MutPtr<u8>>::cast(MutPtr<u8>::cast(m))
     let pi = MutPtr<i64>::cast(MutPtr<u8>::cast(m))
     let old_ctrl = pp.read(0)
-    let old_keys = MutPtr<i64>::cast(pp.read(1))
-    let old_vals = MutPtr<i64>::cast(pp.read(2))
+    let old_slab = pp.read(1)
+    let old_kv = MutPtr<i64>::cast(old_slab)
+    let old_bytes = pi.read(2)
     let old_cap = pi.read(3)
-
-    let nm = __zl_map_with_cap_i64(new_cap)
-    let npp = MutPtr<MutPtr<u8>>::cast(MutPtr<u8>::cast(nm))
-    let npi = MutPtr<i64>::cast(MutPtr<u8>::cast(nm))
-    let nctrl = npp.read(0)
-    let nkeys = MutPtr<i64>::cast(npp.read(1))
-    let nvals = MutPtr<i64>::cast(npp.read(2))
-    let ncap = npi.read(3)
+    var ncap: i64 = 16
+    while ncap < new_cap { ncap = ncap * 2 }
+    let nbytes = ncap * 17 + 16
+    let nslab = __zl_vec_alloc(nbytes)
+    let nctrl = nslab.offset(ncap * 16)
+    let nkv = MutPtr<i64>::cast(nslab)
+    let _ = __zl_c_memset(nctrl, 128 as i32, (ncap + 16) as u64)
     let nmask = ncap - 1
-    pp.write(0, nctrl)
-    pp.write(1, MutPtr<u8>::cast(nkeys))
-    pp.write(2, MutPtr<u8>::cast(nvals))
-    pi.write(3, ncap)
-    pi.write(5, 0)
-    __zl_c_free(MutPtr<u8>::cast(nm))
+    pp.write(0, nctrl); pp.write(1, nslab)
+    pi.write(2, nbytes); pi.write(3, ncap); pi.write(5, 0)
     var nlen: i64 = 0
     var i: i64 = 0
     while i < old_cap {
         let cb = (old_ctrl.read(i) as i64) & 255
         if cb < 128 {
-            let k = old_keys.read(i)
-            let v = old_vals.read(i)
+            let k = old_kv.read(i * 2)
+            let v = old_kv.read(i * 2 + 1)
             let h = __zl_map_hash_i64(k)
             let h2 = ((h >> 57) & 127) as u8
             var g = h & (nmask & (-16))
@@ -822,8 +822,7 @@ fn __zl_map_rehash_i64(m: MutPtr<ZlSwissMap>, new_cap: i64) {
                     let idx = (g + __zl_hw_ctz64(em)) & nmask
                     nctrl.write(idx, h2)
                     if idx < 16 { nctrl.write(idx + ncap, h2) }
-                    nkeys.write(idx, k)
-                    nvals.write(idx, v)
+                    nkv.write(idx * 2, k); nkv.write(idx * 2 + 1, v)
                     nlen = nlen + 1
                     break
                 }
@@ -834,9 +833,7 @@ fn __zl_map_rehash_i64(m: MutPtr<ZlSwissMap>, new_cap: i64) {
         i = i + 1
     }
     pi.write(4, nlen)
-    __zl_vec_drop(old_ctrl)
-    __zl_vec_drop(MutPtr<u8>::cast(old_keys))
-    __zl_vec_drop(MutPtr<u8>::cast(old_vals))
+    __zl_vec_drop_cap(old_slab, old_bytes)
 }
 
 @trusted_rt
@@ -853,14 +850,13 @@ fn __zl_map_insert_i64(m: MutPtr<ZlSwissMap>, key: i64, val: i64) {
     let cap = pi.read(3)
     let len = pi.read(4)
     let tombs = pi.read(5)
-    if (len + tombs + 1) * 32 >= cap * 31 {
-        let ncap = if len * 16 >= cap * 13 { cap * 2 } else { cap }
+    if (len + tombs + 1) * 8 >= cap * 7 {
+        let ncap = if len * 4 >= cap * 3 { cap * 2 } else { cap }
         __zl_map_rehash_i64(m, ncap)
     }
     let pp = MutPtr<MutPtr<u8>>::cast(MutPtr<u8>::cast(m))
     let ctrl = pp.read(0)
-    let keys = MutPtr<i64>::cast(pp.read(1))
-    let vals = MutPtr<i64>::cast(pp.read(2))
+    let kv = MutPtr<i64>::cast(pp.read(1))
     let ncap = pi.read(3)
     let mask = ncap - 1
     let h = __zl_map_hash_i64(key)
@@ -872,12 +868,8 @@ fn __zl_map_insert_i64(m: MutPtr<ZlSwissMap>, key: i64, val: i64) {
     while true {
         var mm = __zl_hw_swiss_match16(ctrl.as_const().offset(g), h2 as i64)
         while mm != 0 {
-            let bit = __zl_hw_ctz64(mm)
-            let idx = (g + bit) & mask
-            if keys.read(idx) == key {
-                vals.write(idx, val)
-                return
-            }
+            let idx = (g + __zl_hw_ctz64(mm)) & mask
+            if kv.read(idx * 2) == key { kv.write(idx * 2 + 1, val); return }
             mm = mm & (mm - 1)
         }
         if has_tombs && first_del < 0 {
@@ -890,8 +882,7 @@ fn __zl_map_insert_i64(m: MutPtr<ZlSwissMap>, key: i64, val: i64) {
             let dst = if first_del >= 0 { first_del } else { idx }
             ctrl.write(dst, h2)
             if dst < 16 { ctrl.write(ncap + dst, h2) }
-            keys.write(dst, key)
-            vals.write(dst, val)
+            kv.write(dst * 2, key); kv.write(dst * 2 + 1, val)
             pi.write(4, pi.read(4) + 1)
             if first_del >= 0 { pi.write(5, pi.read(5) - 1) }
             return
@@ -908,7 +899,7 @@ fn __zl_map_find_slot_i64(m: Ptr<ZlSwissMap>, key: i64) -> i64 {
     let pi = Ptr<i64>::cast(Ptr<u8>::cast(m))
     let cap = pi.read(3)
     let ctrl = pp.read(0).as_const()
-    let keys = Ptr<i64>::cast(pp.read(1).as_const())
+    let kv = Ptr<i64>::cast(pp.read(1).as_const())
     let mask = cap - 1
     let h = __zl_map_hash_i64(key)
     let h2 = (h >> 57) & 127
@@ -918,9 +909,8 @@ fn __zl_map_find_slot_i64(m: Ptr<ZlSwissMap>, key: i64) -> i64 {
     while probes < cap {
         var mm = __zl_hw_swiss_match16(ctrl.offset(g), h2)
         while mm != 0 {
-            let bit = __zl_hw_ctz64(mm)
-            let idx = (g + bit) & mask
-            if keys.read(idx) == key { return idx }
+            let idx = (g + __zl_hw_ctz64(mm)) & mask
+            if kv.read(idx * 2) == key { return idx }
             mm = mm & (mm - 1)
         }
         if __zl_hw_swiss_match16(ctrl.offset(g), 128) != 0 { return -1 }
@@ -936,7 +926,7 @@ fn __zl_map_get_or_i64(m: Ptr<ZlSwissMap>, key: i64, def: i64) -> i64 {
     let slot = __zl_map_find_slot_i64(m, key)
     if slot < 0 { return def }
     let pp = Ptr<MutPtr<u8>>::cast(Ptr<u8>::cast(m))
-    Ptr<i64>::cast(pp.read(2).as_const()).read(slot)
+    Ptr<i64>::cast(pp.read(1).as_const()).read(slot * 2 + 1)
 }
 
 @trusted_rt
@@ -1009,12 +999,9 @@ fn __rt_empty_u8_slice() -> Slice<u8> {
 @trusted_rt
 fn __rt_str_to_u8_vec(s: str) -> Vec<u8> {
     let n = str_len(s)
-    var v = Vec<u8>::zeroed(n)
-    var i: i64 = 0
-    while i < n {
-        v[i] = (str_byte_at(s, i) & 255) as u8
-        i = i + 1
-    }
+    var v = Vec<u8>::with_capacity(n)
+    if n > 0 { let _ = __zl_c_memcpy(v.as_mut_ptr(), s.as_ptr(), n as u64) }
+    v.set_len(n)
     v
 }
 
