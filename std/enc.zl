@@ -121,18 +121,19 @@ fn std_enc__hex_nibble(ch: i64) -> i64 {
     -1
 }
 
+@trusted_rt
 fn std_enc__hex_encode(data: Slice<u8>) -> str {
-    var out = ""
     let n = data.len()
+    if n <= 0 { return "" }
+    let lut = "0123456789abcdef".as_ptr()
+    let sp = data.as_ptr()
+    let out = __zl_str_alloc_with_len(n * 2)
     for i in 0..n {
-        let bv = data[i] as i64
-        let hi = (bv >> 4) & 15
-        let lo = bv & 15
-        let chi = if hi < 10 { 48 + hi } else { 87 + hi }
-        let clo = if lo < 10 { 48 + lo } else { 87 + lo }
-        out = out + str_from_byte(chi) + str_from_byte(clo)
+        let bv = (sp.read(i) as i64) & 255
+        out.write(i * 2, lut.read((bv >> 4) & 15))
+        out.write(i * 2 + 1, lut.read(bv & 15))
     }
-    out
+    str_from_ptr(out.as_const())
 }
 
 fn std_enc__hex_decode(s: str) -> Vec<u8> {

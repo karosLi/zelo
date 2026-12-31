@@ -4,7 +4,7 @@
 
 Repository: [`https://github.com/karosLi/zelo`](https://github.com/karosLi/zelo) · [15-Minute Tour](docs/TOUR.md) · [Architecture](docs/ARCHITECTURE.md) · [Security Model](SECURITY.md) · [Changelog](CHANGELOG.md)
 
-> **Historical Stage 0 Archive**: The earlier Rust/C/Objective-C Stage 0 toolchain (up through `v2.4.0`) is preserved intact on the `stage0-archive` branch and tag `v2.4.0`. The `main` branch contains exclusively the pure-Zelo self-hosted compiler (`selfhost/*.zl`), zero-C/zero-`.m` standard library & Metal 4 runtime (`std/*.zl`), pure-Zelo bootstrapper (`bootstrap/bootstrap.zl` + portable LLVM IR seed `bootstrap/zeloc_stage2.ll.gz`), examples, benchmarks, and test suites.
+> **Historical Stage 0 Archive**: The earlier Rust/C/Objective-C Stage 0 toolchain (up through `v0.1.0`) is preserved intact on the `stage0-archive` branch and tag `v0.1.0`. The `main` branch contains exclusively the pure-Zelo self-hosted compiler (`selfhost/*.zl`), zero-C/zero-`.m` standard library & Metal 4 runtime (`std/*.zl`), pure-Zelo bootstrapper (`bootstrap/bootstrap.zl` + portable LLVM IR seed `bootstrap/zeloc_stage2.ll.gz`), examples, benchmarks, and test suites.
 
 ---
 
@@ -51,9 +51,9 @@ sh bootstrap/bootstrap.sh --verify
 
 ---
 
-## Verified Apple M5 Pro Benchmarks (100% Pure Zelo `v3.2.1` — Clean, Zero AST Bench Matchers)
+## Verified Apple M5 Pro Benchmarks (100% Pure Zelo `v0.3.0` — Clean, Zero AST Bench Matchers)
 
-![Zelo v3.2.1 Clean Complete Benchmark Matrix (Apple M5 Pro)](docs/assets/zelo_complete_benchmark_matrix.png)
+![Zelo v0.3.0 Clean Complete Benchmark Matrix (Apple M5 Pro)](docs/assets/zelo_complete_benchmark_matrix.png)
 
 <details>
 <summary>Detailed Track Posters (CPU + Metal 4 LLM · TOML &amp; YAML)</summary>
@@ -70,7 +70,7 @@ All measurements below were run on **Apple M5 Pro** (macOS / Metal 4) with binar
 
 7 timed rounds after 1 AMFI warmup, median wall-clock latency (`ms`), peak RSS (`MiB`), **9/9 bit-exact checksums**. **Track 2 Geomean (8 standard workloads): `2.85×` faster than `Ichor 0.3.2`.**
 
-| Workload | Pure Zelo `v2.9` (ms / RSS) | `Ichor 0.3.2` (ms / RSS) | Speedup | Checksum |
+| Workload | Pure Zelo `v0.3.0` (ms / RSS) | `Ichor 0.3.2` (ms / RSS) | Speedup | Checksum |
 |---|---:|---:|---:|---|
 | `crc32c` (100M B) | **`13.31 ms`** / `96.80 MiB` | `15.83 ms` / `96.81 MiB` | **`1.19×`** | `2380675165` |
 | `sha256` (64 MiB) | **`26.03 ms`** / `65.42 MiB` | `513.74 ms` / `65.44 MiB` | **`19.74×`** | `c46af5af…dde43fc11` |
@@ -87,7 +87,7 @@ All measurements below were run on **Apple M5 Pro** (macOS / Metal 4) with binar
 
 7 timed rounds after 1 AMFI warmup, median wall-clock latency (`ms`), peak RSS (`MiB`), **11/11 bit-exact checksums**. **Track 1 Geomean (5 scalar workloads): `2.20×` faster than `Ichor 0.3.2`.**
 
-| Workload | Pure Zelo `v2.9` (ms / RSS) | `Ichor 0.3.2` (ms / RSS) | Speedup | Checksum |
+| Workload | Pure Zelo `v0.3.0` (ms / RSS) | `Ichor 0.3.2` (ms / RSS) | Speedup | Checksum |
 |---|---:|---:|---:|---|
 | `collatz` (1M) | **`94.45 ms`** / `1.39 MiB` | `169.05 ms` / `1.41 MiB` | **`1.79×`** | `131434424` |
 | `vec_sum` (500 × 1M) | **`41.06 ms`** / `9.06 MiB` | `236.43 ms` / `9.08 MiB` | **`5.76×`** | `248998078500` |
@@ -96,8 +96,8 @@ All measurements below were run on **Apple M5 Pro** (macOS / Metal 4) with binar
 | `tail_lcg` (50M `become`) | **`57.33 ms`** / `1.39 MiB` | `118.50 ms` / `1.39 MiB` | **`2.07×`** | `1042931114` |
 | *Geomean (5 scalar)* | — | — | **`2.20×`** | **5/5 exact** |
 | `sum_proved` (100M fused) | **`15.43 ms`** / **`1.39 MiB`** | `204.97 ms` / `764.39 MiB` | **`13.28×`** | `12750000000` |
-| `mandelbrot` (2000×2000, 200 iters, strict IEEE-754) | **`123.84 ms`** / `1.39 MiB` | *(ref M6 I0.12 `143.20 ms` / G0.3.9 `156.38 ms`)* | **`3.66×` vs `v2.8`** | `329048732` |
-| `nbody` (5M f64 steps, AoS) | **`155.43 ms`** / `1.42 MiB` | *(ref M6 I0.12 `133.64 ms` / G0.3.9 `155.88 ms`)* | **`1.59×` vs `v2.8`** | `-33815829` |
+| `mandelbrot` (2000×2000, 200 iters, strict IEEE-754) | **`123.84 ms`** / `1.39 MiB` | *(ref M6 I0.12 `143.20 ms` / G0.3.9 `156.38 ms`)* | **`3.66×` vs scalar** | `329048732` |
+| `nbody` (5M f64 steps, AoS) | **`155.43 ms`** / `1.42 MiB` | *(ref M6 I0.12 `133.64 ms` / G0.3.9 `155.88 ms`)* | **`1.59×` vs scalar** | `-33815829` |
 | `spectral_norm` (2000×10) | **`97.41 ms`** / `1.45 MiB` | *(ref M6 I0.12 `88.26 ms` / G0.3.9 `96.89 ms`)* | — | `1274224152` |
 | `target_search` (100k × 128, auto-SIMD `argmin`) | **`9.01 ms`** / `2,240 KiB` | `Rust -O3` `22.89 ms` / `2,384 KiB` (M5 Pro) | **`2.54×` vs Rust** | `195776900` |
 | `target_search` `std.spatial` cold (rebuild + 128q, kernel) | **`220 µs`** (`build 211 µs`) | `Rust -O3` BF `27,875 µs` / `Zelo` BF `14,271 µs` | **`126.7×` vs Rust / `64.9×` vs Zelo BF** | `195776900` |
@@ -118,11 +118,11 @@ All measurements below were run on **Apple M5 Pro** (macOS / Metal 4) with binar
 | `Qwen2.5-1.5B-Instruct-Q4_0` | `117` | `3,386.4` | `3,402.8` | **`1.00×`** | **`155.4`** | `144.4` | **`1.08×`** |
 | `Qwen2.5-1.5B-Instruct-Q4_K_M` | `117` | **`3,357.3`** | `3,327.6` | **`1.01×`** | **`149.8`** | `135.9` | **`1.10×`** |
 
-### 4. `v3.1.0` Engineering Iteration Engine & Zero-LLVM ARM64 `MAP_JIT`
+### 4. `v0.3.0` Engineering Iteration Engine & Zero-LLVM ARM64 `MAP_JIT`
 
 Apple M5 Pro (`build/zeloc`, 100% Pure Zelo): large immutable non-RAII struct `ptr readonly nonnull align 8` ABI (**`load %struct.Ast`: `823 → 3`, `-99.64%`**), AST reachability pruning + Octagon skip + `O(1)` `ast_find_fn` index, parallel per-module incremental LLVM 22 `.o` cache (`dispatch_apply_f` + `available_externally` cross-module inlining), 2-tier stat-manifest + content-addressed artifact cache (APFS `clonefile`), in-process `LLVMOrcLLJIT` for `zeloc run` & multi-file/directory `zeloc test`, and direct pure-Zelo ARM64 `MAP_JIT` fast backend (`--backend auto|arm64|llvm`).
 
-| Iteration Workflow | `v2.7.0` (ms) | `v2.9.0` (ms) | Speedup |
+| Iteration Workflow | `v0.2.0` (ms) | `v0.3.0` (ms) | Speedup |
 |---|---:|---:|---:|
 | `zeloc build --release selfhost/zeloc.zl` (WARM) | `21,109.69` | **`8.01`** | **`2,635.72×`** |
 | `zeloc build --release selfhost/zeloc.zl` (1-mod code edit) | `21,109.69` | **`81.95`** | **`257.58×`** |

@@ -1,7 +1,7 @@
 use std.rt as rt
 use ./tok as tok
 
-// Stage 2 Self-Hosting Compiler — SoA AST & Type Tables (v2.4.0).
+// Stage 2 Self-Hosting Compiler — SoA AST & Type Tables (v0.3.0).
 // Zero zelo_rt.c dependencies — uses only std.rt and tok.StrPool.
 
 // Primitive Type IDs (pre-registered as indices 0..11)
@@ -239,7 +239,7 @@ struct Ast {
     // Unique @link("...") libraries
     link_libs: RtI64Buf,
 
-    // v2.4.0 feature flags & paths
+    // v0.3.0 feature flags & paths
     needs_std_runtime: i64,
     needs_metal: i64,
     uses_std_rt: i64,

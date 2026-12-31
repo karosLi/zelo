@@ -301,7 +301,7 @@ zelo lsp                                     # Start Language Server for VS Code
 
 ---
 
-## 11. Higher-Order Stream Fusion, SIMD/Static Regex & Algebraic Effects (`v1.7.0`–`v1.8.0`)
+## 11. Higher-Order Stream Fusion, SIMD/Static Regex & Algebraic Effects (`v0.3.0`)
 
 - **Zero-Alloc Stream Fusion**: Chain `.iter()` / `.bytes()` / `0..n` with `.map`, `.filter`, `.skip`, `.take`, `.enumerate`, `.inspect` into `.fold`, `.sum`, `.count`, `.min_or`, `.max_or`, `.any`, `.all`, `.for_each`, `.collect`, or multi-core `.par_sum`/`.par_count`/`.par_min`/`.par_max`. HIR deforestation eliminates intermediate `Vec` allocations and feeds closed-form loop detection.
 - **NEON SIMD Regex & Compile-Time Static Regex DFAs (`std.regex`)**: Constant regex patterns compile directly at Zelo compile time into pure HIR byte DFAs (`crates/zelo-opt/src/static_regex.rs`) with byte-range compression and single-byte prefilters; dynamic patterns run on ARM64 NEON Teddy/two-byte prefiltered Byte-DFA + parallel `mmap` line scanning.

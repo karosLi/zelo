@@ -2,7 +2,7 @@ use std.rt as rt
 use ./tok as tok
 use ./ast as ast
 
-// Stage 2 Self-Hosting Semantic Analyzer & Capability Firewall (v2.4.0).
+// Stage 2 Self-Hosting Semantic Analyzer & Capability Firewall (v0.3.0).
 // - Resolves types, struct field indices, module alias calls, impl methods,
 //   Vec/Slice/Map methods, indexing/slicing, f-strings, and builtin Ptr/str methods.
 // - Enforces mutability (E0204) and `with ffi` capability firewall (E0401).

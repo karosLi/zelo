@@ -1,4 +1,4 @@
-// Sidra-direction showcase in Zelo v1.7.0:
+// Sidra-direction showcase in Zelo v0.3.0:
 // Zero `while`, zero heap closures, pure algebraic effects + fused higher-order streams.
 // Compiles natively in ~5 ms via Direct ARM64 Mach-O (`--dev`) and LLVM 22 (`--release`).
 

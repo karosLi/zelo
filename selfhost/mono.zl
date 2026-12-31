@@ -2,7 +2,7 @@ use std.rt as rt
 use ./tok as tok
 use ./ast as ast
 
-// Stage 2 Self-Hosting Iterative Worklist AST Monomorphizer (v2.4.0).
+// Stage 2 Self-Hosting Iterative Worklist AST Monomorphizer (v0.3.0).
 // Runs between parser and sema. O(1) early-return when no generics are used.
 
 fn has_any_generic_activity(a: ast.Ast) -> bool with ffi {

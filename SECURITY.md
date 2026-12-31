@@ -4,7 +4,7 @@ Zelo (`karosLi/zelo`) is engineered as a **memory-safe, race-free, capability-sa
 
 ---
 
-## Defense-in-Depth Guarantees (Zelo v1.3)
+## Defense-in-Depth Guarantees (Zelo v0.3.0)
 
 ### 1. Memory & Arithmetic Safety (Dual-Backend Soundness)
 - **Miné Octagon/DBM Static Verification & 64-Bit Stride Overflow Guards**: Proves 1D/2D/3D array/view bounds (`Vec`, `Slice`, `table`, `std.tensor::View2D`/`View3D`) and non-zero divisors statically (`E0501` / `E0502`), enforcing 64-bit signed non-overflow guards (`guard_requires_mul_overflow` & `i128` product upper-bound gating) on strided index products (`r * cols + c`, `(i * d1 + j) * d2 + k`) and invalidating struct sub-paths (`v.*`, `$len(v.*)`) on mutation.

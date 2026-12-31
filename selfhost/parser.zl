@@ -2,7 +2,7 @@ use std.rt as rt
 use ./tok as tok
 use ./ast as ast
 
-// Stage 2 Self-Hosting Recursive-Descent Parser & Module Loader (v2.4.0).
+// Stage 2 Self-Hosting Recursive-Descent Parser & Module Loader (v0.3.0).
 // Supports `use std.<mod> [as <alias>]`, `use ./<stem> as <alias>`, generics,
 // impl blocks, Vec/Slice/Map, indexing/slicing, turbofish, f"...", assert, gpu for.
 

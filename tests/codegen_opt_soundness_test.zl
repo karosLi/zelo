@@ -111,3 +111,62 @@ fn test_general_early_drop_and_branchless_assign() -> i64 {
     if acc != -4096 { return 1 }
     0
 }
+
+@trusted_rt
+fn write_i64_slot(p: MutPtr<i64>, i: i64, v: i64) {
+    p.write(i, v)
+}
+
+fn test_tls_vcache_multithread_par_for() -> i64 {
+    let n: i64 = 4096
+    var results = Vec<i64>::zeroed(n)
+    let rp = results.as_mut_ptr()
+    par for i in 0..n {
+        var v = Vec<i64>::with_capacity(64)
+        for j in 0..64 { v.push(i + j) }
+        var s: i64 = 0
+        for j in 0..64 { s += v[j] }
+        write_i64_slot(rp, i, s)
+    }
+    for i in 0..n {
+        let expected = i * 64 + 2016
+        if results[i] != expected { return 1 + i }
+    }
+    0
+}
+
+fn test_linear_hex_and_json_string_builders() -> i64 {
+    // 1. O(N) hex_encode / hex_decode roundtrip on 4096 bytes (8192 hex chars)
+    let n: i64 = 4096
+    var src = Vec<u8>::zeroed(n)
+    for i in 0..n { src[i] = ((i * 73 + 19) & 255) as u8 }
+    let hex = enc.hex_encode(src[0..n])
+    if str_len(hex) != n * 2 { return 1 }
+    let dec = enc.hex_decode(hex)
+    if dec.len() != n { return 2 }
+    for i in 0..n { if dec[i] != src[i] { return 3 } }
+
+    // 2. O(N) json_escape on 4096-byte string with special characters
+    var raw = Vec<u8>::zeroed(n + 1)
+    for i in 0..n {
+        let m = i & 3
+        if m == 0 { raw[i] = 34 as u8 }
+        else if m == 1 { raw[i] = 92 as u8 }
+        else if m == 2 { raw[i] = 10 as u8 }
+        else { raw[i] = 9 as u8 }
+    }
+    raw[n] = 0 as u8
+    let s_raw = str_from_ptr(raw.as_ptr())
+    let esc = json.escape(s_raw)
+    if str_len(esc) != n * 2 { return 4 }
+
+    // 3. O(N) json unescape & stringify roundtrip with escaped quotes/newlines
+    let payload = "{\"msg\":\"a\\\"b\\nc\\u0041\",\"n\":42,\"arr\":[true,false,null,\"hi\"]}"
+    let doc = json.parse(payload)
+    if !doc.is_valid() { return 5 }
+    if doc.get_str("msg") != "a\"b\ncA" { return 6 }
+    let ser = doc.stringify()
+    let reparsed = json.parse(ser)
+    if !reparsed.is_valid() || reparsed.get_str("msg") != "a\"b\ncA" || reparsed.get_i64("n") != 42 { return 7 }
+    0
+}
