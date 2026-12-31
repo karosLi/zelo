@@ -18,6 +18,9 @@ extern "C" fn __zl_c_free(p: MutPtr<u8>)
 @link_name("posix_memalign")
 extern "C" fn __zl_c_posix_memalign(out: MutPtr<MutPtr<u8>>, align: u64, sz: u64) -> i32
 
+@link_name("aligned_alloc")
+extern "C" fn __zl_c_aligned_alloc(alignment: u64, size: u64) -> MutPtr<u8>
+
 @link_name("memcpy")
 extern "C" fn __zl_c_memcpy(dst: MutPtr<u8>, src: Ptr<u8>, n: u64) -> MutPtr<u8>
 
@@ -587,13 +590,8 @@ fn __zl_vec_alloc(byte_cap: i64) -> MutPtr<u8> {
     }
     if byte_cap >= 256 {
         let aligned_cap = (byte_cap + 16383) & (-16384)
-        let out_raw = __zl_c_malloc(8 as u64)
-        let out = MutPtr<MutPtr<u8>>::cast(out_raw)
-        out.write(0, MutPtr<u8>::null())
-        let rc = __zl_c_posix_memalign(out, 16384 as u64, aligned_cap as u64)
-        let p = out.read(0)
-        __zl_c_free(out_raw)
-        if rc == (0 as i32) && !p.is_null() {
+        let p = __zl_c_aligned_alloc(16384 as u64, aligned_cap as u64)
+        if !p.is_null() {
             return p
         }
     }
@@ -631,22 +629,10 @@ fn __zl_vec_alloc_zeroed(byte_cap: i64) -> MutPtr<u8> {
             }
         }
     }
-    if byte_cap >= 256 {
+    if byte_cap >= 256 && byte_cap <= 4194304 {
         let aligned_cap = (byte_cap + 16383) & (-16384)
-        if byte_cap >= 16384 {
-            let p = __zl_c_calloc(1 as u64, aligned_cap as u64)
-            if !p.is_null() && (p.addr() & (16383 as u64)) == (0 as u64) {
-                return p
-            }
-            if !p.is_null() { __zl_c_free(p) }
-        }
-        let out_raw = __zl_c_malloc(8 as u64)
-        let out = MutPtr<MutPtr<u8>>::cast(out_raw)
-        out.write(0, MutPtr<u8>::null())
-        let rc = __zl_c_posix_memalign(out, 16384 as u64, aligned_cap as u64)
-        let ap = out.read(0)
-        __zl_c_free(out_raw)
-        if rc == (0 as i32) && !ap.is_null() {
+        let ap = __zl_c_aligned_alloc(16384 as u64, aligned_cap as u64)
+        if !ap.is_null() {
             let _ = __zl_c_memset(ap, 0 as i32, byte_cap as u64)
             return ap
         }
@@ -3019,25 +3005,6 @@ fn fs_read_u8_slice(path: str, byte_offset: i64, count: i64) -> Vec<u8> with fs.
     if count <= 0 || byte_offset < 0 { return Vec<u8>::new() }
     let fd = __zl_c_open(path.as_ptr(), 0 as i32)
     if fd < (0 as i32) { return Vec<u8>::new() }
-    if byte_offset == 0 && count >= 65536 {
-        let fsz = __zl_c_lseek(fd, 0, 2 as i32)
-        if fsz == count {
-            let map = __zl_c_mmap(MutPtr<u8>::null(), count as u64, 1 as i32, 2 as i32, fd, 0)
-            let _ = __zl_c_close(fd)
-            if !map.is_null() && (map.addr() as i64) != -1 {
-                let _ = __zl_c_madvise(map, count as u64, 3 as i32)
-                let box = __zl_c_malloc(24 as u64)
-                let ip = MutPtr<i64>::cast(box)
-                ip.write(0, map.addr() as i64)
-                ip.write(1, count)
-                ip.write(2, 0 - count)
-                let v = Ptr<Vec<u8> >::cast(box.as_const()).read(0)
-                __zl_c_free(box)
-                return v
-            }
-            return fs_read_u8_all(path)
-        }
-    }
     let _ = __zl_c_lseek(fd, byte_offset, 0 as i32)
     var out = Vec<u8>::with_capacity(count)
     var off: i64 = 0

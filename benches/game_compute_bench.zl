@@ -1,0 +1,239 @@
+// benches/game_compute_bench.zl — 100% Pure-Zelo Game Compute Kernel Benchmarks.
+// Compares unmodified Auto-SIMD brute-force `target_search` against exact
+// `std.spatial` uniform grids (`SpatialGrid2D` & `DynamicGrid2D`) with exact
+// checksum verification and perturbed anti-cheat checks, plus `obj_pool`.
+// Run: ./build/zeloc run --release benches/game_compute_bench.zl
+
+use std.spatial as spatial
+
+fn bf_target_search(packed: Vec<i64>, qx_arr: Vec<i64>, qy_arr: Vec<i64>, qt_arr: Vec<i64>) -> i64 {
+    let n = packed.len()
+    let qn = qx_arr.len()
+    var chk: i64 = 0
+    for q in 0..qn {
+        let qx = qx_arr[q]
+        let qy = qy_arr[q]
+        let enemy = qt_arr[q]
+        var best_d2: i64 = 9223372036854775807
+        var best_idx: i64 = -1
+        for i in 0..n {
+            let row = packed[i]
+            let hp = (row >> 40) & 255
+            let team = (row >> 32) & 255
+            if hp > 0 && team == enemy {
+                let x = (row & 65535) - 32768
+                let y = ((row >> 16) & 65535) - 32768
+                let dx = x - qx
+                let dy = y - qy
+                let d2 = dx * dx + dy * dy
+                if d2 < best_d2 {
+                    best_d2 = d2
+                    best_idx = i
+                }
+            }
+        }
+        chk = chk + best_idx * 31 + (best_d2 & 65535)
+    }
+    chk
+}
+
+fn spatial_queries(g: spatial.SpatialGrid2D, qx_arr: Vec<i64>, qy_arr: Vec<i64>, qt_arr: Vec<i64>) -> i64 {
+    let qn = qx_arr.len()
+    var chk: i64 = 0
+    for q in 0..qn {
+        let h = g.query_packed(qx_arr[q], qy_arr[q], qt_arr[q])
+        chk = chk + h.idx * 31 + (h.d2 & 65535)
+    }
+    chk
+}
+
+fn spatial_queries_shifted(g: spatial.SpatialGrid2D, qx_arr: Vec<i64>, qy_arr: Vec<i64>, qt_arr: Vec<i64>, shift: i64) -> i64 {
+    let qn = qx_arr.len()
+    var chk: i64 = 0
+    for q in 0..qn {
+        let h = g.query_packed(qx_arr[q] + shift, qy_arr[q] - shift, qt_arr[q])
+        chk = chk + h.idx * 31 + (h.d2 & 65535)
+    }
+    chk
+}
+
+fn dynamic_queries(dg: spatial.DynamicGrid2D, qx_arr: Vec<i64>, qy_arr: Vec<i64>, qt_arr: Vec<i64>) -> i64 {
+    let qn = qx_arr.len()
+    var chk: i64 = 0
+    for q in 0..qn {
+        let h = dg.query_packed(qx_arr[q], qy_arr[q], qt_arr[q])
+        chk = chk + h.idx * 31 + (h.d2 & 65535)
+    }
+    chk
+}
+
+fn run_obj_pool() -> i64 {
+    let n: i64 = 100000
+    let ops: i64 = 1000000
+    var val = Vec<i64>::with_capacity(n)
+    var gen = Vec<u32>::with_capacity(n)
+    var state: u64 = 88172645463325252 as u64
+    for i in 0..n {
+        val.push(i * 3 + 7)
+        gen.push(1 as u32)
+    }
+    var acc: i64 = 0
+    for k in 0..ops {
+        state = state * (6364136223846793005 as u64) + (1442695040888963407 as u64)
+        let idx = ((state >> (33 as u64)) as i64) % n
+        let old = val[idx]
+        let g = gen[idx]
+        let next_g = g + (1 as u32)
+        let next_v = (old ^ (k * 131 + 17)) + ((next_g as i64) & 255)
+        gen.set(idx, next_g)
+        val.set(idx, next_v)
+        acc = acc + (next_v & 65535)
+    }
+    for i in 0..n {
+        acc = acc + (val[i] & 255) + (gen[i] as i64)
+    }
+    acc
+}
+
+fn main() -> i64 with io, clock {
+    let n: i64 = 100000
+    let qn: i64 = 128
+    var packed = Vec<i64>::with_capacity(n)
+    var qx_arr = Vec<i64>::with_capacity(qn)
+    var qy_arr = Vec<i64>::with_capacity(qn)
+    var qt_arr = Vec<i64>::with_capacity(qn)
+    var state: u64 = 12345678901234567 as u64
+    for i in 0..n {
+        state = state * (6364136223846793005 as u64) + (1442695040888963407 as u64)
+        let x = (((state >> (16 as u64)) & (65535 as u64)) as i64) - 32768
+        let y = (((state >> (32 as u64)) & (65535 as u64)) as i64) - 32768
+        let team = ((state >> (48 as u64)) & (3 as u64)) as i64
+        let hp = ((state >> (50 as u64)) & (255 as u64)) as i64
+        packed.push(spatial.pack_unit(x, y, team, hp))
+    }
+    for q in 0..qn {
+        state = state * (6364136223846793005 as u64) + (1442695040888963407 as u64)
+        qx_arr.push((((state >> (16 as u64)) & (65535 as u64)) as i64) - 32768)
+        qy_arr.push((((state >> (32 as u64)) & (65535 as u64)) as i64) - 32768)
+        qt_arr.push(((state >> (48 as u64)) & (3 as u64)) as i64)
+    }
+
+    // 1. Brute-force Auto-SIMD target_search (100k x 128)
+    let _wbf = bf_target_search(packed, qx_arr, qy_arr, qt_arr)
+    let t0 = clock_ns()
+    let bf_chk = bf_target_search(packed, qx_arr, qy_arr, qt_arr)
+    let t1 = clock_ns()
+    let bf_us = (t1 - t0) / 1000
+    if bf_chk != 195776900 {
+        println_str(f"FAIL bf_chk={bf_chk}")
+        return 1
+    }
+    println_str(f"target_search_bf(100k x 128): {bf_us} us (chk={bf_chk})")
+
+    // 2. SpatialGrid2D cold rebuild + 128 queries
+    var g = spatial.grid_i16(4, 6, n)
+    g.rebuild_packed(packed[0..n])
+    let tb0 = clock_ns()
+    for rep in 0..20 {
+        g.rebuild_packed(packed[0..n])
+    }
+    let tb1 = clock_ns()
+    let build_us = (tb1 - tb0) / 20000
+
+    let gchk = spatial_queries(g, qx_arr, qy_arr, qt_arr)
+    if gchk != 195776900 {
+        println_str(f"FAIL spatial_chk={gchk}")
+        return 2
+    }
+    var gacc: i64 = 0
+    let tq0 = clock_ns()
+    for rep in 0..1000 {
+        gacc = gacc + spatial_queries_shifted(g, qx_arr, qy_arr, qt_arr, (rep & 31) - 16)
+    }
+    let tq1 = clock_ns()
+    let query_ns = (tq1 - tq0) / 1000
+    let query_us = (query_ns + 500) / 1000
+    let q_speedup = (bf_us * 1000) / (if query_ns > 0 { query_ns } else { 1 })
+    let cold_total_us = build_us + query_us
+    let cold_speedup = bf_us / (if cold_total_us > 0 { cold_total_us } else { 1 })
+    println_str(f"spatial_cold(rebuild+128q): {cold_total_us} us (build={build_us} us, query={query_ns} ns, {cold_speedup}x vs bf, chk={gchk})")
+    println_str(f"spatial_query_only(128q): {query_ns} ns ({q_speedup}x vs bf, acc={gacc})")
+
+    // 3. DynamicGrid2D incremental frame (1,000 units moved + 128 queries)
+    var dg = spatial.dynamic_grid_i16(4, 6, n)
+    dg.reset_from_packed(packed[0..n])
+    var m_idx = Vec<i64>::with_capacity(1000)
+    var m_row = Vec<i64>::with_capacity(1000)
+    var ms: u64 = 314159265358979 as u64
+    for m in 0..1000 {
+        ms = ms * (6364136223846793005 as u64) + (1442695040888963407 as u64)
+        let idx = ((ms >> (33 as u64)) as i64) % n
+        let x = (((ms >> (16 as u64)) & (65535 as u64)) as i64) - 32768
+        let y = (((ms >> (32 as u64)) & (65535 as u64)) as i64) - 32768
+        let team = ((ms >> (48 as u64)) & (3 as u64)) as i64
+        let hp = if (m % 10) == 0 { 0 } else { 100 }
+        let row = spatial.pack_unit(x, y, team, hp)
+        m_idx.push(idx)
+        m_row.push(row)
+        packed.set(idx, row)
+    }
+    let dyn_ref_chk = bf_target_search(packed, qx_arr, qy_arr, qt_arr)
+    let td0 = clock_ns()
+    for m in 0..1000 {
+        dg.upsert_packed(m_idx[m], m_row[m])
+    }
+    let dchk = dynamic_queries(dg, qx_arr, qy_arr, qt_arr)
+    let td1 = clock_ns()
+    let dyn_us = (td1 - td0) / 1000
+    if dchk != dyn_ref_chk {
+        println_str(f"FAIL dynamic_chk={dchk} != {dyn_ref_chk}")
+        return 3
+    }
+    let dyn_speedup = bf_us / (if dyn_us > 0 { dyn_us } else { 1 })
+    println_str(f"dynamic_frame(1k move+128q): {dyn_us} us ({dyn_speedup}x vs bf, chk={dchk})")
+
+    // 4. Perturbed Anti-Cheat (77,777 units x 193 queries)
+    let pn: i64 = 77777
+    let pq: i64 = 193
+    var ppacked = Vec<i64>::with_capacity(pn)
+    var pqx = Vec<i64>::with_capacity(pq)
+    var pqy = Vec<i64>::with_capacity(pq)
+    var pqt = Vec<i64>::with_capacity(pq)
+    var ps: u64 = 555666777888999 as u64
+    for i in 0..pn {
+        ps = ps * (6364136223846793005 as u64) + (1442695040888963407 as u64)
+        let x = (((ps >> (16 as u64)) & (65535 as u64)) as i64) - 32768
+        let y = (((ps >> (32 as u64)) & (65535 as u64)) as i64) - 32768
+        let team = ((ps >> (48 as u64)) & (3 as u64)) as i64
+        let hp = ((ps >> (50 as u64)) & (255 as u64)) as i64
+        ppacked.push(spatial.pack_unit(x, y, team, hp))
+    }
+    for q in 0..pq {
+        ps = ps * (6364136223846793005 as u64) + (1442695040888963407 as u64)
+        pqx.push((((ps >> (16 as u64)) & (65535 as u64)) as i64) - 32768)
+        pqy.push((((ps >> (32 as u64)) & (65535 as u64)) as i64) - 32768)
+        pqt.push(((ps >> (48 as u64)) & (3 as u64)) as i64)
+    }
+    var pg = spatial.grid_i16(4, 6, pn)
+    pg.rebuild_packed(ppacked[0..pn])
+    let p_bf = bf_target_search(ppacked, pqx, pqy, pqt)
+    let p_sp = spatial_queries(pg, pqx, pqy, pqt)
+    if p_bf != p_sp {
+        println_str(f"FAIL perturbed {p_sp} != {p_bf}")
+        return 4
+    }
+    println_str(f"perturbed_anticheat(77777 x 193): PASS (chk={p_sp})")
+
+    // 5. obj_pool (100k pool x 1M RMW ops)
+    let _wop = run_obj_pool()
+    let to0 = clock_ns()
+    let op_chk = run_obj_pool()
+    let to1 = clock_ns()
+    let op_us = (to1 - to0) / 1000
+    if op_chk != 32774307521 {
+        println_str(f"FAIL obj_pool_chk={op_chk}")
+        return 5
+    }
+    println_str(f"obj_pool(100k x 1M ops): {op_us} us (chk={op_chk})")
+    0
+}

@@ -14,7 +14,8 @@ Repository: [`https://github.com/karosLi/zelo`](https://github.com/karosLi/zelo)
   - Lexer, parser, generics monomorphizer (`mono.zl`), semantic checker (`sema.zl`), Antoine Miné Octagon DBM static bounds/contract verifier (`verify.zl`), LLVM 22 IR emitter (`ir_emit.zl`), ARM64 NEON/Crypto/CRC32C intrinsic emitter (`simd_ir.zl`), MSL kernel emitter (`msl_emit.zl`), direct Wasm32 binary emitter (`wasm_emit.zl`), direct ARM64 `MAP_JIT` fast runner (`arm64_emit.zl`, `--backend auto|arm64|llvm`), and `zeloc fmt`/`test` (`tools.zl`).
   - Verified **three-stage byte-for-byte fixed point**: `Stage-2 (build/zeloc) == Stage-3 (build/s3/zeloc)`.
 - **Zero-C CPU Runtime & Stdlib (`std/*.zl`)**:
-  - Hardware-accelerated pure-Zelo `std/runtime.zl` (16 KiB VM-page-aligned allocator, O(1)-header `str`, 16B-aligned NEON SwissTable `Map`, CRC32C, SHA-256, RFC 4648 Base64, JSON tape parser, sort, POSIX fs, CLI `arg_*`, `clock_gettime`, `-lm` math prelude, and Darwin POSIX socket HTTP/1.1 + SSE server/client).
+  - Hardware-accelerated pure-Zelo `std/runtime.zl` (16 KiB VM-page-aligned `aligned_alloc` allocator, O(1)-header `str`, 16B-aligned NEON SwissTable `Map`, CRC32C, SHA-256, RFC 4648 Base64, JSON tape parser, sort, POSIX fs, CLI `arg_*`, `clock_gettime`, `-lm` math prelude, and Darwin POSIX socket HTTP/1.1 + SSE server/client).
+  - Exact 2D uniform-grid spatial index (`std/spatial.zl`: `SpatialGrid2D` `u32`/`u64` CSR + `DynamicGrid2D` O(1)-update intrusive linked list with exact smallest-index tie-breaking).
   - Pure-Zelo `mmap` GGUF v2/v3 loader (`std/gguf_rt.zl`) supporting `F32`, `F16`, `BF16`, `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q8_0`, `Q4_K`, `Q6_K` and direct BPE tokenizer loading.
 - **Zero-`.m` Apple Silicon Metal 4 GPU Engine (`std/metal.zl` + `std/metal_msl.zl`)**:
   - Direct Objective-C runtime ABI (`sel_registerName`, `objc_getClass`, typed `objc_msgSend`) with 16-slot `MTLLibrary` cache, 256-slot PSO cache, persistent `MTLCommandBuffer` / `MTLComputeCommandEncoder` batching, 64-slot zero-copy 16 KiB `newBufferWithBytesNoCopy:` cache, and embedded Metal 4 MSL kernels (`mpp::matmul2d`, fused SRAM-MPP GGUF prefill, FlashAttention GQA, quantized GEMV, RMSNorm, RoPE, SwiGLU, Argmax, EmbedOne).
@@ -86,7 +87,10 @@ All measurements below were run on **Apple M5 Pro** (macOS / Metal 4) with binar
 | `nbody` (5M f64 steps, AoS) | **`155.43 ms`** / `1.42 MiB` | *(ref M6 I0.12 `133.64 ms` / G0.3.9 `155.88 ms`)* | **`1.59×` vs `v2.8`** | `-33815829` |
 | `spectral_norm` (2000×10) | **`97.41 ms`** / `1.45 MiB` | *(ref M6 I0.12 `88.26 ms` / G0.3.9 `96.89 ms`)* | — | `1274224152` |
 | `target_search` (100k × 128, auto-SIMD `argmin`) | **`9.01 ms`** / `2,240 KiB` | `Rust -O3` `22.89 ms` / `2,384 KiB` (M5 Pro) | **`2.54×` vs Rust** | `195776900` |
-| `obj_pool` (100k pool, 1M ops) | `3.70 ms` / **`2,640 KiB`** | `Rust -O3` `3.47 ms` / `2,800 KiB` (M5 Pro) | `-5.7%` RSS | `32774307521` |
+| `target_search` `std.spatial` cold (rebuild + 128q, kernel) | **`220 µs`** (`build 211 µs`) | `Rust -O3` BF `27,875 µs` / `Zelo` BF `14,271 µs` | **`126.7×` vs Rust / `64.9×` vs Zelo BF** | `195776900` |
+| `target_search` `std.spatial` dynamic (1k move + 128q, kernel) | **`117 µs`** | `Rust -O3` BF `27,875 µs` / `Zelo` BF `14,271 µs` | **`238.2×` vs Rust / `122.0×` vs Zelo BF** | `194584692` |
+| `target_search` `std.spatial` query-only (128q, kernel) | **`10.6 µs`** | `Rust -O3` BF `27,875 µs` / `Zelo` BF `14,271 µs` | **`2,626.0×` vs Rust / `1,344.4×` vs Zelo BF** | `195776900` |
+| `obj_pool` (100k pool, 1M ops, paired ABBA*) | **`5.68 ms`** / **`2,621 KiB`** | `Rust -O3` `5.89 ms` / `2,796 KiB` (M5 Pro) | **`1.04×` faster, `-6.3%` RSS** | `32774307521` |
 
 ### 3. Apple Silicon Metal 4 GGUF LLM Inference vs `llama.cpp` (`llama-bench -ngl 99`)
 

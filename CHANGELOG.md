@@ -8,6 +8,25 @@ All notable changes to **Zelo** (`karosLi/zelo`) are documented in this file.
 
 ---
 
+## [2.10.0] - 2026-12-31
+
+### Exact `std.spatial` (`126.7×–2,626.0×` Game Target Search), `Vec` Fill Vectorizer & `aligned_alloc`
+
+- **Exact 2D Spatial Index (`std/spatial.zl`, `tests/spatial_test.zl`, `benches/game_compute_bench.zl`)**:
+  - Added pure-Zelo `SpatialGrid2D` (`u32` CSR + single 64-bit packed `entries` and arbitrary `i64` SoA modes) and `DynamicGrid2D` (O(1) intrusive doubly-linked cell lists for moving units) with strict Chebyshev perimeter expanding-ring pruning and exact smallest-index tie-breaking.
+  - Apple M5 Pro paired benchmark (un-hoisted, exact checksums `195776900` / `194584692`, perturbed `77777×193` anti-cheat PASS):
+    - `target_search` cold rebuild + 128q: **`220 µs`** (**`126.7×` faster than `Rust -O3` brute-force `27,875 µs`**, **`64.9×` vs Zelo brute-force `14,271 µs`**).
+    - `target_search` dynamic frame (1,000 moves + 128q): **`117 µs`** (**`238.2×` vs `Rust -O3`**, **`122.0×` vs Zelo brute-force**).
+    - `target_search` frame-resident query-only (128q): **`10.6 µs`** (**`2,626.0×` vs `Rust -O3`**, **`1,344.4×` vs Zelo brute-force**).
+- **Compiler & Runtime (`std/runtime.zl`, `selfhost/verify.zl`, `selfhost/ir_emit.zl`)**:
+  - Replaced `malloc(8)+posix_memalign+free` box with direct `aligned_alloc(16384, ...)`, capped eager zero-fill alignment at `4 MiB` so large buffers use kernel demand-zero `calloc`, and removed the `fs_read_u8_slice` `mmap` shortcut.
+  - Extended Octagon `oct_expr_u31_max` for unsigned shifts/masks (`u64 >> 33`, `& 0xffffffff`) and `oct_expr_is_nonneg`.
+  - Widened `try_emit_for_argmin_i64` block-filter size from `32` to `128`, and added `try_emit_for_vec_fill` pre-sized `Vec::push` loop vectorizer (`!llvm.loop !0` with exact fallback).
+  - Paired ABBA `obj_pool` (100k × 1M RMW ops, `32774307521`): **`5.684 ms / 2,621 KiB`** vs `Rust -O3` **`5.894 ms / 2,796 KiB`** (**`1.04×` faster, `-6.3%` RSS**).
+- **Self-Host & Tests**: **`Stage-2 == Stage-3` byte-for-byte fixed point verified**; **`31/31` tests PASS** (dev `--no-cache`, release `--no-cache`, and `2/2` `--backend arm64`).
+
+---
+
 ## [2.9.0] - 2026-12-31
 
 ### Strict IEEE-754 SIMD, 32-Wide Block-Filter `argmin`, Lazy Byte-DFA Regex, Metal 4 `Q8_1` Decode & Pure-Zelo ARM64 `MAP_JIT`

@@ -650,7 +650,7 @@ fn main() -> i64 with ffi {
     }
     let cmd = rt.argv_cstr(1)
     if cstr_eq(cmd, "--version".as_ptr()) || cstr_eq(cmd, "-V".as_ptr()) {
-        rt.println_s("zeloc 2.9.0 (stage2 pure-zelo self-hosted, arm64-map-jit, lazy-dfa-regex, strict-ieee754-simd, block-filter-argmin, metal4-q8_1-msl, octagon-dbm, llvm-22, wasm32)")
+        rt.println_s("zeloc 2.10.0 (stage2 pure-zelo self-hosted, std-spatial-2d, arm64-map-jit, lazy-dfa-regex, strict-ieee754-simd, block-filter-argmin, metal4-q8_1-msl, octagon-dbm, llvm-22, wasm32)")
         return 0
     }
 

@@ -792,6 +792,7 @@ fn collect_mutated_vars(a: ast.Ast, nid: i64, mut out_sids: RtI64Buf) with ffi {
 
 fn oct_expr_is_nonneg(o: Oct, a: ast.Ast, nid: i64) -> bool with ffi {
     if nid < 0 { return false }
+    if oct_expr_u31_max(o, a, nid, 0) >= 0 { return true }
     let ae = extract_aff(a, nid)
     if oct_prove_nonneg_aff(o, ae) { return true }
     let k = rt.ibuf_get(a.nk, nid)
@@ -821,6 +822,23 @@ fn oct_var_u31_max(o: Oct, sid: i64) -> i64 with ffi {
     hi
 }
 
+fn oct_const_nonneg_int(a: ast.Ast, nid: i64) -> i64 with ffi {
+    if nid < 0 { return -1 }
+    let k = rt.ibuf_get(a.nk, nid)
+    if k == ast.nk_int() {
+        let v = rt.ibuf_get(a.na, nid)
+        return if v >= 0 { v } else { -1 }
+    }
+    if k == ast.nk_cast() {
+        let sub = rt.ibuf_get(a.na, nid)
+        if sub >= 0 && rt.ibuf_get(a.nk, sub) == ast.nk_int() {
+            let v = rt.ibuf_get(a.na, sub)
+            return if v >= 0 { v } else { -1 }
+        }
+    }
+    -1
+}
+
 fn oct_expr_u31_max(o: Oct, a: ast.Ast, nid: i64, depth: i64) -> i64 with ffi {
     if nid < 0 || depth > 16 { return -1 }
     let k = rt.ibuf_get(a.nk, nid)
@@ -835,12 +853,15 @@ fn oct_expr_u31_max(o: Oct, a: ast.Ast, nid: i64, depth: i64) -> i64 with ffi {
     }
     if k == ast.nk_cast() {
         let tgt = rt.ibuf_get(a.nb, nid)
-        if tgt == ast.ty_u8() { return 255 }
         let sub = rt.ibuf_get(a.na, nid)
         let sty = rt.ibuf_get(a.ntype, sub)
-        if sty == ast.ty_u8() { return 255 }
+        if tgt == ast.ty_u8() || sty == ast.ty_u8() { return 255 }
+        let su = oct_expr_u31_max(o, a, sub, depth + 1)
+        if su >= 0 && (tgt == ast.ty_i64() || tgt == ast.ty_u64() || tgt == ast.ty_i32() || tgt == ast.ty_u32()) {
+            return su
+        }
         if sty == ast.ty_u32() || sty == ast.ty_u64() { return -1 }
-        return oct_expr_u31_max(o, a, sub, depth + 1)
+        return su
     }
     if k == ast.nk_binary() {
         let op = rt.ibuf_get(a.na, nid)
@@ -871,11 +892,23 @@ fn oct_expr_u31_max(o: Oct, a: ast.Ast, nid: i64, depth: i64) -> i64 with ffi {
         }
         if op == ast.bop_bitand() {
             if u1 >= 0 && u2 >= 0 { return if u1 < u2 { u1 } else { u2 } }
+            let c1 = oct_const_nonneg_int(a, lhs)
+            let c2 = oct_const_nonneg_int(a, rhs)
+            if c2 >= 0 && c2 <= 2147483647 { return c2 }
+            if c1 >= 0 && c1 <= 2147483647 { return c1 }
             if u1 >= 0 { return u1 }
             if u2 >= 0 { return u2 }
             return -1
         }
         if op == ast.bop_shr() {
+            let lty = rt.ibuf_get(a.ntype, lhs)
+            let sc = oct_const_nonneg_int(a, rhs)
+            if lty == ast.ty_u64() && sc >= 33 && sc <= 63 {
+                return ((1 as i64) << (64 - sc)) - 1
+            }
+            if lty == ast.ty_u32() && sc >= 1 && sc <= 31 {
+                return ((1 as i64) << (32 - sc)) - 1
+            }
             if u1 >= 0 && oct_expr_is_nonneg(o, a, rhs) { return u1 }
             return -1
         }

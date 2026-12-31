@@ -1,0 +1,203 @@
+use std.spatial as spatial
+
+fn bf_nearest_packed(packed: Vec<i64>, qx: i64, qy: i64, enemy: i64) -> spatial.SpatialHit {
+    var best_d2: i64 = 9223372036854775807
+    var best_idx: i64 = -1
+    let n = packed.len()
+    for i in 0..n {
+        let row = packed[i]
+        let hp = (row >> 40) & 255
+        let team = (row >> 32) & 255
+        if hp > 0 && team == enemy {
+            let x = (row & 65535) - 32768
+            let y = ((row >> 16) & 65535) - 32768
+            let dx = x - qx
+            let dy = y - qy
+            let d2 = dx * dx + dy * dy
+            if d2 < best_d2 {
+                best_d2 = d2
+                best_idx = i
+            }
+        }
+    }
+    SpatialHit { idx: best_idx, d2: best_d2 }
+}
+
+fn bf_nearest_soa(xs: Vec<i64>, ys: Vec<i64>, teams: Vec<u8>, hps: Vec<u8>, qx: i64, qy: i64, enemy: i64) -> spatial.SpatialHit {
+    var best_d2: i64 = 9223372036854775807
+    var best_idx: i64 = -1
+    let n = xs.len()
+    for i in 0..n {
+        if ((hps[i] as i64) & 255) > 0 && ((teams[i] as i64) & 255) == enemy {
+            let dx = xs[i] - qx
+            let dy = ys[i] - qy
+            let d2 = dx * dx + dy * dy
+            if d2 < best_d2 {
+                best_d2 = d2
+                best_idx = i
+            }
+        }
+    }
+    SpatialHit { idx: best_idx, d2: best_d2 }
+}
+
+fn test_spatial_exact_10k_parity() -> i64 {
+    let n: i64 = 10000
+    var packed = Vec<i64>::with_capacity(n)
+    var state: u64 = 987654321012345 as u64
+    for i in 0..n {
+        state = state * (6364136223846793005 as u64) + (1442695040888963407 as u64)
+        let x = (((state >> (16 as u64)) & (65535 as u64)) as i64) - 32768
+        let y = (((state >> (32 as u64)) & (65535 as u64)) as i64) - 32768
+        let team = ((state >> (48 as u64)) & (3 as u64)) as i64
+        let hp = if (i % 7) == 0 { 0 } else { ((state >> (50 as u64)) & (255 as u64)) as i64 }
+        packed.push(spatial.pack_unit(x, y, team, hp))
+    }
+    var g = spatial.grid_i16(4, 6, n)
+    g.rebuild_packed(packed[0..n])
+    for q in 0..64 {
+        state = state * (6364136223846793005 as u64) + (1442695040888963407 as u64)
+        let qx = (((state >> (16 as u64)) & (65535 as u64)) as i64) - 32768
+        let qy = (((state >> (32 as u64)) & (65535 as u64)) as i64) - 32768
+        let enemy = ((state >> (48 as u64)) & (3 as u64)) as i64
+        let gh = g.query_packed(qx, qy, enemy)
+        let bh = bf_nearest_packed(packed, qx, qy, enemy)
+        if gh.idx != bh.idx || gh.d2 != bh.d2 {
+            return 1000 + q
+        }
+    }
+    0
+}
+
+fn test_spatial_ties_oob_empty_and_soa() -> i64 {
+    // Equidistant tie-breaking across distinct grid cells (must return smallest index = 0)
+    var packed = Vec<i64>::new()
+    packed.push(spatial.pack_unit(1024, 0, 1, 50))   // idx 0, d2 = 1024^2
+    packed.push(spatial.pack_unit(-1024, 0, 1, 50))  // idx 1, d2 = 1024^2
+    packed.push(spatial.pack_unit(0, 1024, 1, 50))   // idx 2, d2 = 1024^2
+    packed.push(spatial.pack_unit(0, -1024, 1, 50))  // idx 3, d2 = 1024^2
+    packed.push(spatial.pack_unit(-30000, 30000, 2, 100)) // far-corner single unit for team 2
+    packed.push(spatial.pack_unit(0, 0, 3, 0))       // dead unit on team 3
+
+    var g = spatial.grid_i16(4, 6, 16)
+    g.rebuild_packed(packed[0..packed.len()])
+
+    let t1 = g.query_packed(0, 0, 1)
+    if t1.idx != 0 || t1.d2 != 1048576 { return 1 }
+
+    // Empty team 3 (only dead unit)
+    let t3 = g.query_packed(0, 0, 3)
+    if t3.idx != -1 { return 2 }
+
+    // Out-of-bounds queries + single far-corner unit
+    let oob1 = g.query_packed(-90000, 85000, 2)
+    let bf1 = bf_nearest_packed(packed, -90000, 85000, 2)
+    if oob1.idx != bf1.idx || oob1.d2 != bf1.d2 { return 3 }
+
+    // Large arbitrary SoA coordinates (outside i16 range)
+    var xs = Vec<i64>::with_capacity(64)
+    var ys = Vec<i64>::with_capacity(64)
+    var teams = Vec<u8>::with_capacity(64)
+    var hps = Vec<u8>::with_capacity(64)
+    var s: u64 = 42424242 as u64
+    for i in 0..64 {
+        s = s * (6364136223846793005 as u64) + (1442695040888963407 as u64)
+        let x = ((((s >> (20 as u64)) & (16777215 as u64)) as i64) - 8388608) * 10
+        let y = ((((s >> (30 as u64)) & (16777215 as u64)) as i64) - 8388608) * 10
+        xs.push(x)
+        ys.push(y)
+        teams.push(((i & 3) as u8))
+        hps.push((if (i % 5) == 0 { 0 } else { 10 }) as u8)
+    }
+    var gs = spatial.grid_soa(4, 4, 64)
+    gs.rebuild_soa(xs[0..64], ys[0..64], teams[0..64], hps[0..64])
+    for q in 0..16 {
+        s = s * (6364136223846793005 as u64) + (1442695040888963407 as u64)
+        let qx = ((((s >> (20 as u64)) & (16777215 as u64)) as i64) - 8388608) * 10
+        let qy = ((((s >> (30 as u64)) & (16777215 as u64)) as i64) - 8388608) * 10
+        let enemy = (q & 3)
+        let gh = gs.query_soa(qx, qy, enemy)
+        let bh = bf_nearest_soa(xs, ys, teams, hps, qx, qy, enemy)
+        if gh.idx != bh.idx || gh.d2 != bh.d2 { return 100 + q }
+    }
+    0
+}
+
+fn test_dynamic_grid_incremental() -> i64 {
+    let n: i64 = 2000
+    var packed = Vec<i64>::with_capacity(n)
+    var s: u64 = 777777777 as u64
+    for i in 0..n {
+        s = s * (6364136223846793005 as u64) + (1442695040888963407 as u64)
+        let x = (((s >> (16 as u64)) & (65535 as u64)) as i64) - 32768
+        let y = (((s >> (32 as u64)) & (65535 as u64)) as i64) - 32768
+        let team = ((s >> (48 as u64)) & (3 as u64)) as i64
+        let hp = ((s >> (50 as u64)) & (255 as u64)) as i64
+        packed.push(spatial.pack_unit(x, y, team, hp))
+    }
+    var dg = spatial.dynamic_grid_i16(4, 6, n)
+    dg.reset_from_packed(packed[0..n])
+
+    // 200 dynamic moves, kills, and respawns
+    for m in 0..200 {
+        s = s * (6364136223846793005 as u64) + (1442695040888963407 as u64)
+        let idx = ((s >> (33 as u64)) as i64) % n
+        if (m % 5) == 0 {
+            let dead = spatial.pack_unit(0, 0, 0, 0)
+            packed.set(idx, dead)
+            dg.remove(idx)
+        } else {
+            let x = (((s >> (16 as u64)) & (65535 as u64)) as i64) - 32768
+            let y = (((s >> (32 as u64)) & (65535 as u64)) as i64) - 32768
+            let team = ((s >> (48 as u64)) & (3 as u64)) as i64
+            let hp = 100
+            let row = spatial.pack_unit(x, y, team, hp)
+            packed.set(idx, row)
+            dg.upsert_packed(idx, row)
+        }
+    }
+
+    for q in 0..32 {
+        s = s * (6364136223846793005 as u64) + (1442695040888963407 as u64)
+        let qx = (((s >> (16 as u64)) & (65535 as u64)) as i64) - 32768
+        let qy = (((s >> (32 as u64)) & (65535 as u64)) as i64) - 32768
+        let enemy = ((s >> (48 as u64)) & (3 as u64)) as i64
+        let gh = dg.query_packed(qx, qy, enemy)
+        let bh = bf_nearest_packed(packed, qx, qy, enemy)
+        if gh.idx != bh.idx || gh.d2 != bh.d2 {
+            return 200 + q
+        }
+    }
+    0
+}
+
+fn test_vec_fill_fast_and_fallback() -> i64 {
+    // Fast path: pre-sized empty multi-vec push
+    let n: i64 = 1024
+    var a = Vec<i64>::with_capacity(n)
+    var b = Vec<u32>::with_capacity(n)
+    for i in 0..n {
+        let v = i * 3 + 7
+        a.push(v)
+        b.push((i + 1) as u32)
+    }
+    if a.len() != n || b.len() != n { return 1 }
+    if a[0] != 7 || a[1023] != 3076 { return 2 }
+    if b[0] != (1 as u32) || b[1023] != (1024 as u32) { return 3 }
+
+    // Fallback path 1: Vec::new() (cap == 0)
+    var c = Vec<i64>::new()
+    for i in 0..64 {
+        c.push(i * 2)
+    }
+    if c.len() != 64 || c[63] != 126 { return 4 }
+
+    // Fallback path 2: non-empty pre-sized Vec
+    var d = Vec<i64>::with_capacity(64)
+    d.push(999)
+    for i in 0..10 {
+        d.push(i + 10)
+    }
+    if d.len() != 11 || d[0] != 999 || d[10] != 19 { return 5 }
+    0
+}
