@@ -337,6 +337,169 @@ fn __zl_hybrid_sort_i64(data: MutPtr<i64>, n: i64, rem_bits_in: i64, cnt_buf: Mu
 }
 
 @trusted_rt
+fn __zl_sort_i64_fast_u32(data: MutPtr<i64>, n: i64, rem_bits: i64, cnt24: MutPtr<i64>) {
+    let sign_flip: i64 = -9223372036854775807 - 1
+    let top_shift = if rem_bits >= 25 { 24 } else if rem_bits > 8 { rem_bits - 8 } else { 0 }
+    var cnt = cnt24
+    var free_cnt = false
+    if top_shift != 24 {
+        cnt = MutPtr<i64>::cast(__zl_c_malloc(2048 as u64))
+        free_cnt = true
+        let _ = __zl_c_memset(MutPtr<u8>::cast(cnt), 0 as i32, 2048 as u64)
+        var i: i64 = 0
+        while i < n {
+            let b = ((data.read(i) ^ sign_flip) >> top_shift) & 255
+            cnt.write(b, cnt.read(b) + 1)
+            i = i + 1
+        }
+    }
+    let off = MutPtr<i64>::cast(__zl_c_malloc(2048 as u64))
+    let endp = MutPtr<i64>::cast(__zl_c_malloc(2048 as u64))
+    var pos: i64 = 0
+    var max_b: i64 = 0
+    var b: i64 = 0
+    while b < 256 {
+        let c = cnt.read(b)
+        if c > max_b { max_b = c }
+        off.write(b, pos)
+        pos = pos + c
+        endp.write(b, pos)
+        b = b + 1
+    }
+    let tmp = MutPtr<i64>::cast(__zl_vec_alloc(n * 8))
+    var i: i64 = 0
+    while i < n {
+        let v = data.read(i)
+        let bk = ((v ^ sign_flip) >> top_shift) & 255
+        let dst_idx = off.read(bk)
+        off.write(bk, dst_idx + 1)
+        tmp.write(dst_idx, v)
+        i = i + 1
+    }
+    if top_shift == 0 {
+        let _ = __zl_c_memcpy(MutPtr<u8>::cast(data), tmp.as_const(), (n * 8) as u64)
+        __zl_vec_drop_cap(MutPtr<u8>::cast(tmp), n * 8)
+        __zl_c_free(MutPtr<u8>::cast(endp))
+        __zl_c_free(MutPtr<u8>::cast(off))
+        if free_cnt { __zl_c_free(MutPtr<u8>::cast(cnt)) }
+        return
+    }
+    let b0 = if top_shift <= 12 { top_shift } else { top_shift / 2 }
+    let b1 = top_shift - b0
+    let bins0 = 1 << b0
+    let mask0 = bins0 - 1
+    let bins1 = if b1 > 0 { 1 << b1 } else { 0 }
+    let mask1 = if b1 > 0 { bins1 - 1 } else { 0 }
+    let scratch = MutPtr<i64>::cast(__zl_vec_alloc(max_b * 8))
+    let c0 = MutPtr<i64>::cast(__zl_c_malloc(((bins0 + bins1 + 8) * 8) as u64))
+    let c1 = c0.offset(bins0)
+    var start: i64 = 0
+    b = 0
+    while b < 256 {
+        let eb = endp.read(b)
+        let len = eb - start
+        if len <= 0 {
+            b = b + 1
+            continue
+        }
+        if len == 1 {
+            data.write(start, tmp.read(start))
+            start = eb
+            b = b + 1
+            continue
+        }
+        if len <= 32 {
+            let _ = __zl_c_memcpy(MutPtr<u8>::cast(data.offset(start)), tmp.offset(start).as_const(), (len * 8) as u64)
+            __zl_ins_sort_i64(data.offset(start), len)
+            start = eb
+            b = b + 1
+            continue
+        }
+        let src = tmp.offset(start)
+        let dst = data.offset(start)
+        if b1 == 0 {
+            let _ = __zl_c_memset(MutPtr<u8>::cast(c0), 0 as i32, (bins0 * 8) as u64)
+            i = 0
+            while i < len {
+                let d = (src.read(i) ^ sign_flip) & mask0
+                c0.write(d, c0.read(d) + 1)
+                i = i + 1
+            }
+            var s: i64 = 0
+            var k: i64 = 0
+            while k < bins0 {
+                let t = c0.read(k)
+                c0.write(k, s)
+                s = s + t
+                k = k + 1
+            }
+            i = 0
+            while i < len {
+                let v = src.read(i)
+                let d = (v ^ sign_flip) & mask0
+                let p = c0.read(d)
+                c0.write(d, p + 1)
+                dst.write(p, v)
+                i = i + 1
+            }
+        } else {
+            let _ = __zl_c_memset(MutPtr<u8>::cast(c0), 0 as i32, ((bins0 + bins1) * 8) as u64)
+            i = 0
+            while i < len {
+                let uk = src.read(i) ^ sign_flip
+                let d0 = uk & mask0
+                let d1 = (uk >> b0) & mask1
+                c0.write(d0, c0.read(d0) + 1)
+                c1.write(d1, c1.read(d1) + 1)
+                i = i + 1
+            }
+            var s0: i64 = 0
+            var k: i64 = 0
+            while k < bins0 {
+                let t = c0.read(k)
+                c0.write(k, s0)
+                s0 = s0 + t
+                k = k + 1
+            }
+            var s1: i64 = 0
+            k = 0
+            while k < bins1 {
+                let t = c1.read(k)
+                c1.write(k, s1)
+                s1 = s1 + t
+                k = k + 1
+            }
+            i = 0
+            while i < len {
+                let v = src.read(i)
+                let d0 = (v ^ sign_flip) & mask0
+                let p = c0.read(d0)
+                c0.write(d0, p + 1)
+                scratch.write(p, v)
+                i = i + 1
+            }
+            i = 0
+            while i < len {
+                let v = scratch.read(i)
+                let d1 = ((v ^ sign_flip) >> b0) & mask1
+                let p = c1.read(d1)
+                c1.write(d1, p + 1)
+                dst.write(p, v)
+                i = i + 1
+            }
+        }
+        start = eb
+        b = b + 1
+    }
+    __zl_c_free(MutPtr<u8>::cast(c0))
+    __zl_vec_drop_cap(MutPtr<u8>::cast(scratch), max_b * 8)
+    __zl_vec_drop_cap(MutPtr<u8>::cast(tmp), n * 8)
+    __zl_c_free(MutPtr<u8>::cast(endp))
+    __zl_c_free(MutPtr<u8>::cast(off))
+    if free_cnt { __zl_c_free(MutPtr<u8>::cast(cnt)) }
+}
+
+@trusted_rt
 fn __zl_sort_i64_raw(data: MutPtr<i64>, n: i64) {
     if n <= 1 || data.is_null() { return }
     if n <= 32 {
@@ -344,8 +507,11 @@ fn __zl_sort_i64_raw(data: MutPtr<i64>, n: i64) {
         return
     }
     let sign_flip: i64 = -9223372036854775807 - 1
+    let cnt24 = MutPtr<i64>::cast(__zl_c_malloc(2048 as u64))
+    let _ = __zl_c_memset(MutPtr<u8>::cast(cnt24), 0 as i32, 2048 as u64)
     var prev = data.read(0)
     let first_key = prev ^ sign_flip
+    cnt24.write((first_key >> 24) & 255, 1)
     var diff: i64 = 0
     var sorted = true
     var i: i64 = 1
@@ -353,11 +519,23 @@ fn __zl_sort_i64_raw(data: MutPtr<i64>, n: i64) {
         let cur = data.read(i)
         if cur < prev { sorted = false }
         prev = cur
-        diff = diff | ((cur ^ sign_flip) ^ first_key)
+        let uk = cur ^ sign_flip
+        diff = diff | (uk ^ first_key)
+        let b24 = (uk >> 24) & 255
+        cnt24.write(b24, cnt24.read(b24) + 1)
         i = i + 1
     }
-    if diff == 0 || sorted { return }
+    if diff == 0 || sorted {
+        __zl_c_free(MutPtr<u8>::cast(cnt24))
+        return
+    }
     let rem_bits = 64 - __zl_hw_clz64(diff)
+    if n > 65536 && rem_bits <= 32 {
+        __zl_sort_i64_fast_u32(data, n, rem_bits, cnt24)
+        __zl_c_free(MutPtr<u8>::cast(cnt24))
+        return
+    }
+    __zl_c_free(MutPtr<u8>::cast(cnt24))
     let cnt_buf = MutPtr<i64>::cast(__zl_c_malloc((8192 * 8) as u64))
     __zl_hybrid_sort_i64(data, n, rem_bits, cnt_buf, 0)
     __zl_c_free(MutPtr<u8>::cast(cnt_buf))

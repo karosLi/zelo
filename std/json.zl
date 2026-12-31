@@ -391,10 +391,266 @@ fn __zl_j_parse_node(raw: Slice<u8>, p0: i64, n: i64, mut tape: Vec<i64>) -> i64
 }
 
 @trusted_rt
+fn __zl_j_try_parse_flat_array_simd(rp: Ptr<u8>, p0: i64, n: i64, mut tape: Vec<i64>) -> i64 {
+    var p = __zl_j_ws_ptr(rp, p0, n)
+    if p >= n || ((rp.read(p) as i64) & 255) != 91 { return -2 }
+    if n < 256 || n > 0x7fffffff { return -2 }
+    p = p + 1
+    let raw_m = __zl_c_malloc(96 as u64)
+    let out4 = MutPtr<i64>::cast(raw_m)
+    let pad64 = raw_m.offset(32)
+    tape.push(0)
+
+    var prev_in_str: i64 = 0
+    var prev_esc: i64 = 0
+    var prev_atom: i64 = 0
+    var stack_obj: i64 = 0
+    var depth: i64 = 1
+    // state: 0=ARR_VAL_OR_END, 1=ARR_VAL, 2=AFTER_VAL, 3=OBJ_KEY_OR_END, 4=OBJ_KEY, 5=OBJ_COLON
+    var state: i64 = 0
+    var elem_start: i64 = -1
+    var cnt: i64 = 0
+    var idx = p
+    var done = false
+
+    while idx < n && !done {
+        let rem = n - idx
+        let chunk_len = if rem >= 64 { 64 } else { rem }
+        var sm: i64 = 0
+        var qm: i64 = 0
+        var bm: i64 = 0
+        var cm: i64 = 0
+        var wm: i64 = 0
+        if chunk_len == 64 {
+            sm = __zl_hw_json_scan64(rp.offset(idx), out4)
+            qm = out4.read(0)
+            bm = out4.read(1)
+            cm = out4.read(2)
+            wm = out4.read(3)
+        } else {
+            let _ = __zl_c_memset(pad64, 32 as i32, 64 as u64)
+            let _ = __zl_c_memcpy(pad64, rp.offset(idx), rem as u64)
+            let rmask = (1 << rem) - 1
+            sm = __zl_hw_json_scan64(pad64.as_const(), out4) & rmask
+            qm = out4.read(0) & rmask
+            bm = out4.read(1) & rmask
+            cm = out4.read(2) & rmask
+            wm = (out4.read(3) & rmask) | (rmask ^ (-1))
+        }
+        var esc_m: i64 = 0
+        if (bm | prev_esc) != 0 {
+            var cur_e = prev_esc
+            var b: i64 = 0
+            while b < chunk_len {
+                let bit = 1 << b
+                if cur_e != 0 {
+                    esc_m = esc_m | bit
+                    cur_e = 0
+                    let ec = (rp.read(idx + b) as i64) & 255
+                    if ec == 34 || ec == 92 || ec == 47 || ec == 98 || ec == 102 || ec == 110 || ec == 114 || ec == 116 {
+                        // ok
+                    } else if ec == 117 {
+                        let ep = idx + b
+                        if ep + 4 >= n { __zl_c_free(raw_m); return -1 }
+                        if !__zl_j_is_hex((rp.read(ep + 1) as i64) & 255)
+                            || !__zl_j_is_hex((rp.read(ep + 2) as i64) & 255)
+                            || !__zl_j_is_hex((rp.read(ep + 3) as i64) & 255)
+                            || !__zl_j_is_hex((rp.read(ep + 4) as i64) & 255) {
+                            __zl_c_free(raw_m); return -1
+                        }
+                    } else {
+                        __zl_c_free(raw_m); return -1
+                    }
+                } else if (bm & bit) != 0 {
+                    cur_e = 1
+                }
+                b = b + 1
+            }
+            prev_esc = cur_e
+        }
+        let unesc_q = qm & (esc_m ^ (-1))
+        let in_str = __zl_hw_prefix_xor64(unesc_q) ^ prev_in_str
+        prev_in_str = in_str >> 63
+        if (cm & in_str & (unesc_q ^ (-1))) != 0 {
+            __zl_c_free(raw_m)
+            return -1
+        }
+        let outside = (in_str | unesc_q) ^ (-1)
+        let struct_m = sm & outside
+        let open_q = unesc_q & in_str
+        let atom_m = outside & (wm ^ (-1)) & (sm ^ (-1))
+        let atom_start = atom_m & (((atom_m << 1) | prev_atom) ^ (-1))
+        prev_atom = (atom_m >> 63) & 1
+
+        var tok_m = struct_m | open_q | atom_start
+        while tok_m != 0 {
+            let lsb = tok_m & (0 - tok_m)
+            tok_m = tok_m & (tok_m - 1)
+            if (open_q & lsb) != 0 {
+                if state == 3 || state == 4 {
+                    if tok_m != 0 && (struct_m & (tok_m & (0 - tok_m))) != 0 {
+                        let nb = __zl_hw_ctz64(tok_m)
+                        if ((rp.read(idx + nb) as i64) & 255) == 58 {
+                            tok_m = tok_m & (tok_m - 1)
+                            state = 1
+                            if depth > 1 && tok_m != 0 && (open_q & (tok_m & (0 - tok_m))) != 0 {
+                                tok_m = tok_m & (tok_m - 1)
+                                state = 2
+                                if tok_m != 0 && (struct_m & (tok_m & (0 - tok_m))) != 0 {
+                                    let cb = __zl_hw_ctz64(tok_m)
+                                    if ((rp.read(idx + cb) as i64) & 255) == 44 {
+                                        tok_m = tok_m & (tok_m - 1)
+                                        state = 4
+                                    }
+                                }
+                            }
+                            continue
+                        }
+                    }
+                    state = 5
+                } else if state == 0 || state == 1 {
+                    if depth == 1 { __zl_c_free(raw_m); return -2 }
+                    state = 2
+                } else {
+                    __zl_c_free(raw_m); return -1
+                }
+                continue
+            }
+            let bit = __zl_hw_ctz64(lsb)
+            let tp = idx + bit
+            let ch = (rp.read(tp) as i64) & 255
+            if ch == 58 {
+                if state != 5 { __zl_c_free(raw_m); return -1 }
+                state = 1
+            } else if ch == 44 {
+                if state != 2 { __zl_c_free(raw_m); return -1 }
+                let in_obj = (stack_obj & (1 << (depth - 1))) != 0
+                state = if in_obj { 4 } else { 1 }
+            } else if ch == 123 {
+                if state != 0 && state != 1 { __zl_c_free(raw_m); return -1 }
+                if depth >= 63 { __zl_c_free(raw_m); return -2 }
+                if depth == 1 { elem_start = tp }
+                stack_obj = stack_obj | (1 << depth)
+                depth = depth + 1
+                state = 3
+            } else if ch == 91 {
+                if state != 0 && state != 1 { __zl_c_free(raw_m); return -1 }
+                if depth >= 63 { __zl_c_free(raw_m); return -2 }
+                if depth == 1 { elem_start = tp }
+                stack_obj = stack_obj & ((1 << depth) ^ (-1))
+                depth = depth + 1
+                state = 0
+            } else if ch == 125 {
+                if depth <= 1 || (stack_obj & (1 << (depth - 1))) == 0 { __zl_c_free(raw_m); return -1 }
+                if state != 2 && state != 3 { __zl_c_free(raw_m); return -1 }
+                depth = depth - 1
+                if depth == 1 {
+                    let slen = tp + 1 - elem_start
+                    if slen > 0x00ffffff { __zl_c_free(raw_m); return -2 }
+                    tape.push((10 << 56) | ((slen & 0x00ffffff) << 32) | (elem_start & 0xffffffff))
+                    cnt = cnt + 1
+                }
+                state = 2
+            } else if ch == 93 {
+                if depth <= 0 || (stack_obj & (1 << (depth - 1))) != 0 { __zl_c_free(raw_m); return -1 }
+                if state != 2 && state != 0 { __zl_c_free(raw_m); return -1 }
+                depth = depth - 1
+                if depth == 0 {
+                    let end_p = tp + 1
+                    __zl_c_free(raw_m)
+                    let end_idx = tape.len()
+                    tape[0] = (8 << 56) | ((end_idx & 0x0fffffff) << 28) | (cnt & 0x0fffffff)
+                    return end_p
+                }
+                if depth == 1 {
+                    let slen = tp + 1 - elem_start
+                    if slen > 0x00ffffff { __zl_c_free(raw_m); return -2 }
+                    tape.push((9 << 56) | ((slen & 0x00ffffff) << 32) | (elem_start & 0xffffffff))
+                    cnt = cnt + 1
+                }
+                state = 2
+            } else {
+                if state != 0 && state != 1 { __zl_c_free(raw_m); return -1 }
+                if depth == 1 { __zl_c_free(raw_m); return -2 }
+                let end_m = ((wm | sm) >> bit)
+                let alen = if end_m != 0 { __zl_hw_ctz64(end_m) } else { 0 }
+                if ch >= 49 && ch <= 57 && alen >= 1 && alen <= 8 && bit + alen < chunk_len {
+                    var ok_d = true
+                    if tp + 8 <= n {
+                        let w64 = Ptr<i64>::cast(rp.offset(tp)).read(0)
+                        let dmask = if alen == 8 { -1 } else { (1 << (alen * 8)) - 1 }
+                        let lo7 = w64 & 0x7f7f7f7f7f7f7f7f
+                        let hi8 = w64 & (0x8080808080808080 as i64)
+                        let lt0 = (lo7 - 0x3030303030303030) & (0x8080808080808080 as i64)
+                        let gt9 = (lo7 + 0x4646464646464646) & (0x8080808080808080 as i64)
+                        ok_d = ((hi8 | lt0 | gt9) & dmask) == 0
+                    } else {
+                        var k: i64 = 1
+                        while k < alen {
+                            let d = (rp.read(tp + k) as i64) & 255
+                            if d < 48 || d > 57 { ok_d = false; break }
+                            k = k + 1
+                        }
+                    }
+                    if !ok_d && __zl_j_skip_num_strict_ptr(rp, tp, n) < 0 {
+                        __zl_c_free(raw_m); return -1
+                    }
+                    if tok_m != 0 && (stack_obj & (1 << (depth - 1))) != 0 && (struct_m & (tok_m & (0 - tok_m))) != 0 {
+                        let cb = __zl_hw_ctz64(tok_m)
+                        if ((rp.read(idx + cb) as i64) & 255) == 44 {
+                            tok_m = tok_m & (tok_m - 1)
+                            state = 4
+                            continue
+                        }
+                    }
+                } else if ch == 116 && alen == 4 && tp + 4 <= n {
+                    let w = Ptr<u32>::cast(rp.offset(tp)).read(0) as i64
+                    if (w & 0xffffffff) != 0x65757274 { __zl_c_free(raw_m); return -1 }
+                    if tp + 4 < n && !__zl_j_is_delim((rp.read(tp + 4) as i64) & 255) { __zl_c_free(raw_m); return -1 }
+                } else if ch == 110 && alen == 4 && tp + 4 <= n {
+                    let w = Ptr<u32>::cast(rp.offset(tp)).read(0) as i64
+                    if (w & 0xffffffff) != 0x6c6c756e { __zl_c_free(raw_m); return -1 }
+                    if tp + 4 < n && !__zl_j_is_delim((rp.read(tp + 4) as i64) & 255) { __zl_c_free(raw_m); return -1 }
+                } else if ch == 102 && alen == 5 && tp + 5 <= n {
+                    let w = Ptr<u32>::cast(rp.offset(tp)).read(0) as i64
+                    if (w & 0xffffffff) != 0x736c6166 || ((rp.read(tp + 4) as i64) & 255) != 101 { __zl_c_free(raw_m); return -1 }
+                    if tp + 5 < n && !__zl_j_is_delim((rp.read(tp + 5) as i64) & 255) { __zl_c_free(raw_m); return -1 }
+                } else if ch == 116 {
+                    if tp + 4 > n || ((rp.read(tp + 1) as i64) & 255) != 114 || ((rp.read(tp + 2) as i64) & 255) != 117 || ((rp.read(tp + 3) as i64) & 255) != 101 { __zl_c_free(raw_m); return -1 }
+                    if tp + 4 < n && !__zl_j_is_delim((rp.read(tp + 4) as i64) & 255) { __zl_c_free(raw_m); return -1 }
+                } else if ch == 102 {
+                    if tp + 5 > n || ((rp.read(tp + 1) as i64) & 255) != 97 || ((rp.read(tp + 2) as i64) & 255) != 108 || ((rp.read(tp + 3) as i64) & 255) != 115 || ((rp.read(tp + 4) as i64) & 255) != 101 { __zl_c_free(raw_m); return -1 }
+                    if tp + 5 < n && !__zl_j_is_delim((rp.read(tp + 5) as i64) & 255) { __zl_c_free(raw_m); return -1 }
+                } else if ch == 110 {
+                    if tp + 4 > n || ((rp.read(tp + 1) as i64) & 255) != 117 || ((rp.read(tp + 2) as i64) & 255) != 108 || ((rp.read(tp + 3) as i64) & 255) != 108 { __zl_c_free(raw_m); return -1 }
+                    if tp + 4 < n && !__zl_j_is_delim((rp.read(tp + 4) as i64) & 255) { __zl_c_free(raw_m); return -1 }
+                } else if __zl_j_skip_num_strict_ptr(rp, tp, n) < 0 {
+                    __zl_c_free(raw_m); return -1
+                }
+                state = 2
+            }
+        }
+        idx = idx + chunk_len
+    }
+    __zl_c_free(raw_m)
+    return -1
+}
+
+@trusted_rt
 fn __rt_json_parse_tape(data: Slice<u8>) -> Vec<i64> {
     let n = data.len()
     let init_cap = if n >= 4096 { n / 64 + 16 } else { 16 }
     var tape = Vec<i64>::with_capacity(init_cap)
+    let simd_end = __zl_j_try_parse_flat_array_simd(data.as_ptr(), 0, n, mut tape)
+    if simd_end >= 0 {
+        let tail = __zl_j_ws_ptr(data.as_ptr(), simd_end, n)
+        if tail != n { return Vec<i64>::new() }
+        return tape
+    }
+    if simd_end == -1 {
+        return Vec<i64>::new()
+    }
+    tape.set_len(0)
     let end = __zl_j_parse_node(data, 0, n, mut tape)
     if end < 0 {
         return Vec<i64>::new()

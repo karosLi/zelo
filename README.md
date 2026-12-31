@@ -51,9 +51,9 @@ sh bootstrap/bootstrap.sh --verify
 
 ---
 
-## Verified Apple M5 Pro Benchmarks (100% Pure Zelo `v3.1.0`)
+## Verified Apple M5 Pro Benchmarks (100% Pure Zelo `v3.2.0`)
 
-![Zelo v3.1.0 Complete Benchmark Matrix (Apple M5 Pro)](docs/assets/zelo_complete_benchmark_matrix.png)
+![Zelo v3.2.0 Complete Benchmark Matrix (Apple M5 Pro)](docs/assets/zelo_complete_benchmark_matrix.png)
 
 <details>
 <summary>Detailed Track Posters (CPU + Metal 4 LLM · TOML &amp; YAML)</summary>

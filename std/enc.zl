@@ -3,25 +3,6 @@
 // ============================================================================
 
 @trusted_rt
-fn __zl_b64_char(idx: i64) -> u8 {
-    if idx < 26 { return (65 + idx) as u8 }
-    if idx < 52 { return (97 + idx - 26) as u8 }
-    if idx < 62 { return (48 + idx - 52) as u8 }
-    if idx == 62 { return 43 as u8 }
-    47 as u8
-}
-
-@trusted_rt
-fn __zl_b64_val(c: i64) -> i64 {
-    if c >= 65 && c <= 90 { return c - 65 }
-    if c >= 97 && c <= 122 { return c - 71 }
-    if c >= 48 && c <= 57 { return c + 4 }
-    if c == 43 { return 62 }
-    if c == 47 { return 63 }
-    -1
-}
-
-@trusted_rt
 fn __zl_b64_dec_byte(c: i64) -> i64 {
     if c >= 65 && c <= 90 { return c - 65 }
     if c >= 97 && c <= 122 { return c - 71 }
@@ -42,37 +23,12 @@ fn __rt_base64_encode_slice(data: Slice<u8>) -> Vec<u8> {
     let dp = out.as_mut_ptr()
     var i: i64 = 0
     var o: i64 = 0
-    // `__zl_hw_b64_enc48` reads 16 bytes at offset 36 (up to byte 52), so guard with `i + 52 <= n`.
-    while i + 52 <= n {
+    while i + 48 <= n {
         __zl_hw_b64_enc48(sp.offset(i), dp.offset(o))
         i = i + 48
         o = o + 64
     }
     let lut = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".as_ptr()
-    while i + 12 <= n {
-        let t0 = (((sp.read(i) as i64) & 255) << 16) | (((sp.read(i + 1) as i64) & 255) << 8) | ((sp.read(i + 2) as i64) & 255)
-        let t1 = (((sp.read(i + 3) as i64) & 255) << 16) | (((sp.read(i + 4) as i64) & 255) << 8) | ((sp.read(i + 5) as i64) & 255)
-        let t2 = (((sp.read(i + 6) as i64) & 255) << 16) | (((sp.read(i + 7) as i64) & 255) << 8) | ((sp.read(i + 8) as i64) & 255)
-        let t3 = (((sp.read(i + 9) as i64) & 255) << 16) | (((sp.read(i + 10) as i64) & 255) << 8) | ((sp.read(i + 11) as i64) & 255)
-        dp.write(o + 0, lut.read((t0 >> 18) & 63))
-        dp.write(o + 1, lut.read((t0 >> 12) & 63))
-        dp.write(o + 2, lut.read((t0 >> 6) & 63))
-        dp.write(o + 3, lut.read(t0 & 63))
-        dp.write(o + 4, lut.read((t1 >> 18) & 63))
-        dp.write(o + 5, lut.read((t1 >> 12) & 63))
-        dp.write(o + 6, lut.read((t1 >> 6) & 63))
-        dp.write(o + 7, lut.read(t1 & 63))
-        dp.write(o + 8, lut.read((t2 >> 18) & 63))
-        dp.write(o + 9, lut.read((t2 >> 12) & 63))
-        dp.write(o + 10, lut.read((t2 >> 6) & 63))
-        dp.write(o + 11, lut.read(t2 & 63))
-        dp.write(o + 12, lut.read((t3 >> 18) & 63))
-        dp.write(o + 13, lut.read((t3 >> 12) & 63))
-        dp.write(o + 14, lut.read((t3 >> 6) & 63))
-        dp.write(o + 15, lut.read(t3 & 63))
-        i = i + 12
-        o = o + 16
-    }
     while i + 2 < n {
         let t = (((sp.read(i) as i64) & 255) << 16) | (((sp.read(i + 1) as i64) & 255) << 8) | ((sp.read(i + 2) as i64) & 255)
         dp.write(o + 0, lut.read((t >> 18) & 63))
@@ -111,11 +67,11 @@ fn __rt_base64_decode_slice(data: Slice<u8>) -> Vec<u8> {
     let limit = if pad > 0 { n - 4 } else { n }
     var i: i64 = 0
     var o: i64 = 0
-    while i + 64 <= limit {
-        let rc = __zl_hw_b64_dec64(sp.offset(i), dp.offset(o))
-        if rc < 0 { return Vec<u8>::new() }
-        i = i + 64
-        o = o + 48
+    let nblocks = limit >> 6
+    if nblocks > 0 {
+        if __zl_hw_b64_dec64(sp, dp, nblocks) < 0 { return Vec<u8>::new() }
+        i = nblocks << 6
+        o = nblocks * 48
     }
     while i < limit {
         let v0 = __zl_b64_dec_byte((sp.read(i + 0) as i64) & 255)

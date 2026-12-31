@@ -5,55 +5,38 @@
 
 @link_name("malloc")
 extern "C" fn __zl_c_malloc(sz: u64) -> MutPtr<u8>
-
 @link_name("realloc")
 extern "C" fn __zl_c_realloc(p: MutPtr<u8>, sz: u64) -> MutPtr<u8>
-
 @link_name("calloc")
 extern "C" fn __zl_c_calloc(n: u64, sz: u64) -> MutPtr<u8>
-
 @link_name("free")
 extern "C" fn __zl_c_free(p: MutPtr<u8>)
-
 @link_name("posix_memalign")
 extern "C" fn __zl_c_posix_memalign(out: MutPtr<MutPtr<u8>>, align: u64, sz: u64) -> i32
-
 @link_name("aligned_alloc")
 extern "C" fn __zl_c_aligned_alloc(alignment: u64, size: u64) -> MutPtr<u8>
-
 @link_name("memcpy")
 extern "C" fn __zl_c_memcpy(dst: MutPtr<u8>, src: Ptr<u8>, n: u64) -> MutPtr<u8>
-
 @link_name("memset")
 extern "C" fn __zl_c_memset(dst: MutPtr<u8>, c: i32, n: u64) -> MutPtr<u8>
-
 @link_name("memcmp")
 extern "C" fn __zl_c_memcmp(a: Ptr<u8>, b: Ptr<u8>, n: u64) -> i32
-
 @link_name("strlen")
 extern "C" fn __zl_c_strlen(s: Ptr<u8>) -> u64
-
 @link_name("write")
 extern "C" fn __zl_c_write(fd: i32, buf: Ptr<u8>, n: u64) -> i64
-
 @link_name("read")
 extern "C" fn __zl_c_read(fd: i32, buf: MutPtr<u8>, n: u64) -> i64
-
 @link_name("open")
 extern "C" fn __zl_c_open(path: Ptr<u8>, flags: i32) -> i32
-
 @link_name("creat")
 extern "C" fn __zl_c_creat(path: Ptr<u8>, mode: u32) -> i32
-
 @link_name("lseek")
 extern "C" fn __zl_c_lseek(fd: i32, off: i64, whence: i32) -> i64
-
 @link_name("mmap")
 extern "C" fn __zl_c_mmap(addr: MutPtr<u8>, len: u64, prot: i32, flags: i32, fd: i32, offset: i64) -> MutPtr<u8>
-
 @link_name("munmap")
 extern "C" fn __zl_c_munmap(addr: MutPtr<u8>, len: u64) -> i32
-
 @link_name("madvise")
 extern "C" fn __zl_c_madvise(addr: MutPtr<u8>, len: u64, advice: i32) -> i32
 
@@ -74,28 +57,20 @@ extern "C" fn __zl_c_exit(code: i32)
 
 @link_name("_NSGetArgc")
 extern "C" fn __zl_c_ns_get_argc() -> Ptr<i32>
-
 @link_name("_NSGetArgv")
 extern "C" fn __zl_c_ns_get_argv() -> Ptr<Ptr<Ptr<u8>>>
-
 @link_name("clock_gettime")
 extern "C" fn __zl_c_clock_gettime(clk_id: i32, tp: MutPtr<i64>) -> i32
-
 @link_name("sqrt")
 extern "C" fn __zl_m_sqrt(x: f64) -> f64
-
 @link_name("sin")
 extern "C" fn __zl_m_sin(x: f64) -> f64
-
 @link_name("cos")
 extern "C" fn __zl_m_cos(x: f64) -> f64
-
 @link_name("exp")
 extern "C" fn __zl_m_exp(x: f64) -> f64
-
 @link_name("fma")
 extern "C" fn __zl_m_fma(a: f64, b: f64, c: f64) -> f64
-
 @link_name("sqrtf")
 extern "C" fn __zl_m_sqrtf(x: f32) -> f32
 
@@ -182,7 +157,7 @@ extern "C" fn __zl_hw_sha256_arm_blocks(state: MutPtr<u32>, data: Ptr<u8>, nbloc
 extern "C" fn __zl_hw_b64_enc48(src48: Ptr<u8>, dst64: MutPtr<u8>)
 
 @link_name("__zl_hw_b64_dec64")
-extern "C" fn __zl_hw_b64_dec64(src64: Ptr<u8>, dst48: MutPtr<u8>) -> i64
+extern "C" fn __zl_hw_b64_dec64(src64: Ptr<u8>, dst48: MutPtr<u8>, nblocks: i64) -> i64
 
 @link_name("__zl_hw_scan_nl_ctrl64")
 extern "C" fn __zl_hw_scan_nl_ctrl64(p: Ptr<u8>, out_ctrl: MutPtr<i64>) -> i64
@@ -207,6 +182,12 @@ extern "C" fn __zl_hw_memchr2_64(p: Ptr<u8>, b0: i64, b1: i64) -> i64
 
 @link_name("__zl_hw_teddy64")
 extern "C" fn __zl_hw_teddy64(p: Ptr<u8>, lut64: Ptr<u8>) -> i64
+
+@link_name("__zl_hw_json_scan64")
+extern "C" fn __zl_hw_json_scan64(p: Ptr<u8>, out4: MutPtr<i64>) -> i64
+
+@link_name("__zl_hw_prefix_xor64")
+extern "C" fn __zl_hw_prefix_xor64(m: i64) -> i64
 
 @link_name("__zl_hw_atomic_add_i64")
 extern "C" fn __zl_hw_atomic_add_i64(p: MutPtr<i64>, v: i64) -> i64
@@ -567,7 +548,7 @@ fn __zl_vec_alloc(byte_cap: i64) -> MutPtr<u8> {
     if byte_cap <= 0 {
         return MutPtr<u8>::null()
     }
-    if byte_cap <= 33554432 {
+    if byte_cap <= 134217728 {
         let vc = __zl_hw_vcache_ptr()
         let cnt = vc.read(0)
         if cnt > 0 {
@@ -588,7 +569,7 @@ fn __zl_vec_alloc(byte_cap: i64) -> MutPtr<u8> {
             }
         }
     }
-    if byte_cap >= 256 {
+    if byte_cap >= 256 && byte_cap <= 4194304 {
         let aligned_cap = (byte_cap + 16383) & (-16384)
         let p = __zl_c_aligned_alloc(16384 as u64, aligned_cap as u64)
         if !p.is_null() {
@@ -607,7 +588,7 @@ fn __zl_vec_alloc_zeroed(byte_cap: i64) -> MutPtr<u8> {
     if byte_cap <= 0 {
         return MutPtr<u8>::null()
     }
-    if byte_cap <= 33554432 {
+    if byte_cap <= 134217728 {
         let vc = __zl_hw_vcache_ptr()
         let cnt = vc.read(0)
         if cnt > 0 {
@@ -646,6 +627,20 @@ fn __zl_vec_alloc_zeroed(byte_cap: i64) -> MutPtr<u8> {
 
 @trusted_rt
 fn __zl_vec_grow(old_ptr: MutPtr<u8>, old_bytes: i64, new_bytes: i64) -> MutPtr<u8> {
+    if old_bytes < 0 {
+        let map_len = 0 - old_bytes
+        if new_bytes <= 0 {
+            if !old_ptr.is_null() { let _ = __zl_c_munmap(old_ptr, map_len as u64) }
+            return MutPtr<u8>::null()
+        }
+        let np = __zl_vec_alloc(new_bytes)
+        if !old_ptr.is_null() {
+            let copy_n = if map_len < new_bytes { map_len } else { new_bytes }
+            let _ = __zl_c_memcpy(np, old_ptr.as_const(), copy_n as u64)
+            let _ = __zl_c_munmap(old_ptr, map_len as u64)
+        }
+        return np
+    }
     if new_bytes <= 0 {
         if !old_ptr.is_null() { __zl_c_free(old_ptr) }
         return MutPtr<u8>::null()
@@ -683,7 +678,7 @@ fn __zl_vec_drop_cap(ptr: MutPtr<u8>, byte_cap: i64) {
         let _ = __zl_c_munmap(ptr, (0 - byte_cap) as u64)
         return
     }
-    if byte_cap > 0 && byte_cap <= 33554432 {
+    if byte_cap > 0 && byte_cap <= 134217728 {
         let vc = __zl_hw_vcache_ptr()
         let cnt = vc.read(0)
         if cnt < 4 {
@@ -755,9 +750,7 @@ fn __zl_map_clear(m: MutPtr<ZlSwissMap>) {
     if m.is_null() { return }
     let pp = MutPtr<MutPtr<u8>>::cast(MutPtr<u8>::cast(m))
     let pi = MutPtr<i64>::cast(MutPtr<u8>::cast(m))
-    let cap = pi.read(3)
-    let ctrl = pp.read(0)
-    let _ = __zl_c_memset(ctrl, 128 as i32, (cap + 16) as u64)
+    let _ = __zl_c_memset(pp.read(0), 128 as i32, (pi.read(3) + 16) as u64)
     pi.write(4, 0)
     pi.write(5, 0)
 }
@@ -766,9 +759,7 @@ fn __zl_map_clear(m: MutPtr<ZlSwissMap>) {
 fn __zl_map_drop(m: MutPtr<ZlSwissMap>) {
     if m.is_null() { return }
     let pp = MutPtr<MutPtr<u8>>::cast(MutPtr<u8>::cast(m))
-    __zl_vec_drop(pp.read(0))
-    __zl_vec_drop(pp.read(1))
-    __zl_vec_drop(pp.read(2))
+    __zl_vec_drop(pp.read(0)); __zl_vec_drop(pp.read(1)); __zl_vec_drop(pp.read(2))
     __zl_c_free(MutPtr<u8>::cast(m))
 }
 
@@ -784,25 +775,56 @@ fn __zl_map_rehash_i64(m: MutPtr<ZlSwissMap>, new_cap: i64) {
     let nm = __zl_map_with_cap_i64(new_cap)
     let npp = MutPtr<MutPtr<u8>>::cast(MutPtr<u8>::cast(nm))
     let npi = MutPtr<i64>::cast(MutPtr<u8>::cast(nm))
-    pp.write(0, npp.read(0))
-    pp.write(1, npp.read(1))
-    pp.write(2, npp.read(2))
-    pi.write(3, npi.read(3))
-    pi.write(4, 0)
+    let nctrl = npp.read(0)
+    let nkeys = MutPtr<i64>::cast(npp.read(1))
+    let nvals = MutPtr<i64>::cast(npp.read(2))
+    let ncap = npi.read(3)
+    let nmask = ncap - 1
+    pp.write(0, nctrl)
+    pp.write(1, MutPtr<u8>::cast(nkeys))
+    pp.write(2, MutPtr<u8>::cast(nvals))
+    pi.write(3, ncap)
     pi.write(5, 0)
     __zl_c_free(MutPtr<u8>::cast(nm))
-
+    var nlen: i64 = 0
     var i: i64 = 0
     while i < old_cap {
         let cb = (old_ctrl.read(i) as i64) & 255
         if cb < 128 {
-            __zl_map_insert_i64(m, old_keys.read(i), old_vals.read(i))
+            let k = old_keys.read(i)
+            let v = old_vals.read(i)
+            let h = __zl_map_hash_i64(k)
+            let h2 = ((h >> 57) & 127) as u8
+            var g = h & (nmask & (-16))
+            var step: i64 = 16
+            while true {
+                let em = __zl_hw_swiss_match16(nctrl.as_const().offset(g), 128)
+                if em != 0 {
+                    let idx = (g + __zl_hw_ctz64(em)) & nmask
+                    nctrl.write(idx, h2)
+                    if idx < 16 { nctrl.write(idx + ncap, h2) }
+                    nkeys.write(idx, k)
+                    nvals.write(idx, v)
+                    nlen = nlen + 1
+                    break
+                }
+                g = (g + step) & nmask
+                step = step + 16
+            }
         }
         i = i + 1
     }
+    pi.write(4, nlen)
     __zl_vec_drop(old_ctrl)
     __zl_vec_drop(MutPtr<u8>::cast(old_keys))
     __zl_vec_drop(MutPtr<u8>::cast(old_vals))
+}
+
+@trusted_rt
+fn __zl_map_hash_i64(key: i64) -> i64 {
+    let x = (key as u64) ^ (0x9e3779b97f4a7c15 as u64)
+    let m = (x ^ (x >> (30 as u64))) * (0xbf58476d1ce4e5b9 as u64)
+    (m ^ (m >> (29 as u64))) as i64
 }
 
 @trusted_rt
@@ -822,12 +844,12 @@ fn __zl_map_insert_i64(m: MutPtr<ZlSwissMap>, key: i64, val: i64) {
     let vals = MutPtr<i64>::cast(pp.read(2))
     let ncap = pi.read(3)
     let mask = ncap - 1
-
-    let h = splitmix64(key)
+    let h = __zl_map_hash_i64(key)
     let h2 = ((h >> 57) & 127) as u8
     var g = h & (mask & (-16))
+    var step: i64 = 16
     var first_del: i64 = -1
-
+    let has_tombs = tombs > 0
     while true {
         var mm = __zl_hw_swiss_match16(ctrl.as_const().offset(g), h2 as i64)
         while mm != 0 {
@@ -839,27 +861,24 @@ fn __zl_map_insert_i64(m: MutPtr<ZlSwissMap>, key: i64, val: i64) {
             }
             mm = mm & (mm - 1)
         }
-        if first_del < 0 {
+        if has_tombs && first_del < 0 {
             let dm = __zl_hw_swiss_match16(ctrl.as_const().offset(g), 254)
-            if dm != 0 {
-                first_del = (g + __zl_hw_ctz64(dm)) & mask
-            }
+            if dm != 0 { first_del = (g + __zl_hw_ctz64(dm)) & mask }
         }
         let em = __zl_hw_swiss_match16(ctrl.as_const().offset(g), 128)
         if em != 0 {
             let idx = (g + __zl_hw_ctz64(em)) & mask
             let dst = if first_del >= 0 { first_del } else { idx }
-            let was_del = ((ctrl.read(dst) as i64) & 255) == 254
             ctrl.write(dst, h2)
             if dst < 16 { ctrl.write(ncap + dst, h2) }
             keys.write(dst, key)
             vals.write(dst, val)
             pi.write(4, pi.read(4) + 1)
-            if was_del { pi.write(5, pi.read(5) - 1) }
+            if first_del >= 0 { pi.write(5, pi.read(5) - 1) }
             return
         }
-        g = (g + 16) & mask
-        __zl_hw_prefetch(ctrl.as_const().offset(g))
+        g = (g + step) & mask
+        step = step + 16
     }
 }
 
@@ -872,24 +891,22 @@ fn __zl_map_find_slot_i64(m: Ptr<ZlSwissMap>, key: i64) -> i64 {
     let ctrl = pp.read(0).as_const()
     let keys = Ptr<i64>::cast(pp.read(1).as_const())
     let mask = cap - 1
-    let h = splitmix64(key)
+    let h = __zl_map_hash_i64(key)
     let h2 = (h >> 57) & 127
     var g = h & (mask & (-16))
+    var step: i64 = 16
     var probes: i64 = 0
     while probes < cap {
         var mm = __zl_hw_swiss_match16(ctrl.offset(g), h2)
         while mm != 0 {
             let bit = __zl_hw_ctz64(mm)
             let idx = (g + bit) & mask
-            if keys.read(idx) == key {
-                return idx
-            }
+            if keys.read(idx) == key { return idx }
             mm = mm & (mm - 1)
         }
-        if __zl_hw_swiss_match16(ctrl.offset(g), 128) != 0 {
-            return -1
-        }
-        g = (g + 16) & mask
+        if __zl_hw_swiss_match16(ctrl.offset(g), 128) != 0 { return -1 }
+        g = (g + step) & mask
+        step = step + 16
         probes = probes + 16
     }
     -1

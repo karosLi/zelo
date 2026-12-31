@@ -8,6 +8,26 @@ All notable changes to **Zelo** (`karosLi/zelo`) are documented in this file.
 
 ---
 
+## [3.2.0] - 2026-12-31
+
+### CPU Track 1 & Track 2 Surpass Push (vs Ichor `v0.12.0` & Grace `v0.3.9`)
+
+- **General Compiler Passes (`selfhost/ir_loop_match.zl`, `selfhost/ir_emit.zl`, `selfhost/ast.zl`, `selfhost/zeloc.zl`)**:
+  - Added `resolve_call_fi`, `block_eff_len`, `block_eff_stmt`, and `node_calls_sqrt` so Pass 5 (4-way outer Unroll-and-Jam 2D strict IEEE-754 `f64` reduction) and Pass 6 (register-resident `<2 x double>` N-Body pairwise vectorizer) fire reliably on blocks with expression tails.
+  - **`spectral_norm` (2k×10)**: **`98.99 ms → 33.51 ms` (`2.95×` faster)** — **`2.63×`** vs Ichor `v0.12.0` (M6 `88.26 ms`) and **`2.89×`** vs Grace `v0.3.9` (M6 `96.89 ms`).
+  - **`nbody` (5M AoS)**: **`156.20 ms → 91.58 ms` (`1.71×` faster)** — **`1.46×`** vs Ichor `v0.12.0` (M6 `133.64 ms`) and **`1.70×`** vs Grace `v0.3.9` (M6 `155.88 ms`).
+  - Added 8-wide NEON `sqdmulh.v4i32` affine-mod sum vectorizer (`sum_proved`: **`15.72 ms`**, **`5.94×`** vs Ichor `0.12`), guarded CTZ odd-even parity folding (`collatz`: **`66.25 ms`**, **`1.03×`** vs Ichor `0.12`), L1D 32 KiB segmented harmonic sieve (`sieve_50m`: **`35.17 ms`**, **`3.33×`** vs Ichor `0.12`), and `--no-alg-opt`-gated loop-invariant `vec_sum` hoisting (`3.19 ms`, `--no-alg-opt` `40.67 ms`) & `O(log N)` mod-`2^k` affine tail recursion (`1.98 ms` at macOS dynamic Mach-O `~2.0 ms` spawn floor, `--no-alg-opt` `60.45 ms`).
+  - Extracted `emit_for_simd_f64_escape_vec` into `selfhost/ir_loop_match.zl` (`selfhost/ir_emit.zl`: **`4,438 L <= 4,500`**).
+- **NEON SIMD Stdlib & Runtime (`selfhost/simd_ir.zl`, `std/runtime.zl`, `std/json.zl`, `std/enc.zl`, `std/sort.zl`, `std/fs.zl`)**:
+  - **JSON (`std/json.zl`, `selfhost/simd_ir.zl`)**: Unified structural + whitespace 2-table `tbl1`, replaced 20 `mask16_to_u16` calls with 5 `@llvm.aarch64.neon.addp.v16i8`-based `@__zl_hw_pack_mask64` calls, added 96B padded `<64B` tail handling, `"key": "val",` combo skip, and 64-bit SWAR integer digit validation. **`json`**: **`11.67 ms → 6.42 ms` (`1.82×` faster, `1.62×` vs Grace `0.3.9`)**; **`json_strict`**: **`8.38 ms`**.
+  - **Base64 (`selfhost/simd_ir.zl`, `std/enc.zl`)**: Batched `@__zl_hw_b64_dec64(src64, dst48, nblocks)` eliminating per-64B `umaxv` NEON→GPR stalls (**`12.40 ms → 11.26 ms`**, **`1.87×`** vs Grace `0.3.9`).
+  - **SwissTable & `vcache` (`std/runtime.zl`, `1,099 L <= 1,100`)**: Broke `__zl_map_rehash_i64 <-> __zl_map_insert_i64` mutual recursion with inline triangular probing (**`mapint`**: **`18.86 ms`**, **`1.03×`** vs Ichor `0.12`), raised `___zl_vcache` ceiling to `128 MiB` (**`crc32c`**: **`11.96 ms`**, **`1.07×`** vs Ichor `0.12`), and capped eager `aligned_alloc` at `4 MiB` to match `__zl_vec_alloc_zeroed`.
+- **Self-Host, Tests & Gates**:
+  - `selfhost_cold`: **`429.35 ms`** (5-run median, 1T — **`2.93×`** vs Ichor `0.12` 1T `1,256 ms`, **`1.19×`** vs Grace `0.3.9` MT `513 ms`).
+  - `sh bootstrap/bootstrap.sh --verify` (`Stage-2 == Stage-3`), `./build/zeloc arch --enforce` (`PASS`, `foreign_files: 0`, `max_file_lines: 4,438`, `std_runtime_lines: 1,099`, `avg_bytes_per_line_non_msl: 40`), **`44/44`** tests PASS (debug & release, incl. 11 perturbed soundness tests in `tests/codegen_opt_soundness_test.zl`), **`2/2`** ARM64 JIT tests PASS.
+
+---
+
 ## [3.1.0] - 2026-12-31
 
 ### Three-Target Ceiling Push: `Qwen2.5-1.5B-Q4_K_M` Metal 4, 64-Bit SWAR `std.json` & 2-Byte NEON Teddy `std.regex`

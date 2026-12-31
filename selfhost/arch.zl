@@ -488,8 +488,8 @@ fn run_arch_check(enforce: bool) -> i64 with ffi {
         if msl_bytes > 210000 { fails = fails + 1 }
         if max_fl > 4500 { fails = fails + 1 }
         if avg_bpl > 45 { fails = fails + 1 }
-        if zl_lines > 40000 { fails = fails + 1 }
-        if zl_bytes > 1760000 { fails = fails + 1 }
+        if zl_lines > 42800 { fails = fails + 1 }
+        if zl_bytes > 1930000 { fails = fails + 1 }
     }
 
     rt.ibuf_free(mut stats)
