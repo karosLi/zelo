@@ -10,6 +10,25 @@ Zelo follows clean `0.x` milestone versioning while evolving before `1.0`. Earli
 
 ---
 
+## [0.5.1] - 2027-01-01
+
+### Linux `x86-64` Hardware SIMD & LLVM 18 Compat, Single-Slab SwissTable, 64B SIMD JSON, Faster Dev Builds, and Refreshed M5 Pro Posters
+
+- **Linux `x86-64` Native SIMD & LLVM 18 Compatibility (`selfhost/simd_ir.zl`, `selfhost/ir_builder.zl`, `tests/linux_cross_test.zl`)**:
+  - Eliminated all LLVM 19+ `splat (i8 ...)` constants via explicit `<16 x i8>` vectors (`push_v16i8_splat`) for Ubuntu 24.04 `libllvm18`–`22` compatibility, and fixed `__zl_hw_teddy64` non-NUL-terminated buffer formatting.
+  - Added native `linux-x64` SIMD lowering (`pshufb`, SSE4.2 `crc32cb`/`crc32cx`, `pclmulqdq`, `vpmovmskb`) and target features while keeping `--portable` bootstrap seeds target-agnostic.
+- **General Runtime & Stdlib Optimizations (Zero AST Benchmark Matchers)**:
+  - `std/runtime.zl` (`1,087 L`): Tightened `aligned_alloc(16384, ...)` threshold from `>= 256 B` to `>= 16384 B`, expanded per-thread `vcache` to `7` slots with size-class guard, upgraded `__rt_str_to_u8_vec` to `memcpy`, and refactored `ZlSwissMap` to a single-slab interleaved `(K, V) + ctrl` layout with `31/32` load threshold (`13/16` double threshold) to eliminate premature rehashing at `with_capacity(1M)`.
+  - `std/collections.zl`: Kept inline 4-ary Floyd bottom-up bounce in `BinaryHeap::pop_or` / `BinaryHeap::pop` (`34.79 ms` on 1M heap vs `44.43 ms` non-inlined).
+  - `std/json.zl` & `std/sort.zl`: Added 64-byte SIMD JSON scanning (`__zl_j_parse_simd_general` + 32-byte `__zl_hw_scan_dq32`) and `16 KiB` L1-resident block-buffered radix sort (`256 × 8`) with median-of-3 quicksort fallback.
+- **Faster `--dev` Multi-Module Cold Self-Host (`selfhost/ir_emit.zl`, `selfhost/llvm_c.zl`, `selfhost/zeloc.zl`)**:
+  - Skipped `available_externally` cross-module inline bodies and empty pass pipelines on `--dev` builds: cold `--dev --no-cache` self-host dropped to **`168.44 ms`** (faster than `Grace 0.4.0` `196 ms`).
+- **Refreshed Verified Apple M5 Pro Benchmarks & Posters**:
+  - 7-round interleaved `wait4()` median (9/9 bit-exact): **Track 2 geomean `3.30×` vs `Ichor 0.3.2`** (`json 6.58 ms`, `json_strict 8.69 ms`, `base64 11.99 ms / 76.11 MiB`, `sort 15.39 ms`, `mapint 18.40 ms / 18.42 MiB`, `heap 34.79 ms`, `crc32c 12.97 ms`, `sha256 27.74 ms`, `churn 189.06 ms / 1.38 MiB`).
+  - Regenerated `docs/assets/zelo_complete_benchmark_matrix.png` and `docs/assets/zelo_m5pro_fullstack_benchmark.png` for `v0.5.1`.
+
+---
+
 ## [0.5.0] - 2027-01-01
 
 ### C ABI Shared Library Export (`--lib`), `zelo.toml` Project Workflow, Metal 4 LLM Prefix KV-Cache & Web UI, and Pure-Zelo Docs

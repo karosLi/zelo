@@ -2,7 +2,7 @@
   "name": "zelo-lang",
   "displayName": "Zelo Language",
   "description": "Syntax highlighting and language configuration for the pure-Zelo self-hosted programming language (.zl).",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "publisher": "kiln-sh",
   "license": "MIT",
   "repository": {

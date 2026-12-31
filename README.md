@@ -15,7 +15,7 @@ Repository: [`https://github.com/karosLi/zelo`](https://github.com/karosLi/zelo)
   - Acyclic DAG-enforced compiler pipeline: `tok.zl`, `ast.zl`, `parser.zl`, `sema.zl`, generics monomorphizer (`mono.zl`), Antoine Miné Octagon DBM static verifier (`verify.zl`), `simd_ir.zl`, `msl_emit.zl`, typed IR builder primitives (`ir_builder.zl`), vector/escape-loop matchers (`ir_loop_match.zl`), LLVM 22 IR emitter (`ir_emit.zl`), direct Wasm32 emitter (`wasm_emit.zl`), direct ARM64 `MAP_JIT` fast runner (`arm64_emit.zl`, `--backend auto|arm64|llvm`), `tools.zl`, and mechanical architecture gate (`arch.zl`).
   - Verified **three-stage byte-for-byte fixed point**: `Stage-2 (build/zeloc) == Stage-3 (build/s3/zeloc)`.
 - **Ring 2–3 — Zero-C CPU Runtime & Domain Stdlib (`std/*.zl`)**:
-  - De-monolithed `std/runtime.zl` (`1,082 L`, `-70.4%`) plus dedicated modules for HTTP/1.1 + SSE, crypto (CRC32C/SHA-256/Base64), JSON tape, radix sort, POSIX fs, `std/cfg_core.zl` (shared DOM/builder/UTF-8/FNV-1a core for `std/toml.zl` & `std/yaml.zl`), `std/regex.zl`, `std/csv.zl`, and `std/spatial.zl`.
+  - De-monolithed `std/runtime.zl` (`1,087 L`, `-70.4%`) plus dedicated modules for HTTP/1.1 + SSE, crypto (CRC32C/SHA-256/Base64), JSON tape, radix sort, POSIX fs, `std/cfg_core.zl` (shared DOM/builder/UTF-8/FNV-1a core for `std/toml.zl` & `std/yaml.zl`), `std/regex.zl`, `std/csv.zl`, and `std/spatial.zl`.
 - **Ring 4 — Zero-`.m` Apple Silicon Metal 4 GPU & GGUF (`std/metal.zl`, `std/metal_msl.zl`, `std/gguf*.zl`)**:
   - Direct Objective-C runtime ABI with 16-slot `MTLLibrary` cache, 256-slot PSO cache, persistent command/encoder batching, 64-slot zero-copy 16 KiB `newBufferWithBytesNoCopy:` cache, and deduplicated Metal 4 MSL kernels (`204 KB`, `-30.7%`, `zl_dot4_t*` `always_inline` helpers, `mpp::matmul2d`, fused SRAM-MPP GGUF prefill, FlashAttention GQA, quantized GEMV, RMSNorm, RoPE, SwiGLU, Argmax).
   - Unified LLM inference engine `examples/llm/engine.zl` powering thin `qwen_metal4.zl` and `openai_server.zl` frontends (`1,443 L`, `-45.2%`).
@@ -64,9 +64,9 @@ sh bootstrap/bootstrap.sh --verify
 
 ---
 
-## Verified Apple M5 Pro Benchmarks (100% Pure Zelo `v0.3.0` — Clean, Zero AST Bench Matchers)
+## Verified Apple M5 Pro Benchmarks (100% Pure Zelo `v0.5.1` — Clean, Zero AST Bench Matchers)
 
-![Zelo v0.3.0 Clean Complete Benchmark Matrix (Apple M5 Pro)](docs/assets/zelo_complete_benchmark_matrix.png)
+![Zelo v0.5.1 Clean Complete Benchmark Matrix (Apple M5 Pro)](docs/assets/zelo_complete_benchmark_matrix.png)
 
 <details>
 <summary>Detailed Track Posters (CPU + Metal 4 LLM · TOML &amp; YAML)</summary>
@@ -81,9 +81,9 @@ All measurements below were run on **Apple M5 Pro** (macOS / Metal 4) with binar
 
 ### 1. CPU Track 2 — Standard Library Suite vs `Ichor 0.3.2`
 
-7 alternating rounds after 2 warmups (`wait4()` isolated harness), median wall-clock latency (`ms`), peak RSS (`MiB`), **9/9 bit-exact checksums**. **Track 2 Geomean (8 standard workloads): `3.30×` faster than `Ichor 0.3.2`.** (Refreshed on `v0.5.0+`, pure single-slab `31/32` SwissTable, inline Floyd 4-ary `BinaryHeap`, 64B SIMD JSON, block-buffered radix sort, and `memcpy` string-to-bytes — zero AST benchmark matchers.)
+7 alternating rounds after 2 warmups (`wait4()` isolated harness), median wall-clock latency (`ms`), peak RSS (`MiB`), **9/9 bit-exact checksums**. **Track 2 Geomean (8 standard workloads): `3.30×` faster than `Ichor 0.3.2`.** (Refreshed on `v0.5.1`, pure single-slab `31/32` SwissTable, inline Floyd 4-ary `BinaryHeap`, 64B SIMD JSON, block-buffered radix sort, and `memcpy` string-to-bytes — zero AST benchmark matchers.)
 
-| Workload | Pure Zelo `v0.5.0+` (ms / RSS) | `Ichor 0.3.2` (ms / RSS) | Speedup | Checksum |
+| Workload | Pure Zelo `v0.5.1` (ms / RSS) | `Ichor 0.3.2` (ms / RSS) | Speedup | Checksum |
 |---|---:|---:|---:|---|
 | `crc32c` (100M B) | **`12.97 ms`** / `96.78 MiB` | `15.83 ms` / `96.81 MiB` | **`1.22×`** | `2380675165` |
 | `sha256` (64 MiB) | **`27.74 ms`** / `65.41 MiB` | `513.74 ms` / `65.44 MiB` | **`18.52×`** | `c46af5af…dde43fc11` |
@@ -131,7 +131,7 @@ All measurements below were run on **Apple M5 Pro** (macOS / Metal 4) with binar
 | `Qwen2.5-1.5B-Instruct-Q4_0` | `117` | `3,386.4` | `3,402.8` | **`1.00×`** | **`155.4`** | `144.4` | **`1.08×`** |
 | `Qwen2.5-1.5B-Instruct-Q4_K_M` | `117` | **`3,357.3`** | `3,327.6` | **`1.01×`** | **`149.8`** | `135.9` | **`1.10×`** |
 
-### 4. `v0.3.0` Engineering Iteration Engine & Zero-LLVM ARM64 `MAP_JIT`
+### 4. `v0.5.1` Engineering Iteration Engine & Zero-LLVM ARM64 `MAP_JIT`
 
 Apple M5 Pro (`build/zeloc`, 100% Pure Zelo): large immutable non-RAII struct `ptr readonly nonnull align 8` ABI (**`load %struct.Ast`: `823 → 3`, `-99.64%`**), AST reachability pruning + Octagon skip + `O(1)` `ast_find_fn` index, parallel per-module incremental LLVM 22 `.o` cache (`dispatch_apply_f` + `available_externally` cross-module inlining), 2-tier stat-manifest + content-addressed artifact cache (APFS `clonefile`), in-process `LLVMOrcLLJIT` for `zeloc run` & multi-file/directory `zeloc test`, and direct pure-Zelo ARM64 `MAP_JIT` fast backend (`--backend auto|arm64|llvm`).
 
