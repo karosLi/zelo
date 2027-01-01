@@ -10,6 +10,21 @@ Zelo follows clean `0.x` milestone versioning while evolving before `1.0`. Earli
 
 ---
 
+## [0.5.6] - 2027-01-01
+
+### Portable `pthread` Bootstrap Seed & Mechanical Portability Guard
+
+- **Portable Seed IR (`bootstrap/zeloc_stage2.ll.gz`, `bootstrap/bootstrap.sh`)**:
+  - Regenerated `bootstrap/zeloc_stage2.ll.gz` with `zeloc emit-ir --portable` (no host `target triple`, portable `pthread_create` `@__zl_par_dispatch` instead of macOS GCD `@dispatch_apply_f`).
+  - Added a mechanical portability guard in `bootstrap/bootstrap.sh` that fails immediately if the seed contains `^target triple` or `call void @dispatch_apply_f`.
+- **Correctness & Performance Fixes Carried Into `v0.5.6`**:
+  - Width-aware non-negative division proofs and cast handling (`selfhost/verify.zl`).
+  - ARM64 `sxtw` 32-bit sign-extension encoding and narrow integer/compound-assign normalization (`selfhost/arm64_emit.zl`).
+  - Wasm32 `u32` SLEB128 truncation (expressions and `match`), `u8` normalization, and `f32`/`f64` constants & arithmetic (`selfhost/wasm_emit.zl`, `std/rt.zl`).
+  - Metal helper declarations in module slices (`selfhost/ir_emit.zl`), linear `O(N)` regex match span scan (`std/regex.zl`), and unpaired UTF-16 JSON surrogate replacement with `U+FFFD` (`std/json.zl`).
+
+---
+
 ## [0.5.5] - 2027-01-01
 
 ### Shared Build/Test Incremental Slice Cache, Direct Linux `ld.lld`, Symmetric Literal Coercion, Linear-Time Unanchored Regex DFA, and Zero-Alloc JSON Length

@@ -60,6 +60,10 @@ fi
 mkdir -p build build/s3
 echo "[zelo bootstrap] decompressing portable LLVM IR seed bootstrap/zeloc_stage2.ll.gz..."
 gzip -dc bootstrap/zeloc_stage2.ll.gz > build/stage0.ll
+if grep -qE '^target triple|^  call void @dispatch_apply_f' build/stage0.ll; then
+    echo "error: bootstrap/zeloc_stage2.ll.gz is non-portable (regenerate with: zeloc emit-ir --portable selfhost/zeloc.zl)" >&2
+    exit 1
+fi
 
 echo "[zelo bootstrap] compiling seed -> build/zeloc_stage0 ($OS/$ARCH, $LLVM_LIB)..."
 # shellcheck disable=SC2086
