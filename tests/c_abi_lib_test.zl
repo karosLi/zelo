@@ -61,9 +61,7 @@ fn test_c_abi_shared_library() {
   assert(str.find(hdr, "ZeloTable_Particles", 0) >= 0)
   assert(str.find(hdr, "zl_step_particles_cpu", 0) >= 0)
   assert(str.find(hdr, "zl_dot_slice_cpu", 0) >= 0)
-  if !is_lin {
-    assert(str.find(hdr, "zl_saxpy_gpu", 0) >= 0)
-  }
+  if !is_lin { assert(str.find(hdr, "zl_saxpy_gpu", 0) >= 0) }
   assert(str.find(hdr, "zelo_alloc_unified", 0) >= 0)
   let cs = t_read_all(cs_path)
   assert(str.find(cs, "DllImport", 0) >= 0)

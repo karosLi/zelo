@@ -49,15 +49,11 @@ fn __dt_parse_digits(t: str, lo: i64, hi: i64) -> i64 {
 }
 fn std_datetime__parse_iso_date(text: str) -> CivilDate {
   let bad = CivilDate { year: 0, month: 0, day: 0, valid: false }
-  if str_len(text) < 10 || str_byte_at(text, 4) != 45 || str_byte_at(text, 7) != 45 {
-    return bad
-  }
+  if str_len(text) < 10 || str_byte_at(text, 4) != 45 || str_byte_at(text, 7) != 45 { return bad }
   let y = __dt_parse_digits(text, 0, 4)
   let m = __dt_parse_digits(text, 5, 7)
   let d = __dt_parse_digits(text, 8, 10)
-  if y < 0 || m < 1 || m > 12 || d < 1 || d > __dt_days_in_month(y, m) {
-    return bad
-  }
+  if y < 0 || m < 1 || m > 12 || d < 1 || d > __dt_days_in_month(y, m) { return bad }
   CivilDate { year: y, month: m, day: d, valid: true }
 }
 impl CivilDate {

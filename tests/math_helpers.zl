@@ -14,12 +14,8 @@ fn clamp_sum(v: Vec<i64>, lo: i64, hi: i64) -> i64
   var acc: i64 = 0
   for i in 0..v.len() {
     var x = v[i]
-    if x < lo {
-      x = lo
-    }
-    if x > hi {
-      x = hi
-    }
+    if x < lo { x = lo }
+    if x > hi { x = hi }
     acc = acc + x
   }
   acc

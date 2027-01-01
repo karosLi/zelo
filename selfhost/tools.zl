@@ -2,889 +2,867 @@ use std.rt as rt
 use ./tok as tok
 use ./ast as ast
 fn fmt_is_ws(b: i64) -> bool {
-    b == 32 || b == 9 || b == 13
+  b == 32 || b == 9 || b == 13
 }
 fn fmt_trim_trailing_ws(mut out: RtByteBuf) with ffi {
-    while out.len > 0 {
-        let last = (rt.buf_get_u8(out, out.len - 1) as i64) & 255
-        if last == 32 || last == 9 || last == 13 {
-            out.len = out.len - 1
-        } else {
-            break
-        }
+  while out.len > 0 {
+    let last = (rt.buf_get_u8(out, out.len - 1) as i64) & 255
+    if last == 32 || last == 9 || last == 13 {
+      out.len = out.len - 1
+    } else {
+      break
     }
+  }
 }
 fn fmt_push_indent(mut out: RtByteBuf, depth: i64) with ffi {
-    var i: i64 = 0
-    while i < depth {
-        rt.buf_push_str(mut out, "    ")
-        i = i + 1
-    }
+  var i: i64 = 0
+  while i < depth {
+    rt.buf_push_str(mut out, "    ")
+    i = i + 1
+  }
 }
 fn fmt_source(src: RtByteBuf, mut out: RtByteBuf) with ffi {
-    let n = src.len
-    var i: i64 = 0
-    var depth: i64 = 0
-    var blank_run: i64 = 0
-    while i < n {
-        while i < n && fmt_is_ws((rt.buf_get_u8(src, i) as i64) & 255) {
-            i = i + 1
-        }
-        if i >= n { break }
-        let first = (rt.buf_get_u8(src, i) as i64) & 255
-        if first == 10 {
-            blank_run = blank_run + 1
-            if blank_run <= 1 && out.len > 0 {
-                rt.buf_push_u8(mut out, 10 as u8)
-            }
-            i = i + 1
-            continue
-        }
-        blank_run = 0
-        if first == 125 && depth > 0 {
-            depth = depth - 1
-        }
-        fmt_push_indent(mut out, depth)
-        var in_str = false
-        var esc = false
-        var open_delta: i64 = 0
-        var leading_close_done = false
-        while i < n {
-            let c = (rt.buf_get_u8(src, i) as i64) & 255
-            if c == 10 {
-                i = i + 1
-                break
-            }
-            if c == 13 {
-                i = i + 1
-                continue
-            }
-            if in_str {
-                rt.buf_push_u8(mut out, c as u8)
-                if esc {
-                    esc = false
-                } else if c == 92 {
-                    esc = true
-                } else if c == 34 {
-                    in_str = false
-                }
-                i = i + 1
-                continue
-            }
-            if c == 47 && i + 1 < n && ((rt.buf_get_u8(src, i + 1) as i64) & 255) == 47 {
-                while i < n {
-                    let cc = (rt.buf_get_u8(src, i) as i64) & 255
-                    if cc == 10 { break }
-                    if cc != 13 { rt.buf_push_u8(mut out, cc as u8) }
-                    i = i + 1
-                }
-                break
-            }
-            if c == 34 {
-                in_str = true
-                rt.buf_push_u8(mut out, c as u8)
-                i = i + 1
-                continue
-            }
-            if c == 123 {
-                open_delta = open_delta + 1
-            } else if c == 125 {
-                if !leading_close_done && i > 0 {
-                    leading_close_done = true
-                } else {
-                    open_delta = open_delta - 1
-                }
-            }
-            rt.buf_push_u8(mut out, c as u8)
-            i = i + 1
-        }
-        if first == 125 {
-            depth = depth + open_delta + 1
-            if depth > 0 { depth = depth - 1 }
-        } else {
-            depth = depth + open_delta
-        }
-        if depth < 0 { depth = 0 }
-        fmt_trim_trailing_ws(mut out)
-        rt.buf_push_u8(mut out, 10 as u8)
+  let n = src.len
+  var i: i64 = 0
+  var depth: i64 = 0
+  var blank_run: i64 = 0
+  while i < n {
+    while i < n && fmt_is_ws((rt.buf_get_u8(src, i) as i64) & 255) { i = i + 1 }
+    if i >= n { break }
+    let first = (rt.buf_get_u8(src, i) as i64) & 255
+    if first == 10 {
+      blank_run = blank_run + 1
+      if blank_run <= 1 && out.len > 0 { rt.buf_push_u8(mut out, 10 as u8) }
+      i = i + 1
+      continue
     }
+    blank_run = 0
+    if first == 125 && depth > 0 { depth = depth - 1 }
+    fmt_push_indent(mut out, depth)
+    var in_str = false
+    var esc = false
+    var open_delta: i64 = 0
+    var leading_close_done = false
+    while i < n {
+      let c = (rt.buf_get_u8(src, i) as i64) & 255
+      if c == 10 {
+        i = i + 1
+        break
+      }
+      if c == 13 {
+        i = i + 1
+        continue
+      }
+      if in_str {
+        rt.buf_push_u8(mut out, c as u8)
+        if esc {
+          esc = false
+        } else if c == 92 {
+          esc = true
+        } else if c == 34 {
+          in_str = false
+        }
+        i = i + 1
+        continue
+      }
+      if c == 47 && i + 1 < n && ((rt.buf_get_u8(src, i + 1) as i64) & 255) == 47 {
+        while i < n {
+          let cc = (rt.buf_get_u8(src, i) as i64) & 255
+          if cc == 10 { break }
+          if cc != 13 { rt.buf_push_u8(mut out, cc as u8) }
+          i = i + 1
+        }
+        break
+      }
+      if c == 34 {
+        in_str = true
+        rt.buf_push_u8(mut out, c as u8)
+        i = i + 1
+        continue
+      }
+      if c == 123 {
+        open_delta = open_delta + 1
+      } else if c == 125 {
+        if !leading_close_done && i > 0 {
+          leading_close_done = true
+        } else {
+          open_delta = open_delta - 1
+        }
+      }
+      rt.buf_push_u8(mut out, c as u8)
+      i = i + 1
+    }
+    if first == 125 {
+      depth = depth + open_delta + 1
+      if depth > 0 { depth = depth - 1 }
+    } else {
+      depth = depth + open_delta
+    }
+    if depth < 0 { depth = 0 }
+    fmt_trim_trailing_ws(mut out)
+    rt.buf_push_u8(mut out, 10 as u8)
+  }
 }
 fn fmt_bufs_equal(a: RtByteBuf, b: RtByteBuf) -> bool with ffi {
-    if a.len != b.len { return false }
-    var i: i64 = 0
-    while i < a.len {
-        if rt.buf_get_u8(a, i) != rt.buf_get_u8(b, i) {
-            return false
-        }
-        i = i + 1
-    }
-    true
+  if a.len != b.len { return false }
+  var i: i64 = 0
+  while i < a.len {
+    if rt.buf_get_u8(a, i) != rt.buf_get_u8(b, i) { return false }
+    i = i + 1
+  }
+  true
 }
 fn tool_fmt(path: Ptr<u8>, check_only: bool) -> i64 with ffi {
-    var src = rt.buf_new(4096)
-    let n = rt.read_file_into(path, mut src)
-    if n < 0 {
-        rt.buf_free(mut src)
-        rt.print_s("error: cannot read file ")
-        rt.print_cstr(path)
-        rt.println_s("")
-        return 2
-    }
-    var out = rt.buf_new(src.len + 256)
-    fmt_source(src, mut out)
-    let same = fmt_bufs_equal(src, out)
-    if check_only {
-        rt.buf_free(mut src)
-        rt.buf_free(mut out)
-        if same {
-            return 0
-        }
-        rt.print_s("fmt: needs formatting: ")
-        rt.print_cstr(path)
-        rt.println_s("")
-        return 1
-    }
-    var rc: i64 = 0
-    if !same {
-        let w = rt.write_file_buf(path, out)
-        if w < 0 { rc = 2 }
-    }
+  var src = rt.buf_new(4096)
+  let n = rt.read_file_into(path, mut src)
+  if n < 0 {
+    rt.buf_free(mut src)
+    rt.print_s("error: cannot read file ")
+    rt.print_cstr(path)
+    rt.println_s("")
+    return 2
+  }
+  var out = rt.buf_new(src.len + 256)
+  fmt_source(src, mut out)
+  let same = fmt_bufs_equal(src, out)
+  if check_only {
     rt.buf_free(mut src)
     rt.buf_free(mut out)
-    rc
+    if same { return 0 }
+    rt.print_s("fmt: needs formatting: ")
+    rt.print_cstr(path)
+    rt.println_s("")
+    return 1
+  }
+  var rc: i64 = 0
+  if !same {
+    let w = rt.write_file_buf(path, out)
+    if w < 0 { rc = 2 }
+  }
+  rt.buf_free(mut src)
+  rt.buf_free(mut out)
+  rc
 }
 fn has_prefix_test_(src: RtByteBuf, start: i64, len: i64) -> bool with ffi {
-    if len < 5 { return false }
-    let b0 = (rt.buf_get_u8(src, start) as i64) & 255
-    let b1 = (rt.buf_get_u8(src, start + 1) as i64) & 255
-    let b2 = (rt.buf_get_u8(src, start + 2) as i64) & 255
-    let b3 = (rt.buf_get_u8(src, start + 3) as i64) & 255
-    let b4 = (rt.buf_get_u8(src, start + 4) as i64) & 255
-    b0 == 116 && b1 == 101 && b2 == 115 && b3 == 116 && b4 == 95
+  if len < 5 { return false }
+  let b0 = (rt.buf_get_u8(src, start) as i64) & 255
+  let b1 = (rt.buf_get_u8(src, start + 1) as i64) & 255
+  let b2 = (rt.buf_get_u8(src, start + 2) as i64) & 255
+  let b3 = (rt.buf_get_u8(src, start + 3) as i64) & 255
+  let b4 = (rt.buf_get_u8(src, start + 4) as i64) & 255
+  b0 == 116 && b1 == 101 && b2 == 115 && b3 == 116 && b4 == 95
 }
 fn tool_test_list_fns(
-    src: RtByteBuf,
-    mut starts_out: RtI64Buf,
-    mut lens_out: RtI64Buf,
-    mut has_ret_out: RtI64Buf,
+  src: RtByteBuf,
+  mut starts_out: RtI64Buf,
+  mut lens_out: RtI64Buf,
+  mut has_ret_out: RtI64Buf,
 ) -> i64 with ffi {
-    var kinds = rt.ibuf_new(512)
-    var starts = rt.ibuf_new(512)
-    var lens = rt.ibuf_new(512)
-    var lines = rt.ibuf_new(512)
-    let _ = tok.lex_all(src, mut kinds, mut starts, mut lens, mut lines)
-    var count: i64 = 0
-    var i: i64 = 0
-    while i + 3 < kinds.len {
-        let k0 = rt.ibuf_get(kinds, i)
-        let k1 = rt.ibuf_get(kinds, i + 1)
-        let k2 = rt.ibuf_get(kinds, i + 2)
-        let k3 = rt.ibuf_get(kinds, i + 3)
-        if k0 == tok.tok_kw_fn() && k1 == tok.tok_ident() && k2 == tok.tok_lparen() && k3 == tok.tok_rparen() {
-            let ns = rt.ibuf_get(starts, i + 1)
-            let nl = rt.ibuf_get(lens, i + 1)
-            if has_prefix_test_(src, ns, nl) {
-                let ret_flag = if i + 4 < kinds.len && rt.ibuf_get(kinds, i + 4) == tok.tok_arrow() { 1 } else { 0 }
-                rt.ibuf_push(mut starts_out, ns)
-                rt.ibuf_push(mut lens_out, nl)
-                rt.ibuf_push(mut has_ret_out, ret_flag)
-                count = count + 1
-            }
-        }
-        i = i + 1
+  var kinds = rt.ibuf_new(512)
+  var starts = rt.ibuf_new(512)
+  var lens = rt.ibuf_new(512)
+  var lines = rt.ibuf_new(512)
+  let _ = tok.lex_all(src, mut kinds, mut starts, mut lens, mut lines)
+  var count: i64 = 0
+  var i: i64 = 0
+  while i + 3 < kinds.len {
+    let k0 = rt.ibuf_get(kinds, i)
+    let k1 = rt.ibuf_get(kinds, i + 1)
+    let k2 = rt.ibuf_get(kinds, i + 2)
+    let k3 = rt.ibuf_get(kinds, i + 3)
+    if k0 == tok.tok_kw_fn() && k1 == tok.tok_ident() && k2 == tok.tok_lparen() && k3 == tok.tok_rparen() {
+      let ns = rt.ibuf_get(starts, i + 1)
+      let nl = rt.ibuf_get(lens, i + 1)
+      if has_prefix_test_(src, ns, nl) {
+        let ret_flag = if i + 4 < kinds.len && rt.ibuf_get(kinds, i + 4) == tok.tok_arrow() { 1 } else { 0 }
+        rt.ibuf_push(mut starts_out, ns)
+        rt.ibuf_push(mut lens_out, nl)
+        rt.ibuf_push(mut has_ret_out, ret_flag)
+        count = count + 1
+      }
     }
-    rt.ibuf_free(mut kinds)
-    rt.ibuf_free(mut starts)
-    rt.ibuf_free(mut lens)
-    rt.ibuf_free(mut lines)
-    count
+    i = i + 1
+  }
+  rt.ibuf_free(mut kinds)
+  rt.ibuf_free(mut starts)
+  rt.ibuf_free(mut lens)
+  rt.ibuf_free(mut lines)
+  count
 }
 fn tool_test_emit_harness(
-    src: RtByteBuf,
-    starts: RtI64Buf,
-    lens: RtI64Buf,
-    has_ret: RtI64Buf,
-    mut harness: RtByteBuf,
+  src: RtByteBuf,
+  starts: RtI64Buf,
+  lens: RtI64Buf,
+  has_ret: RtI64Buf,
+  mut harness: RtByteBuf,
 ) with ffi {
-    var i: i64 = 0
-    while i < src.len {
-        rt.buf_push_u8(mut harness, rt.buf_get_u8(src, i))
-        i = i + 1
+  var i: i64 = 0
+  while i < src.len {
+    rt.buf_push_u8(mut harness, rt.buf_get_u8(src, i))
+    i = i + 1
+  }
+  rt.buf_push_str(mut harness, "\n\nfn main() -> i64 with io, fs {\n")
+  var t: i64 = 0
+  while t < starts.len {
+    let ns = rt.ibuf_get(starts, t)
+    let nl = rt.ibuf_get(lens, t)
+    let hr = rt.ibuf_get(has_ret, t)
+    if hr != 0 {
+      rt.buf_push_str(mut harness, "    if ")
+      var k: i64 = 0
+      while k < nl {
+        rt.buf_push_u8(mut harness, rt.buf_get_u8(src, ns + k))
+        k = k + 1
+      }
+      rt.buf_push_str(mut harness, "() != 0 {\n        println_str(\"FAIL ")
+      k = 0
+      while k < nl {
+        rt.buf_push_u8(mut harness, rt.buf_get_u8(src, ns + k))
+        k = k + 1
+      }
+      rt.buf_push_str(mut harness, "\")\n        return 1\n    }\n")
+    } else {
+      rt.buf_push_str(mut harness, "    ")
+      var k: i64 = 0
+      while k < nl {
+        rt.buf_push_u8(mut harness, rt.buf_get_u8(src, ns + k))
+        k = k + 1
+      }
+      rt.buf_push_str(mut harness, "()\n")
     }
-    rt.buf_push_str(mut harness, "\n\nfn main() -> i64 with io, fs {\n")
-    var t: i64 = 0
-    while t < starts.len {
-        let ns = rt.ibuf_get(starts, t)
-        let nl = rt.ibuf_get(lens, t)
-        let hr = rt.ibuf_get(has_ret, t)
-        if hr != 0 {
-            rt.buf_push_str(mut harness, "    if ")
-            var k: i64 = 0
-            while k < nl {
-                rt.buf_push_u8(mut harness, rt.buf_get_u8(src, ns + k))
-                k = k + 1
-            }
-            rt.buf_push_str(mut harness, "() != 0 {\n        println_str(\"FAIL ")
-            k = 0
-            while k < nl {
-                rt.buf_push_u8(mut harness, rt.buf_get_u8(src, ns + k))
-                k = k + 1
-            }
-            rt.buf_push_str(mut harness, "\")\n        return 1\n    }\n")
-        } else {
-            rt.buf_push_str(mut harness, "    ")
-            var k: i64 = 0
-            while k < nl {
-                rt.buf_push_u8(mut harness, rt.buf_get_u8(src, ns + k))
-                k = k + 1
-            }
-            rt.buf_push_str(mut harness, "()\n")
-        }
-        rt.buf_push_str(mut harness, "    println_str(\"PASS ")
-        var k2: i64 = 0
-        while k2 < nl {
-            rt.buf_push_u8(mut harness, rt.buf_get_u8(src, ns + k2))
-            k2 = k2 + 1
-        }
-        rt.buf_push_str(mut harness, "\")\n")
-        t = t + 1
+    rt.buf_push_str(mut harness, "    println_str(\"PASS ")
+    var k2: i64 = 0
+    while k2 < nl {
+      rt.buf_push_u8(mut harness, rt.buf_get_u8(src, ns + k2))
+      k2 = k2 + 1
     }
-    rt.buf_push_str(mut harness, "    0\n}\n")
+    rt.buf_push_str(mut harness, "\")\n")
+    t = t + 1
+  }
+  rt.buf_push_str(mut harness, "    0\n}\n")
 }
 fn cstr_ends_with_zl(p: Ptr<u8>, n: i64) -> bool with ffi {
-    if n < 3 { return false }
-    ((p.read(n - 3) as i64) & 255) == 46
-        && ((p.read(n - 2) as i64) & 255) == 122
-        && ((p.read(n - 1) as i64) & 255) == 108
+  if n < 3 { return false }
+  ((p.read(n - 3) as i64) & 255) == 46
+    && ((p.read(n - 2) as i64) & 255) == 122
+    && ((p.read(n - 1) as i64) & 255) == 108
 }
 fn cstr_cmp_n(a: Ptr<u8>, na: i64, b: Ptr<u8>, nb: i64) -> i64 with ffi {
-    let mn = if na < nb { na } else { nb }
-    var i: i64 = 0
-    while i < mn {
-        let ca = (a.read(i) as i64) & 255
-        let cb = (b.read(i) as i64) & 255
-        if ca < cb { return -1 }
-        if ca > cb { return 1 }
-        i = i + 1
-    }
-    if na < nb { return -1 }
-    if na > nb { return 1 }
-    0
+  let mn = if na < nb { na } else { nb }
+  var i: i64 = 0
+  while i < mn {
+    let ca = (a.read(i) as i64) & 255
+    let cb = (b.read(i) as i64) & 255
+    if ca < cb { return -1 }
+    if ca > cb { return 1 }
+    i = i + 1
+  }
+  if na < nb { return -1 }
+  if na > nb { return 1 }
+  0
 }
 fn tool_list_dir_zl(dir_path: Ptr<u8>, mut out_bytes: RtByteBuf, mut out_offs: RtI64Buf) -> i64 with ffi {
-    let dp = rt.opendir_raw(dir_path)
-    if dp.is_null() {
-        return -1
+  let dp = rt.opendir_raw(dir_path)
+  if dp.is_null() { return -1 }
+  var dir_len = rt.cstr_len(dir_path)
+  while dir_len > 1 && ((dir_path.read(dir_len - 1) as i64) & 255) == 47 { dir_len = dir_len - 1 }
+  var names_bytes = rt.buf_new(512)
+  var names_offs = rt.ibuf_new(32)
+  var names_lens = rt.ibuf_new(32)
+  while true {
+    let ent = rt.readdir_raw(dp)
+    if ent.is_null() { break }
+    let nlen = rt.dirent_name_len(ent)
+    let nptr = rt.dirent_name_ptr(ent)
+    if nlen > 0 && cstr_ends_with_zl(nptr, nlen) {
+      let off = names_bytes.len
+      rt.buf_reserve(mut names_bytes, nlen + 1)
+      var j: i64 = 0
+      while j < nlen {
+        rt.buf_push_u8(mut names_bytes, nptr.read(j))
+        j = j + 1
+      }
+      rt.buf_push_u8(mut names_bytes, 0 as u8)
+      rt.ibuf_push(mut names_offs, off)
+      rt.ibuf_push(mut names_lens, nlen)
     }
-    var dir_len = rt.cstr_len(dir_path)
-    while dir_len > 1 && ((dir_path.read(dir_len - 1) as i64) & 255) == 47 {
-        dir_len = dir_len - 1
+  }
+  rt.closedir_raw(dp)
+  let nf = names_offs.len
+  var order = rt.ibuf_new(nf + 1)
+  var i: i64 = 0
+  while i < nf {
+    rt.ibuf_push(mut order, i)
+    i = i + 1
+  }
+  var a: i64 = 1
+  while a < nf {
+    let key_idx = rt.ibuf_get(order, a)
+    let key_p = names_bytes.data.as_const().offset(rt.ibuf_get(names_offs, key_idx))
+    let key_l = rt.ibuf_get(names_lens, key_idx)
+    var b = a - 1
+    while b >= 0 {
+      let cur_idx = rt.ibuf_get(order, b)
+      let cur_p = names_bytes.data.as_const().offset(rt.ibuf_get(names_offs, cur_idx))
+      let cur_l = rt.ibuf_get(names_lens, cur_idx)
+      if cstr_cmp_n(cur_p, cur_l, key_p, key_l) <= 0 { break }
+      rt.ibuf_set(mut order, b + 1, cur_idx)
+      b = b - 1
     }
-    var names_bytes = rt.buf_new(512)
-    var names_offs = rt.ibuf_new(32)
-    var names_lens = rt.ibuf_new(32)
-    while true {
-        let ent = rt.readdir_raw(dp)
-        if ent.is_null() { break }
-        let nlen = rt.dirent_name_len(ent)
-        let nptr = rt.dirent_name_ptr(ent)
-        if nlen > 0 && cstr_ends_with_zl(nptr, nlen) {
-            let off = names_bytes.len
-            rt.buf_reserve(mut names_bytes, nlen + 1)
-            var j: i64 = 0
-            while j < nlen {
-                rt.buf_push_u8(mut names_bytes, nptr.read(j))
-                j = j + 1
-            }
-            rt.buf_push_u8(mut names_bytes, 0 as u8)
-            rt.ibuf_push(mut names_offs, off)
-            rt.ibuf_push(mut names_lens, nlen)
-        }
+    rt.ibuf_set(mut order, b + 1, key_idx)
+    a = a + 1
+  }
+  var k: i64 = 0
+  while k < nf {
+    let oi = rt.ibuf_get(order, k)
+    let noff = rt.ibuf_get(names_offs, oi)
+    let nlen = rt.ibuf_get(names_lens, oi)
+    let full_off = out_bytes.len
+    rt.buf_reserve(mut out_bytes, dir_len + nlen + 2)
+    var di: i64 = 0
+    while di < dir_len {
+      rt.buf_push_u8(mut out_bytes, dir_path.read(di))
+      di = di + 1
     }
-    rt.closedir_raw(dp)
-    let nf = names_offs.len
-    var order = rt.ibuf_new(nf + 1)
-    var i: i64 = 0
-    while i < nf {
-        rt.ibuf_push(mut order, i)
-        i = i + 1
+    if dir_len == 0 || ((dir_path.read(dir_len - 1) as i64) & 255) != 47 { rt.buf_push_u8(mut out_bytes, 47 as u8) }
+    var ni: i64 = 0
+    while ni < nlen {
+      rt.buf_push_u8(mut out_bytes, rt.buf_get_u8(names_bytes, noff + ni))
+      ni = ni + 1
     }
-    var a: i64 = 1
-    while a < nf {
-        let key_idx = rt.ibuf_get(order, a)
-        let key_p = names_bytes.data.as_const().offset(rt.ibuf_get(names_offs, key_idx))
-        let key_l = rt.ibuf_get(names_lens, key_idx)
-        var b = a - 1
-        while b >= 0 {
-            let cur_idx = rt.ibuf_get(order, b)
-            let cur_p = names_bytes.data.as_const().offset(rt.ibuf_get(names_offs, cur_idx))
-            let cur_l = rt.ibuf_get(names_lens, cur_idx)
-            if cstr_cmp_n(cur_p, cur_l, key_p, key_l) <= 0 {
-                break
-            }
-            rt.ibuf_set(mut order, b + 1, cur_idx)
-            b = b - 1
-        }
-        rt.ibuf_set(mut order, b + 1, key_idx)
-        a = a + 1
-    }
-    var k: i64 = 0
-    while k < nf {
-        let oi = rt.ibuf_get(order, k)
-        let noff = rt.ibuf_get(names_offs, oi)
-        let nlen = rt.ibuf_get(names_lens, oi)
-        let full_off = out_bytes.len
-        rt.buf_reserve(mut out_bytes, dir_len + nlen + 2)
-        var di: i64 = 0
-        while di < dir_len {
-            rt.buf_push_u8(mut out_bytes, dir_path.read(di))
-            di = di + 1
-        }
-        if dir_len == 0 || ((dir_path.read(dir_len - 1) as i64) & 255) != 47 {
-            rt.buf_push_u8(mut out_bytes, 47 as u8)
-        }
-        var ni: i64 = 0
-        while ni < nlen {
-            rt.buf_push_u8(mut out_bytes, rt.buf_get_u8(names_bytes, noff + ni))
-            ni = ni + 1
-        }
-        rt.buf_push_u8(mut out_bytes, 0 as u8)
-        rt.ibuf_push(mut out_offs, full_off)
-        k = k + 1
-    }
-    rt.ibuf_free(mut order)
-    rt.ibuf_free(mut names_offs)
-    rt.ibuf_free(mut names_lens)
-    rt.buf_free(mut names_bytes)
-    nf
+    rt.buf_push_u8(mut out_bytes, 0 as u8)
+    rt.ibuf_push(mut out_offs, full_off)
+    k = k + 1
+  }
+  rt.ibuf_free(mut order)
+  rt.ibuf_free(mut names_offs)
+  rt.ibuf_free(mut names_lens)
+  rt.buf_free(mut names_bytes)
+  nf
 }
 fn tool_cabi_ty_needs_drop(a: ast.Ast, ty: i64) -> bool with ffi {
-    if ast.ty_is_vec(a, ty) || ast.ty_is_map(a, ty) { return true }
-    if ast.ty_is_struct(a, ty) {
-        let st_id = rt.ibuf_get(a.ty_elem, ty)
-        if st_id >= 0 && st_id < a.st_name.len {
-            let flen = rt.ibuf_get(a.st_flen, st_id)
-            var i: i64 = 0
-            while i < flen {
-                if tool_cabi_ty_needs_drop(a, ast.ast_struct_field_ty(a, st_id, i)) { return true }
-                i = i + 1
-            }
-        }
+  if ast.ty_is_vec(a, ty) || ast.ty_is_map(a, ty) { return true }
+  if ast.ty_is_struct(a, ty) {
+    let st_id = rt.ibuf_get(a.ty_elem, ty)
+    if st_id >= 0 && st_id < a.st_name.len {
+      let flen = rt.ibuf_get(a.st_flen, st_id)
+      var i: i64 = 0
+      while i < flen {
+        if tool_cabi_ty_needs_drop(a, ast.ast_struct_field_ty(a, st_id, i)) { return true }
+        i = i + 1
+      }
     }
-    false
+  }
+  false
 }
 fn tool_cabi_pass_by_const_ptr(a: ast.Ast, ty: i64) -> bool with ffi {
-    if !ast.ty_is_struct(a, ty) { return false }
-    if tool_cabi_ty_needs_drop(a, ty) { return false }
-    let st_id = rt.ibuf_get(a.ty_elem, ty)
-    if st_id < 0 || st_id >= a.st_name.len { return false }
-    rt.ibuf_get(a.st_flen, st_id) > 2
+  if !ast.ty_is_struct(a, ty) { return false }
+  if tool_cabi_ty_needs_drop(a, ty) { return false }
+  let st_id = rt.ibuf_get(a.ty_elem, ty)
+  if st_id < 0 || st_id >= a.st_name.len { return false }
+  rt.ibuf_get(a.st_flen, st_id) > 2
 }
 fn tool_push_elem_tag(mut dst: RtByteBuf, ty: i64) with ffi {
-    if ty == ast.ty_u8() { rt.buf_push_str(mut dst, "u8") }
-    else if ty == ast.ty_i32() { rt.buf_push_str(mut dst, "i32") }
-    else if ty == ast.ty_u32() { rt.buf_push_str(mut dst, "u32") }
-    else if ty == ast.ty_i64() { rt.buf_push_str(mut dst, "i64") }
-    else if ty == ast.ty_u64() { rt.buf_push_str(mut dst, "u64") }
-    else if ty == ast.ty_f32() { rt.buf_push_str(mut dst, "f32") }
-    else if ty == ast.ty_f64() { rt.buf_push_str(mut dst, "f64") }
-    else { rt.buf_push_str(mut dst, "u8") }
+  if ty == ast.ty_u8() { rt.buf_push_str(mut dst, "u8") }
+  else if ty == ast.ty_i32() { rt.buf_push_str(mut dst, "i32") }
+  else if ty == ast.ty_u32() { rt.buf_push_str(mut dst, "u32") }
+  else if ty == ast.ty_i64() { rt.buf_push_str(mut dst, "i64") }
+  else if ty == ast.ty_u64() { rt.buf_push_str(mut dst, "u64") }
+  else if ty == ast.ty_f32() { rt.buf_push_str(mut dst, "f32") }
+  else if ty == ast.ty_f64() { rt.buf_push_str(mut dst, "f64") }
+  else { rt.buf_push_str(mut dst, "u8") }
 }
 fn tool_push_c_ty(mut dst: RtByteBuf, a: ast.Ast, ty: i64) with ffi {
-    if ty == ast.ty_void() { rt.buf_push_str(mut dst, "void"); return }
-    if ty == ast.ty_bool() { rt.buf_push_str(mut dst, "bool"); return }
-    if ty == ast.ty_u8() { rt.buf_push_str(mut dst, "uint8_t"); return }
-    if ty == ast.ty_i32() { rt.buf_push_str(mut dst, "int32_t"); return }
-    if ty == ast.ty_u32() { rt.buf_push_str(mut dst, "uint32_t"); return }
-    if ty == ast.ty_i64() { rt.buf_push_str(mut dst, "int64_t"); return }
-    if ty == ast.ty_u64() { rt.buf_push_str(mut dst, "uint64_t"); return }
-    if ty == ast.ty_f16() { rt.buf_push_str(mut dst, "uint16_t"); return }
-    if ty == ast.ty_f32() { rt.buf_push_str(mut dst, "float"); return }
-    if ty == ast.ty_f64() { rt.buf_push_str(mut dst, "double"); return }
-    if ty == ast.ty_str() { rt.buf_push_str(mut dst, "const char*"); return }
-    if ast.ty_is_ptr(a, ty) || ast.ty_is_map(a, ty) { rt.buf_push_str(mut dst, "void*"); return }
-    if ast.ty_is_vec(a, ty) {
-        rt.buf_push_str(mut dst, "ZeloVec_")
-        tool_push_elem_tag(mut dst, rt.ibuf_get(a.ty_elem, ty))
-        return
+  if ty == ast.ty_void() { rt.buf_push_str(mut dst, "void"); return }
+  if ty == ast.ty_bool() { rt.buf_push_str(mut dst, "bool"); return }
+  if ty == ast.ty_u8() { rt.buf_push_str(mut dst, "uint8_t"); return }
+  if ty == ast.ty_i32() { rt.buf_push_str(mut dst, "int32_t"); return }
+  if ty == ast.ty_u32() { rt.buf_push_str(mut dst, "uint32_t"); return }
+  if ty == ast.ty_i64() { rt.buf_push_str(mut dst, "int64_t"); return }
+  if ty == ast.ty_u64() { rt.buf_push_str(mut dst, "uint64_t"); return }
+  if ty == ast.ty_f16() { rt.buf_push_str(mut dst, "uint16_t"); return }
+  if ty == ast.ty_f32() { rt.buf_push_str(mut dst, "float"); return }
+  if ty == ast.ty_f64() { rt.buf_push_str(mut dst, "double"); return }
+  if ty == ast.ty_str() { rt.buf_push_str(mut dst, "const char*"); return }
+  if ast.ty_is_ptr(a, ty) || ast.ty_is_map(a, ty) { rt.buf_push_str(mut dst, "void*"); return }
+  if ast.ty_is_vec(a, ty) {
+    rt.buf_push_str(mut dst, "ZeloVec_")
+    tool_push_elem_tag(mut dst, rt.ibuf_get(a.ty_elem, ty))
+    return
+  }
+  if ast.ty_is_slice(a, ty) {
+    rt.buf_push_str(mut dst, "ZeloSlice_")
+    tool_push_elem_tag(mut dst, rt.ibuf_get(a.ty_elem, ty))
+    return
+  }
+  if ast.ty_is_struct(a, ty) {
+    let st_id = rt.ibuf_get(a.ty_elem, ty)
+    if st_id >= 0 && st_id < a.st_name.len {
+      rt.buf_push_str(mut dst, "Zelo_")
+      tok.buf_push_sid(mut dst, a.pool, rt.ibuf_get(a.st_name, st_id))
+      return
     }
-    if ast.ty_is_slice(a, ty) {
-        rt.buf_push_str(mut dst, "ZeloSlice_")
-        tool_push_elem_tag(mut dst, rt.ibuf_get(a.ty_elem, ty))
-        return
-    }
-    if ast.ty_is_struct(a, ty) {
-        let st_id = rt.ibuf_get(a.ty_elem, ty)
-        if st_id >= 0 && st_id < a.st_name.len {
-            rt.buf_push_str(mut dst, "Zelo_")
-            tok.buf_push_sid(mut dst, a.pool, rt.ibuf_get(a.st_name, st_id))
-            return
-        }
-    }
-    rt.buf_push_str(mut dst, "int64_t")
+  }
+  rt.buf_push_str(mut dst, "int64_t")
 }
 fn tool_emit_c_header(a: ast.Ast, mut out: RtByteBuf) with ffi {
-    rt.buf_push_str(mut out, "#pragma once\n")
-    rt.buf_push_str(mut out, "// Generated by zeloc build --lib --emit-header\n")
-    rt.buf_push_str(mut out, "#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n\n")
-    rt.buf_push_str(mut out, "#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n")
-    rt.buf_push_str(mut out, "typedef struct ZeloVec_u8 { uint8_t* data; int64_t len; int64_t cap; } ZeloVec_u8;\n")
-    rt.buf_push_str(mut out, "typedef struct ZeloVec_i32 { int32_t* data; int64_t len; int64_t cap; } ZeloVec_i32;\n")
-    rt.buf_push_str(mut out, "typedef struct ZeloVec_u32 { uint32_t* data; int64_t len; int64_t cap; } ZeloVec_u32;\n")
-    rt.buf_push_str(mut out, "typedef struct ZeloVec_i64 { int64_t* data; int64_t len; int64_t cap; } ZeloVec_i64;\n")
-    rt.buf_push_str(mut out, "typedef struct ZeloVec_u64 { uint64_t* data; int64_t len; int64_t cap; } ZeloVec_u64;\n")
-    rt.buf_push_str(mut out, "typedef struct ZeloVec_f32 { float* data; int64_t len; int64_t cap; } ZeloVec_f32;\n")
-    rt.buf_push_str(mut out, "typedef struct ZeloVec_f64 { double* data; int64_t len; int64_t cap; } ZeloVec_f64;\n\n")
-    rt.buf_push_str(mut out, "typedef struct ZeloSlice_u8 { const uint8_t* data; int64_t len; } ZeloSlice_u8;\n")
-    rt.buf_push_str(mut out, "typedef struct ZeloSlice_i32 { const int32_t* data; int64_t len; } ZeloSlice_i32;\n")
-    rt.buf_push_str(mut out, "typedef struct ZeloSlice_u32 { const uint32_t* data; int64_t len; } ZeloSlice_u32;\n")
-    rt.buf_push_str(mut out, "typedef struct ZeloSlice_i64 { const int64_t* data; int64_t len; } ZeloSlice_i64;\n")
-    rt.buf_push_str(mut out, "typedef struct ZeloSlice_u64 { const uint64_t* data; int64_t len; } ZeloSlice_u64;\n")
-    rt.buf_push_str(mut out, "typedef struct ZeloSlice_f32 { const float* data; int64_t len; } ZeloSlice_f32;\n")
-    rt.buf_push_str(mut out, "typedef struct ZeloSlice_f64 { const double* data; int64_t len; } ZeloSlice_f64;\n\n")
-    var si: i64 = 0
-    while si < a.st_name.len {
-        if rt.ibuf_get(a.st_tparam_len, si) > 0 { si = si + 1; continue }
-        let sname = rt.ibuf_get(a.st_name, si)
-        let fstart = rt.ibuf_get(a.st_fstart, si)
-        let flen = rt.ibuf_get(a.st_flen, si)
-        if flen <= 0 { si = si + 1; continue }
-        let f0_name = rt.ibuf_get(a.st_field_items, fstart)
-        let is_table = tok.str_eq_cstr(a.pool, f0_name, "__len".as_ptr())
-        let s0 = tok.str_ptr(a.pool, sname)
-        let sn = tok.str_len(a.pool, sname)
-        if sn >= 2 && ((((s0.read(0) as i64) & 255) == 82 && ((s0.read(1) as i64) & 255) == 116)
-            || (((s0.read(0) as i64) & 255) == 95 && ((s0.read(1) as i64) & 255) == 95)) {
-            si = si + 1; continue
-        }
-        rt.buf_push_str(mut out, "typedef struct Zelo_")
-        tok.buf_push_sid(mut out, a.pool, sname)
-        rt.buf_push_str(mut out, " {\n")
-        var fj: i64 = 0
-        while fj < flen {
-            let fn_sid = rt.ibuf_get(a.st_field_items, fstart + fj * 2)
-            let fty = rt.ibuf_get(a.st_field_items, fstart + fj * 2 + 1)
-            rt.buf_push_str(mut out, "    ")
-            tool_push_c_ty(mut out, a, fty)
+  rt.buf_push_str(mut out, "#pragma once\n")
+  rt.buf_push_str(mut out, "// Generated by zeloc build --lib --emit-header\n")
+  rt.buf_push_str(mut out, "#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n\n")
+  rt.buf_push_str(mut out, "#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n")
+  rt.buf_push_str(mut out, "typedef struct ZeloVec_u8 { uint8_t* data; int64_t len; int64_t cap; } ZeloVec_u8;\n")
+  rt.buf_push_str(mut out, "typedef struct ZeloVec_i32 { int32_t* data; int64_t len; int64_t cap; } ZeloVec_i32;\n")
+  rt.buf_push_str(mut out, "typedef struct ZeloVec_u32 { uint32_t* data; int64_t len; int64_t cap; } ZeloVec_u32;\n")
+  rt.buf_push_str(mut out, "typedef struct ZeloVec_i64 { int64_t* data; int64_t len; int64_t cap; } ZeloVec_i64;\n")
+  rt.buf_push_str(mut out, "typedef struct ZeloVec_u64 { uint64_t* data; int64_t len; int64_t cap; } ZeloVec_u64;\n")
+  rt.buf_push_str(mut out, "typedef struct ZeloVec_f32 { float* data; int64_t len; int64_t cap; } ZeloVec_f32;\n")
+  rt.buf_push_str(mut out, "typedef struct ZeloVec_f64 { double* data; int64_t len; int64_t cap; } ZeloVec_f64;\n\n")
+  rt.buf_push_str(mut out, "typedef struct ZeloSlice_u8 { const uint8_t* data; int64_t len; } ZeloSlice_u8;\n")
+  rt.buf_push_str(mut out, "typedef struct ZeloSlice_i32 { const int32_t* data; int64_t len; } ZeloSlice_i32;\n")
+  rt.buf_push_str(mut out, "typedef struct ZeloSlice_u32 { const uint32_t* data; int64_t len; } ZeloSlice_u32;\n")
+  rt.buf_push_str(mut out, "typedef struct ZeloSlice_i64 { const int64_t* data; int64_t len; } ZeloSlice_i64;\n")
+  rt.buf_push_str(mut out, "typedef struct ZeloSlice_u64 { const uint64_t* data; int64_t len; } ZeloSlice_u64;\n")
+  rt.buf_push_str(mut out, "typedef struct ZeloSlice_f32 { const float* data; int64_t len; } ZeloSlice_f32;\n")
+  rt.buf_push_str(mut out, "typedef struct ZeloSlice_f64 { const double* data; int64_t len; } ZeloSlice_f64;\n\n")
+  var si: i64 = 0
+  while si < a.st_name.len {
+    if rt.ibuf_get(a.st_tparam_len, si) > 0 { si = si + 1; continue }
+    let sname = rt.ibuf_get(a.st_name, si)
+    let fstart = rt.ibuf_get(a.st_fstart, si)
+    let flen = rt.ibuf_get(a.st_flen, si)
+    if flen <= 0 { si = si + 1; continue }
+    let f0_name = rt.ibuf_get(a.st_field_items, fstart)
+    let is_table = tok.str_eq_cstr(a.pool, f0_name, "__len".as_ptr())
+    let s0 = tok.str_ptr(a.pool, sname)
+    let sn = tok.str_len(a.pool, sname)
+    if sn >= 2 && ((((s0.read(0) as i64) & 255) == 82 && ((s0.read(1) as i64) & 255) == 116)
+      || (((s0.read(0) as i64) & 255) == 95 && ((s0.read(1) as i64) & 255) == 95)) {
+      si = si + 1; continue
+    }
+    rt.buf_push_str(mut out, "typedef struct Zelo_")
+    tok.buf_push_sid(mut out, a.pool, sname)
+    rt.buf_push_str(mut out, " {\n")
+    var fj: i64 = 0
+    while fj < flen {
+      let fn_sid = rt.ibuf_get(a.st_field_items, fstart + fj * 2)
+      let fty = rt.ibuf_get(a.st_field_items, fstart + fj * 2 + 1)
+      rt.buf_push_str(mut out, "    ")
+      tool_push_c_ty(mut out, a, fty)
+      rt.buf_push_str(mut out, " ")
+      if tok.str_eq_cstr(a.pool, fn_sid, "__len".as_ptr()) {
+        rt.buf_push_str(mut out, "len")
+      } else {
+        tok.buf_push_sid(mut out, a.pool, fn_sid)
+      }
+      rt.buf_push_str(mut out, ";\n")
+      fj = fj + 1
+    }
+    rt.buf_push_str(mut out, "} Zelo_")
+    tok.buf_push_sid(mut out, a.pool, sname)
+    rt.buf_push_str(mut out, ";\n")
+    if is_table {
+      rt.buf_push_str(mut out, "typedef Zelo_")
+      tok.buf_push_sid(mut out, a.pool, sname)
+      rt.buf_push_str(mut out, " ZeloTable_")
+      tok.buf_push_sid(mut out, a.pool, sname)
+      rt.buf_push_str(mut out, ";\n")
+    }
+    rt.buf_push_str(mut out, "\n")
+    si = si + 1
+  }
+  rt.buf_push_str(mut out, "void zelo_lib_init(void);\n")
+  rt.buf_push_str(mut out, "void* zelo_alloc_unified(int64_t bytes);\n")
+  rt.buf_push_str(mut out, "void zelo_free_unified(void* ptr);\n")
+  rt.buf_push_str(mut out, "void zelo_gpu_sync(void);\n\n")
+  var fi: i64 = 0
+  while fi < a.fn_name.len {
+    if rt.ibuf_get(a.fn_tparam_len, fi) == 0
+      && rt.ibuf_get(a.fn_mod, fi) == 0
+      && rt.ibuf_get(a.fn_pub, fi) != 0 {
+      let ret = rt.ibuf_get(a.fn_ret, fi)
+      tool_push_c_ty(mut out, a, ret)
+      rt.buf_push_str(mut out, " zl_")
+      tok.buf_push_sid(mut out, a.pool, rt.ibuf_get(a.fn_name, fi))
+      rt.buf_push_str(mut out, "(")
+      let pstart = rt.ibuf_get(a.fn_pstart, fi)
+      let plen = rt.ibuf_get(a.fn_plen, fi)
+      if plen == 0 {
+        rt.buf_push_str(mut out, "void")
+      } else {
+        var pi: i64 = 0
+        while pi < plen {
+          if pi > 0 { rt.buf_push_str(mut out, ", ") }
+          let pname = rt.ibuf_get(a.param_items, pstart + pi * 3)
+          let pty = rt.ibuf_get(a.param_items, pstart + pi * 3 + 1)
+          let pmut = rt.ibuf_get(a.param_items, pstart + pi * 3 + 2)
+          if pmut != 0 {
+            tool_push_c_ty(mut out, a, pty)
+            rt.buf_push_str(mut out, "* ")
+          } else if tool_cabi_pass_by_const_ptr(a, pty) {
+            rt.buf_push_str(mut out, "const ")
+            tool_push_c_ty(mut out, a, pty)
+            rt.buf_push_str(mut out, "* ")
+          } else {
+            tool_push_c_ty(mut out, a, pty)
             rt.buf_push_str(mut out, " ")
-            if tok.str_eq_cstr(a.pool, fn_sid, "__len".as_ptr()) {
-                rt.buf_push_str(mut out, "len")
-            } else {
-                tok.buf_push_sid(mut out, a.pool, fn_sid)
-            }
-            rt.buf_push_str(mut out, ";\n")
-            fj = fj + 1
+          }
+          tok.buf_push_sid(mut out, a.pool, pname)
+          pi = pi + 1
         }
-        rt.buf_push_str(mut out, "} Zelo_")
-        tok.buf_push_sid(mut out, a.pool, sname)
-        rt.buf_push_str(mut out, ";\n")
-        if is_table {
-            rt.buf_push_str(mut out, "typedef Zelo_")
-            tok.buf_push_sid(mut out, a.pool, sname)
-            rt.buf_push_str(mut out, " ZeloTable_")
-            tok.buf_push_sid(mut out, a.pool, sname)
-            rt.buf_push_str(mut out, ";\n")
-        }
-        rt.buf_push_str(mut out, "\n")
-        si = si + 1
+      }
+      rt.buf_push_str(mut out, ");\n")
     }
-    rt.buf_push_str(mut out, "void zelo_lib_init(void);\n")
-    rt.buf_push_str(mut out, "void* zelo_alloc_unified(int64_t bytes);\n")
-    rt.buf_push_str(mut out, "void zelo_free_unified(void* ptr);\n")
-    rt.buf_push_str(mut out, "void zelo_gpu_sync(void);\n\n")
-    var fi: i64 = 0
-    while fi < a.fn_name.len {
-        if rt.ibuf_get(a.fn_tparam_len, fi) == 0
-            && rt.ibuf_get(a.fn_mod, fi) == 0
-            && rt.ibuf_get(a.fn_pub, fi) != 0 {
-            let ret = rt.ibuf_get(a.fn_ret, fi)
-            tool_push_c_ty(mut out, a, ret)
-            rt.buf_push_str(mut out, " zl_")
-            tok.buf_push_sid(mut out, a.pool, rt.ibuf_get(a.fn_name, fi))
-            rt.buf_push_str(mut out, "(")
-            let pstart = rt.ibuf_get(a.fn_pstart, fi)
-            let plen = rt.ibuf_get(a.fn_plen, fi)
-            if plen == 0 {
-                rt.buf_push_str(mut out, "void")
-            } else {
-                var pi: i64 = 0
-                while pi < plen {
-                    if pi > 0 { rt.buf_push_str(mut out, ", ") }
-                    let pname = rt.ibuf_get(a.param_items, pstart + pi * 3)
-                    let pty = rt.ibuf_get(a.param_items, pstart + pi * 3 + 1)
-                    let pmut = rt.ibuf_get(a.param_items, pstart + pi * 3 + 2)
-                    if pmut != 0 {
-                        tool_push_c_ty(mut out, a, pty)
-                        rt.buf_push_str(mut out, "* ")
-                    } else if tool_cabi_pass_by_const_ptr(a, pty) {
-                        rt.buf_push_str(mut out, "const ")
-                        tool_push_c_ty(mut out, a, pty)
-                        rt.buf_push_str(mut out, "* ")
-                    } else {
-                        tool_push_c_ty(mut out, a, pty)
-                        rt.buf_push_str(mut out, " ")
-                    }
-                    tok.buf_push_sid(mut out, a.pool, pname)
-                    pi = pi + 1
-                }
-            }
-            rt.buf_push_str(mut out, ");\n")
-        }
-        fi = fi + 1
-    }
-    rt.buf_push_str(mut out, "\n#ifdef __cplusplus\n}\n#endif\n")
+    fi = fi + 1
+  }
+  rt.buf_push_str(mut out, "\n#ifdef __cplusplus\n}\n#endif\n")
 }
 fn tool_push_cs_ty(mut dst: RtByteBuf, a: ast.Ast, ty: i64) with ffi {
-    if ty == ast.ty_void() { rt.buf_push_str(mut dst, "void"); return }
-    if ty == ast.ty_bool() { rt.buf_push_str(mut dst, "bool"); return }
-    if ty == ast.ty_u8() { rt.buf_push_str(mut dst, "byte"); return }
-    if ty == ast.ty_i32() { rt.buf_push_str(mut dst, "int"); return }
-    if ty == ast.ty_u32() { rt.buf_push_str(mut dst, "uint"); return }
-    if ty == ast.ty_i64() { rt.buf_push_str(mut dst, "long"); return }
-    if ty == ast.ty_u64() { rt.buf_push_str(mut dst, "ulong"); return }
-    if ty == ast.ty_f16() { rt.buf_push_str(mut dst, "ushort"); return }
-    if ty == ast.ty_f32() { rt.buf_push_str(mut dst, "float"); return }
-    if ty == ast.ty_f64() { rt.buf_push_str(mut dst, "double"); return }
-    if ty == ast.ty_str() || ast.ty_is_ptr(a, ty) || ast.ty_is_map(a, ty) { rt.buf_push_str(mut dst, "IntPtr"); return }
-    if ast.ty_is_vec(a, ty) {
-        rt.buf_push_str(mut dst, "ZeloVec_")
-        tool_push_elem_tag(mut dst, rt.ibuf_get(a.ty_elem, ty))
-        return
+  if ty == ast.ty_void() { rt.buf_push_str(mut dst, "void"); return }
+  if ty == ast.ty_bool() { rt.buf_push_str(mut dst, "bool"); return }
+  if ty == ast.ty_u8() { rt.buf_push_str(mut dst, "byte"); return }
+  if ty == ast.ty_i32() { rt.buf_push_str(mut dst, "int"); return }
+  if ty == ast.ty_u32() { rt.buf_push_str(mut dst, "uint"); return }
+  if ty == ast.ty_i64() { rt.buf_push_str(mut dst, "long"); return }
+  if ty == ast.ty_u64() { rt.buf_push_str(mut dst, "ulong"); return }
+  if ty == ast.ty_f16() { rt.buf_push_str(mut dst, "ushort"); return }
+  if ty == ast.ty_f32() { rt.buf_push_str(mut dst, "float"); return }
+  if ty == ast.ty_f64() { rt.buf_push_str(mut dst, "double"); return }
+  if ty == ast.ty_str() || ast.ty_is_ptr(a, ty) || ast.ty_is_map(a, ty) { rt.buf_push_str(mut dst, "IntPtr"); return }
+  if ast.ty_is_vec(a, ty) {
+    rt.buf_push_str(mut dst, "ZeloVec_")
+    tool_push_elem_tag(mut dst, rt.ibuf_get(a.ty_elem, ty))
+    return
+  }
+  if ast.ty_is_slice(a, ty) {
+    rt.buf_push_str(mut dst, "ZeloSlice_")
+    tool_push_elem_tag(mut dst, rt.ibuf_get(a.ty_elem, ty))
+    return
+  }
+  if ast.ty_is_struct(a, ty) {
+    let st_id = rt.ibuf_get(a.ty_elem, ty)
+    if st_id >= 0 && st_id < a.st_name.len {
+      rt.buf_push_str(mut dst, "Zelo_")
+      tok.buf_push_sid(mut dst, a.pool, rt.ibuf_get(a.st_name, st_id))
+      return
     }
-    if ast.ty_is_slice(a, ty) {
-        rt.buf_push_str(mut dst, "ZeloSlice_")
-        tool_push_elem_tag(mut dst, rt.ibuf_get(a.ty_elem, ty))
-        return
-    }
-    if ast.ty_is_struct(a, ty) {
-        let st_id = rt.ibuf_get(a.ty_elem, ty)
-        if st_id >= 0 && st_id < a.st_name.len {
-            rt.buf_push_str(mut dst, "Zelo_")
-            tok.buf_push_sid(mut dst, a.pool, rt.ibuf_get(a.st_name, st_id))
-            return
-        }
-    }
-    rt.buf_push_str(mut dst, "long")
+  }
+  rt.buf_push_str(mut dst, "long")
 }
 fn tool_emit_lib_stem(lib_path: Ptr<u8>, mut dst: RtByteBuf) with ffi {
-    let n = rt.cstr_len(lib_path)
-    var start: i64 = 0
-    var i: i64 = 0
-    while i < n {
-        if ((lib_path.read(i) as i64) & 255) == 47 { start = i + 1 }
-        i = i + 1
-    }
-    var end = n
-    var j = n - 1
-    while j > start {
-        if ((lib_path.read(j) as i64) & 255) == 46 { end = j; break }
-        j = j - 1
-    }
-    if end - start > 3
-        && ((lib_path.read(start) as i64) & 255) == 108
-        && ((lib_path.read(start + 1) as i64) & 255) == 105
-        && ((lib_path.read(start + 2) as i64) & 255) == 98 {
-        start = start + 3
-    }
-    var k = start
-    while k < end {
-        rt.buf_push_u8(mut dst, lib_path.read(k))
-        k = k + 1
-    }
+  let n = rt.cstr_len(lib_path)
+  var start: i64 = 0
+  var i: i64 = 0
+  while i < n {
+    if ((lib_path.read(i) as i64) & 255) == 47 { start = i + 1 }
+    i = i + 1
+  }
+  var end = n
+  var j = n - 1
+  while j > start {
+    if ((lib_path.read(j) as i64) & 255) == 46 { end = j; break }
+    j = j - 1
+  }
+  if end - start > 3
+    && ((lib_path.read(start) as i64) & 255) == 108
+    && ((lib_path.read(start + 1) as i64) & 255) == 105
+    && ((lib_path.read(start + 2) as i64) & 255) == 98 {
+    start = start + 3
+  }
+  var k = start
+  while k < end {
+    rt.buf_push_u8(mut dst, lib_path.read(k))
+    k = k + 1
+  }
 }
 fn tool_emit_csharp_bindings(a: ast.Ast, lib_path: Ptr<u8>, mut out: RtByteBuf) with ffi {
-    var stem = rt.buf_new(64)
-    tool_emit_lib_stem(lib_path, mut stem)
-    rt.buf_push_str(mut out, "// Generated by zeloc build --lib --emit-csharp\n")
-    rt.buf_push_str(mut out, "using System;\nusing System.Runtime.InteropServices;\n\n")
-    rt.buf_push_str(mut out, "[StructLayout(LayoutKind.Sequential)]\npublic unsafe struct ZeloSlice_f32 { public float* data; public long len; }\n")
-    rt.buf_push_str(mut out, "[StructLayout(LayoutKind.Sequential)]\npublic unsafe struct ZeloSlice_i64 { public long* data; public long len; }\n")
-    rt.buf_push_str(mut out, "[StructLayout(LayoutKind.Sequential)]\npublic unsafe struct ZeloSlice_u8 { public byte* data; public long len; }\n")
-    rt.buf_push_str(mut out, "[StructLayout(LayoutKind.Sequential)]\npublic unsafe struct ZeloVec_f32 { public float* data; public long len; public long cap; }\n")
-    rt.buf_push_str(mut out, "[StructLayout(LayoutKind.Sequential)]\npublic unsafe struct ZeloVec_i64 { public long* data; public long len; public long cap; }\n")
-    rt.buf_push_str(mut out, "[StructLayout(LayoutKind.Sequential)]\npublic unsafe struct ZeloVec_u8 { public byte* data; public long len; public long cap; }\n\n")
-    rt.buf_push_str(mut out, "public static unsafe partial class ZeloNative\n{\n")
-    rt.buf_push_str(mut out, "    private const string LibName = \"")
-    var si: i64 = 0
-    while si < stem.len { rt.buf_push_u8(mut out, rt.buf_get_u8(stem, si)); si = si + 1 }
-    rt.buf_push_str(mut out, "\";\n\n")
-    rt.buf_push_str(mut out, "    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]\n    public static extern void zelo_lib_init();\n")
-    rt.buf_push_str(mut out, "    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]\n    public static extern IntPtr zelo_alloc_unified(long bytes);\n")
-    rt.buf_push_str(mut out, "    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]\n    public static extern void zelo_free_unified(IntPtr ptr);\n")
-    rt.buf_push_str(mut out, "    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]\n    public static extern void zelo_gpu_sync();\n\n")
-    var fi: i64 = 0
-    while fi < a.fn_name.len {
-        if rt.ibuf_get(a.fn_tparam_len, fi) == 0
-            && rt.ibuf_get(a.fn_mod, fi) == 0
-            && rt.ibuf_get(a.fn_pub, fi) != 0 {
-            rt.buf_push_str(mut out, "    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]\n    public static extern ")
-            tool_push_cs_ty(mut out, a, rt.ibuf_get(a.fn_ret, fi))
-            rt.buf_push_str(mut out, " zl_")
-            tok.buf_push_sid(mut out, a.pool, rt.ibuf_get(a.fn_name, fi))
-            rt.buf_push_str(mut out, "(")
-            let pstart = rt.ibuf_get(a.fn_pstart, fi)
-            let plen = rt.ibuf_get(a.fn_plen, fi)
-            var pi: i64 = 0
-            while pi < plen {
-                if pi > 0 { rt.buf_push_str(mut out, ", ") }
-                let pname = rt.ibuf_get(a.param_items, pstart + pi * 3)
-                let pty = rt.ibuf_get(a.param_items, pstart + pi * 3 + 1)
-                let pmut = rt.ibuf_get(a.param_items, pstart + pi * 3 + 2)
-                if pmut != 0 {
-                    rt.buf_push_str(mut out, "ref ")
-                    tool_push_cs_ty(mut out, a, pty)
-                } else if tool_cabi_pass_by_const_ptr(a, pty) {
-                    rt.buf_push_str(mut out, "in ")
-                    tool_push_cs_ty(mut out, a, pty)
-                } else {
-                    tool_push_cs_ty(mut out, a, pty)
-                }
-                rt.buf_push_str(mut out, " ")
-                tok.buf_push_sid(mut out, a.pool, pname)
-                pi = pi + 1
-            }
-            rt.buf_push_str(mut out, ");\n")
+  var stem = rt.buf_new(64)
+  tool_emit_lib_stem(lib_path, mut stem)
+  rt.buf_push_str(mut out, "// Generated by zeloc build --lib --emit-csharp\n")
+  rt.buf_push_str(mut out, "using System;\nusing System.Runtime.InteropServices;\n\n")
+  rt.buf_push_str(mut out, "[StructLayout(LayoutKind.Sequential)]\npublic unsafe struct ZeloSlice_f32 { public float* data; public long len; }\n")
+  rt.buf_push_str(mut out, "[StructLayout(LayoutKind.Sequential)]\npublic unsafe struct ZeloSlice_i64 { public long* data; public long len; }\n")
+  rt.buf_push_str(mut out, "[StructLayout(LayoutKind.Sequential)]\npublic unsafe struct ZeloSlice_u8 { public byte* data; public long len; }\n")
+  rt.buf_push_str(mut out, "[StructLayout(LayoutKind.Sequential)]\npublic unsafe struct ZeloVec_f32 { public float* data; public long len; public long cap; }\n")
+  rt.buf_push_str(mut out, "[StructLayout(LayoutKind.Sequential)]\npublic unsafe struct ZeloVec_i64 { public long* data; public long len; public long cap; }\n")
+  rt.buf_push_str(mut out, "[StructLayout(LayoutKind.Sequential)]\npublic unsafe struct ZeloVec_u8 { public byte* data; public long len; public long cap; }\n\n")
+  rt.buf_push_str(mut out, "public static unsafe partial class ZeloNative\n{\n")
+  rt.buf_push_str(mut out, "    private const string LibName = \"")
+  var si: i64 = 0
+  while si < stem.len { rt.buf_push_u8(mut out, rt.buf_get_u8(stem, si)); si = si + 1 }
+  rt.buf_push_str(mut out, "\";\n\n")
+  rt.buf_push_str(mut out, "    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]\n    public static extern void zelo_lib_init();\n")
+  rt.buf_push_str(mut out, "    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]\n    public static extern IntPtr zelo_alloc_unified(long bytes);\n")
+  rt.buf_push_str(mut out, "    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]\n    public static extern void zelo_free_unified(IntPtr ptr);\n")
+  rt.buf_push_str(mut out, "    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]\n    public static extern void zelo_gpu_sync();\n\n")
+  var fi: i64 = 0
+  while fi < a.fn_name.len {
+    if rt.ibuf_get(a.fn_tparam_len, fi) == 0
+      && rt.ibuf_get(a.fn_mod, fi) == 0
+      && rt.ibuf_get(a.fn_pub, fi) != 0 {
+      rt.buf_push_str(mut out, "    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]\n    public static extern ")
+      tool_push_cs_ty(mut out, a, rt.ibuf_get(a.fn_ret, fi))
+      rt.buf_push_str(mut out, " zl_")
+      tok.buf_push_sid(mut out, a.pool, rt.ibuf_get(a.fn_name, fi))
+      rt.buf_push_str(mut out, "(")
+      let pstart = rt.ibuf_get(a.fn_pstart, fi)
+      let plen = rt.ibuf_get(a.fn_plen, fi)
+      var pi: i64 = 0
+      while pi < plen {
+        if pi > 0 { rt.buf_push_str(mut out, ", ") }
+        let pname = rt.ibuf_get(a.param_items, pstart + pi * 3)
+        let pty = rt.ibuf_get(a.param_items, pstart + pi * 3 + 1)
+        let pmut = rt.ibuf_get(a.param_items, pstart + pi * 3 + 2)
+        if pmut != 0 {
+          rt.buf_push_str(mut out, "ref ")
+          tool_push_cs_ty(mut out, a, pty)
+        } else if tool_cabi_pass_by_const_ptr(a, pty) {
+          rt.buf_push_str(mut out, "in ")
+          tool_push_cs_ty(mut out, a, pty)
+        } else {
+          tool_push_cs_ty(mut out, a, pty)
         }
-        fi = fi + 1
+        rt.buf_push_str(mut out, " ")
+        tok.buf_push_sid(mut out, a.pool, pname)
+        pi = pi + 1
+      }
+      rt.buf_push_str(mut out, ");\n")
     }
-    rt.buf_push_str(mut out, "}\n")
-    rt.buf_free(mut stem)
+    fi = fi + 1
+  }
+  rt.buf_push_str(mut out, "}\n")
+  rt.buf_free(mut stem)
 }
 struct ProjectManifest {
-    found: bool,
-    name: RtByteBuf,
-    version: RtByteBuf,
-    entry: RtByteBuf,
-    out: RtByteBuf,
-    test_dir: RtByteBuf,
-    emit_header: RtByteBuf,
-    emit_csharp: RtByteBuf,
-    is_release: bool,
-    is_lib: bool,
+  found: bool,
+  name: RtByteBuf,
+  version: RtByteBuf,
+  entry: RtByteBuf,
+  out: RtByteBuf,
+  test_dir: RtByteBuf,
+  emit_header: RtByteBuf,
+  emit_csharp: RtByteBuf,
+  is_release: bool,
+  is_lib: bool,
 }
 fn tool_manifest_free(mut m: ProjectManifest) with ffi {
-    rt.buf_free(mut m.name)
-    rt.buf_free(mut m.version)
-    rt.buf_free(mut m.entry)
-    rt.buf_free(mut m.out)
-    rt.buf_free(mut m.test_dir)
-    rt.buf_free(mut m.emit_header)
-    rt.buf_free(mut m.emit_csharp)
+  rt.buf_free(mut m.name)
+  rt.buf_free(mut m.version)
+  rt.buf_free(mut m.entry)
+  rt.buf_free(mut m.out)
+  rt.buf_free(mut m.test_dir)
+  rt.buf_free(mut m.emit_header)
+  rt.buf_free(mut m.emit_csharp)
 }
 fn tool_buf_set_cstr(mut b: RtByteBuf, s: Ptr<u8>) with ffi {
-    b.len = 0
-    rt.buf_push_cstr(mut b, s)
-    rt.buf_push_u8(mut b, 0 as u8)
+  b.len = 0
+  rt.buf_push_cstr(mut b, s)
+  rt.buf_push_u8(mut b, 0 as u8)
 }
 fn tool_span_eq(src: RtByteBuf, s: i64, e: i64, lit: Ptr<u8>) -> bool with ffi {
-    let ln = rt.cstr_len(lit)
-    if e - s != ln { return false }
-    var i: i64 = 0
-    while i < ln {
-        if ((rt.buf_get_u8(src, s + i) as i64) & 255) != ((lit.read(i) as i64) & 255) {
-            return false
-        }
-        i = i + 1
-    }
-    true
+  let ln = rt.cstr_len(lit)
+  if e - s != ln { return false }
+  var i: i64 = 0
+  while i < ln {
+    if ((rt.buf_get_u8(src, s + i) as i64) & 255) != ((lit.read(i) as i64) & 255) { return false }
+    i = i + 1
+  }
+  true
 }
 fn tool_buf_set_span(mut dst: RtByteBuf, src: RtByteBuf, s: i64, e: i64) with ffi {
-    dst.len = 0
-    var i = s
-    while i < e {
-        rt.buf_push_u8(mut dst, rt.buf_get_u8(src, i))
-        i = i + 1
-    }
-    rt.buf_push_u8(mut dst, 0 as u8)
+  dst.len = 0
+  var i = s
+  while i < e {
+    rt.buf_push_u8(mut dst, rt.buf_get_u8(src, i))
+    i = i + 1
+  }
+  rt.buf_push_u8(mut dst, 0 as u8)
 }
 fn tool_load_manifest(manifest_path: Ptr<u8>) -> ProjectManifest with ffi {
-    var m = ProjectManifest {
-        found: false,
-        name: rt.buf_new(64),
-        version: rt.buf_new(32),
-        entry: rt.buf_new(128),
-        out: rt.buf_new(128),
-        test_dir: rt.buf_new(64),
-        emit_header: rt.buf_new(128),
-        emit_csharp: rt.buf_new(128),
-        is_release: true,
-        is_lib: false,
-    }
-    tool_buf_set_cstr(mut m.name, "app".as_ptr())
-    tool_buf_set_cstr(mut m.version, "0.1.0".as_ptr())
-    tool_buf_set_cstr(mut m.test_dir, "tests".as_ptr())
-    var src = rt.buf_new(1024)
-    let rn = rt.read_file_into(manifest_path, mut src)
-    if rn <= 0 {
-        rt.buf_free(mut src)
-        return m
-    }
-    m.found = true
-    var pos: i64 = 0
-    while pos < src.len {
-        var eol = pos
-        while eol < src.len && ((rt.buf_get_u8(src, eol) as i64) & 255) != 10 { eol = eol + 1 }
-        var ls = pos
-        while ls < eol && fmt_is_ws((rt.buf_get_u8(src, ls) as i64) & 255) { ls = ls + 1 }
-        if ls < eol {
-            let fc = (rt.buf_get_u8(src, ls) as i64) & 255
-            if fc != 35 && fc != 91 {
-                var eq = ls
-                while eq < eol && ((rt.buf_get_u8(src, eq) as i64) & 255) != 61 { eq = eq + 1 }
-                if eq < eol {
-                    var ke = eq
-                    while ke > ls && fmt_is_ws((rt.buf_get_u8(src, ke - 1) as i64) & 255) { ke = ke - 1 }
-                    var vs = eq + 1
-                    while vs < eol && fmt_is_ws((rt.buf_get_u8(src, vs) as i64) & 255) { vs = vs + 1 }
-                    var ve = eol
-                    if vs < ve && ((rt.buf_get_u8(src, vs) as i64) & 255) == 34 {
-                        vs = vs + 1
-                        var q = vs
-                        while q < eol && ((rt.buf_get_u8(src, q) as i64) & 255) != 34 { q = q + 1 }
-                        ve = q
-                    } else {
-                        var h = vs
-                        while h < ve && ((rt.buf_get_u8(src, h) as i64) & 255) != 35 { h = h + 1 }
-                        ve = h
-                        while ve > vs && fmt_is_ws((rt.buf_get_u8(src, ve - 1) as i64) & 255) { ve = ve - 1 }
-                    }
-                    if tool_span_eq(src, ls, ke, "name".as_ptr()) {
-                        tool_buf_set_span(mut m.name, src, vs, ve)
-                    } else if tool_span_eq(src, ls, ke, "version".as_ptr()) {
-                        tool_buf_set_span(mut m.version, src, vs, ve)
-                    } else if tool_span_eq(src, ls, ke, "entry".as_ptr()) {
-                        tool_buf_set_span(mut m.entry, src, vs, ve)
-                    } else if tool_span_eq(src, ls, ke, "out".as_ptr()) {
-                        tool_buf_set_span(mut m.out, src, vs, ve)
-                    } else if tool_span_eq(src, ls, ke, "test_dir".as_ptr()) {
-                        tool_buf_set_span(mut m.test_dir, src, vs, ve)
-                    } else if tool_span_eq(src, ls, ke, "emit_header".as_ptr()) {
-                        tool_buf_set_span(mut m.emit_header, src, vs, ve)
-                    } else if tool_span_eq(src, ls, ke, "emit_csharp".as_ptr()) {
-                        tool_buf_set_span(mut m.emit_csharp, src, vs, ve)
-                    } else if tool_span_eq(src, ls, ke, "lib".as_ptr()) {
-                        m.is_lib = tool_span_eq(src, vs, ve, "true".as_ptr())
-                    } else if tool_span_eq(src, ls, ke, "release".as_ptr()) {
-                        m.is_release = tool_span_eq(src, vs, ve, "true".as_ptr())
-                    } else if tool_span_eq(src, ls, ke, "mode".as_ptr()) {
-                        if tool_span_eq(src, vs, ve, "dev".as_ptr()) { m.is_release = false }
-                        else { m.is_release = true }
-                    }
-                }
-            }
-        }
-        pos = eol + 1
-    }
+  var m = ProjectManifest {
+    found: false,
+    name: rt.buf_new(64),
+    version: rt.buf_new(32),
+    entry: rt.buf_new(128),
+    out: rt.buf_new(128),
+    test_dir: rt.buf_new(64),
+    emit_header: rt.buf_new(128),
+    emit_csharp: rt.buf_new(128),
+    is_release: true,
+    is_lib: false,
+  }
+  tool_buf_set_cstr(mut m.name, "app".as_ptr())
+  tool_buf_set_cstr(mut m.version, "0.1.0".as_ptr())
+  tool_buf_set_cstr(mut m.test_dir, "tests".as_ptr())
+  var src = rt.buf_new(1024)
+  let rn = rt.read_file_into(manifest_path, mut src)
+  if rn <= 0 {
     rt.buf_free(mut src)
-    if m.entry.len == 0 {
-        tool_buf_set_cstr(mut m.entry, if m.is_lib { "src/lib.zl".as_ptr() } else { "src/main.zl".as_ptr() })
-    }
-    if m.out.len == 0 {
-        m.out.len = 0
-        if m.is_lib {
-            rt.buf_push_str(mut m.out, "build/lib")
-            rt.buf_push_cstr(mut m.out, m.name.data.as_const())
-            rt.buf_push_str(mut m.out, if rt.host_os() == 1 { ".so" } else { ".dylib" })
-        } else {
-            rt.buf_push_str(mut m.out, "build/")
-            rt.buf_push_cstr(mut m.out, m.name.data.as_const())
+    return m
+  }
+  m.found = true
+  var pos: i64 = 0
+  while pos < src.len {
+    var eol = pos
+    while eol < src.len && ((rt.buf_get_u8(src, eol) as i64) & 255) != 10 { eol = eol + 1 }
+    var ls = pos
+    while ls < eol && fmt_is_ws((rt.buf_get_u8(src, ls) as i64) & 255) { ls = ls + 1 }
+    if ls < eol {
+      let fc = (rt.buf_get_u8(src, ls) as i64) & 255
+      if fc != 35 && fc != 91 {
+        var eq = ls
+        while eq < eol && ((rt.buf_get_u8(src, eq) as i64) & 255) != 61 { eq = eq + 1 }
+        if eq < eol {
+          var ke = eq
+          while ke > ls && fmt_is_ws((rt.buf_get_u8(src, ke - 1) as i64) & 255) { ke = ke - 1 }
+          var vs = eq + 1
+          while vs < eol && fmt_is_ws((rt.buf_get_u8(src, vs) as i64) & 255) { vs = vs + 1 }
+          var ve = eol
+          if vs < ve && ((rt.buf_get_u8(src, vs) as i64) & 255) == 34 {
+            vs = vs + 1
+            var q = vs
+            while q < eol && ((rt.buf_get_u8(src, q) as i64) & 255) != 34 { q = q + 1 }
+            ve = q
+          } else {
+            var h = vs
+            while h < ve && ((rt.buf_get_u8(src, h) as i64) & 255) != 35 { h = h + 1 }
+            ve = h
+            while ve > vs && fmt_is_ws((rt.buf_get_u8(src, ve - 1) as i64) & 255) { ve = ve - 1 }
+          }
+          if tool_span_eq(src, ls, ke, "name".as_ptr()) {
+            tool_buf_set_span(mut m.name, src, vs, ve)
+          } else if tool_span_eq(src, ls, ke, "version".as_ptr()) {
+            tool_buf_set_span(mut m.version, src, vs, ve)
+          } else if tool_span_eq(src, ls, ke, "entry".as_ptr()) {
+            tool_buf_set_span(mut m.entry, src, vs, ve)
+          } else if tool_span_eq(src, ls, ke, "out".as_ptr()) {
+            tool_buf_set_span(mut m.out, src, vs, ve)
+          } else if tool_span_eq(src, ls, ke, "test_dir".as_ptr()) {
+            tool_buf_set_span(mut m.test_dir, src, vs, ve)
+          } else if tool_span_eq(src, ls, ke, "emit_header".as_ptr()) {
+            tool_buf_set_span(mut m.emit_header, src, vs, ve)
+          } else if tool_span_eq(src, ls, ke, "emit_csharp".as_ptr()) {
+            tool_buf_set_span(mut m.emit_csharp, src, vs, ve)
+          } else if tool_span_eq(src, ls, ke, "lib".as_ptr()) {
+            m.is_lib = tool_span_eq(src, vs, ve, "true".as_ptr())
+          } else if tool_span_eq(src, ls, ke, "release".as_ptr()) {
+            m.is_release = tool_span_eq(src, vs, ve, "true".as_ptr())
+          } else if tool_span_eq(src, ls, ke, "mode".as_ptr()) {
+            if tool_span_eq(src, vs, ve, "dev".as_ptr()) { m.is_release = false }
+            else { m.is_release = true }
+          }
         }
-        rt.buf_push_u8(mut m.out, 0 as u8)
+      }
     }
-    m
+    pos = eol + 1
+  }
+  rt.buf_free(mut src)
+  if m.entry.len == 0 {
+    tool_buf_set_cstr(mut m.entry, if m.is_lib { "src/lib.zl".as_ptr() } else { "src/main.zl".as_ptr() })
+  }
+  if m.out.len == 0 {
+    m.out.len = 0
+    if m.is_lib {
+      rt.buf_push_str(mut m.out, "build/lib")
+      rt.buf_push_cstr(mut m.out, m.name.data.as_const())
+      rt.buf_push_str(mut m.out, if rt.host_os() == 1 { ".so" } else { ".dylib" })
+    } else {
+      rt.buf_push_str(mut m.out, "build/")
+      rt.buf_push_cstr(mut m.out, m.name.data.as_const())
+    }
+    rt.buf_push_u8(mut m.out, 0 as u8)
+  }
+  m
 }
 fn tool_ensure_parent_dir(path: Ptr<u8>) with ffi {
-    let n = rt.cstr_len(path)
-    var last: i64 = -1
-    var i: i64 = 0
-    while i < n {
-        if ((path.read(i) as i64) & 255) == 47 { last = i }
-        i = i + 1
-    }
-    if last <= 0 { return }
-    var d = rt.buf_new(last + 2)
-    var j: i64 = 0
-    while j < last { rt.buf_push_u8(mut d, path.read(j)); j = j + 1 }
-    rt.buf_push_u8(mut d, 0 as u8)
-    rt.ensure_dir(d.data.as_const())
-    rt.buf_free(mut d)
+  let n = rt.cstr_len(path)
+  var last: i64 = -1
+  var i: i64 = 0
+  while i < n {
+    if ((path.read(i) as i64) & 255) == 47 { last = i }
+    i = i + 1
+  }
+  if last <= 0 { return }
+  var d = rt.buf_new(last + 2)
+  var j: i64 = 0
+  while j < last { rt.buf_push_u8(mut d, path.read(j)); j = j + 1 }
+  rt.buf_push_u8(mut d, 0 as u8)
+  rt.ensure_dir(d.data.as_const())
+  rt.buf_free(mut d)
 }
 fn tool_join_write(dir: Ptr<u8>, rel: Ptr<u8>, content: Ptr<u8>) -> i64 with ffi {
-    var p = rt.buf_new(rt.cstr_len(dir) + rt.cstr_len(rel) + 4)
-    rt.buf_push_cstr(mut p, dir)
-    let dn = rt.cstr_len(dir)
-    if dn > 0 && ((dir.read(dn - 1) as i64) & 255) != 47 {
-        rt.buf_push_u8(mut p, 47 as u8)
-    }
-    rt.buf_push_cstr(mut p, rel)
-    rt.buf_push_u8(mut p, 0 as u8)
-    let rc = rt.write_file(p.data.as_const(), content, rt.cstr_len(content))
-    rt.buf_free(mut p)
-    rc
+  var p = rt.buf_new(rt.cstr_len(dir) + rt.cstr_len(rel) + 4)
+  rt.buf_push_cstr(mut p, dir)
+  let dn = rt.cstr_len(dir)
+  if dn > 0 && ((dir.read(dn - 1) as i64) & 255) != 47 { rt.buf_push_u8(mut p, 47 as u8) }
+  rt.buf_push_cstr(mut p, rel)
+  rt.buf_push_u8(mut p, 0 as u8)
+  let rc = rt.write_file(p.data.as_const(), content, rt.cstr_len(content))
+  rt.buf_free(mut p)
+  rc
 }
 fn tool_init_project(dir_arg: Ptr<u8>, is_lib: bool) -> i64 with ffi {
-    let dir = if dir_arg.is_null() || rt.cstr_len(dir_arg) == 0 { ".".as_ptr() } else { dir_arg }
-    var name = rt.buf_new(64)
-    if cstr_cmp_n(dir, rt.cstr_len(dir), ".".as_ptr(), 1) == 0 {
-        tool_buf_set_cstr(mut name, "zelo_app".as_ptr())
-    } else {
-        let dn = rt.cstr_len(dir)
-        var end = dn
-        while end > 1 && ((dir.read(end - 1) as i64) & 255) == 47 { end = end - 1 }
-        var st: i64 = 0
-        var i: i64 = 0
-        while i < end {
-            if ((dir.read(i) as i64) & 255) == 47 { st = i + 1 }
-            i = i + 1
-        }
-        var j = st
-        while j < end { rt.buf_push_u8(mut name, dir.read(j)); j = j + 1 }
-        rt.buf_push_u8(mut name, 0 as u8)
+  let dir = if dir_arg.is_null() || rt.cstr_len(dir_arg) == 0 { ".".as_ptr() } else { dir_arg }
+  var name = rt.buf_new(64)
+  if cstr_cmp_n(dir, rt.cstr_len(dir), ".".as_ptr(), 1) == 0 {
+    tool_buf_set_cstr(mut name, "zelo_app".as_ptr())
+  } else {
+    let dn = rt.cstr_len(dir)
+    var end = dn
+    while end > 1 && ((dir.read(end - 1) as i64) & 255) == 47 { end = end - 1 }
+    var st: i64 = 0
+    var i: i64 = 0
+    while i < end {
+      if ((dir.read(i) as i64) & 255) == 47 { st = i + 1 }
+      i = i + 1
     }
-    rt.ensure_dir(dir)
-    var mp = rt.buf_new(rt.cstr_len(dir) + 16)
-    rt.buf_push_cstr(mut mp, dir)
-    rt.buf_push_str(mut mp, "/zelo.toml")
-    rt.buf_push_u8(mut mp, 0 as u8)
-    if rt.file_exists(mp.data.as_const()) {
-        rt.println_s("zeloc init: zelo.toml already exists")
-        rt.buf_free(mut mp)
-        rt.buf_free(mut name)
-        return 1
-    }
+    var j = st
+    while j < end { rt.buf_push_u8(mut name, dir.read(j)); j = j + 1 }
+    rt.buf_push_u8(mut name, 0 as u8)
+  }
+  rt.ensure_dir(dir)
+  var mp = rt.buf_new(rt.cstr_len(dir) + 16)
+  rt.buf_push_cstr(mut mp, dir)
+  rt.buf_push_str(mut mp, "/zelo.toml")
+  rt.buf_push_u8(mut mp, 0 as u8)
+  if rt.file_exists(mp.data.as_const()) {
+    rt.println_s("zeloc init: zelo.toml already exists")
     rt.buf_free(mut mp)
-    var sdir = rt.buf_new(rt.cstr_len(dir) + 12)
-    rt.buf_push_cstr(mut sdir, dir); rt.buf_push_str(mut sdir, "/src"); rt.buf_push_u8(mut sdir, 0 as u8)
-    rt.ensure_dir(sdir.data.as_const())
-    rt.buf_free(mut sdir)
-    var tdir = rt.buf_new(rt.cstr_len(dir) + 12)
-    rt.buf_push_cstr(mut tdir, dir); rt.buf_push_str(mut tdir, "/tests"); rt.buf_push_u8(mut tdir, 0 as u8)
-    rt.ensure_dir(tdir.data.as_const())
-    rt.buf_free(mut tdir)
-    var toml = rt.buf_new(256)
-    rt.buf_push_str(mut toml, "[package]\nname = \"")
-    rt.buf_push_cstr(mut toml, name.data.as_const())
-    rt.buf_push_str(mut toml, "\"\nversion = \"0.1.0\"\n")
-    if is_lib {
-        rt.buf_push_str(mut toml, "entry = \"src/lib.zl\"\nlib = true\nrelease = true\n")
-    } else {
-        rt.buf_push_str(mut toml, "entry = \"src/main.zl\"\nrelease = true\n")
-    }
-    rt.buf_push_str(mut toml, "test_dir = \"tests\"\n")
-    rt.buf_push_u8(mut toml, 0 as u8)
-    let _ = tool_join_write(dir, "zelo.toml".as_ptr(), toml.data.as_const())
-    rt.buf_free(mut toml)
-    let _ = tool_join_write(dir, ".gitignore".as_ptr(), "build/\n".as_ptr())
-    if is_lib {
-        let _ = tool_join_write(dir, "src/lib.zl".as_ptr(), "pub fn add_pair(a: i64, b: i64) -> i64 {\n    a + b\n}\n".as_ptr())
-        let _ = tool_join_write(dir, "tests/basic_test.zl".as_ptr(), "fn test_lib_smoke() {\n    assert(20 + 22 == 42)\n}\n".as_ptr())
-    } else {
-        let _ = tool_join_write(dir, "src/main.zl".as_ptr(), "fn greet() -> str {\n    \"hello from zelo\"\n}\n\nfn main() -> i64 with io {\n    println_str(greet())\n    0\n}\n".as_ptr())
-        let _ = tool_join_write(dir, "tests/basic_test.zl".as_ptr(), "fn test_smoke() {\n    assert(2 + 2 == 4)\n}\n".as_ptr())
-    }
-    rt.print_s("initialized Zelo project in ")
-    rt.print_cstr(dir)
-    rt.println_s("")
     rt.buf_free(mut name)
-    0
+    return 1
+  }
+  rt.buf_free(mut mp)
+  var sdir = rt.buf_new(rt.cstr_len(dir) + 12)
+  rt.buf_push_cstr(mut sdir, dir); rt.buf_push_str(mut sdir, "/src"); rt.buf_push_u8(mut sdir, 0 as u8)
+  rt.ensure_dir(sdir.data.as_const())
+  rt.buf_free(mut sdir)
+  var tdir = rt.buf_new(rt.cstr_len(dir) + 12)
+  rt.buf_push_cstr(mut tdir, dir); rt.buf_push_str(mut tdir, "/tests"); rt.buf_push_u8(mut tdir, 0 as u8)
+  rt.ensure_dir(tdir.data.as_const())
+  rt.buf_free(mut tdir)
+  var toml = rt.buf_new(256)
+  rt.buf_push_str(mut toml, "[package]\nname = \"")
+  rt.buf_push_cstr(mut toml, name.data.as_const())
+  rt.buf_push_str(mut toml, "\"\nversion = \"0.1.0\"\n")
+  if is_lib {
+    rt.buf_push_str(mut toml, "entry = \"src/lib.zl\"\nlib = true\nrelease = true\n")
+  } else {
+    rt.buf_push_str(mut toml, "entry = \"src/main.zl\"\nrelease = true\n")
+  }
+  rt.buf_push_str(mut toml, "test_dir = \"tests\"\n")
+  rt.buf_push_u8(mut toml, 0 as u8)
+  let _ = tool_join_write(dir, "zelo.toml".as_ptr(), toml.data.as_const())
+  rt.buf_free(mut toml)
+  let _ = tool_join_write(dir, ".gitignore".as_ptr(), "build/\n".as_ptr())
+  if is_lib {
+    let _ = tool_join_write(dir, "src/lib.zl".as_ptr(), "pub fn add_pair(a: i64, b: i64) -> i64 {\n    a + b\n}\n".as_ptr())
+    let _ = tool_join_write(dir, "tests/basic_test.zl".as_ptr(), "fn test_lib_smoke() {\n    assert(20 + 22 == 42)\n}\n".as_ptr())
+  } else {
+    let _ = tool_join_write(dir, "src/main.zl".as_ptr(), "fn greet() -> str {\n    \"hello from zelo\"\n}\n\nfn main() -> i64 with io {\n    println_str(greet())\n    0\n}\n".as_ptr())
+    let _ = tool_join_write(dir, "tests/basic_test.zl".as_ptr(), "fn test_smoke() {\n    assert(2 + 2 == 4)\n}\n".as_ptr())
+  }
+  rt.print_s("initialized Zelo project in ")
+  rt.print_cstr(dir)
+  rt.println_s("")
+  rt.buf_free(mut name)
+  0
 }

@@ -1,437 +1,434 @@
 use std.rt as rt
-@link("LLVM")
-@link_name("LLVMInitializeAArch64TargetInfo")
-extern "C" fn llvm_init_aarch64_target_info()
-@link("LLVM")
-@link_name("LLVMInitializeAArch64Target")
-extern "C" fn llvm_init_aarch64_target()
-@link("LLVM")
-@link_name("LLVMInitializeAArch64TargetMC")
-extern "C" fn llvm_init_aarch64_target_mc()
-@link("LLVM")
-@link_name("LLVMInitializeAArch64AsmPrinter")
-extern "C" fn llvm_init_aarch64_asm_printer()
-@link("LLVM")
-@link_name("LLVMInitializeAArch64AsmParser")
-extern "C" fn llvm_init_aarch64_asm_parser()
-@link("LLVM")
-@link_name("LLVMInitializeX86TargetInfo")
-extern "C" fn llvm_init_x86_target_info()
-@link("LLVM")
-@link_name("LLVMInitializeX86Target")
-extern "C" fn llvm_init_x86_target()
-@link("LLVM")
-@link_name("LLVMInitializeX86TargetMC")
-extern "C" fn llvm_init_x86_target_mc()
-@link("LLVM")
-@link_name("LLVMInitializeX86AsmPrinter")
-extern "C" fn llvm_init_x86_asm_printer()
-@link("LLVM")
-@link_name("LLVMInitializeX86AsmParser")
-extern "C" fn llvm_init_x86_asm_parser()
-@link("LLVM")
-@link_name("LLVMContextCreate")
-extern "C" fn llvm_context_create() -> MutPtr<u8>
-@link("LLVM")
-@link_name("LLVMContextDispose")
-extern "C" fn llvm_context_dispose(ctx: MutPtr<u8>)
-@link("LLVM")
-@link_name("LLVMCreateMemoryBufferWithMemoryRangeCopy")
-extern "C" fn llvm_create_mem_buf(data: Ptr<u8>, len: u64, name: Ptr<u8>) -> MutPtr<u8>
-@link("LLVM")
-@link_name("LLVMGetBufferStart")
-extern "C" fn llvm_get_buf_start(mb: MutPtr<u8>) -> Ptr<u8>
-@link("LLVM")
-@link_name("LLVMGetBufferSize")
-extern "C" fn llvm_get_buf_size(mb: MutPtr<u8>) -> u64
-@link("LLVM")
-@link_name("LLVMDisposeMemoryBuffer")
-extern "C" fn llvm_dispose_mem_buf(mb: MutPtr<u8>)
-@link("LLVM")
-@link_name("LLVMTargetMachineEmitToMemoryBuffer")
-extern "C" fn llvm_emit_to_mem_buf(
-    tm: MutPtr<u8>,
-    m: MutPtr<u8>,
-    codegen: u32,
-    out_err: MutPtr<MutPtr<u8> >,
-    out_mb: MutPtr<MutPtr<u8> >,
-) -> i32
-@link("LLVM")
-@link_name("LLVMOrcCreateLLJIT")
-extern "C" fn llvm_orc_create_lljit(out_jit: MutPtr<MutPtr<u8> >, builder: MutPtr<u8>) -> MutPtr<u8>
-@link("LLVM")
-@link_name("LLVMOrcDisposeLLJIT")
-extern "C" fn llvm_orc_dispose_lljit(jit: MutPtr<u8>) -> MutPtr<u8>
-@link("LLVM")
-@link_name("LLVMOrcLLJITGetMainJITDylib")
-extern "C" fn llvm_orc_get_main_jd(jit: MutPtr<u8>) -> MutPtr<u8>
-@link("LLVM")
-@link_name("LLVMOrcLLJITGetGlobalPrefix")
-extern "C" fn llvm_orc_get_global_prefix(jit: MutPtr<u8>) -> u8
-@link("LLVM")
-@link_name("LLVMOrcCreateDynamicLibrarySearchGeneratorForProcess")
-extern "C" fn llvm_orc_create_dlsym_gen(
-    out_gen: MutPtr<MutPtr<u8> >,
-    prefix: u8,
-    filter: Ptr<u8>,
-    filter_ctx: Ptr<u8>,
-) -> MutPtr<u8>
-@link("LLVM")
-@link_name("LLVMOrcJITDylibAddGenerator")
-extern "C" fn llvm_orc_jd_add_gen(jd: MutPtr<u8>, gen: MutPtr<u8>)
-@link("LLVM")
-@link_name("LLVMOrcLLJITAddObjectFile")
-extern "C" fn llvm_orc_add_obj(jit: MutPtr<u8>, jd: MutPtr<u8>, mb: MutPtr<u8>) -> MutPtr<u8>
-@link("LLVM")
-@link_name("LLVMOrcLLJITLookup")
-extern "C" fn llvm_orc_lookup(jit: MutPtr<u8>, out_addr: MutPtr<u64>, name: Ptr<u8>) -> MutPtr<u8>
-@link("LLVM")
-@link_name("LLVMConsumeError")
-extern "C" fn llvm_consume_error(err: MutPtr<u8>)
+@link_name("__zl_tramp_v_v")
+extern "C" fn __zl_tramp_v_v(f: u64)
+@link_name("__zl_tramp_p_v")
+extern "C" fn __zl_tramp_p_v(f: u64) -> MutPtr<u8>
+@link_name("__zl_tramp_v_p")
+extern "C" fn __zl_tramp_v_p(f: u64, a: MutPtr<u8>)
+@link_name("__zl_tramp_p_p")
+extern "C" fn __zl_tramp_p_p(f: u64, a: MutPtr<u8>) -> MutPtr<u8>
+@link_name("__zl_tramp_u64_p")
+extern "C" fn __zl_tramp_u64_p(f: u64, a: MutPtr<u8>) -> u64
+@link_name("__zl_tramp_u8_p")
+extern "C" fn __zl_tramp_u8_p(f: u64, a: MutPtr<u8>) -> u8
+@link_name("__zl_tramp_v_pp")
+extern "C" fn __zl_tramp_v_pp(f: u64, a: MutPtr<u8>, b: Ptr<u8>)
+@link_name("__zl_tramp_p_pp")
+extern "C" fn __zl_tramp_p_pp(f: u64, a: MutPtr<MutPtr<u8> >, b: MutPtr<u8>) -> MutPtr<u8>
+@link_name("__zl_tramp_p_pup")
+extern "C" fn __zl_tramp_p_pup(f: u64, a: Ptr<u8>, b: u64, c: Ptr<u8>) -> MutPtr<u8>
+@link_name("__zl_tramp_p_ppp")
+extern "C" fn __zl_tramp_p_ppp(f: u64, a: MutPtr<u8>, b: MutPtr<u8>, c: MutPtr<u8>) -> MutPtr<u8>
+@link_name("__zl_tramp_i32_ppp")
+extern "C" fn __zl_tramp_i32_ppp(f: u64, a: Ptr<u8>, b: MutPtr<MutPtr<u8> >, c: MutPtr<MutPtr<u8> >) -> i32
+@link_name("__zl_tramp_i32_pppp")
+extern "C" fn __zl_tramp_i32_pppp(f: u64, a: MutPtr<u8>, b: MutPtr<u8>, c: MutPtr<MutPtr<u8> >, d: MutPtr<MutPtr<u8> >) -> i32
+@link_name("__zl_tramp_p_pppp")
+extern "C" fn __zl_tramp_p_pppp(f: u64, a: MutPtr<u8>, b: Ptr<u8>, c: MutPtr<u8>, d: MutPtr<u8>) -> MutPtr<u8>
+@link_name("__zl_tramp_p_pu8pp")
+extern "C" fn __zl_tramp_p_pu8pp(f: u64, a: MutPtr<MutPtr<u8> >, b: u8, c: Ptr<u8>, d: Ptr<u8>) -> MutPtr<u8>
+@link_name("__zl_tramp_emit_mb")
+extern "C" fn __zl_tramp_emit_mb(f: u64, a: MutPtr<u8>, b: MutPtr<u8>, c: u32, d: MutPtr<MutPtr<u8> >, e: MutPtr<MutPtr<u8> >) -> i32
+@link_name("__zl_tramp_emit_file")
+extern "C" fn __zl_tramp_emit_file(f: u64, a: MutPtr<u8>, b: MutPtr<u8>, c: Ptr<u8>, d: u32, e: MutPtr<MutPtr<u8> >) -> i32
+@link_name("__zl_tramp_create_tm")
+extern "C" fn __zl_tramp_create_tm(f: u64, a: MutPtr<u8>, b: Ptr<u8>, c: Ptr<u8>, d: Ptr<u8>, e: u32, g: u32, h: u32) -> MutPtr<u8>
 @link_name("__zl_jit_call_main")
 extern "C" fn __zl_jit_call_main(addr: i64, argc: i32, argv: Ptr<Ptr<u8> >, envp: Ptr<Ptr<u8> >) -> i32
-@link("LLVM")
-@link_name("LLVMParseIRInContext")
-extern "C" fn llvm_parse_ir_in_context(
-    ctx: MutPtr<u8>,
-    buf: MutPtr<u8>,
-    out_mod: MutPtr<MutPtr<u8> >,
-    out_err: MutPtr<MutPtr<u8> >,
-) -> i32
-@link("LLVM")
-@link_name("LLVMDisposeModule")
-extern "C" fn llvm_dispose_module(m: MutPtr<u8>)
-@link("LLVM")
-@link_name("LLVMDisposeMessage")
-extern "C" fn llvm_dispose_message(msg: MutPtr<u8>)
-@link("LLVM")
-@link_name("LLVMGetDefaultTargetTriple")
-extern "C" fn llvm_get_default_triple() -> MutPtr<u8>
-@link("LLVM")
-@link_name("LLVMGetHostCPUName")
-extern "C" fn llvm_get_host_cpu_name() -> MutPtr<u8>
-@link("LLVM")
-@link_name("LLVMGetHostCPUFeatures")
-extern "C" fn llvm_get_host_cpu_features() -> MutPtr<u8>
-@link("LLVM")
-@link_name("LLVMGetTargetFromTriple")
-extern "C" fn llvm_get_target_from_triple(
-    triple: Ptr<u8>,
-    out_t: MutPtr<MutPtr<u8> >,
-    out_err: MutPtr<MutPtr<u8> >,
-) -> i32
-@link("LLVM")
-@link_name("LLVMCreateTargetMachine")
-extern "C" fn llvm_create_target_machine(
-    t: MutPtr<u8>,
-    triple: Ptr<u8>,
-    cpu: Ptr<u8>,
-    feat: Ptr<u8>,
-    level: u32,
-    reloc: u32,
-    model: u32,
-) -> MutPtr<u8>
-@link("LLVM")
-@link_name("LLVMDisposeTargetMachine")
-extern "C" fn llvm_dispose_target_machine(tm: MutPtr<u8>)
-@link("LLVM")
-@link_name("LLVMCreatePassBuilderOptions")
-extern "C" fn llvm_create_pass_builder_options() -> MutPtr<u8>
-@link("LLVM")
-@link_name("LLVMDisposePassBuilderOptions")
-extern "C" fn llvm_dispose_pass_builder_options(opts: MutPtr<u8>)
-@link("LLVM")
-@link_name("LLVMRunPasses")
-extern "C" fn llvm_run_passes(
-    m: MutPtr<u8>,
-    passes: Ptr<u8>,
-    tm: MutPtr<u8>,
-    opts: MutPtr<u8>,
-) -> MutPtr<u8>
-@link("LLVM")
-@link_name("LLVMGetErrorMessage")
-extern "C" fn llvm_get_error_message(err: MutPtr<u8>) -> MutPtr<u8>
-@link("LLVM")
-@link_name("LLVMDisposeErrorMessage")
-extern "C" fn llvm_dispose_error_message(msg: MutPtr<u8>)
-@link("LLVM")
-@link_name("LLVMTargetMachineEmitToFile")
-extern "C" fn llvm_emit_to_file(
-    tm: MutPtr<u8>,
-    m: MutPtr<u8>,
-    file: Ptr<u8>,
-    codegen: u32,
-    out_err: MutPtr<MutPtr<u8> >,
-) -> i32
-@link("LLVM")
-@link_name("LLVMSetTarget")
-extern "C" fn llvm_set_target(m: MutPtr<u8>, triple: Ptr<u8>)
-fn try_llvm_cand(cand: Ptr<u8>, mut out: RtByteBuf) -> bool with ffi {
-    if cand.is_null() { return false }
-    if rt.file_exists(cand) {
-        out.len = 0
-        rt.buf_push_cstr(mut out, cand)
-        rt.buf_push_u8(mut out, 0 as u8)
-        return true
-    }
-    false
-}
-fn resolve_llvm_lib_path(mut out: RtByteBuf) -> bool with ffi {
-    let env_p = rt.getenv_cstr("LLVM_DYLIB".as_ptr())
-    if !env_p.is_null() && rt.cstr_len(env_p) > 0 && try_llvm_cand(env_p, mut out) {
-        return true
-    }
-    if rt.host_os() == 0 {
-        if try_llvm_cand("/opt/homebrew/opt/llvm/lib/libLLVM.dylib".as_ptr(), mut out) { return true }
-        if try_llvm_cand("/usr/local/opt/llvm/lib/libLLVM.dylib".as_ptr(), mut out) { return true }
-        return false
-    }
-    if try_llvm_cand("/usr/lib/llvm-22/lib/libLLVM.so".as_ptr(), mut out) { return true }
-    if try_llvm_cand("/usr/lib/llvm-21/lib/libLLVM.so".as_ptr(), mut out) { return true }
-    if try_llvm_cand("/usr/lib/llvm-20/lib/libLLVM.so".as_ptr(), mut out) { return true }
-    if try_llvm_cand("/usr/lib/llvm-19/lib/libLLVM.so".as_ptr(), mut out) { return true }
-    if try_llvm_cand("/usr/lib/llvm-18/lib/libLLVM.so".as_ptr(), mut out) { return true }
-    if try_llvm_cand("/usr/lib/x86_64-linux-gnu/libLLVM-22.so.1".as_ptr(), mut out) { return true }
-    if try_llvm_cand("/usr/lib/x86_64-linux-gnu/libLLVM-21.so.1".as_ptr(), mut out) { return true }
-    if try_llvm_cand("/usr/lib/x86_64-linux-gnu/libLLVM-20.so.1".as_ptr(), mut out) { return true }
-    if try_llvm_cand("/usr/lib/x86_64-linux-gnu/libLLVM-19.so.1".as_ptr(), mut out) { return true }
-    if try_llvm_cand("/usr/lib/x86_64-linux-gnu/libLLVM-18.so.1".as_ptr(), mut out) { return true }
-    if try_llvm_cand("/usr/lib/aarch64-linux-gnu/libLLVM-22.so.1".as_ptr(), mut out) { return true }
-    if try_llvm_cand("/usr/lib/aarch64-linux-gnu/libLLVM-21.so.1".as_ptr(), mut out) { return true }
-    if try_llvm_cand("/usr/lib/aarch64-linux-gnu/libLLVM-20.so.1".as_ptr(), mut out) { return true }
-    if try_llvm_cand("/usr/lib/aarch64-linux-gnu/libLLVM-19.so.1".as_ptr(), mut out) { return true }
-    if try_llvm_cand("/usr/lib/aarch64-linux-gnu/libLLVM-18.so.1".as_ptr(), mut out) { return true }
-    if try_llvm_cand("/usr/lib64/libLLVM.so".as_ptr(), mut out) { return true }
-    false
-}
-fn print_err_msg(prefix: Ptr<u8>, msg: MutPtr<u8>) with ffi {
-    var b = rt.buf_new(128)
-    rt.buf_push_cstr(mut b, prefix)
-    if !msg.is_null() {
-        rt.buf_push_cstr(mut b, msg.as_const())
-    }
+fn llvm_sym(h: MutPtr<u8>, tbl: MutPtr<u64>, idx: i64, name: Ptr<u8>, required: bool) -> bool with ffi {
+  let addr = rt.dlsym_handle(h, name)
+  if addr == (0 as u64) && required {
+    var b = rt.buf_new(96)
+    rt.buf_push_str(mut b, "zeloc: missing LLVM symbol ")
+    rt.buf_push_cstr(mut b, name)
     rt.buf_push_u8(mut b, 10 as u8)
     rt.write_stderr(b.data.as_const(), b.len)
     rt.buf_free(mut b)
+    return false
+  }
+  tbl.write(idx, addr)
+  true
 }
-fn init_aarch64_once() with ffi {
-    llvm_init_aarch64_target_info()
-    llvm_init_aarch64_target()
-    llvm_init_aarch64_target_mc()
-    llvm_init_aarch64_asm_printer()
-    llvm_init_aarch64_asm_parser()
-    llvm_init_x86_target_info()
-    llvm_init_x86_target()
-    llvm_init_x86_target_mc()
-    llvm_init_x86_asm_printer()
-    llvm_init_x86_asm_parser()
+fn llvm_fn_table() -> MutPtr<u64> with ffi {
+  let cached = rt.host_cache_get(4)
+  if cached != 0 { return MutPtr<u64>::from_addr(cached as u64) }
+  var lpath = rt.buf_new(192)
+  if !resolve_llvm_lib_path(mut lpath) {
+    rt.buf_free(mut lpath)
+    rt.println_s("zeloc: cannot locate libLLVM shared library")
+    return MutPtr<u64>::null()
+  }
+  let h = rt.dlopen_lazy(lpath.data.as_const())
+  if h.is_null() {
+    var b = rt.buf_new(224)
+    rt.buf_push_str(mut b, "zeloc: dlopen failed for ")
+    rt.buf_push_cstr(mut b, lpath.data.as_const())
+    rt.buf_push_u8(mut b, 10 as u8)
+    rt.write_stderr(b.data.as_const(), b.len)
+    rt.buf_free(mut b)
+    rt.buf_free(mut lpath)
+    return MutPtr<u64>::null()
+  }
+  rt.buf_free(mut lpath)
+  let raw = rt.malloc_u8(42 * 8)
+  if raw.is_null() { return MutPtr<u64>::null() }
+  let tbl = MutPtr<u64>::cast(raw)
+  var z: i64 = 0
+  while z < 42 { tbl.write(z, 0 as u64); z = z + 1 }
+  var ok = true
+  ok = llvm_sym(h, tbl, 0, "LLVMInitializeAArch64TargetInfo".as_ptr(), true) && ok
+  ok = llvm_sym(h, tbl, 1, "LLVMInitializeAArch64Target".as_ptr(), true) && ok
+  ok = llvm_sym(h, tbl, 2, "LLVMInitializeAArch64TargetMC".as_ptr(), true) && ok
+  ok = llvm_sym(h, tbl, 3, "LLVMInitializeAArch64AsmPrinter".as_ptr(), true) && ok
+  ok = llvm_sym(h, tbl, 4, "LLVMInitializeAArch64AsmParser".as_ptr(), true) && ok
+  ok = llvm_sym(h, tbl, 5, "LLVMContextCreate".as_ptr(), true) && ok
+  ok = llvm_sym(h, tbl, 6, "LLVMContextDispose".as_ptr(), true) && ok
+  ok = llvm_sym(h, tbl, 7, "LLVMCreateMemoryBufferWithMemoryRangeCopy".as_ptr(), true) && ok
+  ok = llvm_sym(h, tbl, 8, "LLVMGetBufferStart".as_ptr(), true) && ok
+  ok = llvm_sym(h, tbl, 9, "LLVMGetBufferSize".as_ptr(), true) && ok
+  ok = llvm_sym(h, tbl, 10, "LLVMDisposeMemoryBuffer".as_ptr(), true) && ok
+  ok = llvm_sym(h, tbl, 11, "LLVMTargetMachineEmitToMemoryBuffer".as_ptr(), true) && ok
+  ok = llvm_sym(h, tbl, 12, "LLVMParseIRInContext".as_ptr(), true) && ok
+  ok = llvm_sym(h, tbl, 13, "LLVMDisposeModule".as_ptr(), true) && ok
+  ok = llvm_sym(h, tbl, 14, "LLVMDisposeMessage".as_ptr(), true) && ok
+  ok = llvm_sym(h, tbl, 15, "LLVMGetDefaultTargetTriple".as_ptr(), true) && ok
+  ok = llvm_sym(h, tbl, 16, "LLVMGetHostCPUName".as_ptr(), true) && ok
+  ok = llvm_sym(h, tbl, 17, "LLVMGetHostCPUFeatures".as_ptr(), true) && ok
+  ok = llvm_sym(h, tbl, 18, "LLVMGetTargetFromTriple".as_ptr(), true) && ok
+  ok = llvm_sym(h, tbl, 19, "LLVMCreateTargetMachine".as_ptr(), true) && ok
+  ok = llvm_sym(h, tbl, 20, "LLVMDisposeTargetMachine".as_ptr(), true) && ok
+  ok = llvm_sym(h, tbl, 21, "LLVMCreatePassBuilderOptions".as_ptr(), true) && ok
+  ok = llvm_sym(h, tbl, 22, "LLVMDisposePassBuilderOptions".as_ptr(), true) && ok
+  ok = llvm_sym(h, tbl, 23, "LLVMRunPasses".as_ptr(), true) && ok
+  ok = llvm_sym(h, tbl, 24, "LLVMGetErrorMessage".as_ptr(), true) && ok
+  ok = llvm_sym(h, tbl, 25, "LLVMDisposeErrorMessage".as_ptr(), true) && ok
+  ok = llvm_sym(h, tbl, 26, "LLVMTargetMachineEmitToFile".as_ptr(), true) && ok
+  ok = llvm_sym(h, tbl, 27, "LLVMSetTarget".as_ptr(), true) && ok
+  let _ = llvm_sym(h, tbl, 28, "LLVMInitializeX86TargetInfo".as_ptr(), false)
+  let _ = llvm_sym(h, tbl, 29, "LLVMInitializeX86Target".as_ptr(), false)
+  let _ = llvm_sym(h, tbl, 30, "LLVMInitializeX86TargetMC".as_ptr(), false)
+  let _ = llvm_sym(h, tbl, 31, "LLVMInitializeX86AsmPrinter".as_ptr(), false)
+  let _ = llvm_sym(h, tbl, 32, "LLVMInitializeX86AsmParser".as_ptr(), false)
+  let _ = llvm_sym(h, tbl, 33, "LLVMOrcCreateLLJIT".as_ptr(), false)
+  let _ = llvm_sym(h, tbl, 34, "LLVMOrcDisposeLLJIT".as_ptr(), false)
+  let _ = llvm_sym(h, tbl, 35, "LLVMOrcLLJITGetMainJITDylib".as_ptr(), false)
+  let _ = llvm_sym(h, tbl, 36, "LLVMOrcLLJITGetGlobalPrefix".as_ptr(), false)
+  let _ = llvm_sym(h, tbl, 37, "LLVMOrcCreateDynamicLibrarySearchGeneratorForProcess".as_ptr(), false)
+  let _ = llvm_sym(h, tbl, 38, "LLVMOrcJITDylibAddGenerator".as_ptr(), false)
+  let _ = llvm_sym(h, tbl, 39, "LLVMOrcLLJITAddObjectFile".as_ptr(), false)
+  let _ = llvm_sym(h, tbl, 40, "LLVMOrcLLJITLookup".as_ptr(), false)
+  let _ = llvm_sym(h, tbl, 41, "LLVMConsumeError".as_ptr(), false)
+  if !ok { rt.free_u8(raw); return MutPtr<u64>::null() }
+  __zl_tramp_v_v(tbl.read(0))
+  __zl_tramp_v_v(tbl.read(1))
+  __zl_tramp_v_v(tbl.read(2))
+  __zl_tramp_v_v(tbl.read(3))
+  __zl_tramp_v_v(tbl.read(4))
+  if tbl.read(28) != (0 as u64) && tbl.read(29) != (0 as u64) && tbl.read(30) != (0 as u64)
+    && tbl.read(31) != (0 as u64) && tbl.read(32) != (0 as u64) {
+    __zl_tramp_v_v(tbl.read(28))
+    __zl_tramp_v_v(tbl.read(29))
+    __zl_tramp_v_v(tbl.read(30))
+    __zl_tramp_v_v(tbl.read(31))
+    __zl_tramp_v_v(tbl.read(32))
+  }
+  rt.host_cache_set(4, tbl.addr() as i64)
+  tbl
 }
+fn llvm_init_aarch64_target_info() with ffi { let _ = llvm_fn_table() }
+fn llvm_init_aarch64_target() with ffi { let _ = llvm_fn_table() }
+fn llvm_init_aarch64_target_mc() with ffi { let _ = llvm_fn_table() }
+fn llvm_init_aarch64_asm_printer() with ffi { let _ = llvm_fn_table() }
+fn llvm_init_aarch64_asm_parser() with ffi { let _ = llvm_fn_table() }
+fn llvm_init_x86_target_info() with ffi { let _ = llvm_fn_table() }
+fn llvm_init_x86_target() with ffi { let _ = llvm_fn_table() }
+fn llvm_init_x86_target_mc() with ffi { let _ = llvm_fn_table() }
+fn llvm_init_x86_asm_printer() with ffi { let _ = llvm_fn_table() }
+fn llvm_init_x86_asm_parser() with ffi { let _ = llvm_fn_table() }
+fn llvm_context_create() -> MutPtr<u8> with ffi { __zl_tramp_p_v(llvm_fn_table().read(5)) }
+fn llvm_context_dispose(ctx: MutPtr<u8>) with ffi { __zl_tramp_v_p(llvm_fn_table().read(6), ctx) }
+fn llvm_create_mem_buf(data: Ptr<u8>, len: u64, name: Ptr<u8>) -> MutPtr<u8> with ffi { __zl_tramp_p_pup(llvm_fn_table().read(7), data, len, name) }
+fn llvm_get_buf_start(mb: MutPtr<u8>) -> Ptr<u8> with ffi { __zl_tramp_p_p(llvm_fn_table().read(8), mb).as_const() }
+fn llvm_get_buf_size(mb: MutPtr<u8>) -> u64 with ffi { __zl_tramp_u64_p(llvm_fn_table().read(9), mb) }
+fn llvm_dispose_mem_buf(mb: MutPtr<u8>) with ffi { __zl_tramp_v_p(llvm_fn_table().read(10), mb) }
+fn llvm_emit_to_mem_buf(tm: MutPtr<u8>, m: MutPtr<u8>, codegen: u32, out_err: MutPtr<MutPtr<u8> >, out_mb: MutPtr<MutPtr<u8> >) -> i32 with ffi { __zl_tramp_emit_mb(llvm_fn_table().read(11), tm, m, codegen, out_err, out_mb) }
+fn llvm_parse_ir_in_context(ctx: MutPtr<u8>, buf: MutPtr<u8>, out_mod: MutPtr<MutPtr<u8> >, out_err: MutPtr<MutPtr<u8> >) -> i32 with ffi { __zl_tramp_i32_pppp(llvm_fn_table().read(12), ctx, buf, out_mod, out_err) }
+fn llvm_dispose_module(m: MutPtr<u8>) with ffi { __zl_tramp_v_p(llvm_fn_table().read(13), m) }
+fn llvm_dispose_message(msg: MutPtr<u8>) with ffi { __zl_tramp_v_p(llvm_fn_table().read(14), msg) }
+fn llvm_get_default_triple() -> MutPtr<u8> with ffi { __zl_tramp_p_v(llvm_fn_table().read(15)) }
+fn llvm_get_host_cpu_name() -> MutPtr<u8> with ffi { __zl_tramp_p_v(llvm_fn_table().read(16)) }
+fn llvm_get_host_cpu_features() -> MutPtr<u8> with ffi { __zl_tramp_p_v(llvm_fn_table().read(17)) }
+fn llvm_get_target_from_triple(triple: Ptr<u8>, out_t: MutPtr<MutPtr<u8> >, out_err: MutPtr<MutPtr<u8> >) -> i32 with ffi { __zl_tramp_i32_ppp(llvm_fn_table().read(18), triple, out_t, out_err) }
+fn llvm_create_target_machine(t: MutPtr<u8>, triple: Ptr<u8>, cpu: Ptr<u8>, feat: Ptr<u8>, level: u32, reloc: u32, model: u32) -> MutPtr<u8> with ffi { __zl_tramp_create_tm(llvm_fn_table().read(19), t, triple, cpu, feat, level, reloc, model) }
+fn llvm_dispose_target_machine(tm: MutPtr<u8>) with ffi { __zl_tramp_v_p(llvm_fn_table().read(20), tm) }
+fn llvm_create_pass_builder_options() -> MutPtr<u8> with ffi { __zl_tramp_p_v(llvm_fn_table().read(21)) }
+fn llvm_dispose_pass_builder_options(opts: MutPtr<u8>) with ffi { __zl_tramp_v_p(llvm_fn_table().read(22), opts) }
+fn llvm_run_passes(m: MutPtr<u8>, passes: Ptr<u8>, tm: MutPtr<u8>, opts: MutPtr<u8>) -> MutPtr<u8> with ffi { __zl_tramp_p_pppp(llvm_fn_table().read(23), m, passes, tm, opts) }
+fn llvm_get_error_message(err: MutPtr<u8>) -> MutPtr<u8> with ffi { __zl_tramp_p_p(llvm_fn_table().read(24), err) }
+fn llvm_dispose_error_message(msg: MutPtr<u8>) with ffi { __zl_tramp_v_p(llvm_fn_table().read(25), msg) }
+fn llvm_emit_to_file(tm: MutPtr<u8>, m: MutPtr<u8>, file: Ptr<u8>, codegen: u32, out_err: MutPtr<MutPtr<u8> >) -> i32 with ffi { __zl_tramp_emit_file(llvm_fn_table().read(26), tm, m, file, codegen, out_err) }
+fn llvm_set_target(m: MutPtr<u8>, triple: Ptr<u8>) with ffi { __zl_tramp_v_pp(llvm_fn_table().read(27), m, triple) }
+fn llvm_orc_create_lljit(out_jit: MutPtr<MutPtr<u8> >, builder: MutPtr<u8>) -> MutPtr<u8> with ffi { __zl_tramp_p_pp(llvm_fn_table().read(33), out_jit, builder) }
+fn llvm_orc_dispose_lljit(jit: MutPtr<u8>) -> MutPtr<u8> with ffi { __zl_tramp_p_p(llvm_fn_table().read(34), jit) }
+fn llvm_orc_get_main_jd(jit: MutPtr<u8>) -> MutPtr<u8> with ffi { __zl_tramp_p_p(llvm_fn_table().read(35), jit) }
+fn llvm_orc_get_global_prefix(jit: MutPtr<u8>) -> u8 with ffi { __zl_tramp_u8_p(llvm_fn_table().read(36), jit) }
+fn llvm_orc_create_dlsym_gen(out_gen: MutPtr<MutPtr<u8> >, prefix: u8, filter: Ptr<u8>, filter_ctx: Ptr<u8>) -> MutPtr<u8> with ffi { __zl_tramp_p_pu8pp(llvm_fn_table().read(37), out_gen, prefix, filter, filter_ctx) }
+fn llvm_orc_jd_add_gen(jd: MutPtr<u8>, gen: MutPtr<u8>) with ffi { __zl_tramp_v_pp(llvm_fn_table().read(38), jd, gen.as_const()) }
+fn llvm_orc_add_obj(jit: MutPtr<u8>, jd: MutPtr<u8>, mb: MutPtr<u8>) -> MutPtr<u8> with ffi { __zl_tramp_p_ppp(llvm_fn_table().read(39), jit, jd, mb) }
+fn llvm_orc_lookup(jit: MutPtr<u8>, out_addr: MutPtr<u64>, name: Ptr<u8>) -> MutPtr<u8> with ffi { __zl_tramp_p_ppp(llvm_fn_table().read(40), jit, MutPtr<u8>::cast(out_addr), MutPtr<u8>::from_addr(name.addr())) }
+fn llvm_consume_error(err: MutPtr<u8>) with ffi { __zl_tramp_v_p(llvm_fn_table().read(41), err) }
+fn try_llvm_cand(cand: Ptr<u8>, mut out: RtByteBuf) -> bool with ffi {
+  if cand.is_null() { return false }
+  if rt.file_exists(cand) {
+    out.len = 0
+    rt.buf_push_cstr(mut out, cand)
+    rt.buf_push_u8(mut out, 0 as u8)
+    return true
+  }
+  false
+}
+fn resolve_llvm_lib_path(mut out: RtByteBuf) -> bool with ffi {
+  let env_p = rt.getenv_cstr("LLVM_DYLIB".as_ptr())
+  if !env_p.is_null() && rt.cstr_len(env_p) > 0 && try_llvm_cand(env_p, mut out) { return true }
+  let argv0 = rt.argv_cstr(0)
+  if !argv0.is_null() {
+    let alen = rt.cstr_len(argv0)
+    var slash: i64 = -1
+    var k: i64 = 0
+    while k < alen {
+      if ((argv0.read(k) as i64) & 255) == 47 { slash = k }
+      k = k + 1
+    }
+    if slash > 0 {
+      var rel = rt.buf_new(slash + 32)
+      var j: i64 = 0
+      while j < slash { rt.buf_push_u8(mut rel, argv0.read(j)); j = j + 1 }
+      rt.buf_push_str(mut rel, if rt.host_os() == 1 { "/../lib/libLLVM-zelo.so" } else { "/../lib/libLLVM-zelo.dylib" })
+      rt.buf_push_u8(mut rel, 0 as u8)
+      let ok_rel = try_llvm_cand(rel.data.as_const(), mut out)
+      rt.buf_free(mut rel)
+      if ok_rel { return true }
+    }
+  }
+  if rt.host_os() == 0 {
+    if try_llvm_cand("/opt/homebrew/opt/llvm/lib/libLLVM.dylib".as_ptr(), mut out) { return true }
+    if try_llvm_cand("/usr/local/opt/llvm/lib/libLLVM.dylib".as_ptr(), mut out) { return true }
+    return false
+  }
+  if try_llvm_cand("/opt/zelo/lib/libLLVM-zelo.so".as_ptr(), mut out) { return true }
+  if try_llvm_cand("/usr/lib/llvm-22/lib/libLLVM.so".as_ptr(), mut out) { return true }
+  if try_llvm_cand("/usr/lib/llvm-21/lib/libLLVM.so".as_ptr(), mut out) { return true }
+  if try_llvm_cand("/usr/lib/llvm-20/lib/libLLVM.so".as_ptr(), mut out) { return true }
+  if try_llvm_cand("/usr/lib/llvm-19/lib/libLLVM.so".as_ptr(), mut out) { return true }
+  if try_llvm_cand("/usr/lib/llvm-18/lib/libLLVM.so".as_ptr(), mut out) { return true }
+  if try_llvm_cand("/usr/lib/x86_64-linux-gnu/libLLVM-22.so.1".as_ptr(), mut out) { return true }
+  if try_llvm_cand("/usr/lib/x86_64-linux-gnu/libLLVM-21.so.1".as_ptr(), mut out) { return true }
+  if try_llvm_cand("/usr/lib/x86_64-linux-gnu/libLLVM-20.so.1".as_ptr(), mut out) { return true }
+  if try_llvm_cand("/usr/lib/x86_64-linux-gnu/libLLVM-19.so.1".as_ptr(), mut out) { return true }
+  if try_llvm_cand("/usr/lib/x86_64-linux-gnu/libLLVM-18.so.1".as_ptr(), mut out) { return true }
+  if try_llvm_cand("/usr/lib/aarch64-linux-gnu/libLLVM-22.so.1".as_ptr(), mut out) { return true }
+  if try_llvm_cand("/usr/lib/aarch64-linux-gnu/libLLVM-21.so.1".as_ptr(), mut out) { return true }
+  if try_llvm_cand("/usr/lib/aarch64-linux-gnu/libLLVM-20.so.1".as_ptr(), mut out) { return true }
+  if try_llvm_cand("/usr/lib/aarch64-linux-gnu/libLLVM-19.so.1".as_ptr(), mut out) { return true }
+  if try_llvm_cand("/usr/lib/aarch64-linux-gnu/libLLVM-18.so.1".as_ptr(), mut out) { return true }
+  if try_llvm_cand("/usr/lib64/libLLVM.so".as_ptr(), mut out) { return true }
+  false
+}
+fn print_err_msg(prefix: Ptr<u8>, msg: MutPtr<u8>) with ffi {
+  var b = rt.buf_new(128)
+  rt.buf_push_cstr(mut b, prefix)
+  if !msg.is_null() { rt.buf_push_cstr(mut b, msg.as_const()) }
+  rt.buf_push_u8(mut b, 10 as u8)
+  rt.write_stderr(b.data.as_const(), b.len)
+  rt.buf_free(mut b)
+}
+fn init_aarch64_once() with ffi { let _ = llvm_fn_table() }
 fn compile_ir_to_obj(
-    ir_ptr: Ptr<u8>,
-    ir_len: i64,
-    obj_path: Ptr<u8>,
-    pass_pipeline: Ptr<u8>,
-    cg_level: i64,
+  ir_ptr: Ptr<u8>,
+  ir_len: i64,
+  obj_path: Ptr<u8>,
+  pass_pipeline: Ptr<u8>,
+  cg_level: i64,
 ) -> i64 with ffi {
-    init_aarch64_once()
-    compile_ir_to_obj_worker(ir_ptr, ir_len, obj_path, pass_pipeline, cg_level)
+  if llvm_fn_table().is_null() { return 1 }
+  compile_ir_to_obj_worker(ir_ptr, ir_len, obj_path, pass_pipeline, cg_level)
 }
 fn compile_ir_to_obj_worker(
-    ir_ptr: Ptr<u8>,
-    ir_len: i64,
-    obj_path: Ptr<u8>,
-    pass_pipeline: Ptr<u8>,
-    cg_level: i64,
+  ir_ptr: Ptr<u8>,
+  ir_len: i64,
+  obj_path: Ptr<u8>,
+  pass_pipeline: Ptr<u8>,
+  cg_level: i64,
 ) -> i64 with ffi {
-    var slots = rt.buf_new(64)
-    let pp_mod = MutPtr<MutPtr<u8> >::cast(slots.data)
-    let pp_tgt = MutPtr<MutPtr<u8> >::cast(slots.data.offset(8))
-    let pp_err = MutPtr<MutPtr<u8> >::cast(slots.data.offset(16))
-    pp_mod.write(0, MutPtr<u8>::null())
-    pp_tgt.write(0, MutPtr<u8>::null())
-    pp_err.write(0, MutPtr<u8>::null())
-    let ctx = llvm_context_create()
-    let mem_buf = llvm_create_mem_buf(ir_ptr, ir_len as u64, "zelo_module".as_ptr())
-    let prc = llvm_parse_ir_in_context(ctx, mem_buf, pp_mod, pp_err)
-    if prc != (0 as i32) {
-        let em = pp_err.read(0)
-        print_err_msg("zeloc: LLVM IR parse error: ".as_ptr(), em)
-        if !em.is_null() { llvm_dispose_message(em) }
-        llvm_context_dispose(ctx)
-        rt.buf_free(mut slots)
-        return 1
-    }
-    let module = pp_mod.read(0)
-    let triple = llvm_get_default_triple()
-    let cpu = llvm_get_host_cpu_name()
-    let feat = llvm_get_host_cpu_features()
-    llvm_set_target(module, triple.as_const())
-    pp_err.write(0, MutPtr<u8>::null())
-    let trc = llvm_get_target_from_triple(triple.as_const(), pp_tgt, pp_err)
-    if trc != (0 as i32) {
-        let em = pp_err.read(0)
-        print_err_msg("zeloc: LLVMGetTargetFromTriple failed: ".as_ptr(), em)
-        if !em.is_null() { llvm_dispose_message(em) }
-        llvm_dispose_message(triple)
-        llvm_dispose_message(cpu)
-        llvm_dispose_message(feat)
-        llvm_dispose_module(module)
-        llvm_context_dispose(ctx)
-        rt.buf_free(mut slots)
-        return 1
-    }
-    let target = pp_tgt.read(0)
-    let tm = llvm_create_target_machine(
-        target,
-        triple.as_const(),
-        cpu.as_const(),
-        feat.as_const(),
-        cg_level as u32,
-        2 as u32,
-        0 as u32,
-    )
-    if rt.cstr_len(pass_pipeline) > 0 {
-        let pb_opts = llvm_create_pass_builder_options()
-        let pass_err = llvm_run_passes(module, pass_pipeline, tm, pb_opts)
-        llvm_dispose_pass_builder_options(pb_opts)
-        if !pass_err.is_null() {
-            let em = llvm_get_error_message(pass_err)
-            print_err_msg("zeloc: LLVMRunPasses failed: ".as_ptr(), em)
-            if !em.is_null() { llvm_dispose_error_message(em) }
-            llvm_dispose_target_machine(tm)
-            llvm_dispose_message(triple)
-            llvm_dispose_message(cpu)
-            llvm_dispose_message(feat)
-            llvm_dispose_module(module)
-            llvm_context_dispose(ctx)
-            rt.buf_free(mut slots)
-            return 1
-        }
-    }
-    pp_err.write(0, MutPtr<u8>::null())
-    let erc = llvm_emit_to_file(tm, module, obj_path, 1 as u32, pp_err)
-    llvm_dispose_target_machine(tm)
+  var slots = rt.buf_new(64)
+  let pp_mod = MutPtr<MutPtr<u8> >::cast(slots.data)
+  let pp_tgt = MutPtr<MutPtr<u8> >::cast(slots.data.offset(8))
+  let pp_err = MutPtr<MutPtr<u8> >::cast(slots.data.offset(16))
+  pp_mod.write(0, MutPtr<u8>::null())
+  pp_tgt.write(0, MutPtr<u8>::null())
+  pp_err.write(0, MutPtr<u8>::null())
+  let ctx = llvm_context_create()
+  let mem_buf = llvm_create_mem_buf(ir_ptr, ir_len as u64, "zelo_module".as_ptr())
+  let prc = llvm_parse_ir_in_context(ctx, mem_buf, pp_mod, pp_err)
+  if prc != (0 as i32) {
+    let em = pp_err.read(0)
+    print_err_msg("zeloc: LLVM IR parse error: ".as_ptr(), em)
+    if !em.is_null() { llvm_dispose_message(em) }
+    llvm_context_dispose(ctx)
+    rt.buf_free(mut slots)
+    return 1
+  }
+  let module = pp_mod.read(0)
+  let triple = llvm_get_default_triple()
+  let cpu = llvm_get_host_cpu_name()
+  let feat = llvm_get_host_cpu_features()
+  llvm_set_target(module, triple.as_const())
+  pp_err.write(0, MutPtr<u8>::null())
+  let trc = llvm_get_target_from_triple(triple.as_const(), pp_tgt, pp_err)
+  if trc != (0 as i32) {
+    let em = pp_err.read(0)
+    print_err_msg("zeloc: LLVMGetTargetFromTriple failed: ".as_ptr(), em)
+    if !em.is_null() { llvm_dispose_message(em) }
     llvm_dispose_message(triple)
     llvm_dispose_message(cpu)
     llvm_dispose_message(feat)
     llvm_dispose_module(module)
     llvm_context_dispose(ctx)
-    if erc != (0 as i32) {
-        let em = pp_err.read(0)
-        print_err_msg("zeloc: LLVMTargetMachineEmitToFile failed: ".as_ptr(), em)
-        if !em.is_null() { llvm_dispose_message(em) }
-        rt.buf_free(mut slots)
-        return 1
-    }
     rt.buf_free(mut slots)
-    0
+    return 1
+  }
+  let target = pp_tgt.read(0)
+  let tm = llvm_create_target_machine(
+    target,
+    triple.as_const(),
+    cpu.as_const(),
+    feat.as_const(),
+    cg_level as u32,
+    2 as u32,
+    0 as u32,
+  )
+  if rt.cstr_len(pass_pipeline) > 0 {
+    let pb_opts = llvm_create_pass_builder_options()
+    let pass_err = llvm_run_passes(module, pass_pipeline, tm, pb_opts)
+    llvm_dispose_pass_builder_options(pb_opts)
+    if !pass_err.is_null() {
+      let em = llvm_get_error_message(pass_err)
+      print_err_msg("zeloc: LLVMRunPasses failed: ".as_ptr(), em)
+      if !em.is_null() { llvm_dispose_error_message(em) }
+      llvm_dispose_target_machine(tm)
+      llvm_dispose_message(triple)
+      llvm_dispose_message(cpu)
+      llvm_dispose_message(feat)
+      llvm_dispose_module(module)
+      llvm_context_dispose(ctx)
+      rt.buf_free(mut slots)
+      return 1
+    }
+  }
+  pp_err.write(0, MutPtr<u8>::null())
+  let erc = llvm_emit_to_file(tm, module, obj_path, 1 as u32, pp_err)
+  llvm_dispose_target_machine(tm)
+  llvm_dispose_message(triple)
+  llvm_dispose_message(cpu)
+  llvm_dispose_message(feat)
+  llvm_dispose_module(module)
+  llvm_context_dispose(ctx)
+  if erc != (0 as i32) {
+    let em = pp_err.read(0)
+    print_err_msg("zeloc: LLVMTargetMachineEmitToFile failed: ".as_ptr(), em)
+    if !em.is_null() { llvm_dispose_message(em) }
+    rt.buf_free(mut slots)
+    return 1
+  }
+  rt.buf_free(mut slots)
+  0
 }
 fn compile_ir_to_buf_for_triple(
-    ir_ptr: Ptr<u8>,
-    ir_len: i64,
-    explicit_triple: Ptr<u8>,
-    pass_pipeline: Ptr<u8>,
-    cg_level: i64,
-    mut out_obj: RtByteBuf,
+  ir_ptr: Ptr<u8>,
+  ir_len: i64,
+  explicit_triple: Ptr<u8>,
+  pass_pipeline: Ptr<u8>,
+  cg_level: i64,
+  mut out_obj: RtByteBuf,
 ) -> i64 with ffi {
-    init_aarch64_once()
-    var slots = rt.buf_new(64)
-    let pp_mod = MutPtr<MutPtr<u8> >::cast(slots.data)
-    let pp_tgt = MutPtr<MutPtr<u8> >::cast(slots.data.offset(8))
-    let pp_err = MutPtr<MutPtr<u8> >::cast(slots.data.offset(16))
-    let pp_mb = MutPtr<MutPtr<u8> >::cast(slots.data.offset(24))
-    pp_mod.write(0, MutPtr<u8>::null())
-    pp_tgt.write(0, MutPtr<u8>::null())
-    pp_err.write(0, MutPtr<u8>::null())
-    pp_mb.write(0, MutPtr<u8>::null())
-    let ctx = llvm_context_create()
-    let mem_buf = llvm_create_mem_buf(ir_ptr, ir_len as u64, "zelo_module".as_ptr())
-    let prc = llvm_parse_ir_in_context(ctx, mem_buf, pp_mod, pp_err)
-    if prc != (0 as i32) {
-        let em = pp_err.read(0)
-        print_err_msg("zeloc: LLVM IR parse error: ".as_ptr(), em)
-        if !em.is_null() { llvm_dispose_message(em) }
-        llvm_context_dispose(ctx)
-        rt.buf_free(mut slots)
-        return 1
+  if llvm_fn_table().is_null() { return 1 }
+  var slots = rt.buf_new(64)
+  let pp_mod = MutPtr<MutPtr<u8> >::cast(slots.data)
+  let pp_tgt = MutPtr<MutPtr<u8> >::cast(slots.data.offset(8))
+  let pp_err = MutPtr<MutPtr<u8> >::cast(slots.data.offset(16))
+  let pp_mb = MutPtr<MutPtr<u8> >::cast(slots.data.offset(24))
+  pp_mod.write(0, MutPtr<u8>::null())
+  pp_tgt.write(0, MutPtr<u8>::null())
+  pp_err.write(0, MutPtr<u8>::null())
+  pp_mb.write(0, MutPtr<u8>::null())
+  let ctx = llvm_context_create()
+  let mem_buf = llvm_create_mem_buf(ir_ptr, ir_len as u64, "zelo_module".as_ptr())
+  let prc = llvm_parse_ir_in_context(ctx, mem_buf, pp_mod, pp_err)
+  if prc != (0 as i32) {
+    let em = pp_err.read(0)
+    print_err_msg("zeloc: LLVM IR parse error: ".as_ptr(), em)
+    if !em.is_null() { llvm_dispose_message(em) }
+    llvm_context_dispose(ctx)
+    rt.buf_free(mut slots)
+    return 1
+  }
+  let module = pp_mod.read(0)
+  let use_explicit = !explicit_triple.is_null() && rt.cstr_len(explicit_triple) > 0
+  let triple_own = if use_explicit { MutPtr<u8>::null() } else { llvm_get_default_triple() }
+  let cpu_own = if use_explicit { MutPtr<u8>::null() } else { llvm_get_host_cpu_name() }
+  let feat_own = if use_explicit { MutPtr<u8>::null() } else { llvm_get_host_cpu_features() }
+  let triple_p = if use_explicit { explicit_triple } else { triple_own.as_const() }
+  let cpu_p = if use_explicit { "generic".as_ptr() } else { cpu_own.as_const() }
+  let feat_p = if use_explicit { "".as_ptr() } else { feat_own.as_const() }
+  llvm_set_target(module, triple_p)
+  pp_err.write(0, MutPtr<u8>::null())
+  let trc = llvm_get_target_from_triple(triple_p, pp_tgt, pp_err)
+  if trc != (0 as i32) {
+    let em = pp_err.read(0)
+    print_err_msg("zeloc: LLVMGetTargetFromTriple failed: ".as_ptr(), em)
+    if !em.is_null() { llvm_dispose_message(em) }
+    if !triple_own.is_null() { llvm_dispose_message(triple_own) }
+    if !cpu_own.is_null() { llvm_dispose_message(cpu_own) }
+    if !feat_own.is_null() { llvm_dispose_message(feat_own) }
+    llvm_dispose_module(module)
+    llvm_context_dispose(ctx)
+    rt.buf_free(mut slots)
+    return 1
+  }
+  let target = pp_tgt.read(0)
+  let tm = llvm_create_target_machine(
+    target,
+    triple_p,
+    cpu_p,
+    feat_p,
+    cg_level as u32,
+    2 as u32,
+    0 as u32,
+  )
+  if rt.cstr_len(pass_pipeline) > 0 {
+    let pb_opts = llvm_create_pass_builder_options()
+    let pass_err = llvm_run_passes(module, pass_pipeline, tm, pb_opts)
+    llvm_dispose_pass_builder_options(pb_opts)
+    if !pass_err.is_null() {
+      let em = llvm_get_error_message(pass_err)
+      print_err_msg("zeloc: LLVMRunPasses failed: ".as_ptr(), em)
+      if !em.is_null() { llvm_dispose_error_message(em) }
+      llvm_dispose_target_machine(tm)
+      if !triple_own.is_null() { llvm_dispose_message(triple_own) }
+      if !cpu_own.is_null() { llvm_dispose_message(cpu_own) }
+      if !feat_own.is_null() { llvm_dispose_message(feat_own) }
+      llvm_dispose_module(module)
+      llvm_context_dispose(ctx)
+      rt.buf_free(mut slots)
+      return 1
     }
-    let module = pp_mod.read(0)
-    let use_explicit = !explicit_triple.is_null() && rt.cstr_len(explicit_triple) > 0
-    let triple_own = if use_explicit { MutPtr<u8>::null() } else { llvm_get_default_triple() }
-    let cpu_own = if use_explicit { MutPtr<u8>::null() } else { llvm_get_host_cpu_name() }
-    let feat_own = if use_explicit { MutPtr<u8>::null() } else { llvm_get_host_cpu_features() }
-    let triple_p = if use_explicit { explicit_triple } else { triple_own.as_const() }
-    let cpu_p = if use_explicit { "generic".as_ptr() } else { cpu_own.as_const() }
-    let feat_p = if use_explicit { "".as_ptr() } else { feat_own.as_const() }
-    llvm_set_target(module, triple_p)
-    pp_err.write(0, MutPtr<u8>::null())
-    let trc = llvm_get_target_from_triple(triple_p, pp_tgt, pp_err)
-    if trc != (0 as i32) {
-        let em = pp_err.read(0)
-        print_err_msg("zeloc: LLVMGetTargetFromTriple failed: ".as_ptr(), em)
-        if !em.is_null() { llvm_dispose_message(em) }
-        if !triple_own.is_null() { llvm_dispose_message(triple_own) }
-        if !cpu_own.is_null() { llvm_dispose_message(cpu_own) }
-        if !feat_own.is_null() { llvm_dispose_message(feat_own) }
-        llvm_dispose_module(module)
-        llvm_context_dispose(ctx)
-        rt.buf_free(mut slots)
-        return 1
-    }
-    let target = pp_tgt.read(0)
-    let tm = llvm_create_target_machine(
-        target,
-        triple_p,
-        cpu_p,
-        feat_p,
-        cg_level as u32,
-        2 as u32,
-        0 as u32,
-    )
-    if rt.cstr_len(pass_pipeline) > 0 {
-        let pb_opts = llvm_create_pass_builder_options()
-        let pass_err = llvm_run_passes(module, pass_pipeline, tm, pb_opts)
-        llvm_dispose_pass_builder_options(pb_opts)
-        if !pass_err.is_null() {
-            let em = llvm_get_error_message(pass_err)
-            print_err_msg("zeloc: LLVMRunPasses failed: ".as_ptr(), em)
-            if !em.is_null() { llvm_dispose_error_message(em) }
-            llvm_dispose_target_machine(tm)
-            if !triple_own.is_null() { llvm_dispose_message(triple_own) }
-            if !cpu_own.is_null() { llvm_dispose_message(cpu_own) }
-            if !feat_own.is_null() { llvm_dispose_message(feat_own) }
-            llvm_dispose_module(module)
-            llvm_context_dispose(ctx)
-            rt.buf_free(mut slots)
-            return 1
-        }
-    }
-    pp_err.write(0, MutPtr<u8>::null())
-    let erc = llvm_emit_to_mem_buf(tm, module, 1 as u32, pp_err, pp_mb)
-    if erc != (0 as i32) {
-        let em = pp_err.read(0)
-        print_err_msg("zeloc: LLVMTargetMachineEmitToMemoryBuffer failed: ".as_ptr(), em)
-        if !em.is_null() { llvm_dispose_message(em) }
-        llvm_dispose_target_machine(tm)
-        if !triple_own.is_null() { llvm_dispose_message(triple_own) }
-        if !cpu_own.is_null() { llvm_dispose_message(cpu_own) }
-        if !feat_own.is_null() { llvm_dispose_message(feat_own) }
-        llvm_dispose_module(module)
-        llvm_context_dispose(ctx)
-        rt.buf_free(mut slots)
-        return 1
-    }
-    let obj_mb = pp_mb.read(0)
-    let op = llvm_get_buf_start(obj_mb)
-    let osz = llvm_get_buf_size(obj_mb) as i64
-    rt.buf_reserve(mut out_obj, osz)
-    var i: i64 = 0
-    while i < osz {
-        out_obj.data.write(out_obj.len + i, op.read(i))
-        i = i + 1
-    }
-    out_obj.len = out_obj.len + osz
-    llvm_dispose_mem_buf(obj_mb)
+  }
+  pp_err.write(0, MutPtr<u8>::null())
+  let erc = llvm_emit_to_mem_buf(tm, module, 1 as u32, pp_err, pp_mb)
+  if erc != (0 as i32) {
+    let em = pp_err.read(0)
+    print_err_msg("zeloc: LLVMTargetMachineEmitToMemoryBuffer failed: ".as_ptr(), em)
+    if !em.is_null() { llvm_dispose_message(em) }
     llvm_dispose_target_machine(tm)
     if !triple_own.is_null() { llvm_dispose_message(triple_own) }
     if !cpu_own.is_null() { llvm_dispose_message(cpu_own) }
@@ -439,601 +436,620 @@ fn compile_ir_to_buf_for_triple(
     llvm_dispose_module(module)
     llvm_context_dispose(ctx)
     rt.buf_free(mut slots)
-    0
+    return 1
+  }
+  let obj_mb = pp_mb.read(0)
+  let op = llvm_get_buf_start(obj_mb)
+  let osz = llvm_get_buf_size(obj_mb) as i64
+  rt.buf_reserve(mut out_obj, osz)
+  var i: i64 = 0
+  while i < osz {
+    out_obj.data.write(out_obj.len + i, op.read(i))
+    i = i + 1
+  }
+  out_obj.len = out_obj.len + osz
+  llvm_dispose_mem_buf(obj_mb)
+  llvm_dispose_target_machine(tm)
+  if !triple_own.is_null() { llvm_dispose_message(triple_own) }
+  if !cpu_own.is_null() { llvm_dispose_message(cpu_own) }
+  if !feat_own.is_null() { llvm_dispose_message(feat_own) }
+  llvm_dispose_module(module)
+  llvm_context_dispose(ctx)
+  rt.buf_free(mut slots)
+  0
 }
 fn compile_ir_to_buf(
-    ir_ptr: Ptr<u8>,
-    ir_len: i64,
-    pass_pipeline: Ptr<u8>,
-    cg_level: i64,
-    mut out_obj: RtByteBuf,
+  ir_ptr: Ptr<u8>,
+  ir_len: i64,
+  pass_pipeline: Ptr<u8>,
+  cg_level: i64,
+  mut out_obj: RtByteBuf,
 ) -> i64 with ffi {
-    compile_ir_to_buf_for_triple(ir_ptr, ir_len, Ptr<u8>::null(), pass_pipeline, cg_level, mut out_obj)
+  compile_ir_to_buf_for_triple(ir_ptr, ir_len, Ptr<u8>::null(), pass_pipeline, cg_level, mut out_obj)
 }
 fn compile_ir_with_ctx_tm(
-    ctx: MutPtr<u8>,
-    tm: MutPtr<u8>,
-    triple_p: Ptr<u8>,
-    pass_pipeline: Ptr<u8>,
-    has_passes: bool,
-    ir_ptr: Ptr<u8>,
-    ir_len: i64,
-    mut out_obj: RtByteBuf,
+  ctx: MutPtr<u8>,
+  tm: MutPtr<u8>,
+  triple_p: Ptr<u8>,
+  pass_pipeline: Ptr<u8>,
+  has_passes: bool,
+  ir_ptr: Ptr<u8>,
+  ir_len: i64,
+  mut out_obj: RtByteBuf,
 ) -> i64 with ffi {
-    var slots = rt.buf_new(48)
-    let pp_mod = MutPtr<MutPtr<u8> >::cast(slots.data)
-    let pp_err = MutPtr<MutPtr<u8> >::cast(slots.data.offset(8))
-    let pp_mb = MutPtr<MutPtr<u8> >::cast(slots.data.offset(16))
-    pp_mod.write(0, MutPtr<u8>::null())
-    pp_err.write(0, MutPtr<u8>::null())
-    pp_mb.write(0, MutPtr<u8>::null())
-    let mem_buf = llvm_create_mem_buf(ir_ptr, ir_len as u64, "zelo_module".as_ptr())
-    let prc = llvm_parse_ir_in_context(ctx, mem_buf, pp_mod, pp_err)
-    if prc != (0 as i32) {
-        let em = pp_err.read(0)
-        print_err_msg("zeloc: LLVM IR parse error: ".as_ptr(), em)
-        if !em.is_null() { llvm_dispose_message(em) }
-        rt.buf_free(mut slots)
-        return 1
+  var slots = rt.buf_new(48)
+  let pp_mod = MutPtr<MutPtr<u8> >::cast(slots.data)
+  let pp_err = MutPtr<MutPtr<u8> >::cast(slots.data.offset(8))
+  let pp_mb = MutPtr<MutPtr<u8> >::cast(slots.data.offset(16))
+  pp_mod.write(0, MutPtr<u8>::null())
+  pp_err.write(0, MutPtr<u8>::null())
+  pp_mb.write(0, MutPtr<u8>::null())
+  let mem_buf = llvm_create_mem_buf(ir_ptr, ir_len as u64, "zelo_module".as_ptr())
+  let prc = llvm_parse_ir_in_context(ctx, mem_buf, pp_mod, pp_err)
+  if prc != (0 as i32) {
+    let em = pp_err.read(0)
+    print_err_msg("zeloc: LLVM IR parse error: ".as_ptr(), em)
+    if !em.is_null() { llvm_dispose_message(em) }
+    rt.buf_free(mut slots)
+    return 1
+  }
+  let module = pp_mod.read(0)
+  llvm_set_target(module, triple_p)
+  if has_passes {
+    let pb_opts = llvm_create_pass_builder_options()
+    let pass_err = llvm_run_passes(module, pass_pipeline, tm, pb_opts)
+    llvm_dispose_pass_builder_options(pb_opts)
+    if !pass_err.is_null() {
+      let em = llvm_get_error_message(pass_err)
+      print_err_msg("zeloc: LLVMRunPasses failed: ".as_ptr(), em)
+      if !em.is_null() { llvm_dispose_error_message(em) }
+      llvm_dispose_module(module)
+      rt.buf_free(mut slots)
+      return 1
     }
-    let module = pp_mod.read(0)
-    llvm_set_target(module, triple_p)
-    if has_passes {
-        let pb_opts = llvm_create_pass_builder_options()
-        let pass_err = llvm_run_passes(module, pass_pipeline, tm, pb_opts)
-        llvm_dispose_pass_builder_options(pb_opts)
-        if !pass_err.is_null() {
-            let em = llvm_get_error_message(pass_err)
-            print_err_msg("zeloc: LLVMRunPasses failed: ".as_ptr(), em)
-            if !em.is_null() { llvm_dispose_error_message(em) }
-            llvm_dispose_module(module)
-            rt.buf_free(mut slots)
-            return 1
-        }
-    }
-    pp_err.write(0, MutPtr<u8>::null())
-    let erc = llvm_emit_to_mem_buf(tm, module, 1 as u32, pp_err, pp_mb)
-    if erc != (0 as i32) {
-        let em = pp_err.read(0)
-        print_err_msg("zeloc: LLVMTargetMachineEmitToMemoryBuffer failed: ".as_ptr(), em)
-        if !em.is_null() { llvm_dispose_message(em) }
-        llvm_dispose_module(module)
-        rt.buf_free(mut slots)
-        return 1
-    }
-    let obj_mb = pp_mb.read(0)
-    let op = llvm_get_buf_start(obj_mb)
-    let osz = llvm_get_buf_size(obj_mb) as i64
-    rt.buf_reserve(mut out_obj, osz)
-    var i: i64 = 0
-    while i < osz {
-        out_obj.data.write(out_obj.len + i, op.read(i))
-        i = i + 1
-    }
-    out_obj.len = out_obj.len + osz
-    llvm_dispose_mem_buf(obj_mb)
+  }
+  pp_err.write(0, MutPtr<u8>::null())
+  let erc = llvm_emit_to_mem_buf(tm, module, 1 as u32, pp_err, pp_mb)
+  if erc != (0 as i32) {
+    let em = pp_err.read(0)
+    print_err_msg("zeloc: LLVMTargetMachineEmitToMemoryBuffer failed: ".as_ptr(), em)
+    if !em.is_null() { llvm_dispose_message(em) }
     llvm_dispose_module(module)
     rt.buf_free(mut slots)
-    0
+    return 1
+  }
+  let obj_mb = pp_mb.read(0)
+  let op = llvm_get_buf_start(obj_mb)
+  let osz = llvm_get_buf_size(obj_mb) as i64
+  rt.buf_reserve(mut out_obj, osz)
+  var i: i64 = 0
+  while i < osz {
+    out_obj.data.write(out_obj.len + i, op.read(i))
+    i = i + 1
+  }
+  out_obj.len = out_obj.len + osz
+  llvm_dispose_mem_buf(obj_mb)
+  llvm_dispose_module(module)
+  rt.buf_free(mut slots)
+  0
 }
 fn compile_slices_parallel(
-    ir_ptrs: RtI64Buf,
-    ir_lens: RtI64Buf,
-    obj_paths: RtI64Buf,
-    n_jobs: i64,
-    pass_pipeline: Ptr<u8>,
-    cg_level: i64,
+  ir_ptrs: RtI64Buf,
+  ir_lens: RtI64Buf,
+  obj_paths: RtI64Buf,
+  n_jobs: i64,
+  pass_pipeline: Ptr<u8>,
+  cg_level: i64,
 ) -> i64 with ffi {
-    if n_jobs <= 0 {
-        return 0
-    }
-    init_aarch64_once()
-    let has_passes = !pass_pipeline.is_null() && rt.cstr_len(pass_pipeline) > 0
-    let triple = llvm_get_default_triple()
-    let cpu = llvm_get_host_cpu_name()
-    let feat = llvm_get_host_cpu_features()
-    var slots = rt.buf_new(32)
-    let pp_tgt = MutPtr<MutPtr<u8> >::cast(slots.data)
-    let pp_err = MutPtr<MutPtr<u8> >::cast(slots.data.offset(8))
-    pp_tgt.write(0, MutPtr<u8>::null())
-    pp_err.write(0, MutPtr<u8>::null())
-    let trc = llvm_get_target_from_triple(triple.as_const(), pp_tgt, pp_err)
-    if trc != (0 as i32) {
-        let em = pp_err.read(0)
-        print_err_msg("zeloc: LLVMGetTargetFromTriple failed: ".as_ptr(), em)
-        if !em.is_null() { llvm_dispose_message(em) }
-        llvm_dispose_message(triple)
-        llvm_dispose_message(cpu)
-        llvm_dispose_message(feat)
-        rt.buf_free(mut slots)
-        return 1
-    }
-    let target = pp_tgt.read(0)
-    rt.buf_free(mut slots)
-    if n_jobs == 1 {
-        let ctx = llvm_context_create()
-        let tm = llvm_create_target_machine(target, triple.as_const(), cpu.as_const(), feat.as_const(), cg_level as u32, 2 as u32, 0 as u32)
-        let p = Ptr<u8>::from_addr(rt.ibuf_get(ir_ptrs, 0) as u64)
-        let n = rt.ibuf_get(ir_lens, 0)
-        let op = Ptr<u8>::from_addr(rt.ibuf_get(obj_paths, 0) as u64)
-        var ob = rt.buf_new(8192)
-        var rc = compile_ir_with_ctx_tm(ctx, tm, triple.as_const(), pass_pipeline, has_passes, p, n, mut ob)
-        if rc == 0 {
-            if rt.write_file_atomic(op, ob.data.as_const(), ob.len, false) < 0 { rc = 1 }
-        }
-        rt.buf_free(mut ob)
-        llvm_dispose_target_machine(tm)
-        llvm_context_dispose(ctx)
-        llvm_dispose_message(triple)
-        llvm_dispose_message(cpu)
-        llvm_dispose_message(feat)
-        return rc
-    }
-    let n_workers = if n_jobs < 8 { n_jobs } else { 8 }
-    var errs = rt.ibuf_new(n_jobs)
-    var z: i64 = 0
-    while z < n_jobs {
-        rt.ibuf_push(mut errs, 0)
-        z = z + 1
-    }
-    let total_ticks = n_workers * 2048
-    par for tick in 0..total_ticks {
-        if (tick & 2047) == 0 {
-            let wi = tick >> 11
-            let ctx = llvm_context_create()
-            let tm = llvm_create_target_machine(target, triple.as_const(), cpu.as_const(), feat.as_const(), cg_level as u32, 2 as u32, 0 as u32)
-            var ob = rt.buf_new(8192)
-            var ji = wi
-            while ji < n_jobs {
-                let p = Ptr<u8>::from_addr(rt.ibuf_get(ir_ptrs, ji) as u64)
-                let n = rt.ibuf_get(ir_lens, ji)
-                let op = Ptr<u8>::from_addr(rt.ibuf_get(obj_paths, ji) as u64)
-                ob.len = 0
-                var rc = compile_ir_with_ctx_tm(ctx, tm, triple.as_const(), pass_pipeline, has_passes, p, n, mut ob)
-                if rc == 0 {
-                    if rt.write_file_atomic(op, ob.data.as_const(), ob.len, false) < 0 { rc = 1 }
-                }
-                if rc != 0 {
-                    errs.data.write(ji, rc)
-                }
-                ji = ji + n_workers
-            }
-            rt.buf_free(mut ob)
-            llvm_dispose_target_machine(tm)
-            llvm_context_dispose(ctx)
-        }
-    }
+  if n_jobs <= 0 { return 0 }
+  if llvm_fn_table().is_null() { return 1 }
+  let has_passes = !pass_pipeline.is_null() && rt.cstr_len(pass_pipeline) > 0
+  let triple = llvm_get_default_triple()
+  let cpu = llvm_get_host_cpu_name()
+  let feat = llvm_get_host_cpu_features()
+  var slots = rt.buf_new(32)
+  let pp_tgt = MutPtr<MutPtr<u8> >::cast(slots.data)
+  let pp_err = MutPtr<MutPtr<u8> >::cast(slots.data.offset(8))
+  pp_tgt.write(0, MutPtr<u8>::null())
+  pp_err.write(0, MutPtr<u8>::null())
+  let trc = llvm_get_target_from_triple(triple.as_const(), pp_tgt, pp_err)
+  if trc != (0 as i32) {
+    let em = pp_err.read(0)
+    print_err_msg("zeloc: LLVMGetTargetFromTriple failed: ".as_ptr(), em)
+    if !em.is_null() { llvm_dispose_message(em) }
     llvm_dispose_message(triple)
     llvm_dispose_message(cpu)
     llvm_dispose_message(feat)
-    var fail: i64 = 0
-    var i: i64 = 0
-    while i < n_jobs {
-        if rt.ibuf_get(errs, i) != 0 {
-            fail = 1
-        }
-        i = i + 1
+    rt.buf_free(mut slots)
+    return 1
+  }
+  let target = pp_tgt.read(0)
+  rt.buf_free(mut slots)
+  if n_jobs == 1 {
+    let ctx = llvm_context_create()
+    let tm = llvm_create_target_machine(target, triple.as_const(), cpu.as_const(), feat.as_const(), cg_level as u32, 2 as u32, 0 as u32)
+    let p = Ptr<u8>::from_addr(rt.ibuf_get(ir_ptrs, 0) as u64)
+    let n = rt.ibuf_get(ir_lens, 0)
+    let op = Ptr<u8>::from_addr(rt.ibuf_get(obj_paths, 0) as u64)
+    var ob = rt.buf_new(8192)
+    var rc = compile_ir_with_ctx_tm(ctx, tm, triple.as_const(), pass_pipeline, has_passes, p, n, mut ob)
+    if rc == 0 {
+      if rt.write_file_atomic(op, ob.data.as_const(), ob.len, false) < 0 { rc = 1 }
     }
-    rt.ibuf_free(mut errs)
-    fail
+    rt.buf_free(mut ob)
+    llvm_dispose_target_machine(tm)
+    llvm_context_dispose(ctx)
+    llvm_dispose_message(triple)
+    llvm_dispose_message(cpu)
+    llvm_dispose_message(feat)
+    return rc
+  }
+  let n_workers = if n_jobs < 8 { n_jobs } else { 8 }
+  var errs = rt.ibuf_new(n_jobs)
+  var z: i64 = 0
+  while z < n_jobs {
+    rt.ibuf_push(mut errs, 0)
+    z = z + 1
+  }
+  let total_ticks = n_workers * 2048
+  par for tick in 0..total_ticks {
+    if (tick & 2047) == 0 {
+      let wi = tick >> 11
+      let ctx = llvm_context_create()
+      let tm = llvm_create_target_machine(target, triple.as_const(), cpu.as_const(), feat.as_const(), cg_level as u32, 2 as u32, 0 as u32)
+      var ob = rt.buf_new(8192)
+      var ji = wi
+      while ji < n_jobs {
+        let p = Ptr<u8>::from_addr(rt.ibuf_get(ir_ptrs, ji) as u64)
+        let n = rt.ibuf_get(ir_lens, ji)
+        let op = Ptr<u8>::from_addr(rt.ibuf_get(obj_paths, ji) as u64)
+        ob.len = 0
+        var rc = compile_ir_with_ctx_tm(ctx, tm, triple.as_const(), pass_pipeline, has_passes, p, n, mut ob)
+        if rc == 0 {
+          if rt.write_file_atomic(op, ob.data.as_const(), ob.len, false) < 0 { rc = 1 }
+        }
+        if rc != 0 { errs.data.write(ji, rc) }
+        ji = ji + n_workers
+      }
+      rt.buf_free(mut ob)
+      llvm_dispose_target_machine(tm)
+      llvm_context_dispose(ctx)
+    }
+  }
+  llvm_dispose_message(triple)
+  llvm_dispose_message(cpu)
+  llvm_dispose_message(feat)
+  var fail: i64 = 0
+  var i: i64 = 0
+  while i < n_jobs {
+    if rt.ibuf_get(errs, i) != 0 { fail = 1 }
+    i = i + 1
+  }
+  rt.ibuf_free(mut errs)
+  fail
 }
 fn emit_nl(mut dst: RtByteBuf, line: str) with ffi {
-    rt.buf_push_str(mut dst, line)
-    rt.buf_push_u8(mut dst, 10 as u8)
+  rt.buf_push_str(mut dst, line)
+  rt.buf_push_u8(mut dst, 10 as u8)
 }
 fn emit_linux_nolibc_ir(arch_id: i64, mut dst: RtByteBuf) with ffi {
-    let is_arm = arch_id == 0
-    if is_arm {
-        emit_nl(mut dst, "target datalayout = \"e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32\"")
-        emit_nl(mut dst, "target triple = \"aarch64-unknown-linux-gnu\"")
-        emit_nl(mut dst, "module asm \".section .text._start,\\22ax\\22,%progbits\"")
-        emit_nl(mut dst, "module asm \".globl _start\"")
-        emit_nl(mut dst, "module asm \".p2align 2\"")
-        emit_nl(mut dst, "module asm \"_start:\"")
-        emit_nl(mut dst, "module asm \"  mov x29, #0\"")
-        emit_nl(mut dst, "module asm \"  mov x30, #0\"")
-        emit_nl(mut dst, "module asm \"  mov x3, sp\"")
-        emit_nl(mut dst, "module asm \"  ldr x0, [x3]\"")
-        emit_nl(mut dst, "module asm \"  add x1, x3, #8\"")
-        emit_nl(mut dst, "module asm \"  add x2, x1, x0, lsl #3\"")
-        emit_nl(mut dst, "module asm \"  add x2, x2, #8\"")
-        emit_nl(mut dst, "module asm \"  bic x4, x3, #15\"")
-        emit_nl(mut dst, "module asm \"  mov sp, x4\"")
-        emit_nl(mut dst, "module asm \"  bl main\"")
-        emit_nl(mut dst, "module asm \"  mov x8, #94\"")
-        emit_nl(mut dst, "module asm \"  svc #0\"")
-    } else {
-        emit_nl(mut dst, "target datalayout = \"e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128\"")
-        emit_nl(mut dst, "target triple = \"x86_64-unknown-linux-gnu\"")
-        emit_nl(mut dst, "module asm \".section .text._start,\\22ax\\22,@progbits\"")
-        emit_nl(mut dst, "module asm \".globl _start\"")
-        emit_nl(mut dst, "module asm \".p2align 4\"")
-        emit_nl(mut dst, "module asm \"_start:\"")
-        emit_nl(mut dst, "module asm \"  xorq %rbp, %rbp\"")
-        emit_nl(mut dst, "module asm \"  movq %rsp, %rcx\"")
-        emit_nl(mut dst, "module asm \"  movq (%rcx), %rdi\"")
-        emit_nl(mut dst, "module asm \"  leaq 8(%rcx), %rsi\"")
-        emit_nl(mut dst, "module asm \"  leaq 16(%rcx,%rdi,8), %rdx\"")
-        emit_nl(mut dst, "module asm \"  andq $-16, %rsp\"")
-        emit_nl(mut dst, "module asm \"  callq main\"")
-        emit_nl(mut dst, "module asm \"  movl %eax, %edi\"")
-        emit_nl(mut dst, "module asm \"  movl $231, %eax\"")
-        emit_nl(mut dst, "module asm \"  syscall\"")
-    }
-    emit_nl(mut dst, "declare i32 @main(i32, ptr, ptr)")
-    emit_nl(mut dst, "declare i64 @llvm.ctlz.i64(i64, i1 immarg)")
-    emit_nl(mut dst, "declare { i64, i1 } @llvm.uadd.with.overflow.i64(i64, i64)")
-    emit_nl(mut dst, "declare { i64, i1 } @llvm.umul.with.overflow.i64(i64, i64)")
-    emit_nl(mut dst, "declare double @llvm.sqrt.f64(double)")
-    emit_nl(mut dst, "declare double @llvm.fma.f64(double, double, double)")
-    emit_nl(mut dst, "declare float @llvm.sqrt.f32(float)")
-    emit_nl(mut dst, "declare float @llvm.fma.f32(float, float, float)")
-    emit_nl(mut dst, "@__zl_flist = internal global [10 x ptr] zeroinitializer, align 16")
-    emit_nl(mut dst, "@__zl_scur = internal global [10 x ptr] zeroinitializer, align 16")
-    emit_nl(mut dst, "@__zl_send = internal global [10 x ptr] zeroinitializer, align 16")
-    if is_arm {
-        emit_nl(mut dst, "define internal i64 @__zl_sys6(i64 %nr, i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5) alwaysinline #1 {")
-        emit_nl(mut dst, "  %r = call i64 asm sideeffect \"svc #0\", \"={x0},{x8},0,{x1},{x2},{x3},{x4},{x5},~{memory},~{cc}\"(i64 %nr, i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5)")
-        emit_nl(mut dst, "  ret i64 %r")
-        emit_nl(mut dst, "}")
-    } else {
-        emit_nl(mut dst, "define internal i64 @__zl_sys6(i64 %nr, i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5) alwaysinline #1 {")
-        emit_nl(mut dst, "  %r = call i64 asm sideeffect \"syscall\", \"={rax},0,{rdi},{rsi},{rdx},{r10},{r8},{r9},~{rcx},~{r11},~{memory},~{cc}\"(i64 %nr, i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5)")
-        emit_nl(mut dst, "  ret i64 %r")
-        emit_nl(mut dst, "}")
-    }
-    emit_nl(mut dst, "define i64 @read(i32 %fd, ptr %buf, i64 %n) #1 {")
-    emit_nl(mut dst, "  %f = sext i32 %fd to i64")
-    emit_nl(mut dst, "  %p = ptrtoint ptr %buf to i64")
-    rt.buf_push_str(mut dst, "  %r = call i64 @__zl_sys6(i64 "); rt.buf_push_i64_dec(mut dst, if is_arm { 63 } else { 0 }); emit_nl(mut dst, ", i64 %f, i64 %p, i64 %n, i64 0, i64 0, i64 0)")
-    emit_nl(mut dst, "  %e = icmp slt i64 %r, 0\n  %o = select i1 %e, i64 -1, i64 %r\n  ret i64 %o\n}")
-    emit_nl(mut dst, "define i64 @write(i32 %fd, ptr %buf, i64 %n) #1 {")
-    emit_nl(mut dst, "  %f = sext i32 %fd to i64")
-    emit_nl(mut dst, "  %p = ptrtoint ptr %buf to i64")
-    rt.buf_push_str(mut dst, "  %r = call i64 @__zl_sys6(i64 "); rt.buf_push_i64_dec(mut dst, if is_arm { 64 } else { 1 }); emit_nl(mut dst, ", i64 %f, i64 %p, i64 %n, i64 0, i64 0, i64 0)")
-    emit_nl(mut dst, "  %e = icmp slt i64 %r, 0\n  %o = select i1 %e, i64 -1, i64 %r\n  ret i64 %o\n}")
-    emit_nl(mut dst, "define i32 @open(ptr %path, i32 %flags) #1 {")
-    emit_nl(mut dst, "  %p = ptrtoint ptr %path to i64\n  %fl = sext i32 %flags to i64")
-    rt.buf_push_str(mut dst, "  %r = call i64 @__zl_sys6(i64 "); rt.buf_push_i64_dec(mut dst, if is_arm { 56 } else { 257 }); emit_nl(mut dst, ", i64 -100, i64 %p, i64 %fl, i64 420, i64 0, i64 0)")
-    emit_nl(mut dst, "  %e = icmp slt i64 %r, 0\n  %o = select i1 %e, i64 -1, i64 %r\n  %t = trunc i64 %o to i32\n  ret i32 %t\n}")
-    emit_nl(mut dst, "define i32 @creat(ptr %path, i32 %mode) #1 {")
-    emit_nl(mut dst, "  %p = ptrtoint ptr %path to i64\n  %m = zext i32 %mode to i64")
-    rt.buf_push_str(mut dst, "  %r = call i64 @__zl_sys6(i64 "); rt.buf_push_i64_dec(mut dst, if is_arm { 56 } else { 257 }); emit_nl(mut dst, ", i64 -100, i64 %p, i64 577, i64 %m, i64 0, i64 0)")
-    emit_nl(mut dst, "  %e = icmp slt i64 %r, 0\n  %o = select i1 %e, i64 -1, i64 %r\n  %t = trunc i64 %o to i32\n  ret i32 %t\n}")
-    emit_nl(mut dst, "define i32 @close(i32 %fd) #1 {")
-    emit_nl(mut dst, "  %f = sext i32 %fd to i64")
-    rt.buf_push_str(mut dst, "  %r = call i64 @__zl_sys6(i64 "); rt.buf_push_i64_dec(mut dst, if is_arm { 57 } else { 3 }); emit_nl(mut dst, ", i64 %f, i64 0, i64 0, i64 0, i64 0, i64 0)")
-    emit_nl(mut dst, "  %e = icmp slt i64 %r, 0\n  %o = select i1 %e, i32 -1, i32 0\n  ret i32 %o\n}")
-    emit_nl(mut dst, "define i64 @lseek(i32 %fd, i64 %off, i32 %wh) #1 {")
-    emit_nl(mut dst, "  %f = sext i32 %fd to i64\n  %w = sext i32 %wh to i64")
-    rt.buf_push_str(mut dst, "  %r = call i64 @__zl_sys6(i64 "); rt.buf_push_i64_dec(mut dst, if is_arm { 62 } else { 8 }); emit_nl(mut dst, ", i64 %f, i64 %off, i64 %w, i64 0, i64 0, i64 0)")
-    emit_nl(mut dst, "  %e = icmp slt i64 %r, 0\n  %o = select i1 %e, i64 -1, i64 %r\n  ret i64 %o\n}")
-    emit_nl(mut dst, "define i32 @unlink(ptr %path) #1 {")
-    emit_nl(mut dst, "  %p = ptrtoint ptr %path to i64")
-    rt.buf_push_str(mut dst, "  %r = call i64 @__zl_sys6(i64 "); rt.buf_push_i64_dec(mut dst, if is_arm { 35 } else { 263 }); emit_nl(mut dst, ", i64 -100, i64 %p, i64 0, i64 0, i64 0, i64 0)")
-    emit_nl(mut dst, "  %e = icmp slt i64 %r, 0\n  %o = select i1 %e, i32 -1, i32 0\n  ret i32 %o\n}")
-    emit_nl(mut dst, "define i32 @access(ptr %path, i32 %mode) #1 {")
-    emit_nl(mut dst, "  %p = ptrtoint ptr %path to i64\n  %m = sext i32 %mode to i64")
-    rt.buf_push_str(mut dst, "  %r = call i64 @__zl_sys6(i64 "); rt.buf_push_i64_dec(mut dst, if is_arm { 48 } else { 269 }); emit_nl(mut dst, ", i64 -100, i64 %p, i64 %m, i64 0, i64 0, i64 0)")
-    emit_nl(mut dst, "  %e = icmp slt i64 %r, 0\n  %o = select i1 %e, i32 -1, i32 0\n  ret i32 %o\n}")
-    emit_nl(mut dst, "define ptr @mmap(ptr %addr, i64 %len, i32 %prot, i32 %flags, i32 %fd, i64 %off) #1 {")
-    emit_nl(mut dst, "  %a = ptrtoint ptr %addr to i64\n  %pr = sext i32 %prot to i64\n  %fl = sext i32 %flags to i64\n  %f = sext i32 %fd to i64")
-    rt.buf_push_str(mut dst, "  %r = call i64 @__zl_sys6(i64 "); rt.buf_push_i64_dec(mut dst, if is_arm { 222 } else { 9 }); emit_nl(mut dst, ", i64 %a, i64 %len, i64 %pr, i64 %fl, i64 %f, i64 %off)")
-    emit_nl(mut dst, "  %e = icmp ugt i64 %r, -4096\n  %o = select i1 %e, i64 -1, i64 %r\n  %p = inttoptr i64 %o to ptr\n  ret ptr %p\n}")
-    emit_nl(mut dst, "define i32 @munmap(ptr %addr, i64 %len) #1 {")
-    emit_nl(mut dst, "  %a = ptrtoint ptr %addr to i64")
-    rt.buf_push_str(mut dst, "  %r = call i64 @__zl_sys6(i64 "); rt.buf_push_i64_dec(mut dst, if is_arm { 215 } else { 11 }); emit_nl(mut dst, ", i64 %a, i64 %len, i64 0, i64 0, i64 0, i64 0)")
-    emit_nl(mut dst, "  %e = icmp slt i64 %r, 0\n  %o = select i1 %e, i32 -1, i32 0\n  ret i32 %o\n}")
-    emit_nl(mut dst, "define i32 @madvise(ptr %addr, i64 %len, i32 %adv) #1 {")
-    emit_nl(mut dst, "  %a = ptrtoint ptr %addr to i64\n  %d = sext i32 %adv to i64")
-    rt.buf_push_str(mut dst, "  %r = call i64 @__zl_sys6(i64 "); rt.buf_push_i64_dec(mut dst, if is_arm { 233 } else { 28 }); emit_nl(mut dst, ", i64 %a, i64 %len, i64 %d, i64 0, i64 0, i64 0)")
-    emit_nl(mut dst, "  %e = icmp slt i64 %r, 0\n  %o = select i1 %e, i32 -1, i32 0\n  ret i32 %o\n}")
-    emit_nl(mut dst, "define i32 @clock_gettime(i32 %clk, ptr %tp) #1 {")
-    emit_nl(mut dst, "  %c = sext i32 %clk to i64\n  %p = ptrtoint ptr %tp to i64")
-    rt.buf_push_str(mut dst, "  %r = call i64 @__zl_sys6(i64 "); rt.buf_push_i64_dec(mut dst, if is_arm { 113 } else { 228 }); emit_nl(mut dst, ", i64 %c, i64 %p, i64 0, i64 0, i64 0, i64 0)")
-    emit_nl(mut dst, "  %e = icmp slt i64 %r, 0\n  %o = select i1 %e, i32 -1, i32 0\n  ret i32 %o\n}")
-    emit_nl(mut dst, "define void @exit(i32 %code) #1 {")
-    emit_nl(mut dst, "  %c = sext i32 %code to i64")
-    rt.buf_push_str(mut dst, "  %r = call i64 @__zl_sys6(i64 "); rt.buf_push_i64_dec(mut dst, if is_arm { 94 } else { 231 }); emit_nl(mut dst, ", i64 %c, i64 0, i64 0, i64 0, i64 0, i64 0)")
-    emit_nl(mut dst, "  unreachable\n}")
-    emit_nl(mut dst, "define i32 @uname(ptr %buf) #1 {")
-    emit_nl(mut dst, "  store i8 76, ptr %buf, align 1")
-    emit_nl(mut dst, "  %p1 = getelementptr i8, ptr %buf, i64 1\n  store i8 105, ptr %p1, align 1")
-    emit_nl(mut dst, "  %p2 = getelementptr i8, ptr %buf, i64 2\n  store i8 110, ptr %p2, align 1")
-    emit_nl(mut dst, "  %p3 = getelementptr i8, ptr %buf, i64 3\n  store i8 117, ptr %p3, align 1")
-    emit_nl(mut dst, "  %p4 = getelementptr i8, ptr %buf, i64 4\n  store i8 120, ptr %p4, align 1")
-    emit_nl(mut dst, "  %p5 = getelementptr i8, ptr %buf, i64 5\n  store i8 0, ptr %p5, align 1")
-    emit_nl(mut dst, "  ret i32 0\n}")
-    emit_nl(mut dst, "define i64 @pthread_self() #1 { ret i64 1 }")
-    emit_nl(mut dst, "define i32 @pthread_create(ptr %out, ptr %attr, ptr %fn, ptr %arg) #1 {")
-    emit_nl(mut dst, "  store i64 1, ptr %out, align 8\n  %r = call ptr %fn(ptr %arg)\n  ret i32 0\n}")
-    emit_nl(mut dst, "define i32 @pthread_join(i64 %tid, ptr %res) #1 { ret i32 0 }")
-    emit_nl(mut dst, "define ptr @memcpy(ptr %dst, ptr %src, i64 %n) #1 {")
-    emit_nl(mut dst, "entry:\n  %ok = icmp eq i64 %n, 0\n  br i1 %ok, label %done, label %vchk")
-    emit_nl(mut dst, "vchk:\n  %i0 = phi i64 [ 0, %entry ], [ %i1, %vbody ]\n  %rem = sub i64 %n, %i0\n  %hv = icmp uge i64 %rem, 16\n  br i1 %hv, label %vbody, label %bchk")
-    emit_nl(mut dst, "vbody:\n  %sp = getelementptr i8, ptr %src, i64 %i0\n  %dp = getelementptr i8, ptr %dst, i64 %i0\n  %v = load <16 x i8>, ptr %sp, align 1\n  store <16 x i8> %v, ptr %dp, align 1\n  %i1 = add i64 %i0, 16\n  br label %vchk")
-    emit_nl(mut dst, "bchk:\n  %j = phi i64 [ %i0, %vchk ], [ %jn, %bbody ]\n  %bc = icmp ult i64 %j, %n\n  br i1 %bc, label %bbody, label %done")
-    emit_nl(mut dst, "bbody:\n  %sb = getelementptr i8, ptr %src, i64 %j\n  %db = getelementptr i8, ptr %dst, i64 %j\n  %bv = load i8, ptr %sb, align 1\n  store i8 %bv, ptr %db, align 1\n  %jn = add i64 %j, 1\n  br label %bchk")
-    emit_nl(mut dst, "done:\n  ret ptr %dst\n}")
-    emit_nl(mut dst, "define ptr @memset(ptr %dst, i32 %c, i64 %n) #1 {")
-    emit_nl(mut dst, "entry:\n  %b = trunc i32 %c to i8\n  %ins = insertelement <16 x i8> poison, i8 %b, i32 0\n  %vec = shufflevector <16 x i8> %ins, <16 x i8> poison, <16 x i32> zeroinitializer\n  br label %vchk")
-    emit_nl(mut dst, "vchk:\n  %i0 = phi i64 [ 0, %entry ], [ %i1, %vbody ]\n  %rem = sub i64 %n, %i0\n  %hv = icmp uge i64 %rem, 16\n  br i1 %hv, label %vbody, label %bchk")
-    emit_nl(mut dst, "vbody:\n  %dp = getelementptr i8, ptr %dst, i64 %i0\n  store <16 x i8> %vec, ptr %dp, align 1\n  %i1 = add i64 %i0, 16\n  br label %vchk")
-    emit_nl(mut dst, "bchk:\n  %j = phi i64 [ %i0, %vchk ], [ %jn, %bbody ]\n  %bc = icmp ult i64 %j, %n\n  br i1 %bc, label %bbody, label %done")
-    emit_nl(mut dst, "bbody:\n  %db = getelementptr i8, ptr %dst, i64 %j\n  store i8 %b, ptr %db, align 1\n  %jn = add i64 %j, 1\n  br label %bchk")
-    emit_nl(mut dst, "done:\n  ret ptr %dst\n}")
-    emit_nl(mut dst, "define i32 @memcmp(ptr %a, ptr %b, i64 %n) #1 {")
-    emit_nl(mut dst, "entry:\n  br label %wchk")
-    emit_nl(mut dst, "wchk:\n  %i = phi i64 [ 0, %entry ], [ %in, %wbody ]\n  %rem = sub i64 %n, %i\n  %hw = icmp uge i64 %rem, 8\n  br i1 %hw, label %wbody, label %bchk")
-    emit_nl(mut dst, "wbody:\n  %pa = getelementptr i8, ptr %a, i64 %i\n  %pb = getelementptr i8, ptr %b, i64 %i\n  %va = load i64, ptr %pa, align 1\n  %vb = load i64, ptr %pb, align 1\n  %eq = icmp eq i64 %va, %vb\n  %in = add i64 %i, 8\n  br i1 %eq, label %wchk, label %bchk_diff")
-    emit_nl(mut dst, "bchk_diff:\n  br label %bchk")
-    emit_nl(mut dst, "bchk:\n  %j = phi i64 [ %i, %wchk ], [ %i, %bchk_diff ], [ %jn, %bnext ]\n  %bc = icmp ult i64 %j, %n\n  br i1 %bc, label %bbody, label %eq_ret")
-    emit_nl(mut dst, "bbody:\n  %sa = getelementptr i8, ptr %a, i64 %j\n  %sb = getelementptr i8, ptr %b, i64 %j\n  %ba = load i8, ptr %sa, align 1\n  %bb = load i8, ptr %sb, align 1\n  %ne = icmp ne i8 %ba, %bb\n  br i1 %ne, label %diff, label %bnext")
-    emit_nl(mut dst, "bnext:\n  %jn = add i64 %j, 1\n  br label %bchk")
-    emit_nl(mut dst, "diff:\n  %za = zext i8 %ba to i32\n  %zb = zext i8 %bb to i32\n  %d = sub i32 %za, %zb\n  ret i32 %d")
-    emit_nl(mut dst, "eq_ret:\n  ret i32 0\n}")
-    emit_nl(mut dst, "define i32 @bcmp(ptr %a, ptr %b, i64 %n) #1 { %r = tail call i32 @memcmp(ptr %a, ptr %b, i64 %n)\n  ret i32 %r }")
-    emit_nl(mut dst, "define ptr @memmove(ptr %dst, ptr %src, i64 %n) #1 {")
-    emit_nl(mut dst, "entry:\n  %di = ptrtoint ptr %dst to i64\n  %si = ptrtoint ptr %src to i64\n  %fwd = icmp ule i64 %di, %si\n  br i1 %fwd, label %dofwd, label %dobwd")
-    emit_nl(mut dst, "dofwd:\n  %r = call ptr @memcpy(ptr %dst, ptr %src, i64 %n)\n  ret ptr %r")
-    emit_nl(mut dst, "dobwd:\n  br label %bloop")
-    emit_nl(mut dst, "bloop:\n  %k = phi i64 [ %n, %dobwd ], [ %kn, %bstep ]\n  %done = icmp eq i64 %k, 0\n  br i1 %done, label %bret, label %bstep")
-    emit_nl(mut dst, "bstep:\n  %kn = sub i64 %k, 1\n  %sp = getelementptr i8, ptr %src, i64 %kn\n  %dp = getelementptr i8, ptr %dst, i64 %kn\n  %v = load i8, ptr %sp, align 1\n  store i8 %v, ptr %dp, align 1\n  br label %bloop")
-    emit_nl(mut dst, "bret:\n  ret ptr %dst\n}")
-    emit_nl(mut dst, "define i64 @strlen(ptr %s) #1 {")
-    emit_nl(mut dst, "entry:\n  br label %loop")
-    emit_nl(mut dst, "loop:\n  %i = phi i64 [ 0, %entry ], [ %in, %next ]\n  %p = getelementptr i8, ptr %s, i64 %i\n  %c = load i8, ptr %p, align 1\n  %z = icmp eq i8 %c, 0\n  br i1 %z, label %done, label %next")
-    emit_nl(mut dst, "next:\n  %in = add i64 %i, 1\n  br label %loop")
-    emit_nl(mut dst, "done:\n  ret i64 %i\n}")
-    emit_nl(mut dst, "define ptr @malloc(i64 %sz) #1 {")
-    emit_nl(mut dst, "entry:\n  %too_big = icmp ugt i64 %sz, 9223372036854775807\n  br i1 %too_big, label %oom, label %szok")
-    emit_nl(mut dst, "szok:\n  %is0 = icmp eq i64 %sz, 0\n  %s = select i1 %is0, i64 16, i64 %sz\n  %sm = icmp ule i64 %s, 16384\n  br i1 %sm, label %small, label %large")
-    emit_nl(mut dst, "small:\n  %le32 = icmp ule i64 %s, 32\n  br i1 %le32, label %cls_done, label %cls_calc")
-    emit_nl(mut dst, "cls_calc:\n  %sm1 = sub i64 %s, 1\n  %lz = call i64 @llvm.ctlz.i64(i64 %sm1, i1 true)\n  %c1 = sub i64 59, %lz\n  br label %cls_done")
-    emit_nl(mut dst, "cls_done:\n  %cls = phi i64 [ 0, %small ], [ %c1, %cls_calc ]\n  %cap = shl i64 32, %cls\n  %stride = add i64 %cap, 16\n  %fp = getelementptr inbounds [10 x ptr], ptr @__zl_flist, i64 0, i64 %cls\n  %head = load ptr, ptr %fp, align 8\n  %hnull = icmp eq ptr %head, null\n  br i1 %hnull, label %bump, label %pop")
-    emit_nl(mut dst, "pop:\n  %nxt = load ptr, ptr %head, align 8\n  store ptr %nxt, ptr %fp, align 8\n  ret ptr %head")
-    emit_nl(mut dst, "bump:\n  %cp = getelementptr inbounds [10 x ptr], ptr @__zl_scur, i64 0, i64 %cls\n  %ep = getelementptr inbounds [10 x ptr], ptr @__zl_send, i64 0, i64 %cls\n  %cur = load ptr, ptr %cp, align 8\n  %end = load ptr, ptr %ep, align 8\n  %ci = ptrtoint ptr %cur to i64\n  %ei = ptrtoint ptr %end to i64\n  %ni = add i64 %ci, %stride\n  %ok = icmp ule i64 %ni, %ei\n  br i1 %ok, label %take, label %newslab")
-    emit_nl(mut dst, "newslab:\n  %big = icmp uge i64 %cls, 7\n  %ssz = select i1 %big, i64 131072, i64 65536\n  %sb = call ptr @mmap(ptr null, i64 %ssz, i32 3, i32 34, i32 -1, i64 0)\n  %sbi = ptrtoint ptr %sb to i64\n  %sbad = icmp eq i64 %sbi, -1\n  br i1 %sbad, label %oom, label %sl_ok")
-    emit_nl(mut dst, "sl_ok:\n  %sei = add i64 %sbi, %ssz\n  %sep = inttoptr i64 %sei to ptr\n  %sni = add i64 %sbi, %stride\n  %snp = inttoptr i64 %sni to ptr\n  store ptr %snp, ptr %cp, align 8\n  store ptr %sep, ptr %ep, align 8\n  store i64 %cls, ptr %sb, align 8\n  %sh1 = getelementptr i8, ptr %sb, i64 8\n  store i64 %cap, ptr %sh1, align 8\n  %sp = getelementptr i8, ptr %sb, i64 16\n  ret ptr %sp")
-    emit_nl(mut dst, "take:\n  %np = inttoptr i64 %ni to ptr\n  store ptr %np, ptr %cp, align 8\n  store i64 %cls, ptr %cur, align 8\n  %th1 = getelementptr i8, ptr %cur, i64 8\n  store i64 %cap, ptr %th1, align 8\n  %tp = getelementptr i8, ptr %cur, i64 16\n  ret ptr %tp")
-    emit_nl(mut dst, "large:\n  %lt = add i64 %s, 4111\n  %tot = and i64 %lt, -4096\n  %lb = call ptr @mmap(ptr null, i64 %tot, i32 3, i32 34, i32 -1, i64 0)\n  %lbi = ptrtoint ptr %lb to i64\n  %lbad = icmp eq i64 %lbi, -1\n  br i1 %lbad, label %oom, label %l_ok")
-    emit_nl(mut dst, "l_ok:\n  store i64 -1, ptr %lb, align 8\n  %lh1 = getelementptr i8, ptr %lb, i64 8\n  store i64 %tot, ptr %lh1, align 8\n  %lp = getelementptr i8, ptr %lb, i64 16\n  ret ptr %lp")
-    emit_nl(mut dst, "oom:\n  ret ptr null\n}")
-    emit_nl(mut dst, "define void @free(ptr %p) #1 {")
-    emit_nl(mut dst, "entry:\n  %z = icmp eq ptr %p, null\n  br i1 %z, label %done, label %chk")
-    emit_nl(mut dst, "chk:\n  %h0 = getelementptr i8, ptr %p, i64 -16\n  %h1 = getelementptr i8, ptr %p, i64 -8\n  %tag = load i64, ptr %h0, align 8\n  %ism = icmp ult i64 %tag, 10\n  br i1 %ism, label %f_small, label %f_other")
-    emit_nl(mut dst, "f_small:\n  %fp = getelementptr inbounds [10 x ptr], ptr @__zl_flist, i64 0, i64 %tag\n  %hd = load ptr, ptr %fp, align 8\n  store ptr %hd, ptr %p, align 8\n  store ptr %p, ptr %fp, align 8\n  ret void")
-    emit_nl(mut dst, "f_other:\n  %is1 = icmp eq i64 %tag, -1\n  br i1 %is1, label %f_big, label %f_aln")
-    emit_nl(mut dst, "f_big:\n  %btot = load i64, ptr %h1, align 8\n  %brc = call i32 @munmap(ptr %h0, i64 %btot)\n  ret void")
-    emit_nl(mut dst, "f_aln:\n  %is2 = icmp eq i64 %tag, -2\n  br i1 %is2, label %f_aok, label %done")
-    emit_nl(mut dst, "f_aok:\n  %abi = load i64, ptr %h1, align 8\n  %ab = inttoptr i64 %abi to ptr\n  %atot = load i64, ptr %ab, align 8\n  %arc = call i32 @munmap(ptr %ab, i64 %atot)\n  ret void")
-    emit_nl(mut dst, "done:\n  ret void\n}")
-    emit_nl(mut dst, "define ptr @calloc(i64 %n, i64 %sz) #1 {")
-    emit_nl(mut dst, "entry:\n  %ov = call { i64, i1 } @llvm.umul.with.overflow.i64(i64 %n, i64 %sz)\n  %bad = extractvalue { i64, i1 } %ov, 1\n  br i1 %bad, label %oom, label %ok")
-    emit_nl(mut dst, "ok:\n  %pr = extractvalue { i64, i1 } %ov, 0\n  %tb = icmp ugt i64 %pr, 9223372036854775807\n  br i1 %tb, label %oom, label %cgo")
-    emit_nl(mut dst, "cgo:\n  %z = icmp eq i64 %pr, 0\n  %b = select i1 %z, i64 16, i64 %pr\n  %p = call ptr @malloc(i64 %b)\n  %pn = icmp eq ptr %p, null\n  br i1 %pn, label %oom, label %zchk")
-    emit_nl(mut dst, "zchk:\n  %sm = icmp ule i64 %b, 16384\n  br i1 %sm, label %doz, label %retp")
-    emit_nl(mut dst, "doz:\n  %zr = call ptr @memset(ptr %p, i32 0, i64 %b)\n  ret ptr %p")
-    emit_nl(mut dst, "retp:\n  ret ptr %p")
-    emit_nl(mut dst, "oom:\n  ret ptr null\n}")
-    emit_nl(mut dst, "define ptr @realloc(ptr %p, i64 %nsz) #1 {")
-    emit_nl(mut dst, "entry:\n  %pn = icmp eq ptr %p, null\n  br i1 %pn, label %dom, label %nchk")
-    emit_nl(mut dst, "dom:\n  %mp = tail call ptr @malloc(i64 %nsz)\n  ret ptr %mp")
-    emit_nl(mut dst, "nchk:\n  %nz = icmp eq i64 %nsz, 0\n  br i1 %nz, label %dof, label %nszchk")
-    emit_nl(mut dst, "nszchk:\n  %tb = icmp ugt i64 %nsz, 9223372036854775807\n  br i1 %tb, label %fail, label %capchk")
-    emit_nl(mut dst, "dof:\n  call void @free(ptr %p)\n  ret ptr null")
-    emit_nl(mut dst, "capchk:\n  %h0 = getelementptr i8, ptr %p, i64 -16\n  %h1 = getelementptr i8, ptr %p, i64 -8\n  %tag = load i64, ptr %h0, align 8\n  %aux = load i64, ptr %h1, align 8\n  %ism = icmp ult i64 %tag, 10\n  br i1 %ism, label %got, label %nb")
-    emit_nl(mut dst, "nb:\n  %is1 = icmp eq i64 %tag, -1\n  br i1 %is1, label %cbig, label %caln")
-    emit_nl(mut dst, "cbig:\n  %bc = sub i64 %aux, 16\n  br label %got")
-    emit_nl(mut dst, "caln:\n  %ab = inttoptr i64 %aux to ptr\n  %at = load i64, ptr %ab, align 8\n  %aend = add i64 %aux, %at\n  %pi = ptrtoint ptr %p to i64\n  %ac = sub i64 %aend, %pi\n  br label %got")
-    emit_nl(mut dst, "got:\n  %oc = phi i64 [ %aux, %capchk ], [ %bc, %cbig ], [ %ac, %caln ]\n  %fit = icmp ule i64 %nsz, %oc\n  br i1 %fit, label %keep, label %grow")
-    emit_nl(mut dst, "keep:\n  ret ptr %p")
-    emit_nl(mut dst, "grow:\n  %np = call ptr @malloc(i64 %nsz)\n  %nn = icmp eq ptr %np, null\n  br i1 %nn, label %fail, label %cp")
-    emit_nl(mut dst, "cp:\n  %cr = call ptr @memcpy(ptr %np, ptr %p, i64 %oc)\n  call void @free(ptr %p)\n  ret ptr %np")
-    emit_nl(mut dst, "fail:\n  ret ptr null\n}")
-    emit_nl(mut dst, "define ptr @aligned_alloc(i64 %align, i64 %sz) #1 {")
-    emit_nl(mut dst, "entry:\n  %tb = icmp ugt i64 %sz, 9223372036854775807\n  %az = icmp eq i64 %align, 0\n  %am1 = sub i64 %align, 1\n  %ap = and i64 %align, %am1\n  %np2 = icmp ne i64 %ap, 0\n  %bad0 = or i1 %tb, %az\n  %bad1 = or i1 %bad0, %np2\n  br i1 %bad1, label %oom, label %achk")
-    emit_nl(mut dst, "achk:\n  %sm = icmp ule i64 %align, 16\n  br i1 %sm, label %dom, label %big")
-    emit_nl(mut dst, "dom:\n  %mp = tail call ptr @malloc(i64 %sz)\n  ret ptr %mp")
-    emit_nl(mut dst, "big:\n  %o0 = call { i64, i1 } @llvm.uadd.with.overflow.i64(i64 %sz, i64 %align)\n  %ov0 = extractvalue { i64, i1 } %o0, 1\n  %t0 = extractvalue { i64, i1 } %o0, 0\n  %o1 = call { i64, i1 } @llvm.uadd.with.overflow.i64(i64 %t0, i64 4127)\n  %ov1 = extractvalue { i64, i1 } %o1, 1\n  %t1 = extractvalue { i64, i1 } %o1, 0\n  %ova = or i1 %ov0, %ov1\n  br i1 %ova, label %oom, label %dommap")
-    emit_nl(mut dst, "dommap:\n  %tot = and i64 %t1, -4096\n  %base = call ptr @mmap(ptr null, i64 %tot, i32 3, i32 34, i32 -1, i64 0)\n  %bi = ptrtoint ptr %base to i64\n  %bad = icmp eq i64 %bi, -1\n  br i1 %bad, label %oom, label %ok")
-    emit_nl(mut dst, "ok:\n  store i64 %tot, ptr %base, align 8\n  %r0 = add i64 %bi, 32\n  %r1 = add i64 %r0, %am1\n  %mask = sub i64 0, %align\n  %ru = and i64 %r1, %mask\n  %p = inttoptr i64 %ru to ptr\n  %h0 = getelementptr i8, ptr %p, i64 -16\n  %h1 = getelementptr i8, ptr %p, i64 -8\n  store i64 -2, ptr %h0, align 8\n  store i64 %bi, ptr %h1, align 8\n  ret ptr %p")
-    emit_nl(mut dst, "oom:\n  ret ptr null\n}")
-    emit_nl(mut dst, "define i32 @posix_memalign(ptr %out, i64 %align, i64 %sz) #1 {")
-    emit_nl(mut dst, "entry:\n  %lt8 = icmp ult i64 %align, 8\n  %am1 = sub i64 %align, 1\n  %ap = and i64 %align, %am1\n  %np2 = icmp ne i64 %ap, 0\n  %bad = or i1 %lt8, %np2\n  br i1 %bad, label %einval, label %go")
-    emit_nl(mut dst, "go:\n  %p = call ptr @aligned_alloc(i64 %align, i64 %sz)\n  %ok = icmp eq ptr %p, null\n  br i1 %ok, label %fail, label %win")
-    emit_nl(mut dst, "win:\n  store ptr %p, ptr %out, align 8\n  ret i32 0")
-    emit_nl(mut dst, "einval:\n  ret i32 22")
-    emit_nl(mut dst, "fail:\n  ret i32 12\n}")
-    emit_nl(mut dst, "define double @strtod(ptr %s, ptr %endp) #1 {")
-    emit_nl(mut dst, "entry:\n  br label %ws")
-    emit_nl(mut dst, "ws:\n  %p0 = phi ptr [ %s, %entry ], [ %p0n, %ws_n ]\n  %c0 = load i8, ptr %p0, align 1\n  %w0 = icmp eq i8 %c0, 32\n  %w1 = icmp eq i8 %c0, 9\n  %w2 = icmp eq i8 %c0, 10\n  %w3 = icmp eq i8 %c0, 13\n  %wa = or i1 %w0, %w1\n  %wb = or i1 %w2, %w3\n  %iw = or i1 %wa, %wb\n  br i1 %iw, label %ws_n, label %sgn")
-    emit_nl(mut dst, "ws_n:\n  %p0n = getelementptr i8, ptr %p0, i64 1\n  br label %ws")
-    emit_nl(mut dst, "sgn:\n  %c1 = load i8, ptr %p0, align 1\n  %is_m = icmp eq i8 %c1, 45\n  %is_p = icmp eq i8 %c1, 43\n  %hs = or i1 %is_m, %is_p\n  %p1 = getelementptr i8, ptr %p0, i64 1\n  %pi0 = select i1 %hs, ptr %p1, ptr %p0\n  br label %ipart")
-    emit_nl(mut dst, "ipart:\n  %pi = phi ptr [ %pi0, %sgn ], [ %pin, %idig ]\n  %acc = phi double [ 0.0, %sgn ], [ %accn, %idig ]\n  %hd0 = phi i1 [ false, %sgn ], [ true, %idig ]\n  %ci = load i8, ptr %pi, align 1\n  %d0 = sub i8 %ci, 48\n  %okd = icmp ule i8 %d0, 9\n  br i1 %okd, label %idig, label %dot")
-    emit_nl(mut dst, "idig:\n  %dz = zext i8 %d0 to i32\n  %df = sitofp i32 %dz to double\n  %am = fmul double %acc, 10.0\n  %accn = fadd double %am, %df\n  %pin = getelementptr i8, ptr %pi, i64 1\n  br label %ipart")
-    emit_nl(mut dst, "dot:\n  %is_d = icmp eq i8 %ci, 46\n  %pd = getelementptr i8, ptr %pi, i64 1\n  br i1 %is_d, label %fpart, label %dchk")
-    emit_nl(mut dst, "fpart:\n  %pf = phi ptr [ %pd, %dot ], [ %pfn, %fdig ]\n  %facc = phi double [ %acc, %dot ], [ %faccn, %fdig ]\n  %sc = phi double [ 1.0, %dot ], [ %scn, %fdig ]\n  %hdf = phi i1 [ %hd0, %dot ], [ true, %fdig ]\n  %cf = load i8, ptr %pf, align 1\n  %fd0 = sub i8 %cf, 48\n  %okf = icmp ule i8 %fd0, 9\n  br i1 %okf, label %fdig, label %dchk")
-    emit_nl(mut dst, "fdig:\n  %fdz = zext i8 %fd0 to i32\n  %fdf = sitofp i32 %fdz to double\n  %scn = fmul double %sc, 10.0\n  %fm = fdiv double %fdf, %scn\n  %faccn = fadd double %facc, %fm\n  %pfn = getelementptr i8, ptr %pf, i64 1\n  br label %fpart")
-    emit_nl(mut dst, "dchk:\n  %pe = phi ptr [ %pi, %dot ], [ %pf, %fpart ]\n  %val0 = phi double [ %acc, %dot ], [ %facc, %fpart ]\n  %hd = phi i1 [ %hd0, %dot ], [ %hdf, %fpart ]\n  br i1 %hd, label %echk, label %nodig")
-    emit_nl(mut dst, "nodig:\n  %hen0 = icmp ne ptr %endp, null\n  br i1 %hen0, label %st0, label %ret0")
-    emit_nl(mut dst, "st0:\n  store ptr %s, ptr %endp, align 8\n  ret double 0.0")
-    emit_nl(mut dst, "ret0:\n  ret double 0.0")
-    emit_nl(mut dst, "echk:\n  %ce = load i8, ptr %pe, align 1\n  %ie1 = icmp eq i8 %ce, 101\n  %ie2 = icmp eq i8 %ce, 69\n  %ie = or i1 %ie1, %ie2\n  br i1 %ie, label %esgn, label %done")
-    emit_nl(mut dst, "esgn:\n  %pe1 = getelementptr i8, ptr %pe, i64 1\n  %ces = load i8, ptr %pe1, align 1\n  %em = icmp eq i8 %ces, 45\n  %ep = icmp eq i8 %ces, 43\n  %ehs = or i1 %em, %ep\n  %pe2 = getelementptr i8, ptr %pe1, i64 1\n  %ped = select i1 %ehs, ptr %pe2, ptr %pe1\n  br label %eloop")
-    emit_nl(mut dst, "eloop:\n  %px = phi ptr [ %ped, %esgn ], [ %pxn, %edig ]\n  %ex = phi i32 [ 0, %esgn ], [ %exn, %edig ]\n  %hed = phi i1 [ false, %esgn ], [ true, %edig ]\n  %cx = load i8, ptr %px, align 1\n  %xd = sub i8 %cx, 48\n  %okx = icmp ule i8 %xd, 9\n  br i1 %okx, label %edig, label %echk2")
-    emit_nl(mut dst, "edig:\n  %xz = zext i8 %xd to i32\n  %em10 = mul i32 %ex, 10\n  %ex0 = add i32 %em10, %xz\n  %sat = icmp ugt i32 %ex0, 400\n  %exn = select i1 %sat, i32 400, i32 %ex0\n  %pxn = getelementptr i8, ptr %px, i64 1\n  br label %eloop")
-    emit_nl(mut dst, "echk2:\n  br i1 %hed, label %eapp, label %done")
-    emit_nl(mut dst, "eapp:\n  %ec = phi i32 [ %ex, %echk2 ], [ %ecn, %estep ]\n  %va = phi double [ %val0, %echk2 ], [ %van, %estep ]\n  %edone = icmp sle i32 %ec, 0\n  br i1 %edone, label %done, label %estep")
-    emit_nl(mut dst, "estep:\n  %vmul = fmul double %va, 10.0\n  %vdiv = fdiv double %va, 10.0\n  %van = select i1 %em, double %vdiv, double %vmul\n  %ecn = sub i32 %ec, 1\n  br label %eapp")
-    emit_nl(mut dst, "done:\n  %pend = phi ptr [ %pe, %echk ], [ %pe, %echk2 ], [ %px, %eapp ]\n  %vfin = phi double [ %val0, %echk ], [ %val0, %echk2 ], [ %va, %eapp ]\n  %vn = fneg double %vfin\n  %vres = select i1 %is_m, double %vn, double %vfin\n  %hen = icmp ne ptr %endp, null\n  br i1 %hen, label %stend, label %retv")
-    emit_nl(mut dst, "stend:\n  store ptr %pend, ptr %endp, align 8\n  ret double %vres")
-    emit_nl(mut dst, "retv:\n  ret double %vres\n}")
-    emit_nl(mut dst, "define double @sqrt(double %x) #1 { %r = call double @llvm.sqrt.f64(double %x)\n  ret double %r }")
-    emit_nl(mut dst, "define double @fma(double %a, double %b, double %c) #2 { %r = call double @llvm.fma.f64(double %a, double %b, double %c)\n  ret double %r }")
-    emit_nl(mut dst, "define float @sqrtf(float %x) #1 { %r = call float @llvm.sqrt.f32(float %x)\n  ret float %r }")
-    emit_nl(mut dst, "define float @fmaf(float %a, float %b, float %c) #2 { %r = call float @llvm.fma.f32(float %a, float %b, float %c)\n  ret float %r }")
-    emit_nl(mut dst, "define i32 @snprintf(ptr %b, i64 %s, ptr %f, double %v) #1 { ret i32 0 }")
-    emit_nl(mut dst, "define double @sin(double %x) #1 { ret double 0.0 }")
-    emit_nl(mut dst, "define double @cos(double %x) #1 { ret double 0.0 }")
-    emit_nl(mut dst, "define double @exp(double %x) #1 { ret double 0.0 }")
-    emit_nl(mut dst, "define float @expf(float %x) #1 { ret float 0.0 }")
-    emit_nl(mut dst, "define float @logf(float %x) #1 { ret float 0.0 }")
-    emit_nl(mut dst, "define i32 @socket(i32 %a, i32 %b, i32 %c) #1 { ret i32 -1 }")
-    emit_nl(mut dst, "define i32 @setsockopt(i32 %a, i32 %b, i32 %c, ptr %d, i32 %e) #1 { ret i32 -1 }")
-    emit_nl(mut dst, "define i32 @bind(i32 %a, ptr %b, i32 %c) #1 { ret i32 -1 }")
-    emit_nl(mut dst, "define i32 @listen(i32 %a, i32 %b) #1 { ret i32 -1 }")
-    emit_nl(mut dst, "define i32 @getsockname(i32 %a, ptr %b, ptr %c) #1 { ret i32 -1 }")
-    emit_nl(mut dst, "define i32 @accept(i32 %a, ptr %b, ptr %c) #1 { ret i32 -1 }")
-    emit_nl(mut dst, "define i32 @connect(i32 %a, ptr %b, i32 %c) #1 { ret i32 -1 }")
-    emit_nl(mut dst, "attributes #1 = { nounwind \"no-builtins\" }")
-    if is_arm {
-        emit_nl(mut dst, "attributes #2 = { nounwind \"no-builtins\" }")
-    } else {
-        emit_nl(mut dst, "attributes #2 = { nounwind \"no-builtins\" \"target-features\"=\"+fma\" }")
-    }
+  let is_arm = arch_id == 0
+  if is_arm {
+    emit_nl(mut dst, "target datalayout = \"e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32\"")
+    emit_nl(mut dst, "target triple = \"aarch64-unknown-linux-gnu\"")
+    emit_nl(mut dst, "module asm \".section .text._start,\\22ax\\22,%progbits\"")
+    emit_nl(mut dst, "module asm \".globl _start\"")
+    emit_nl(mut dst, "module asm \".p2align 2\"")
+    emit_nl(mut dst, "module asm \"_start:\"")
+    emit_nl(mut dst, "module asm \"  mov x29, #0\"")
+    emit_nl(mut dst, "module asm \"  mov x30, #0\"")
+    emit_nl(mut dst, "module asm \"  mov x3, sp\"")
+    emit_nl(mut dst, "module asm \"  ldr x0, [x3]\"")
+    emit_nl(mut dst, "module asm \"  add x1, x3, #8\"")
+    emit_nl(mut dst, "module asm \"  add x2, x1, x0, lsl #3\"")
+    emit_nl(mut dst, "module asm \"  add x2, x2, #8\"")
+    emit_nl(mut dst, "module asm \"  bic x4, x3, #15\"")
+    emit_nl(mut dst, "module asm \"  mov sp, x4\"")
+    emit_nl(mut dst, "module asm \"  bl main\"")
+    emit_nl(mut dst, "module asm \"  mov x8, #94\"")
+    emit_nl(mut dst, "module asm \"  svc #0\"")
+  } else {
+    emit_nl(mut dst, "target datalayout = \"e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128\"")
+    emit_nl(mut dst, "target triple = \"x86_64-unknown-linux-gnu\"")
+    emit_nl(mut dst, "module asm \".section .text._start,\\22ax\\22,@progbits\"")
+    emit_nl(mut dst, "module asm \".globl _start\"")
+    emit_nl(mut dst, "module asm \".p2align 4\"")
+    emit_nl(mut dst, "module asm \"_start:\"")
+    emit_nl(mut dst, "module asm \"  xorq %rbp, %rbp\"")
+    emit_nl(mut dst, "module asm \"  movq %rsp, %rcx\"")
+    emit_nl(mut dst, "module asm \"  movq (%rcx), %rdi\"")
+    emit_nl(mut dst, "module asm \"  leaq 8(%rcx), %rsi\"")
+    emit_nl(mut dst, "module asm \"  leaq 16(%rcx,%rdi,8), %rdx\"")
+    emit_nl(mut dst, "module asm \"  andq $-16, %rsp\"")
+    emit_nl(mut dst, "module asm \"  callq main\"")
+    emit_nl(mut dst, "module asm \"  movl %eax, %edi\"")
+    emit_nl(mut dst, "module asm \"  movl $231, %eax\"")
+    emit_nl(mut dst, "module asm \"  syscall\"")
+  }
+  emit_nl(mut dst, "declare i32 @main(i32, ptr, ptr)")
+  emit_nl(mut dst, "declare i64 @llvm.ctlz.i64(i64, i1 immarg)")
+  emit_nl(mut dst, "declare { i64, i1 } @llvm.uadd.with.overflow.i64(i64, i64)")
+  emit_nl(mut dst, "declare { i64, i1 } @llvm.umul.with.overflow.i64(i64, i64)")
+  emit_nl(mut dst, "declare double @llvm.sqrt.f64(double)")
+  emit_nl(mut dst, "declare double @llvm.fma.f64(double, double, double)")
+  emit_nl(mut dst, "declare float @llvm.sqrt.f32(float)")
+  emit_nl(mut dst, "declare float @llvm.fma.f32(float, float, float)")
+  emit_nl(mut dst, "@__zl_flist = internal global [10 x ptr] zeroinitializer, align 16")
+  emit_nl(mut dst, "@__zl_scur = internal global [10 x ptr] zeroinitializer, align 16")
+  emit_nl(mut dst, "@__zl_send = internal global [10 x ptr] zeroinitializer, align 16")
+  if is_arm {
+    emit_nl(mut dst, "define internal i64 @__zl_sys6(i64 %nr, i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5) alwaysinline #1 {")
+    emit_nl(mut dst, "  %r = call i64 asm sideeffect \"svc #0\", \"={x0},{x8},0,{x1},{x2},{x3},{x4},{x5},~{memory},~{cc}\"(i64 %nr, i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5)")
+    emit_nl(mut dst, "  ret i64 %r")
+    emit_nl(mut dst, "}")
+  } else {
+    emit_nl(mut dst, "define internal i64 @__zl_sys6(i64 %nr, i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5) alwaysinline #1 {")
+    emit_nl(mut dst, "  %r = call i64 asm sideeffect \"syscall\", \"={rax},0,{rdi},{rsi},{rdx},{r10},{r8},{r9},~{rcx},~{r11},~{memory},~{cc}\"(i64 %nr, i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5)")
+    emit_nl(mut dst, "  ret i64 %r")
+    emit_nl(mut dst, "}")
+  }
+  emit_nl(mut dst, "define i64 @read(i32 %fd, ptr %buf, i64 %n) #1 {")
+  emit_nl(mut dst, "  %f = sext i32 %fd to i64")
+  emit_nl(mut dst, "  %p = ptrtoint ptr %buf to i64")
+  rt.buf_push_str(mut dst, "  %r = call i64 @__zl_sys6(i64 "); rt.buf_push_i64_dec(mut dst, if is_arm { 63 } else { 0 }); emit_nl(mut dst, ", i64 %f, i64 %p, i64 %n, i64 0, i64 0, i64 0)")
+  emit_nl(mut dst, "  %e = icmp slt i64 %r, 0\n  %o = select i1 %e, i64 -1, i64 %r\n  ret i64 %o\n}")
+  emit_nl(mut dst, "define i64 @write(i32 %fd, ptr %buf, i64 %n) #1 {")
+  emit_nl(mut dst, "  %f = sext i32 %fd to i64")
+  emit_nl(mut dst, "  %p = ptrtoint ptr %buf to i64")
+  rt.buf_push_str(mut dst, "  %r = call i64 @__zl_sys6(i64 "); rt.buf_push_i64_dec(mut dst, if is_arm { 64 } else { 1 }); emit_nl(mut dst, ", i64 %f, i64 %p, i64 %n, i64 0, i64 0, i64 0)")
+  emit_nl(mut dst, "  %e = icmp slt i64 %r, 0\n  %o = select i1 %e, i64 -1, i64 %r\n  ret i64 %o\n}")
+  emit_nl(mut dst, "define i32 @open(ptr %path, i32 %flags) #1 {")
+  emit_nl(mut dst, "  %p = ptrtoint ptr %path to i64\n  %fl = sext i32 %flags to i64")
+  rt.buf_push_str(mut dst, "  %r = call i64 @__zl_sys6(i64 "); rt.buf_push_i64_dec(mut dst, if is_arm { 56 } else { 257 }); emit_nl(mut dst, ", i64 -100, i64 %p, i64 %fl, i64 420, i64 0, i64 0)")
+  emit_nl(mut dst, "  %e = icmp slt i64 %r, 0\n  %o = select i1 %e, i64 -1, i64 %r\n  %t = trunc i64 %o to i32\n  ret i32 %t\n}")
+  emit_nl(mut dst, "define i32 @creat(ptr %path, i32 %mode) #1 {")
+  emit_nl(mut dst, "  %p = ptrtoint ptr %path to i64\n  %m = zext i32 %mode to i64")
+  rt.buf_push_str(mut dst, "  %r = call i64 @__zl_sys6(i64 "); rt.buf_push_i64_dec(mut dst, if is_arm { 56 } else { 257 }); emit_nl(mut dst, ", i64 -100, i64 %p, i64 577, i64 %m, i64 0, i64 0)")
+  emit_nl(mut dst, "  %e = icmp slt i64 %r, 0\n  %o = select i1 %e, i64 -1, i64 %r\n  %t = trunc i64 %o to i32\n  ret i32 %t\n}")
+  emit_nl(mut dst, "define i32 @close(i32 %fd) #1 {")
+  emit_nl(mut dst, "  %f = sext i32 %fd to i64")
+  rt.buf_push_str(mut dst, "  %r = call i64 @__zl_sys6(i64 "); rt.buf_push_i64_dec(mut dst, if is_arm { 57 } else { 3 }); emit_nl(mut dst, ", i64 %f, i64 0, i64 0, i64 0, i64 0, i64 0)")
+  emit_nl(mut dst, "  %e = icmp slt i64 %r, 0\n  %o = select i1 %e, i32 -1, i32 0\n  ret i32 %o\n}")
+  emit_nl(mut dst, "define i64 @lseek(i32 %fd, i64 %off, i32 %wh) #1 {")
+  emit_nl(mut dst, "  %f = sext i32 %fd to i64\n  %w = sext i32 %wh to i64")
+  rt.buf_push_str(mut dst, "  %r = call i64 @__zl_sys6(i64 "); rt.buf_push_i64_dec(mut dst, if is_arm { 62 } else { 8 }); emit_nl(mut dst, ", i64 %f, i64 %off, i64 %w, i64 0, i64 0, i64 0)")
+  emit_nl(mut dst, "  %e = icmp slt i64 %r, 0\n  %o = select i1 %e, i64 -1, i64 %r\n  ret i64 %o\n}")
+  emit_nl(mut dst, "define i32 @unlink(ptr %path) #1 {")
+  emit_nl(mut dst, "  %p = ptrtoint ptr %path to i64")
+  rt.buf_push_str(mut dst, "  %r = call i64 @__zl_sys6(i64 "); rt.buf_push_i64_dec(mut dst, if is_arm { 35 } else { 263 }); emit_nl(mut dst, ", i64 -100, i64 %p, i64 0, i64 0, i64 0, i64 0)")
+  emit_nl(mut dst, "  %e = icmp slt i64 %r, 0\n  %o = select i1 %e, i32 -1, i32 0\n  ret i32 %o\n}")
+  emit_nl(mut dst, "define i32 @access(ptr %path, i32 %mode) #1 {")
+  emit_nl(mut dst, "  %p = ptrtoint ptr %path to i64\n  %m = sext i32 %mode to i64")
+  rt.buf_push_str(mut dst, "  %r = call i64 @__zl_sys6(i64 "); rt.buf_push_i64_dec(mut dst, if is_arm { 48 } else { 269 }); emit_nl(mut dst, ", i64 -100, i64 %p, i64 %m, i64 0, i64 0, i64 0)")
+  emit_nl(mut dst, "  %e = icmp slt i64 %r, 0\n  %o = select i1 %e, i32 -1, i32 0\n  ret i32 %o\n}")
+  emit_nl(mut dst, "define ptr @mmap(ptr %addr, i64 %len, i32 %prot, i32 %flags, i32 %fd, i64 %off) #1 {")
+  emit_nl(mut dst, "  %a = ptrtoint ptr %addr to i64\n  %pr = sext i32 %prot to i64\n  %fl = sext i32 %flags to i64\n  %f = sext i32 %fd to i64")
+  rt.buf_push_str(mut dst, "  %r = call i64 @__zl_sys6(i64 "); rt.buf_push_i64_dec(mut dst, if is_arm { 222 } else { 9 }); emit_nl(mut dst, ", i64 %a, i64 %len, i64 %pr, i64 %fl, i64 %f, i64 %off)")
+  emit_nl(mut dst, "  %e = icmp ugt i64 %r, -4096\n  %o = select i1 %e, i64 -1, i64 %r\n  %p = inttoptr i64 %o to ptr\n  ret ptr %p\n}")
+  emit_nl(mut dst, "define i32 @munmap(ptr %addr, i64 %len) #1 {")
+  emit_nl(mut dst, "  %a = ptrtoint ptr %addr to i64")
+  rt.buf_push_str(mut dst, "  %r = call i64 @__zl_sys6(i64 "); rt.buf_push_i64_dec(mut dst, if is_arm { 215 } else { 11 }); emit_nl(mut dst, ", i64 %a, i64 %len, i64 0, i64 0, i64 0, i64 0)")
+  emit_nl(mut dst, "  %e = icmp slt i64 %r, 0\n  %o = select i1 %e, i32 -1, i32 0\n  ret i32 %o\n}")
+  emit_nl(mut dst, "define i32 @madvise(ptr %addr, i64 %len, i32 %adv) #1 {")
+  emit_nl(mut dst, "  %a = ptrtoint ptr %addr to i64\n  %d = sext i32 %adv to i64")
+  rt.buf_push_str(mut dst, "  %r = call i64 @__zl_sys6(i64 "); rt.buf_push_i64_dec(mut dst, if is_arm { 233 } else { 28 }); emit_nl(mut dst, ", i64 %a, i64 %len, i64 %d, i64 0, i64 0, i64 0)")
+  emit_nl(mut dst, "  %e = icmp slt i64 %r, 0\n  %o = select i1 %e, i32 -1, i32 0\n  ret i32 %o\n}")
+  emit_nl(mut dst, "define i32 @clock_gettime(i32 %clk, ptr %tp) #1 {")
+  emit_nl(mut dst, "  %c = sext i32 %clk to i64\n  %p = ptrtoint ptr %tp to i64")
+  rt.buf_push_str(mut dst, "  %r = call i64 @__zl_sys6(i64 "); rt.buf_push_i64_dec(mut dst, if is_arm { 113 } else { 228 }); emit_nl(mut dst, ", i64 %c, i64 %p, i64 0, i64 0, i64 0, i64 0)")
+  emit_nl(mut dst, "  %e = icmp slt i64 %r, 0\n  %o = select i1 %e, i32 -1, i32 0\n  ret i32 %o\n}")
+  emit_nl(mut dst, "define void @exit(i32 %code) #1 {")
+  emit_nl(mut dst, "  %c = sext i32 %code to i64")
+  rt.buf_push_str(mut dst, "  %r = call i64 @__zl_sys6(i64 "); rt.buf_push_i64_dec(mut dst, if is_arm { 94 } else { 231 }); emit_nl(mut dst, ", i64 %c, i64 0, i64 0, i64 0, i64 0, i64 0)")
+  emit_nl(mut dst, "  unreachable\n}")
+  emit_nl(mut dst, "define i32 @uname(ptr %buf) #1 {")
+  emit_nl(mut dst, "  store i8 76, ptr %buf, align 1")
+  emit_nl(mut dst, "  %p1 = getelementptr i8, ptr %buf, i64 1\n  store i8 105, ptr %p1, align 1")
+  emit_nl(mut dst, "  %p2 = getelementptr i8, ptr %buf, i64 2\n  store i8 110, ptr %p2, align 1")
+  emit_nl(mut dst, "  %p3 = getelementptr i8, ptr %buf, i64 3\n  store i8 117, ptr %p3, align 1")
+  emit_nl(mut dst, "  %p4 = getelementptr i8, ptr %buf, i64 4\n  store i8 120, ptr %p4, align 1")
+  emit_nl(mut dst, "  %p5 = getelementptr i8, ptr %buf, i64 5\n  store i8 0, ptr %p5, align 1")
+  emit_nl(mut dst, "  ret i32 0\n}")
+  emit_nl(mut dst, "define i64 @pthread_self() #1 { ret i64 1 }")
+  emit_nl(mut dst, "define i32 @pthread_create(ptr %out, ptr %attr, ptr %fn, ptr %arg) #1 {")
+  emit_nl(mut dst, "  store i64 1, ptr %out, align 8\n  %r = call ptr %fn(ptr %arg)\n  ret i32 0\n}")
+  emit_nl(mut dst, "define i32 @pthread_join(i64 %tid, ptr %res) #1 { ret i32 0 }")
+  emit_nl(mut dst, "define ptr @memcpy(ptr %dst, ptr %src, i64 %n) #1 {")
+  emit_nl(mut dst, "entry:\n  %ok = icmp eq i64 %n, 0\n  br i1 %ok, label %done, label %vchk")
+  emit_nl(mut dst, "vchk:\n  %i0 = phi i64 [ 0, %entry ], [ %i1, %vbody ]\n  %rem = sub i64 %n, %i0\n  %hv = icmp uge i64 %rem, 16\n  br i1 %hv, label %vbody, label %bchk")
+  emit_nl(mut dst, "vbody:\n  %sp = getelementptr i8, ptr %src, i64 %i0\n  %dp = getelementptr i8, ptr %dst, i64 %i0\n  %v = load <16 x i8>, ptr %sp, align 1\n  store <16 x i8> %v, ptr %dp, align 1\n  %i1 = add i64 %i0, 16\n  br label %vchk")
+  emit_nl(mut dst, "bchk:\n  %j = phi i64 [ %i0, %vchk ], [ %jn, %bbody ]\n  %bc = icmp ult i64 %j, %n\n  br i1 %bc, label %bbody, label %done")
+  emit_nl(mut dst, "bbody:\n  %sb = getelementptr i8, ptr %src, i64 %j\n  %db = getelementptr i8, ptr %dst, i64 %j\n  %bv = load i8, ptr %sb, align 1\n  store i8 %bv, ptr %db, align 1\n  %jn = add i64 %j, 1\n  br label %bchk")
+  emit_nl(mut dst, "done:\n  ret ptr %dst\n}")
+  emit_nl(mut dst, "define ptr @memset(ptr %dst, i32 %c, i64 %n) #1 {")
+  emit_nl(mut dst, "entry:\n  %b = trunc i32 %c to i8\n  %ins = insertelement <16 x i8> poison, i8 %b, i32 0\n  %vec = shufflevector <16 x i8> %ins, <16 x i8> poison, <16 x i32> zeroinitializer\n  br label %vchk")
+  emit_nl(mut dst, "vchk:\n  %i0 = phi i64 [ 0, %entry ], [ %i1, %vbody ]\n  %rem = sub i64 %n, %i0\n  %hv = icmp uge i64 %rem, 16\n  br i1 %hv, label %vbody, label %bchk")
+  emit_nl(mut dst, "vbody:\n  %dp = getelementptr i8, ptr %dst, i64 %i0\n  store <16 x i8> %vec, ptr %dp, align 1\n  %i1 = add i64 %i0, 16\n  br label %vchk")
+  emit_nl(mut dst, "bchk:\n  %j = phi i64 [ %i0, %vchk ], [ %jn, %bbody ]\n  %bc = icmp ult i64 %j, %n\n  br i1 %bc, label %bbody, label %done")
+  emit_nl(mut dst, "bbody:\n  %db = getelementptr i8, ptr %dst, i64 %j\n  store i8 %b, ptr %db, align 1\n  %jn = add i64 %j, 1\n  br label %bchk")
+  emit_nl(mut dst, "done:\n  ret ptr %dst\n}")
+  emit_nl(mut dst, "define i32 @memcmp(ptr %a, ptr %b, i64 %n) #1 {")
+  emit_nl(mut dst, "entry:\n  br label %wchk")
+  emit_nl(mut dst, "wchk:\n  %i = phi i64 [ 0, %entry ], [ %in, %wbody ]\n  %rem = sub i64 %n, %i\n  %hw = icmp uge i64 %rem, 8\n  br i1 %hw, label %wbody, label %bchk")
+  emit_nl(mut dst, "wbody:\n  %pa = getelementptr i8, ptr %a, i64 %i\n  %pb = getelementptr i8, ptr %b, i64 %i\n  %va = load i64, ptr %pa, align 1\n  %vb = load i64, ptr %pb, align 1\n  %eq = icmp eq i64 %va, %vb\n  %in = add i64 %i, 8\n  br i1 %eq, label %wchk, label %bchk_diff")
+  emit_nl(mut dst, "bchk_diff:\n  br label %bchk")
+  emit_nl(mut dst, "bchk:\n  %j = phi i64 [ %i, %wchk ], [ %i, %bchk_diff ], [ %jn, %bnext ]\n  %bc = icmp ult i64 %j, %n\n  br i1 %bc, label %bbody, label %eq_ret")
+  emit_nl(mut dst, "bbody:\n  %sa = getelementptr i8, ptr %a, i64 %j\n  %sb = getelementptr i8, ptr %b, i64 %j\n  %ba = load i8, ptr %sa, align 1\n  %bb = load i8, ptr %sb, align 1\n  %ne = icmp ne i8 %ba, %bb\n  br i1 %ne, label %diff, label %bnext")
+  emit_nl(mut dst, "bnext:\n  %jn = add i64 %j, 1\n  br label %bchk")
+  emit_nl(mut dst, "diff:\n  %za = zext i8 %ba to i32\n  %zb = zext i8 %bb to i32\n  %d = sub i32 %za, %zb\n  ret i32 %d")
+  emit_nl(mut dst, "eq_ret:\n  ret i32 0\n}")
+  emit_nl(mut dst, "define i32 @bcmp(ptr %a, ptr %b, i64 %n) #1 { %r = tail call i32 @memcmp(ptr %a, ptr %b, i64 %n)\n  ret i32 %r }")
+  emit_nl(mut dst, "define ptr @memmove(ptr %dst, ptr %src, i64 %n) #1 {")
+  emit_nl(mut dst, "entry:\n  %di = ptrtoint ptr %dst to i64\n  %si = ptrtoint ptr %src to i64\n  %fwd = icmp ule i64 %di, %si\n  br i1 %fwd, label %dofwd, label %dobwd")
+  emit_nl(mut dst, "dofwd:\n  %r = call ptr @memcpy(ptr %dst, ptr %src, i64 %n)\n  ret ptr %r")
+  emit_nl(mut dst, "dobwd:\n  br label %bloop")
+  emit_nl(mut dst, "bloop:\n  %k = phi i64 [ %n, %dobwd ], [ %kn, %bstep ]\n  %done = icmp eq i64 %k, 0\n  br i1 %done, label %bret, label %bstep")
+  emit_nl(mut dst, "bstep:\n  %kn = sub i64 %k, 1\n  %sp = getelementptr i8, ptr %src, i64 %kn\n  %dp = getelementptr i8, ptr %dst, i64 %kn\n  %v = load i8, ptr %sp, align 1\n  store i8 %v, ptr %dp, align 1\n  br label %bloop")
+  emit_nl(mut dst, "bret:\n  ret ptr %dst\n}")
+  emit_nl(mut dst, "define i64 @strlen(ptr %s) #1 {")
+  emit_nl(mut dst, "entry:\n  br label %loop")
+  emit_nl(mut dst, "loop:\n  %i = phi i64 [ 0, %entry ], [ %in, %next ]\n  %p = getelementptr i8, ptr %s, i64 %i\n  %c = load i8, ptr %p, align 1\n  %z = icmp eq i8 %c, 0\n  br i1 %z, label %done, label %next")
+  emit_nl(mut dst, "next:\n  %in = add i64 %i, 1\n  br label %loop")
+  emit_nl(mut dst, "done:\n  ret i64 %i\n}")
+  emit_nl(mut dst, "define ptr @malloc(i64 %sz) #1 {")
+  emit_nl(mut dst, "entry:\n  %too_big = icmp ugt i64 %sz, 9223372036854775807\n  br i1 %too_big, label %oom, label %szok")
+  emit_nl(mut dst, "szok:\n  %is0 = icmp eq i64 %sz, 0\n  %s = select i1 %is0, i64 16, i64 %sz\n  %sm = icmp ule i64 %s, 16384\n  br i1 %sm, label %small, label %large")
+  emit_nl(mut dst, "small:\n  %le32 = icmp ule i64 %s, 32\n  br i1 %le32, label %cls_done, label %cls_calc")
+  emit_nl(mut dst, "cls_calc:\n  %sm1 = sub i64 %s, 1\n  %lz = call i64 @llvm.ctlz.i64(i64 %sm1, i1 true)\n  %c1 = sub i64 59, %lz\n  br label %cls_done")
+  emit_nl(mut dst, "cls_done:\n  %cls = phi i64 [ 0, %small ], [ %c1, %cls_calc ]\n  %cap = shl i64 32, %cls\n  %stride = add i64 %cap, 16\n  %fp = getelementptr inbounds [10 x ptr], ptr @__zl_flist, i64 0, i64 %cls\n  %head = load ptr, ptr %fp, align 8\n  %hnull = icmp eq ptr %head, null\n  br i1 %hnull, label %bump, label %pop")
+  emit_nl(mut dst, "pop:\n  %nxt = load ptr, ptr %head, align 8\n  store ptr %nxt, ptr %fp, align 8\n  ret ptr %head")
+  emit_nl(mut dst, "bump:\n  %cp = getelementptr inbounds [10 x ptr], ptr @__zl_scur, i64 0, i64 %cls\n  %ep = getelementptr inbounds [10 x ptr], ptr @__zl_send, i64 0, i64 %cls\n  %cur = load ptr, ptr %cp, align 8\n  %end = load ptr, ptr %ep, align 8\n  %ci = ptrtoint ptr %cur to i64\n  %ei = ptrtoint ptr %end to i64\n  %ni = add i64 %ci, %stride\n  %ok = icmp ule i64 %ni, %ei\n  br i1 %ok, label %take, label %newslab")
+  emit_nl(mut dst, "newslab:\n  %big = icmp uge i64 %cls, 7\n  %ssz = select i1 %big, i64 131072, i64 65536\n  %sb = call ptr @mmap(ptr null, i64 %ssz, i32 3, i32 34, i32 -1, i64 0)\n  %sbi = ptrtoint ptr %sb to i64\n  %sbad = icmp eq i64 %sbi, -1\n  br i1 %sbad, label %oom, label %sl_ok")
+  emit_nl(mut dst, "sl_ok:\n  %sei = add i64 %sbi, %ssz\n  %sep = inttoptr i64 %sei to ptr\n  %sni = add i64 %sbi, %stride\n  %snp = inttoptr i64 %sni to ptr\n  store ptr %snp, ptr %cp, align 8\n  store ptr %sep, ptr %ep, align 8\n  store i64 %cls, ptr %sb, align 8\n  %sh1 = getelementptr i8, ptr %sb, i64 8\n  store i64 %cap, ptr %sh1, align 8\n  %sp = getelementptr i8, ptr %sb, i64 16\n  ret ptr %sp")
+  emit_nl(mut dst, "take:\n  %np = inttoptr i64 %ni to ptr\n  store ptr %np, ptr %cp, align 8\n  store i64 %cls, ptr %cur, align 8\n  %th1 = getelementptr i8, ptr %cur, i64 8\n  store i64 %cap, ptr %th1, align 8\n  %tp = getelementptr i8, ptr %cur, i64 16\n  ret ptr %tp")
+  emit_nl(mut dst, "large:\n  %lt = add i64 %s, 4111\n  %tot = and i64 %lt, -4096\n  %lb = call ptr @mmap(ptr null, i64 %tot, i32 3, i32 34, i32 -1, i64 0)\n  %lbi = ptrtoint ptr %lb to i64\n  %lbad = icmp eq i64 %lbi, -1\n  br i1 %lbad, label %oom, label %l_ok")
+  emit_nl(mut dst, "l_ok:\n  store i64 -1, ptr %lb, align 8\n  %lh1 = getelementptr i8, ptr %lb, i64 8\n  store i64 %tot, ptr %lh1, align 8\n  %lp = getelementptr i8, ptr %lb, i64 16\n  ret ptr %lp")
+  emit_nl(mut dst, "oom:\n  ret ptr null\n}")
+  emit_nl(mut dst, "define void @free(ptr %p) #1 {")
+  emit_nl(mut dst, "entry:\n  %z = icmp eq ptr %p, null\n  br i1 %z, label %done, label %chk")
+  emit_nl(mut dst, "chk:\n  %h0 = getelementptr i8, ptr %p, i64 -16\n  %h1 = getelementptr i8, ptr %p, i64 -8\n  %tag = load i64, ptr %h0, align 8\n  %ism = icmp ult i64 %tag, 10\n  br i1 %ism, label %f_small, label %f_other")
+  emit_nl(mut dst, "f_small:\n  %fp = getelementptr inbounds [10 x ptr], ptr @__zl_flist, i64 0, i64 %tag\n  %hd = load ptr, ptr %fp, align 8\n  store ptr %hd, ptr %p, align 8\n  store ptr %p, ptr %fp, align 8\n  ret void")
+  emit_nl(mut dst, "f_other:\n  %is1 = icmp eq i64 %tag, -1\n  br i1 %is1, label %f_big, label %f_aln")
+  emit_nl(mut dst, "f_big:\n  %btot = load i64, ptr %h1, align 8\n  %brc = call i32 @munmap(ptr %h0, i64 %btot)\n  ret void")
+  emit_nl(mut dst, "f_aln:\n  %is2 = icmp eq i64 %tag, -2\n  br i1 %is2, label %f_aok, label %done")
+  emit_nl(mut dst, "f_aok:\n  %abi = load i64, ptr %h1, align 8\n  %ab = inttoptr i64 %abi to ptr\n  %atot = load i64, ptr %ab, align 8\n  %arc = call i32 @munmap(ptr %ab, i64 %atot)\n  ret void")
+  emit_nl(mut dst, "done:\n  ret void\n}")
+  emit_nl(mut dst, "define ptr @calloc(i64 %n, i64 %sz) #1 {")
+  emit_nl(mut dst, "entry:\n  %ov = call { i64, i1 } @llvm.umul.with.overflow.i64(i64 %n, i64 %sz)\n  %bad = extractvalue { i64, i1 } %ov, 1\n  br i1 %bad, label %oom, label %ok")
+  emit_nl(mut dst, "ok:\n  %pr = extractvalue { i64, i1 } %ov, 0\n  %tb = icmp ugt i64 %pr, 9223372036854775807\n  br i1 %tb, label %oom, label %cgo")
+  emit_nl(mut dst, "cgo:\n  %z = icmp eq i64 %pr, 0\n  %b = select i1 %z, i64 16, i64 %pr\n  %p = call ptr @malloc(i64 %b)\n  %pn = icmp eq ptr %p, null\n  br i1 %pn, label %oom, label %zchk")
+  emit_nl(mut dst, "zchk:\n  %sm = icmp ule i64 %b, 16384\n  br i1 %sm, label %doz, label %retp")
+  emit_nl(mut dst, "doz:\n  %zr = call ptr @memset(ptr %p, i32 0, i64 %b)\n  ret ptr %p")
+  emit_nl(mut dst, "retp:\n  ret ptr %p")
+  emit_nl(mut dst, "oom:\n  ret ptr null\n}")
+  emit_nl(mut dst, "define ptr @realloc(ptr %p, i64 %nsz) #1 {")
+  emit_nl(mut dst, "entry:\n  %pn = icmp eq ptr %p, null\n  br i1 %pn, label %dom, label %nchk")
+  emit_nl(mut dst, "dom:\n  %mp = tail call ptr @malloc(i64 %nsz)\n  ret ptr %mp")
+  emit_nl(mut dst, "nchk:\n  %nz = icmp eq i64 %nsz, 0\n  br i1 %nz, label %dof, label %nszchk")
+  emit_nl(mut dst, "nszchk:\n  %tb = icmp ugt i64 %nsz, 9223372036854775807\n  br i1 %tb, label %fail, label %capchk")
+  emit_nl(mut dst, "dof:\n  call void @free(ptr %p)\n  ret ptr null")
+  emit_nl(mut dst, "capchk:\n  %h0 = getelementptr i8, ptr %p, i64 -16\n  %h1 = getelementptr i8, ptr %p, i64 -8\n  %tag = load i64, ptr %h0, align 8\n  %aux = load i64, ptr %h1, align 8\n  %ism = icmp ult i64 %tag, 10\n  br i1 %ism, label %got, label %nb")
+  emit_nl(mut dst, "nb:\n  %is1 = icmp eq i64 %tag, -1\n  br i1 %is1, label %cbig, label %caln")
+  emit_nl(mut dst, "cbig:\n  %bc = sub i64 %aux, 16\n  br label %got")
+  emit_nl(mut dst, "caln:\n  %ab = inttoptr i64 %aux to ptr\n  %at = load i64, ptr %ab, align 8\n  %aend = add i64 %aux, %at\n  %pi = ptrtoint ptr %p to i64\n  %ac = sub i64 %aend, %pi\n  br label %got")
+  emit_nl(mut dst, "got:\n  %oc = phi i64 [ %aux, %capchk ], [ %bc, %cbig ], [ %ac, %caln ]\n  %fit = icmp ule i64 %nsz, %oc\n  br i1 %fit, label %keep, label %grow")
+  emit_nl(mut dst, "keep:\n  ret ptr %p")
+  emit_nl(mut dst, "grow:\n  %np = call ptr @malloc(i64 %nsz)\n  %nn = icmp eq ptr %np, null\n  br i1 %nn, label %fail, label %cp")
+  emit_nl(mut dst, "cp:\n  %cr = call ptr @memcpy(ptr %np, ptr %p, i64 %oc)\n  call void @free(ptr %p)\n  ret ptr %np")
+  emit_nl(mut dst, "fail:\n  ret ptr null\n}")
+  emit_nl(mut dst, "define ptr @aligned_alloc(i64 %align, i64 %sz) #1 {")
+  emit_nl(mut dst, "entry:\n  %tb = icmp ugt i64 %sz, 9223372036854775807\n  %az = icmp eq i64 %align, 0\n  %am1 = sub i64 %align, 1\n  %ap = and i64 %align, %am1\n  %np2 = icmp ne i64 %ap, 0\n  %bad0 = or i1 %tb, %az\n  %bad1 = or i1 %bad0, %np2\n  br i1 %bad1, label %oom, label %achk")
+  emit_nl(mut dst, "achk:\n  %sm = icmp ule i64 %align, 16\n  br i1 %sm, label %dom, label %big")
+  emit_nl(mut dst, "dom:\n  %mp = tail call ptr @malloc(i64 %sz)\n  ret ptr %mp")
+  emit_nl(mut dst, "big:\n  %o0 = call { i64, i1 } @llvm.uadd.with.overflow.i64(i64 %sz, i64 %align)\n  %ov0 = extractvalue { i64, i1 } %o0, 1\n  %t0 = extractvalue { i64, i1 } %o0, 0\n  %o1 = call { i64, i1 } @llvm.uadd.with.overflow.i64(i64 %t0, i64 4127)\n  %ov1 = extractvalue { i64, i1 } %o1, 1\n  %t1 = extractvalue { i64, i1 } %o1, 0\n  %ova = or i1 %ov0, %ov1\n  br i1 %ova, label %oom, label %dommap")
+  emit_nl(mut dst, "dommap:\n  %tot = and i64 %t1, -4096\n  %base = call ptr @mmap(ptr null, i64 %tot, i32 3, i32 34, i32 -1, i64 0)\n  %bi = ptrtoint ptr %base to i64\n  %bad = icmp eq i64 %bi, -1\n  br i1 %bad, label %oom, label %ok")
+  emit_nl(mut dst, "ok:\n  store i64 %tot, ptr %base, align 8\n  %r0 = add i64 %bi, 32\n  %r1 = add i64 %r0, %am1\n  %mask = sub i64 0, %align\n  %ru = and i64 %r1, %mask\n  %p = inttoptr i64 %ru to ptr\n  %h0 = getelementptr i8, ptr %p, i64 -16\n  %h1 = getelementptr i8, ptr %p, i64 -8\n  store i64 -2, ptr %h0, align 8\n  store i64 %bi, ptr %h1, align 8\n  ret ptr %p")
+  emit_nl(mut dst, "oom:\n  ret ptr null\n}")
+  emit_nl(mut dst, "define i32 @posix_memalign(ptr %out, i64 %align, i64 %sz) #1 {")
+  emit_nl(mut dst, "entry:\n  %lt8 = icmp ult i64 %align, 8\n  %am1 = sub i64 %align, 1\n  %ap = and i64 %align, %am1\n  %np2 = icmp ne i64 %ap, 0\n  %bad = or i1 %lt8, %np2\n  br i1 %bad, label %einval, label %go")
+  emit_nl(mut dst, "go:\n  %p = call ptr @aligned_alloc(i64 %align, i64 %sz)\n  %ok = icmp eq ptr %p, null\n  br i1 %ok, label %fail, label %win")
+  emit_nl(mut dst, "win:\n  store ptr %p, ptr %out, align 8\n  ret i32 0")
+  emit_nl(mut dst, "einval:\n  ret i32 22")
+  emit_nl(mut dst, "fail:\n  ret i32 12\n}")
+  emit_nl(mut dst, "define double @strtod(ptr %s, ptr %endp) #1 {")
+  emit_nl(mut dst, "entry:\n  br label %ws")
+  emit_nl(mut dst, "ws:\n  %p0 = phi ptr [ %s, %entry ], [ %p0n, %ws_n ]\n  %c0 = load i8, ptr %p0, align 1\n  %w0 = icmp eq i8 %c0, 32\n  %w1 = icmp eq i8 %c0, 9\n  %w2 = icmp eq i8 %c0, 10\n  %w3 = icmp eq i8 %c0, 13\n  %wa = or i1 %w0, %w1\n  %wb = or i1 %w2, %w3\n  %iw = or i1 %wa, %wb\n  br i1 %iw, label %ws_n, label %sgn")
+  emit_nl(mut dst, "ws_n:\n  %p0n = getelementptr i8, ptr %p0, i64 1\n  br label %ws")
+  emit_nl(mut dst, "sgn:\n  %c1 = load i8, ptr %p0, align 1\n  %is_m = icmp eq i8 %c1, 45\n  %is_p = icmp eq i8 %c1, 43\n  %hs = or i1 %is_m, %is_p\n  %p1 = getelementptr i8, ptr %p0, i64 1\n  %pi0 = select i1 %hs, ptr %p1, ptr %p0\n  br label %ipart")
+  emit_nl(mut dst, "ipart:\n  %pi = phi ptr [ %pi0, %sgn ], [ %pin, %idig ]\n  %acc = phi double [ 0.0, %sgn ], [ %accn, %idig ]\n  %hd0 = phi i1 [ false, %sgn ], [ true, %idig ]\n  %ci = load i8, ptr %pi, align 1\n  %d0 = sub i8 %ci, 48\n  %okd = icmp ule i8 %d0, 9\n  br i1 %okd, label %idig, label %dot")
+  emit_nl(mut dst, "idig:\n  %dz = zext i8 %d0 to i32\n  %df = sitofp i32 %dz to double\n  %am = fmul double %acc, 10.0\n  %accn = fadd double %am, %df\n  %pin = getelementptr i8, ptr %pi, i64 1\n  br label %ipart")
+  emit_nl(mut dst, "dot:\n  %is_d = icmp eq i8 %ci, 46\n  %pd = getelementptr i8, ptr %pi, i64 1\n  br i1 %is_d, label %fpart, label %dchk")
+  emit_nl(mut dst, "fpart:\n  %pf = phi ptr [ %pd, %dot ], [ %pfn, %fdig ]\n  %facc = phi double [ %acc, %dot ], [ %faccn, %fdig ]\n  %sc = phi double [ 1.0, %dot ], [ %scn, %fdig ]\n  %hdf = phi i1 [ %hd0, %dot ], [ true, %fdig ]\n  %cf = load i8, ptr %pf, align 1\n  %fd0 = sub i8 %cf, 48\n  %okf = icmp ule i8 %fd0, 9\n  br i1 %okf, label %fdig, label %dchk")
+  emit_nl(mut dst, "fdig:\n  %fdz = zext i8 %fd0 to i32\n  %fdf = sitofp i32 %fdz to double\n  %scn = fmul double %sc, 10.0\n  %fm = fdiv double %fdf, %scn\n  %faccn = fadd double %facc, %fm\n  %pfn = getelementptr i8, ptr %pf, i64 1\n  br label %fpart")
+  emit_nl(mut dst, "dchk:\n  %pe = phi ptr [ %pi, %dot ], [ %pf, %fpart ]\n  %val0 = phi double [ %acc, %dot ], [ %facc, %fpart ]\n  %hd = phi i1 [ %hd0, %dot ], [ %hdf, %fpart ]\n  br i1 %hd, label %echk, label %nodig")
+  emit_nl(mut dst, "nodig:\n  %hen0 = icmp ne ptr %endp, null\n  br i1 %hen0, label %st0, label %ret0")
+  emit_nl(mut dst, "st0:\n  store ptr %s, ptr %endp, align 8\n  ret double 0.0")
+  emit_nl(mut dst, "ret0:\n  ret double 0.0")
+  emit_nl(mut dst, "echk:\n  %ce = load i8, ptr %pe, align 1\n  %ie1 = icmp eq i8 %ce, 101\n  %ie2 = icmp eq i8 %ce, 69\n  %ie = or i1 %ie1, %ie2\n  br i1 %ie, label %esgn, label %done")
+  emit_nl(mut dst, "esgn:\n  %pe1 = getelementptr i8, ptr %pe, i64 1\n  %ces = load i8, ptr %pe1, align 1\n  %em = icmp eq i8 %ces, 45\n  %ep = icmp eq i8 %ces, 43\n  %ehs = or i1 %em, %ep\n  %pe2 = getelementptr i8, ptr %pe1, i64 1\n  %ped = select i1 %ehs, ptr %pe2, ptr %pe1\n  br label %eloop")
+  emit_nl(mut dst, "eloop:\n  %px = phi ptr [ %ped, %esgn ], [ %pxn, %edig ]\n  %ex = phi i32 [ 0, %esgn ], [ %exn, %edig ]\n  %hed = phi i1 [ false, %esgn ], [ true, %edig ]\n  %cx = load i8, ptr %px, align 1\n  %xd = sub i8 %cx, 48\n  %okx = icmp ule i8 %xd, 9\n  br i1 %okx, label %edig, label %echk2")
+  emit_nl(mut dst, "edig:\n  %xz = zext i8 %xd to i32\n  %em10 = mul i32 %ex, 10\n  %ex0 = add i32 %em10, %xz\n  %sat = icmp ugt i32 %ex0, 400\n  %exn = select i1 %sat, i32 400, i32 %ex0\n  %pxn = getelementptr i8, ptr %px, i64 1\n  br label %eloop")
+  emit_nl(mut dst, "echk2:\n  br i1 %hed, label %eapp, label %done")
+  emit_nl(mut dst, "eapp:\n  %ec = phi i32 [ %ex, %echk2 ], [ %ecn, %estep ]\n  %va = phi double [ %val0, %echk2 ], [ %van, %estep ]\n  %edone = icmp sle i32 %ec, 0\n  br i1 %edone, label %done, label %estep")
+  emit_nl(mut dst, "estep:\n  %vmul = fmul double %va, 10.0\n  %vdiv = fdiv double %va, 10.0\n  %van = select i1 %em, double %vdiv, double %vmul\n  %ecn = sub i32 %ec, 1\n  br label %eapp")
+  emit_nl(mut dst, "done:\n  %pend = phi ptr [ %pe, %echk ], [ %pe, %echk2 ], [ %px, %eapp ]\n  %vfin = phi double [ %val0, %echk ], [ %val0, %echk2 ], [ %va, %eapp ]\n  %vn = fneg double %vfin\n  %vres = select i1 %is_m, double %vn, double %vfin\n  %hen = icmp ne ptr %endp, null\n  br i1 %hen, label %stend, label %retv")
+  emit_nl(mut dst, "stend:\n  store ptr %pend, ptr %endp, align 8\n  ret double %vres")
+  emit_nl(mut dst, "retv:\n  ret double %vres\n}")
+  emit_nl(mut dst, "define double @sqrt(double %x) #1 { %r = call double @llvm.sqrt.f64(double %x)\n  ret double %r }")
+  emit_nl(mut dst, "define double @fma(double %a, double %b, double %c) #2 { %r = call double @llvm.fma.f64(double %a, double %b, double %c)\n  ret double %r }")
+  emit_nl(mut dst, "define float @sqrtf(float %x) #1 { %r = call float @llvm.sqrt.f32(float %x)\n  ret float %r }")
+  emit_nl(mut dst, "define float @fmaf(float %a, float %b, float %c) #2 { %r = call float @llvm.fma.f32(float %a, float %b, float %c)\n  ret float %r }")
+  emit_nl(mut dst, "define i32 @snprintf(ptr %b, i64 %s, ptr %f, double %v) #1 { ret i32 0 }")
+  emit_nl(mut dst, "define double @sin(double %x) #1 { ret double 0.0 }")
+  emit_nl(mut dst, "define double @cos(double %x) #1 { ret double 0.0 }")
+  emit_nl(mut dst, "define double @exp(double %x) #1 { ret double 0.0 }")
+  emit_nl(mut dst, "define float @expf(float %x) #1 { ret float 0.0 }")
+  emit_nl(mut dst, "define float @logf(float %x) #1 { ret float 0.0 }")
+  emit_nl(mut dst, "define i32 @socket(i32 %a, i32 %b, i32 %c) #1 { ret i32 -1 }")
+  emit_nl(mut dst, "define i32 @setsockopt(i32 %a, i32 %b, i32 %c, ptr %d, i32 %e) #1 { ret i32 -1 }")
+  emit_nl(mut dst, "define i32 @bind(i32 %a, ptr %b, i32 %c) #1 { ret i32 -1 }")
+  emit_nl(mut dst, "define i32 @listen(i32 %a, i32 %b) #1 { ret i32 -1 }")
+  emit_nl(mut dst, "define i32 @getsockname(i32 %a, ptr %b, ptr %c) #1 { ret i32 -1 }")
+  emit_nl(mut dst, "define i32 @accept(i32 %a, ptr %b, ptr %c) #1 { ret i32 -1 }")
+  emit_nl(mut dst, "define i32 @connect(i32 %a, ptr %b, i32 %c) #1 { ret i32 -1 }")
+  emit_nl(mut dst, "attributes #1 = { nounwind \"no-builtins\" }")
+  if is_arm {
+    emit_nl(mut dst, "attributes #2 = { nounwind \"no-builtins\" }")
+  } else {
+    emit_nl(mut dst, "attributes #2 = { nounwind \"no-builtins\" \"target-features\"=\"+fma\" }")
+  }
 }
 fn compile_linux_nolibc_obj(arch_id: i64, mut out_obj: RtByteBuf) -> i64 with ffi {
-    var ir = rt.buf_new(16384)
-    emit_linux_nolibc_ir(arch_id, mut ir)
-    let triple = if arch_id == 0 { "aarch64-unknown-linux-gnu".as_ptr() } else { "x86_64-unknown-linux-gnu".as_ptr() }
-    let rc = compile_ir_to_buf_for_triple(ir.data.as_const(), ir.len, triple, "default<O2>".as_ptr(), 2, mut out_obj)
-    rt.buf_free(mut ir)
-    rc
+  var ir = rt.buf_new(16384)
+  emit_linux_nolibc_ir(arch_id, mut ir)
+  let triple = if arch_id == 0 { "aarch64-unknown-linux-gnu".as_ptr() } else { "x86_64-unknown-linux-gnu".as_ptr() }
+  let rc = compile_ir_to_buf_for_triple(ir.data.as_const(), ir.len, triple, "default<O2>".as_ptr(), 2, mut out_obj)
+  rt.buf_free(mut ir)
+  rc
 }
 fn dlopen_link_lib_cstr(lib_ptr: Ptr<u8>, lib_len: i64) with ffi {
-    if lib_len <= 0 { return }
-    let first = (lib_ptr.read(0) as i64) & 255
-    if lib_len == 4 && first == 76
-        && ((lib_ptr.read(1) as i64) & 255) == 76
-        && ((lib_ptr.read(2) as i64) & 255) == 86
-        && ((lib_ptr.read(3) as i64) & 255) == 77 {
-        var lpath = rt.buf_new(128)
-        if resolve_llvm_lib_path(mut lpath) {
-            let _ = rt.dlopen_global(lpath.data.as_const())
-        }
-        rt.buf_free(mut lpath)
-        return
-    }
-    if lib_len > 10 && first == 102
-        && ((lib_ptr.read(1) as i64) & 255) == 114
-        && ((lib_ptr.read(2) as i64) & 255) == 97
-        && ((lib_ptr.read(3) as i64) & 255) == 109
-        && ((lib_ptr.read(4) as i64) & 255) == 101
-        && ((lib_ptr.read(5) as i64) & 255) == 119
-        && ((lib_ptr.read(6) as i64) & 255) == 111
-        && ((lib_ptr.read(7) as i64) & 255) == 114
-        && ((lib_ptr.read(8) as i64) & 255) == 107
-        && ((lib_ptr.read(9) as i64) & 255) == 58 {
-        if rt.host_os() != 0 { return }
-        var fp = rt.buf_new(128)
-        rt.buf_push_str(mut fp, "/System/Library/Frameworks/")
-        rt.buf_push_cstr(mut fp, lib_ptr.offset(10))
-        rt.buf_push_str(mut fp, ".framework/")
-        rt.buf_push_cstr(mut fp, lib_ptr.offset(10))
-        rt.buf_push_u8(mut fp, 0 as u8)
-        let _ = rt.dlopen_global(fp.data.as_const())
-        rt.buf_free(mut fp)
-        return
-    }
-    if first == 47 {
-        let _ = rt.dlopen_global(lib_ptr)
-        return
-    }
-    var dp = rt.buf_new(lib_len + 16)
-    rt.buf_push_str(mut dp, "lib")
-    rt.buf_push_cstr(mut dp, lib_ptr)
-    if rt.host_os() == 1 {
-        rt.buf_push_str(mut dp, ".so")
-    } else {
-        rt.buf_push_str(mut dp, ".dylib")
-    }
-    rt.buf_push_u8(mut dp, 0 as u8)
-    let _ = rt.dlopen_global(dp.data.as_const())
-    rt.buf_free(mut dp)
+  if lib_len <= 0 { return }
+  let first = (lib_ptr.read(0) as i64) & 255
+  if lib_len == 4 && first == 76
+    && ((lib_ptr.read(1) as i64) & 255) == 76
+    && ((lib_ptr.read(2) as i64) & 255) == 86
+    && ((lib_ptr.read(3) as i64) & 255) == 77 {
+    var lpath = rt.buf_new(128)
+    if resolve_llvm_lib_path(mut lpath) { let _ = rt.dlopen_global(lpath.data.as_const()) }
+    rt.buf_free(mut lpath)
+    return
+  }
+  if lib_len > 10 && first == 102
+    && ((lib_ptr.read(1) as i64) & 255) == 114
+    && ((lib_ptr.read(2) as i64) & 255) == 97
+    && ((lib_ptr.read(3) as i64) & 255) == 109
+    && ((lib_ptr.read(4) as i64) & 255) == 101
+    && ((lib_ptr.read(5) as i64) & 255) == 119
+    && ((lib_ptr.read(6) as i64) & 255) == 111
+    && ((lib_ptr.read(7) as i64) & 255) == 114
+    && ((lib_ptr.read(8) as i64) & 255) == 107
+    && ((lib_ptr.read(9) as i64) & 255) == 58 {
+    if rt.host_os() != 0 { return }
+    var fp = rt.buf_new(128)
+    rt.buf_push_str(mut fp, "/System/Library/Frameworks/")
+    rt.buf_push_cstr(mut fp, lib_ptr.offset(10))
+    rt.buf_push_str(mut fp, ".framework/")
+    rt.buf_push_cstr(mut fp, lib_ptr.offset(10))
+    rt.buf_push_u8(mut fp, 0 as u8)
+    let _ = rt.dlopen_global(fp.data.as_const())
+    rt.buf_free(mut fp)
+    return
+  }
+  if first == 47 { let _ = rt.dlopen_global(lib_ptr); return }
+  var dp = rt.buf_new(lib_len + 16)
+  rt.buf_push_str(mut dp, "lib")
+  rt.buf_push_cstr(mut dp, lib_ptr)
+  if rt.host_os() == 1 {
+    rt.buf_push_str(mut dp, ".so")
+  } else {
+    rt.buf_push_str(mut dp, ".dylib")
+  }
+  rt.buf_push_u8(mut dp, 0 as u8)
+  let _ = rt.dlopen_global(dp.data.as_const())
+  rt.buf_free(mut dp)
 }
 fn jit_exec_objs(
-    obj_ptrs: RtI64Buf,
-    obj_lens: RtI64Buf,
-    sub_argc: i32,
-    sub_argv: Ptr<Ptr<u8> >,
+  obj_ptrs: RtI64Buf,
+  obj_lens: RtI64Buf,
+  sub_argc: i32,
+  sub_argv: Ptr<Ptr<u8> >,
 ) -> i64 with ffi {
-    init_aarch64_once()
-    var slots = rt.buf_new(64)
-    let pp_jit = MutPtr<MutPtr<u8> >::cast(slots.data)
-    let pp_gen = MutPtr<MutPtr<u8> >::cast(slots.data.offset(8))
-    let p_addr = MutPtr<u64>::cast(slots.data.offset(16))
-    pp_jit.write(0, MutPtr<u8>::null())
-    pp_gen.write(0, MutPtr<u8>::null())
-    p_addr.write(0, 0 as u64)
-    let err1 = llvm_orc_create_lljit(pp_jit, MutPtr<u8>::null())
-    if !err1.is_null() {
-        let em = llvm_get_error_message(err1)
-        print_err_msg("zeloc: LLJIT create failed: ".as_ptr(), em)
-        if !em.is_null() { llvm_dispose_error_message(em) }
-        rt.buf_free(mut slots)
-        return 1
-    }
-    let jit = pp_jit.read(0)
-    let jd = llvm_orc_get_main_jd(jit)
-    let prefix = llvm_orc_get_global_prefix(jit)
-    let err2 = llvm_orc_create_dlsym_gen(pp_gen, prefix, Ptr<u8>::null(), Ptr<u8>::null())
-    if !err2.is_null() {
-        let em = llvm_get_error_message(err2)
-        print_err_msg("zeloc: LLJIT dlsym gen failed: ".as_ptr(), em)
-        if !em.is_null() { llvm_dispose_error_message(em) }
-        let derr = llvm_orc_dispose_lljit(jit)
-        if !derr.is_null() { llvm_consume_error(derr) }
-        rt.buf_free(mut slots)
-        return 1
-    }
-    llvm_orc_jd_add_gen(jd, pp_gen.read(0))
-    var oi: i64 = 0
-    while oi < obj_ptrs.len {
-        let op = Ptr<u8>::from_addr(rt.ibuf_get(obj_ptrs, oi) as u64)
-        let ol = rt.ibuf_get(obj_lens, oi)
-        let obj_mb = llvm_create_mem_buf(op, ol as u64, "zelo_jit_obj".as_ptr())
-        let err3 = llvm_orc_add_obj(jit, jd, obj_mb)
-        if !err3.is_null() {
-            let em = llvm_get_error_message(err3)
-            print_err_msg("zeloc: LLJIT add object failed: ".as_ptr(), em)
-            if !em.is_null() { llvm_dispose_error_message(em) }
-            let derr = llvm_orc_dispose_lljit(jit)
-            if !derr.is_null() { llvm_consume_error(derr) }
-            rt.buf_free(mut slots)
-            return 1
-        }
-        oi = oi + 1
-    }
-    let err4 = llvm_orc_lookup(jit, p_addr, "main".as_ptr())
-    if !err4.is_null() {
-        let em = llvm_get_error_message(err4)
-        print_err_msg("zeloc: LLJIT lookup main failed: ".as_ptr(), em)
-        if !em.is_null() { llvm_dispose_error_message(em) }
-        let derr = llvm_orc_dispose_lljit(jit)
-        if !derr.is_null() { llvm_consume_error(derr) }
-        rt.buf_free(mut slots)
-        return 1
-    }
-    let fn_addr = p_addr.read(0) as i64
-    let rc = __zl_jit_call_main(fn_addr, sub_argc, sub_argv, rt.envp()) as i64
+  let tbl = llvm_fn_table()
+  var orc_ok = !tbl.is_null()
+  var oi_chk: i64 = 33
+  while orc_ok && oi_chk <= 41 {
+    if tbl.read(oi_chk) == (0 as u64) { orc_ok = false }
+    oi_chk = oi_chk + 1
+  }
+  if !orc_ok {
+    rt.println_s("zeloc: OrcJIT is unavailable in this libLLVM build")
+    return 1
+  }
+  var slots = rt.buf_new(64)
+  let pp_jit = MutPtr<MutPtr<u8> >::cast(slots.data)
+  let pp_gen = MutPtr<MutPtr<u8> >::cast(slots.data.offset(8))
+  let p_addr = MutPtr<u64>::cast(slots.data.offset(16))
+  pp_jit.write(0, MutPtr<u8>::null())
+  pp_gen.write(0, MutPtr<u8>::null())
+  p_addr.write(0, 0 as u64)
+  let err1 = llvm_orc_create_lljit(pp_jit, MutPtr<u8>::null())
+  if !err1.is_null() {
+    let em = llvm_get_error_message(err1)
+    print_err_msg("zeloc: LLJIT create failed: ".as_ptr(), em)
+    if !em.is_null() { llvm_dispose_error_message(em) }
+    rt.buf_free(mut slots)
+    return 1
+  }
+  let jit = pp_jit.read(0)
+  let jd = llvm_orc_get_main_jd(jit)
+  let prefix = llvm_orc_get_global_prefix(jit)
+  let err2 = llvm_orc_create_dlsym_gen(pp_gen, prefix, Ptr<u8>::null(), Ptr<u8>::null())
+  if !err2.is_null() {
+    let em = llvm_get_error_message(err2)
+    print_err_msg("zeloc: LLJIT dlsym gen failed: ".as_ptr(), em)
+    if !em.is_null() { llvm_dispose_error_message(em) }
     let derr = llvm_orc_dispose_lljit(jit)
     if !derr.is_null() { llvm_consume_error(derr) }
     rt.buf_free(mut slots)
-    rc
+    return 1
+  }
+  llvm_orc_jd_add_gen(jd, pp_gen.read(0))
+  var oi: i64 = 0
+  while oi < obj_ptrs.len {
+    let op = Ptr<u8>::from_addr(rt.ibuf_get(obj_ptrs, oi) as u64)
+    let ol = rt.ibuf_get(obj_lens, oi)
+    let obj_mb = llvm_create_mem_buf(op, ol as u64, "zelo_jit_obj".as_ptr())
+    let err3 = llvm_orc_add_obj(jit, jd, obj_mb)
+    if !err3.is_null() {
+      let em = llvm_get_error_message(err3)
+      print_err_msg("zeloc: LLJIT add object failed: ".as_ptr(), em)
+      if !em.is_null() { llvm_dispose_error_message(em) }
+      let derr = llvm_orc_dispose_lljit(jit)
+      if !derr.is_null() { llvm_consume_error(derr) }
+      rt.buf_free(mut slots)
+      return 1
+    }
+    oi = oi + 1
+  }
+  let err4 = llvm_orc_lookup(jit, p_addr, "main".as_ptr())
+  if !err4.is_null() {
+    let em = llvm_get_error_message(err4)
+    print_err_msg("zeloc: LLJIT lookup main failed: ".as_ptr(), em)
+    if !em.is_null() { llvm_dispose_error_message(em) }
+    let derr = llvm_orc_dispose_lljit(jit)
+    if !derr.is_null() { llvm_consume_error(derr) }
+    rt.buf_free(mut slots)
+    return 1
+  }
+  let fn_addr = p_addr.read(0) as i64
+  let rc = __zl_jit_call_main(fn_addr, sub_argc, sub_argv, rt.envp()) as i64
+  let derr = llvm_orc_dispose_lljit(jit)
+  if !derr.is_null() { llvm_consume_error(derr) }
+  rt.buf_free(mut slots)
+  rc
 }
 fn jit_exec_obj(
-    obj_ptr: Ptr<u8>,
-    obj_len: i64,
-    sub_argc: i32,
-    sub_argv: Ptr<Ptr<u8> >,
+  obj_ptr: Ptr<u8>,
+  obj_len: i64,
+  sub_argc: i32,
+  sub_argv: Ptr<Ptr<u8> >,
 ) -> i64 with ffi {
-    var ps = rt.ibuf_new(2)
-    var ls = rt.ibuf_new(2)
-    rt.ibuf_push(mut ps, obj_ptr.addr() as i64)
-    rt.ibuf_push(mut ls, obj_len)
-    let rc = jit_exec_objs(ps, ls, sub_argc, sub_argv)
-    rt.ibuf_free(mut ps)
-    rt.ibuf_free(mut ls)
-    rc
+  var ps = rt.ibuf_new(2)
+  var ls = rt.ibuf_new(2)
+  rt.ibuf_push(mut ps, obj_ptr.addr() as i64)
+  rt.ibuf_push(mut ls, obj_len)
+  let rc = jit_exec_objs(ps, ls, sub_argc, sub_argv)
+  rt.ibuf_free(mut ps)
+  rt.ibuf_free(mut ls)
+  rc
 }

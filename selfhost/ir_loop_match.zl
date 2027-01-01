@@ -3,815 +3,785 @@ use ./tok as tok
 use ./ast as ast
 use ./ir_builder as irb
 fn expr_is_pure_trapfree_scalar(a: ast.Ast, nid: i64, depth: i64) -> bool with ffi {
-    if nid < 0 || nid >= a.nk.len || depth > 24 { return false }
-    let k = rt.ibuf_get(a.nk, nid)
-    let ty = rt.ibuf_get(a.ntype, nid)
-    if k == ast.nk_int() || k == ast.nk_float() || k == ast.nk_bool() || k == ast.nk_var() {
-        return ast.ty_is_int(ty) || ty == ast.ty_bool() || ast.ty_is_float(ty)
-    }
-    if k == ast.nk_unary() {
-        return expr_is_pure_trapfree_scalar(a, rt.ibuf_get(a.nb, nid), depth + 1)
-    }
-    if k == ast.nk_cast() {
-        let ok_ty = ast.ty_is_int(ty) || ty == ast.ty_bool() || ast.ty_is_float(ty)
-        if !ok_ty { return false }
-        return expr_is_pure_trapfree_scalar(a, rt.ibuf_get(a.na, nid), depth + 1)
-    }
-    if k == ast.nk_binary() {
-        let op = rt.ibuf_get(a.na, nid)
-        if op == ast.bop_div() || op == ast.bop_mod() { return false }
-        return expr_is_pure_trapfree_scalar(a, rt.ibuf_get(a.nb, nid), depth + 1)
-            && expr_is_pure_trapfree_scalar(a, rt.ibuf_get(a.nc, nid), depth + 1)
-    }
-    if k == ast.nk_index() {
-        let base = rt.ibuf_get(a.na, nid)
-        let idx = rt.ibuf_get(a.nb, nid)
-        let base_ty = rt.ibuf_get(a.ntype, base)
-        if !ast.ty_is_vec(a, base_ty) && !ast.ty_is_slice(a, base_ty) { return false }
-        let flags = rt.ibuf_get(a.nproved, nid)
-        if (flags & ast.proof_bounds()) == 0 { return false }
-        let ok_ty = ast.ty_is_int(ty) || ty == ast.ty_bool() || ast.ty_is_float(ty)
-        if !ok_ty { return false }
-        return expr_is_pure_trapfree_scalar(a, idx, depth + 1)
-    }
-    false
+  if nid < 0 || nid >= a.nk.len || depth > 24 { return false }
+  let k = rt.ibuf_get(a.nk, nid)
+  let ty = rt.ibuf_get(a.ntype, nid)
+  if k == ast.nk_int() || k == ast.nk_float() || k == ast.nk_bool() || k == ast.nk_var() {
+    return ast.ty_is_int(ty) || ty == ast.ty_bool() || ast.ty_is_float(ty)
+  }
+  if k == ast.nk_unary() { return expr_is_pure_trapfree_scalar(a, rt.ibuf_get(a.nb, nid), depth + 1) }
+  if k == ast.nk_cast() {
+    let ok_ty = ast.ty_is_int(ty) || ty == ast.ty_bool() || ast.ty_is_float(ty)
+    if !ok_ty { return false }
+    return expr_is_pure_trapfree_scalar(a, rt.ibuf_get(a.na, nid), depth + 1)
+  }
+  if k == ast.nk_binary() {
+    let op = rt.ibuf_get(a.na, nid)
+    if op == ast.bop_div() || op == ast.bop_mod() { return false }
+    return expr_is_pure_trapfree_scalar(a, rt.ibuf_get(a.nb, nid), depth + 1)
+      && expr_is_pure_trapfree_scalar(a, rt.ibuf_get(a.nc, nid), depth + 1)
+  }
+  if k == ast.nk_index() {
+    let base = rt.ibuf_get(a.na, nid)
+    let idx = rt.ibuf_get(a.nb, nid)
+    let base_ty = rt.ibuf_get(a.ntype, base)
+    if !ast.ty_is_vec(a, base_ty) && !ast.ty_is_slice(a, base_ty) { return false }
+    let flags = rt.ibuf_get(a.nproved, nid)
+    if (flags & ast.proof_bounds()) == 0 { return false }
+    let ok_ty = ast.ty_is_int(ty) || ty == ast.ty_bool() || ast.ty_is_float(ty)
+    if !ok_ty { return false }
+    return expr_is_pure_trapfree_scalar(a, idx, depth + 1)
+  }
+  false
 }
 fn expr_reads_var(a: ast.Ast, nid: i64, var_sid: i64, depth: i64) -> bool with ffi {
-    if nid < 0 || nid >= a.nk.len || depth > 24 { return false }
-    let k = rt.ibuf_get(a.nk, nid)
-    if k == ast.nk_var() {
-        return rt.ibuf_get(a.na, nid) == var_sid
-    }
-    if k == ast.nk_unary() {
-        return expr_reads_var(a, rt.ibuf_get(a.nb, nid), var_sid, depth + 1)
-    }
-    if k == ast.nk_cast() {
-        return expr_reads_var(a, rt.ibuf_get(a.na, nid), var_sid, depth + 1)
-    }
-    if k == ast.nk_binary() {
-        return expr_reads_var(a, rt.ibuf_get(a.nb, nid), var_sid, depth + 1)
-            || expr_reads_var(a, rt.ibuf_get(a.nc, nid), var_sid, depth + 1)
-    }
-    if k == ast.nk_index() {
-        return expr_reads_var(a, rt.ibuf_get(a.na, nid), var_sid, depth + 1)
-            || expr_reads_var(a, rt.ibuf_get(a.nb, nid), var_sid, depth + 1)
-    }
-    false
+  if nid < 0 || nid >= a.nk.len || depth > 24 { return false }
+  let k = rt.ibuf_get(a.nk, nid)
+  if k == ast.nk_var() { return rt.ibuf_get(a.na, nid) == var_sid }
+  if k == ast.nk_unary() { return expr_reads_var(a, rt.ibuf_get(a.nb, nid), var_sid, depth + 1) }
+  if k == ast.nk_cast() { return expr_reads_var(a, rt.ibuf_get(a.na, nid), var_sid, depth + 1) }
+  if k == ast.nk_binary() {
+    return expr_reads_var(a, rt.ibuf_get(a.nb, nid), var_sid, depth + 1)
+      || expr_reads_var(a, rt.ibuf_get(a.nc, nid), var_sid, depth + 1)
+  }
+  if k == ast.nk_index() {
+    return expr_reads_var(a, rt.ibuf_get(a.na, nid), var_sid, depth + 1)
+      || expr_reads_var(a, rt.ibuf_get(a.nb, nid), var_sid, depth + 1)
+  }
+  false
 }
 fn match_update_argmin_if(a: ast.Ast, if_nid: i64, iv_name: i64, best_v_sid: i64, best_i_sid: i64) -> i64 with ffi {
-    if if_nid < 0 || rt.ibuf_get(a.nk, if_nid) != ast.nk_if() { return -1 }
-    if rt.ibuf_get(a.nc, if_nid) >= 0 { return -1 }
-    let cond = rt.ibuf_get(a.na, if_nid)
-    if rt.ibuf_get(a.nk, cond) != ast.nk_binary() { return -1 }
-    if rt.ibuf_get(a.na, cond) != ast.bop_lt() { return -1 }
-    let cand = rt.ibuf_get(a.nb, cond)
-    let rhs = rt.ibuf_get(a.nc, cond)
-    if rt.ibuf_get(a.nk, rhs) != ast.nk_var() { return -1 }
-    let bvs = rt.ibuf_get(a.na, rhs)
-    if rt.ibuf_get(a.ntype, cand) != ast.ty_i64() || rt.ibuf_get(a.ntype, rhs) != ast.ty_i64() { return -1 }
-    if !expr_is_pure_trapfree_scalar(a, cand, 0) { return -1 }
-    let blk = rt.ibuf_get(a.nb, if_nid)
-    if blk < 0 || rt.ibuf_get(a.nk, blk) != ast.nk_block() || rt.ibuf_get(a.nc, blk) >= 0 { return -1 }
-    let bs = rt.ibuf_get(a.na, blk)
-    if rt.ibuf_get(a.nb, blk) != 2 { return -1 }
-    let s0 = rt.ibuf_get(a.list_items, bs)
-    let s1 = rt.ibuf_get(a.list_items, bs + 1)
-    if rt.ibuf_get(a.nk, s0) != ast.nk_assign() || rt.ibuf_get(a.nk, s1) != ast.nk_assign() { return -1 }
-    let l0 = rt.ibuf_get(a.na, s0)
-    let r0 = rt.ibuf_get(a.nb, s0)
-    let l1 = rt.ibuf_get(a.na, s1)
-    let r1 = rt.ibuf_get(a.nb, s1)
-    if rt.ibuf_get(a.nk, l0) != ast.nk_var() || rt.ibuf_get(a.na, l0) != bvs { return -1 }
-    if r0 != -1 && rt.ibuf_get(a.nk, r0) == ast.nk_var() && rt.ibuf_get(a.nk, cand) == ast.nk_var() {
-        if rt.ibuf_get(a.na, r0) != rt.ibuf_get(a.na, cand) { return -1 }
-    } else {
-        return -1
-    }
-    if rt.ibuf_get(a.nk, l1) != ast.nk_var() || rt.ibuf_get(a.nk, r1) != ast.nk_var() { return -1 }
-    if rt.ibuf_get(a.na, r1) != iv_name { return -1 }
-    let bis = rt.ibuf_get(a.na, l1)
-    if best_v_sid >= 0 && bvs != best_v_sid { return -1 }
-    if best_i_sid >= 0 && bis != best_i_sid { return -1 }
-    cand
+  if if_nid < 0 || rt.ibuf_get(a.nk, if_nid) != ast.nk_if() { return -1 }
+  if rt.ibuf_get(a.nc, if_nid) >= 0 { return -1 }
+  let cond = rt.ibuf_get(a.na, if_nid)
+  if rt.ibuf_get(a.nk, cond) != ast.nk_binary() { return -1 }
+  if rt.ibuf_get(a.na, cond) != ast.bop_lt() { return -1 }
+  let cand = rt.ibuf_get(a.nb, cond)
+  let rhs = rt.ibuf_get(a.nc, cond)
+  if rt.ibuf_get(a.nk, rhs) != ast.nk_var() { return -1 }
+  let bvs = rt.ibuf_get(a.na, rhs)
+  if rt.ibuf_get(a.ntype, cand) != ast.ty_i64() || rt.ibuf_get(a.ntype, rhs) != ast.ty_i64() { return -1 }
+  if !expr_is_pure_trapfree_scalar(a, cand, 0) { return -1 }
+  let blk = rt.ibuf_get(a.nb, if_nid)
+  if blk < 0 || rt.ibuf_get(a.nk, blk) != ast.nk_block() || rt.ibuf_get(a.nc, blk) >= 0 { return -1 }
+  let bs = rt.ibuf_get(a.na, blk)
+  if rt.ibuf_get(a.nb, blk) != 2 { return -1 }
+  let s0 = rt.ibuf_get(a.list_items, bs)
+  let s1 = rt.ibuf_get(a.list_items, bs + 1)
+  if rt.ibuf_get(a.nk, s0) != ast.nk_assign() || rt.ibuf_get(a.nk, s1) != ast.nk_assign() { return -1 }
+  let l0 = rt.ibuf_get(a.na, s0)
+  let r0 = rt.ibuf_get(a.nb, s0)
+  let l1 = rt.ibuf_get(a.na, s1)
+  let r1 = rt.ibuf_get(a.nb, s1)
+  if rt.ibuf_get(a.nk, l0) != ast.nk_var() || rt.ibuf_get(a.na, l0) != bvs { return -1 }
+  if r0 != -1 && rt.ibuf_get(a.nk, r0) == ast.nk_var() && rt.ibuf_get(a.nk, cand) == ast.nk_var() {
+    if rt.ibuf_get(a.na, r0) != rt.ibuf_get(a.na, cand) { return -1 }
+  } else {
+    return -1
+  }
+  if rt.ibuf_get(a.nk, l1) != ast.nk_var() || rt.ibuf_get(a.nk, r1) != ast.nk_var() { return -1 }
+  if rt.ibuf_get(a.na, r1) != iv_name { return -1 }
+  let bis = rt.ibuf_get(a.na, l1)
+  if best_v_sid >= 0 && bvs != best_v_sid { return -1 }
+  if best_i_sid >= 0 && bis != best_i_sid { return -1 }
+  cand
 }
 fn collect_gpu_names(
-    a: ast.Ast,
-    e: irb.Emitter,
-    nid: i64,
-    rname: i64,
-    cname: i64,
-    mut skip_names: RtI64Buf,
-    mut buf_names: RtI64Buf,
-    mut buf_tys: RtI64Buf,
-    mut sc_names: RtI64Buf,
+  a: ast.Ast,
+  e: irb.Emitter,
+  nid: i64,
+  rname: i64,
+  cname: i64,
+  mut skip_names: RtI64Buf,
+  mut buf_names: RtI64Buf,
+  mut buf_tys: RtI64Buf,
+  mut sc_names: RtI64Buf,
 ) with ffi {
-    if nid < 0 || nid >= a.nk.len { return }
-    let k = rt.ibuf_get(a.nk, nid)
-    let fa = rt.ibuf_get(a.na, nid)
-    let fb = rt.ibuf_get(a.nb, nid)
-    let fc = rt.ibuf_get(a.nc, nid)
-    let fd = rt.ibuf_get(a.nd, nid)
-    if k == ast.nk_shared() {
-        rt.ibuf_push(mut skip_names, fa)
-        return
+  if nid < 0 || nid >= a.nk.len { return }
+  let k = rt.ibuf_get(a.nk, nid)
+  let fa = rt.ibuf_get(a.na, nid)
+  let fb = rt.ibuf_get(a.nb, nid)
+  let fc = rt.ibuf_get(a.nc, nid)
+  let fd = rt.ibuf_get(a.nd, nid)
+  if k == ast.nk_shared() { rt.ibuf_push(mut skip_names, fa); return }
+  if k == ast.nk_let() {
+    collect_gpu_names(a, e, fc, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
+    rt.ibuf_push(mut skip_names, fa)
+    return
+  }
+  if k == ast.nk_var() {
+    if fa == rname || fa == cname || irb.em_ibuf_contains(skip_names, fa) { return }
+    let li = irb.em_find_local(e, fa)
+    if li < 0 { return }
+    let ty = rt.ibuf_get(e.loc_ty, li)
+    if ast.ty_is_vec(a, ty) {
+      if !irb.em_ibuf_contains(buf_names, fa) {
+        rt.ibuf_push(mut buf_names, fa)
+        rt.ibuf_push(mut buf_tys, rt.ibuf_get(a.ty_elem, ty))
+      }
+    } else if ty == ast.ty_i64() {
+      if !irb.em_ibuf_contains(sc_names, fa) { rt.ibuf_push(mut sc_names, fa) }
     }
-    if k == ast.nk_let() {
-        collect_gpu_names(a, e, fc, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
-        rt.ibuf_push(mut skip_names, fa)
-        return
+    return
+  }
+  if k == ast.nk_block() {
+    var i: i64 = 0
+    while i < fb {
+      collect_gpu_names(a, e, rt.ibuf_get(a.list_items, fa + i), rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
+      i = i + 1
     }
-    if k == ast.nk_var() {
-        if fa == rname || fa == cname || irb.em_ibuf_contains(skip_names, fa) { return }
-        let li = irb.em_find_local(e, fa)
-        if li < 0 { return }
-        let ty = rt.ibuf_get(e.loc_ty, li)
-        if ast.ty_is_vec(a, ty) {
-            if !irb.em_ibuf_contains(buf_names, fa) {
-                rt.ibuf_push(mut buf_names, fa)
-                rt.ibuf_push(mut buf_tys, rt.ibuf_get(a.ty_elem, ty))
-            }
-        } else if ty == ast.ty_i64() {
-            if !irb.em_ibuf_contains(sc_names, fa) {
-                rt.ibuf_push(mut sc_names, fa)
-            }
-        }
-        return
+    collect_gpu_names(a, e, fc, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
+    return
+  }
+  if k == ast.nk_if() {
+    collect_gpu_names(a, e, fa, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
+    collect_gpu_names(a, e, fb, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
+    collect_gpu_names(a, e, fc, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
+    return
+  }
+  if k == ast.nk_while() || k == ast.nk_assign() {
+    collect_gpu_names(a, e, fa, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
+    collect_gpu_names(a, e, fb, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
+    return
+  }
+  if k == ast.nk_for() || k == ast.nk_par_for() {
+    collect_gpu_names(a, e, fb, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
+    collect_gpu_names(a, e, fc, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
+    rt.ibuf_push(mut skip_names, fa)
+    collect_gpu_names(a, e, fd, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
+    return
+  }
+  if k == ast.nk_binary() {
+    collect_gpu_names(a, e, fb, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
+    collect_gpu_names(a, e, fc, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
+    return
+  }
+  if k == ast.nk_unary() {
+    collect_gpu_names(a, e, fb, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
+    return
+  }
+  if k == ast.nk_cast() || k == ast.nk_expr_stmt() {
+    collect_gpu_names(a, e, fa, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
+    return
+  }
+  if k == ast.nk_index() {
+    collect_gpu_names(a, e, fa, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
+    collect_gpu_names(a, e, fb, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
+    if fd != 0 { collect_gpu_names(a, e, fc, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names) }
+    return
+  }
+  if k == ast.nk_call() {
+    var i: i64 = 0
+    while i < fc {
+      collect_gpu_names(a, e, rt.ibuf_get(a.list_items, fb + i), rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
+      i = i + 1
     }
-    if k == ast.nk_block() {
-        var i: i64 = 0
-        while i < fb {
-            collect_gpu_names(a, e, rt.ibuf_get(a.list_items, fa + i), rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
-            i = i + 1
-        }
-        collect_gpu_names(a, e, fc, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
-        return
-    }
-    if k == ast.nk_if() {
-        collect_gpu_names(a, e, fa, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
-        collect_gpu_names(a, e, fb, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
-        collect_gpu_names(a, e, fc, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
-        return
-    }
-    if k == ast.nk_while() || k == ast.nk_assign() {
-        collect_gpu_names(a, e, fa, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
-        collect_gpu_names(a, e, fb, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
-        return
-    }
-    if k == ast.nk_for() || k == ast.nk_par_for() {
-        collect_gpu_names(a, e, fb, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
-        collect_gpu_names(a, e, fc, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
-        rt.ibuf_push(mut skip_names, fa)
-        collect_gpu_names(a, e, fd, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
-        return
-    }
-    if k == ast.nk_binary() {
-        collect_gpu_names(a, e, fb, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
-        collect_gpu_names(a, e, fc, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
-        return
-    }
-    if k == ast.nk_unary() {
-        collect_gpu_names(a, e, fb, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
-        return
-    }
-    if k == ast.nk_cast() || k == ast.nk_expr_stmt() {
-        collect_gpu_names(a, e, fa, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
-        return
-    }
-    if k == ast.nk_index() {
-        collect_gpu_names(a, e, fa, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
-        collect_gpu_names(a, e, fb, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
-        if fd != 0 {
-            collect_gpu_names(a, e, fc, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
-        }
-        return
-    }
-    if k == ast.nk_call() {
-        var i: i64 = 0
-        while i < fc {
-            collect_gpu_names(a, e, rt.ibuf_get(a.list_items, fb + i), rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
-            i = i + 1
-        }
-        return
-    }
+    return
+  }
 }
 fn vec_fill_expr_reads_any(a: ast.Ast, expr: i64, vsids: RtI64Buf, push_n: i64) -> bool with ffi {
-    var j: i64 = 0
-    while j < push_n {
-        if expr_reads_var(a, expr, rt.ibuf_get(vsids, j), 0) {
-            return true
-        }
-        j = j + 1
-    }
-    false
+  var j: i64 = 0
+  while j < push_n {
+    if expr_reads_var(a, expr, rt.ibuf_get(vsids, j), 0) { return true }
+    j = j + 1
+  }
+  false
 }
 fn v2_find_slot(names: RtI64Buf, sid: i64) -> i64 with ffi {
-    var i: i64 = 0
-    while i < names.len {
-        if rt.ibuf_get(names, i) == sid { return i }
-        i = i + 1
-    }
-    -1
+  var i: i64 = 0
+  while i < names.len {
+    if rt.ibuf_get(names, i) == sid { return i }
+    i = i + 1
+  }
+  -1
 }
 fn emit_v2f64_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64, vnames: RtI64Buf, vvals: RtI64Buf) -> i64 with ffi {
-    let k = rt.ibuf_get(a.nk, nid)
-    if k == ast.nk_float() {
-        let r = irb.fresh_tmp(mut e)
-        let fsid = rt.ibuf_get(a.na, nid)
-        rt.buf_push_str(mut e.body, "  ")
-        irb.push_tval(mut e.body, r)
-        rt.buf_push_str(mut e.body, " = insertelement <2 x double> poison, double ")
-        tok.buf_push_sid(mut e.body, a.pool, fsid)
-        rt.buf_push_str(mut e.body, ", i32 0\n")
-        let s = irb.fresh_tmp(mut e)
-        rt.buf_push_str(mut e.body, "  ")
-        irb.push_tval(mut e.body, s)
-        rt.buf_push_str(mut e.body, " = shufflevector <2 x double> ")
-        irb.push_tval(mut e.body, r)
-        rt.buf_push_str(mut e.body, ", <2 x double> poison, <2 x i32> zeroinitializer\n")
-        return s
-    }
-    if k == ast.nk_var() {
-        let si = v2_find_slot(vnames, rt.ibuf_get(a.na, nid))
-        return rt.ibuf_get(vvals, si)
-    }
-    if k == ast.nk_unary() {
-        let sub = emit_v2f64_expr(mut e, a, rt.ibuf_get(a.nb, nid), vnames, vvals)
-        let r = irb.fresh_tmp(mut e)
-        rt.buf_push_str(mut e.body, "  ")
-        irb.push_tval(mut e.body, r)
-        rt.buf_push_str(mut e.body, " = fneg <2 x double> ")
-        irb.push_tval(mut e.body, sub)
-        rt.buf_push_str(mut e.body, "\n")
-        return r
-    }
-    let op = rt.ibuf_get(a.na, nid)
-    let lv = emit_v2f64_expr(mut e, a, rt.ibuf_get(a.nb, nid), vnames, vvals)
-    let rv = emit_v2f64_expr(mut e, a, rt.ibuf_get(a.nc, nid), vnames, vvals)
+  let k = rt.ibuf_get(a.nk, nid)
+  if k == ast.nk_float() {
+    let r = irb.fresh_tmp(mut e)
+    let fsid = rt.ibuf_get(a.na, nid)
+    rt.buf_push_str(mut e.body, "  ")
+    irb.push_tval(mut e.body, r)
+    rt.buf_push_str(mut e.body, " = insertelement <2 x double> poison, double ")
+    tok.buf_push_sid(mut e.body, a.pool, fsid)
+    rt.buf_push_str(mut e.body, ", i32 0\n")
+    let s = irb.fresh_tmp(mut e)
+    rt.buf_push_str(mut e.body, "  ")
+    irb.push_tval(mut e.body, s)
+    rt.buf_push_str(mut e.body, " = shufflevector <2 x double> ")
+    irb.push_tval(mut e.body, r)
+    rt.buf_push_str(mut e.body, ", <2 x double> poison, <2 x i32> zeroinitializer\n")
+    return s
+  }
+  if k == ast.nk_var() { let si = v2_find_slot(vnames, rt.ibuf_get(a.na, nid)); return rt.ibuf_get(vvals, si) }
+  if k == ast.nk_unary() {
+    let sub = emit_v2f64_expr(mut e, a, rt.ibuf_get(a.nb, nid), vnames, vvals)
     let r = irb.fresh_tmp(mut e)
     rt.buf_push_str(mut e.body, "  ")
     irb.push_tval(mut e.body, r)
-    if op == ast.bop_add() {
-        rt.buf_push_str(mut e.body, " = fadd <2 x double> ")
-    } else if op == ast.bop_sub() {
-        rt.buf_push_str(mut e.body, " = fsub <2 x double> ")
-    } else {
-        rt.buf_push_str(mut e.body, " = fmul <2 x double> ")
-    }
-    irb.push_tval(mut e.body, lv)
-    rt.buf_push_str(mut e.body, ", ")
-    irb.push_tval(mut e.body, rv)
+    rt.buf_push_str(mut e.body, " = fneg <2 x double> ")
+    irb.push_tval(mut e.body, sub)
     rt.buf_push_str(mut e.body, "\n")
-    r
+    return r
+  }
+  let op = rt.ibuf_get(a.na, nid)
+  let lv = emit_v2f64_expr(mut e, a, rt.ibuf_get(a.nb, nid), vnames, vvals)
+  let rv = emit_v2f64_expr(mut e, a, rt.ibuf_get(a.nc, nid), vnames, vvals)
+  let r = irb.fresh_tmp(mut e)
+  rt.buf_push_str(mut e.body, "  ")
+  irb.push_tval(mut e.body, r)
+  if op == ast.bop_add() {
+    rt.buf_push_str(mut e.body, " = fadd <2 x double> ")
+  } else if op == ast.bop_sub() {
+    rt.buf_push_str(mut e.body, " = fsub <2 x double> ")
+  } else {
+    rt.buf_push_str(mut e.body, " = fmul <2 x double> ")
+  }
+  irb.push_tval(mut e.body, lv)
+  rt.buf_push_str(mut e.body, ", ")
+  irb.push_tval(mut e.body, rv)
+  rt.buf_push_str(mut e.body, "\n")
+  r
 }
 fn emit_f64_escape_step_pair(
-    mut e: irb.Emitter,
-    a: ast.Ast,
-    ws0: i64, ws1: i64, br_cond: i64, ws3: i64, ws4: i64,
-    vnames: RtI64Buf,
-    vcr: i64, v_inv: i64, inv_sid: i64,
-    szr: i64, szi: i64, sact: i64, sit: i64,
+  mut e: irb.Emitter,
+  a: ast.Ast,
+  ws0: i64, ws1: i64, br_cond: i64, ws3: i64, ws4: i64,
+  vnames: RtI64Buf,
+  vcr: i64, v_inv: i64, inv_sid: i64,
+  szr: i64, szi: i64, sact: i64, sit: i64,
 ) -> i64 with ffi {
-    var vals = rt.ibuf_new(8)
-    let lzr = irb.fresh_tmp(mut e)
-    let lzi = irb.fresh_tmp(mut e)
-    let lact = irb.fresh_tmp(mut e)
-    let lit = irb.fresh_tmp(mut e)
-    rt.buf_push_str(mut e.body, "  ")
-    irb.push_tval(mut e.body, lzr)
-    rt.buf_push_str(mut e.body, " = load <2 x double>, ptr ")
-    irb.push_tval(mut e.body, szr)
-    rt.buf_push_str(mut e.body, "\n  ")
-    irb.push_tval(mut e.body, lzi)
-    rt.buf_push_str(mut e.body, " = load <2 x double>, ptr ")
-    irb.push_tval(mut e.body, szi)
-    rt.buf_push_str(mut e.body, "\n  ")
-    irb.push_tval(mut e.body, lact)
-    rt.buf_push_str(mut e.body, " = load <2 x i64>, ptr ")
-    irb.push_tval(mut e.body, sact)
-    rt.buf_push_str(mut e.body, "\n  ")
-    irb.push_tval(mut e.body, lit)
-    rt.buf_push_str(mut e.body, " = load <2 x i64>, ptr ")
-    irb.push_tval(mut e.body, sit)
-    rt.buf_push_str(mut e.body, "\n")
-    rt.ibuf_push(mut vals, vcr)
-    rt.ibuf_push(mut vals, lzr)
-    rt.ibuf_push(mut vals, lzi)
-    rt.ibuf_push(mut vals, 0)
-    rt.ibuf_push(mut vals, 0)
-    if inv_sid >= 0 { rt.ibuf_push(mut vals, v_inv) }
-    let v_zr2 = emit_v2f64_expr(mut e, a, rt.ibuf_get(a.nc, ws0), vnames, vals)
-    let v_zi2 = emit_v2f64_expr(mut e, a, rt.ibuf_get(a.nc, ws1), vnames, vals)
-    rt.ibuf_set(mut vals, 3, v_zr2)
-    rt.ibuf_set(mut vals, 4, v_zi2)
-    let v_bl = emit_v2f64_expr(mut e, a, rt.ibuf_get(a.nb, br_cond), vnames, vals)
-    let v_br = emit_v2f64_expr(mut e, a, rt.ibuf_get(a.nc, br_cond), vnames, vals)
-    let v_cmp = irb.fresh_tmp(mut e)
-    let v_msk = irb.fresh_tmp(mut e)
-    let v_nact = irb.fresh_tmp(mut e)
-    let v_nit = irb.fresh_tmp(mut e)
-    rt.buf_push_str(mut e.body, "  ")
-    irb.push_tval(mut e.body, v_cmp)
-    rt.buf_push_str(mut e.body, " = fcmp ole <2 x double> ")
-    irb.push_tval(mut e.body, v_bl)
-    rt.buf_push_str(mut e.body, ", ")
-    irb.push_tval(mut e.body, v_br)
-    rt.buf_push_str(mut e.body, "\n  ")
-    irb.push_tval(mut e.body, v_msk)
-    rt.buf_push_str(mut e.body, " = sext <2 x i1> ")
-    irb.push_tval(mut e.body, v_cmp)
-    rt.buf_push_str(mut e.body, " to <2 x i64>\n  ")
-    irb.push_tval(mut e.body, v_nact)
-    rt.buf_push_str(mut e.body, " = and <2 x i64> ")
-    irb.push_tval(mut e.body, lact)
-    rt.buf_push_str(mut e.body, ", ")
-    irb.push_tval(mut e.body, v_msk)
-    rt.buf_push_str(mut e.body, "\n  ")
-    irb.push_tval(mut e.body, v_nit)
-    rt.buf_push_str(mut e.body, " = sub <2 x i64> ")
-    irb.push_tval(mut e.body, lit)
-    rt.buf_push_str(mut e.body, ", ")
-    irb.push_tval(mut e.body, v_nact)
-    rt.buf_push_str(mut e.body, "\n")
-    let v_nzi = emit_v2f64_expr(mut e, a, rt.ibuf_get(a.nb, ws3), vnames, vals)
-    let v_nzr = emit_v2f64_expr(mut e, a, rt.ibuf_get(a.nb, ws4), vnames, vals)
-    rt.ibuf_free(mut vals)
-    rt.buf_push_str(mut e.body, "  store <2 x i64> ")
-    irb.push_tval(mut e.body, v_nact)
-    rt.buf_push_str(mut e.body, ", ptr ")
-    irb.push_tval(mut e.body, sact)
-    rt.buf_push_str(mut e.body, "\n  store <2 x i64> ")
-    irb.push_tval(mut e.body, v_nit)
-    rt.buf_push_str(mut e.body, ", ptr ")
-    irb.push_tval(mut e.body, sit)
-    rt.buf_push_str(mut e.body, "\n  store <2 x double> ")
-    irb.push_tval(mut e.body, v_nzr)
-    rt.buf_push_str(mut e.body, ", ptr ")
-    irb.push_tval(mut e.body, szr)
-    rt.buf_push_str(mut e.body, "\n  store <2 x double> ")
-    irb.push_tval(mut e.body, v_nzi)
-    rt.buf_push_str(mut e.body, ", ptr ")
-    irb.push_tval(mut e.body, szi)
-    rt.buf_push_str(mut e.body, "\n")
-    v_nact
+  var vals = rt.ibuf_new(8)
+  let lzr = irb.fresh_tmp(mut e)
+  let lzi = irb.fresh_tmp(mut e)
+  let lact = irb.fresh_tmp(mut e)
+  let lit = irb.fresh_tmp(mut e)
+  rt.buf_push_str(mut e.body, "  ")
+  irb.push_tval(mut e.body, lzr)
+  rt.buf_push_str(mut e.body, " = load <2 x double>, ptr ")
+  irb.push_tval(mut e.body, szr)
+  rt.buf_push_str(mut e.body, "\n  ")
+  irb.push_tval(mut e.body, lzi)
+  rt.buf_push_str(mut e.body, " = load <2 x double>, ptr ")
+  irb.push_tval(mut e.body, szi)
+  rt.buf_push_str(mut e.body, "\n  ")
+  irb.push_tval(mut e.body, lact)
+  rt.buf_push_str(mut e.body, " = load <2 x i64>, ptr ")
+  irb.push_tval(mut e.body, sact)
+  rt.buf_push_str(mut e.body, "\n  ")
+  irb.push_tval(mut e.body, lit)
+  rt.buf_push_str(mut e.body, " = load <2 x i64>, ptr ")
+  irb.push_tval(mut e.body, sit)
+  rt.buf_push_str(mut e.body, "\n")
+  rt.ibuf_push(mut vals, vcr)
+  rt.ibuf_push(mut vals, lzr)
+  rt.ibuf_push(mut vals, lzi)
+  rt.ibuf_push(mut vals, 0)
+  rt.ibuf_push(mut vals, 0)
+  if inv_sid >= 0 { rt.ibuf_push(mut vals, v_inv) }
+  let v_zr2 = emit_v2f64_expr(mut e, a, rt.ibuf_get(a.nc, ws0), vnames, vals)
+  let v_zi2 = emit_v2f64_expr(mut e, a, rt.ibuf_get(a.nc, ws1), vnames, vals)
+  rt.ibuf_set(mut vals, 3, v_zr2)
+  rt.ibuf_set(mut vals, 4, v_zi2)
+  let v_bl = emit_v2f64_expr(mut e, a, rt.ibuf_get(a.nb, br_cond), vnames, vals)
+  let v_br = emit_v2f64_expr(mut e, a, rt.ibuf_get(a.nc, br_cond), vnames, vals)
+  let v_cmp = irb.fresh_tmp(mut e)
+  let v_msk = irb.fresh_tmp(mut e)
+  let v_nact = irb.fresh_tmp(mut e)
+  let v_nit = irb.fresh_tmp(mut e)
+  rt.buf_push_str(mut e.body, "  ")
+  irb.push_tval(mut e.body, v_cmp)
+  rt.buf_push_str(mut e.body, " = fcmp ole <2 x double> ")
+  irb.push_tval(mut e.body, v_bl)
+  rt.buf_push_str(mut e.body, ", ")
+  irb.push_tval(mut e.body, v_br)
+  rt.buf_push_str(mut e.body, "\n  ")
+  irb.push_tval(mut e.body, v_msk)
+  rt.buf_push_str(mut e.body, " = sext <2 x i1> ")
+  irb.push_tval(mut e.body, v_cmp)
+  rt.buf_push_str(mut e.body, " to <2 x i64>\n  ")
+  irb.push_tval(mut e.body, v_nact)
+  rt.buf_push_str(mut e.body, " = and <2 x i64> ")
+  irb.push_tval(mut e.body, lact)
+  rt.buf_push_str(mut e.body, ", ")
+  irb.push_tval(mut e.body, v_msk)
+  rt.buf_push_str(mut e.body, "\n  ")
+  irb.push_tval(mut e.body, v_nit)
+  rt.buf_push_str(mut e.body, " = sub <2 x i64> ")
+  irb.push_tval(mut e.body, lit)
+  rt.buf_push_str(mut e.body, ", ")
+  irb.push_tval(mut e.body, v_nact)
+  rt.buf_push_str(mut e.body, "\n")
+  let v_nzi = emit_v2f64_expr(mut e, a, rt.ibuf_get(a.nb, ws3), vnames, vals)
+  let v_nzr = emit_v2f64_expr(mut e, a, rt.ibuf_get(a.nb, ws4), vnames, vals)
+  rt.ibuf_free(mut vals)
+  rt.buf_push_str(mut e.body, "  store <2 x i64> ")
+  irb.push_tval(mut e.body, v_nact)
+  rt.buf_push_str(mut e.body, ", ptr ")
+  irb.push_tval(mut e.body, sact)
+  rt.buf_push_str(mut e.body, "\n  store <2 x i64> ")
+  irb.push_tval(mut e.body, v_nit)
+  rt.buf_push_str(mut e.body, ", ptr ")
+  irb.push_tval(mut e.body, sit)
+  rt.buf_push_str(mut e.body, "\n  store <2 x double> ")
+  irb.push_tval(mut e.body, v_nzr)
+  rt.buf_push_str(mut e.body, ", ptr ")
+  irb.push_tval(mut e.body, szr)
+  rt.buf_push_str(mut e.body, "\n  store <2 x double> ")
+  irb.push_tval(mut e.body, v_nzi)
+  rt.buf_push_str(mut e.body, ", ptr ")
+  irb.push_tval(mut e.body, szi)
+  rt.buf_push_str(mut e.body, "\n")
+  v_nact
 }
 fn is_pure_f64_vec_expr(a: ast.Ast, nid: i64, vnames: RtI64Buf, depth: i64) -> bool with ffi {
-    if nid < 0 || nid >= a.nk.len || depth > 16 { return false }
-    let k = rt.ibuf_get(a.nk, nid)
-    let ty = rt.ibuf_get(a.ntype, nid)
-    if k == ast.nk_float() { return ty == ast.ty_f64() }
-    if k == ast.nk_var() {
-        return ty == ast.ty_f64() && v2_find_slot(vnames, rt.ibuf_get(a.na, nid)) >= 0
+  if nid < 0 || nid >= a.nk.len || depth > 16 { return false }
+  let k = rt.ibuf_get(a.nk, nid)
+  let ty = rt.ibuf_get(a.ntype, nid)
+  if k == ast.nk_float() { return ty == ast.ty_f64() }
+  if k == ast.nk_var() { return ty == ast.ty_f64() && v2_find_slot(vnames, rt.ibuf_get(a.na, nid)) >= 0 }
+  if k == ast.nk_unary() && rt.ibuf_get(a.na, nid) == ast.uop_neg() {
+    return ty == ast.ty_f64() && is_pure_f64_vec_expr(a, rt.ibuf_get(a.nb, nid), vnames, depth + 1)
+  }
+  if k == ast.nk_binary() {
+    let op = rt.ibuf_get(a.na, nid)
+    if op == ast.bop_add() || op == ast.bop_sub() || op == ast.bop_mul() {
+      return ty == ast.ty_f64()
+        && is_pure_f64_vec_expr(a, rt.ibuf_get(a.nb, nid), vnames, depth + 1)
+        && is_pure_f64_vec_expr(a, rt.ibuf_get(a.nc, nid), vnames, depth + 1)
     }
-    if k == ast.nk_unary() && rt.ibuf_get(a.na, nid) == ast.uop_neg() {
-        return ty == ast.ty_f64() && is_pure_f64_vec_expr(a, rt.ibuf_get(a.nb, nid), vnames, depth + 1)
-    }
-    if k == ast.nk_binary() {
-        let op = rt.ibuf_get(a.na, nid)
-        if op == ast.bop_add() || op == ast.bop_sub() || op == ast.bop_mul() {
-            return ty == ast.ty_f64()
-                && is_pure_f64_vec_expr(a, rt.ibuf_get(a.nb, nid), vnames, depth + 1)
-                && is_pure_f64_vec_expr(a, rt.ibuf_get(a.nc, nid), vnames, depth + 1)
-        }
-    }
-    false
+  }
+  false
 }
 fn node_uses_var(a: ast.Ast, nid: i64, vsid: i64, depth: i64) -> bool with ffi {
-    if nid < 0 || nid >= a.nk.len || vsid < 0 { return false }
-    if depth > 64 { return true }
-    let k = rt.ibuf_get(a.nk, nid)
-    if k == ast.nk_var() { return rt.ibuf_get(a.na, nid) == vsid }
-    if k == ast.nk_int() || k == ast.nk_float() || k == ast.nk_bool() || k == ast.nk_str() { return false }
-    let fa = rt.ibuf_get(a.na, nid)
-    let fb = rt.ibuf_get(a.nb, nid)
-    let fc = rt.ibuf_get(a.nc, nid)
-    let fd = rt.ibuf_get(a.nd, nid)
-    if k == ast.nk_unary() { return node_uses_var(a, fb, vsid, depth + 1) }
-    if k == ast.nk_binary() {
-        return node_uses_var(a, fb, vsid, depth + 1) || node_uses_var(a, fc, vsid, depth + 1)
+  if nid < 0 || nid >= a.nk.len || vsid < 0 { return false }
+  if depth > 64 { return true }
+  let k = rt.ibuf_get(a.nk, nid)
+  if k == ast.nk_var() { return rt.ibuf_get(a.na, nid) == vsid }
+  if k == ast.nk_int() || k == ast.nk_float() || k == ast.nk_bool() || k == ast.nk_str() { return false }
+  let fa = rt.ibuf_get(a.na, nid)
+  let fb = rt.ibuf_get(a.nb, nid)
+  let fc = rt.ibuf_get(a.nc, nid)
+  let fd = rt.ibuf_get(a.nd, nid)
+  if k == ast.nk_unary() { return node_uses_var(a, fb, vsid, depth + 1) }
+  if k == ast.nk_binary() { return node_uses_var(a, fb, vsid, depth + 1) || node_uses_var(a, fc, vsid, depth + 1) }
+  if k == ast.nk_cast() || k == ast.nk_field() || k == ast.nk_expr_stmt() || k == ast.nk_return() || k == ast.nk_try() || k == ast.nk_assert() {
+    return node_uses_var(a, fa, vsid, depth + 1)
+  }
+  if k == ast.nk_let() { return node_uses_var(a, fc, vsid, depth + 1) }
+  if k == ast.nk_assign() || k == ast.nk_while() { return node_uses_var(a, fa, vsid, depth + 1) || node_uses_var(a, fb, vsid, depth + 1) }
+  if k == ast.nk_index() {
+    if node_uses_var(a, fa, vsid, depth + 1) || node_uses_var(a, fb, vsid, depth + 1) { return true }
+    return fd != 0 && node_uses_var(a, fc, vsid, depth + 1)
+  }
+  if k == ast.nk_slice() || k == ast.nk_if() {
+    return node_uses_var(a, fa, vsid, depth + 1)
+      || node_uses_var(a, fb, vsid, depth + 1)
+      || node_uses_var(a, fc, vsid, depth + 1)
+  }
+  if k == ast.nk_for() || k == ast.nk_par_for() {
+    return node_uses_var(a, fb, vsid, depth + 1)
+      || node_uses_var(a, fc, vsid, depth + 1)
+      || node_uses_var(a, fd, vsid, depth + 1)
+  }
+  if k == ast.nk_block() {
+    var i: i64 = 0
+    while i < fb {
+      if node_uses_var(a, rt.ibuf_get(a.list_items, fa + i), vsid, depth + 1) { return true }
+      i = i + 1
     }
-    if k == ast.nk_cast() || k == ast.nk_field() || k == ast.nk_expr_stmt() || k == ast.nk_return() || k == ast.nk_try() || k == ast.nk_assert() {
-        return node_uses_var(a, fa, vsid, depth + 1)
+    return node_uses_var(a, fc, vsid, depth + 1)
+  }
+  if k == ast.nk_call() {
+    var i: i64 = 0
+    while i < fc {
+      if node_uses_var(a, rt.ibuf_get(a.list_items, fb + i * 2 + 1), vsid, depth + 1) { return true }
+      i = i + 1
     }
-    if k == ast.nk_let() { return node_uses_var(a, fc, vsid, depth + 1) }
-    if k == ast.nk_assign() || k == ast.nk_while() {
-        return node_uses_var(a, fa, vsid, depth + 1) || node_uses_var(a, fb, vsid, depth + 1)
+    return false
+  }
+  if k == ast.nk_method_call() {
+    if node_uses_var(a, fa, vsid, depth + 1) { return true }
+    var i: i64 = 0
+    while i < fd {
+      if node_uses_var(a, rt.ibuf_get(a.list_items, fc + i * 2 + 1), vsid, depth + 1) { return true }
+      i = i + 1
     }
-    if k == ast.nk_index() {
-        if node_uses_var(a, fa, vsid, depth + 1) || node_uses_var(a, fb, vsid, depth + 1) { return true }
-        return fd != 0 && node_uses_var(a, fc, vsid, depth + 1)
+    return false
+  }
+  if k == ast.nk_struct_lit() {
+    var i: i64 = 0
+    while i < fc {
+      if node_uses_var(a, rt.ibuf_get(a.list_items, fb + i * 2 + 1), vsid, depth + 1) { return true }
+      i = i + 1
     }
-    if k == ast.nk_slice() || k == ast.nk_if() {
-        return node_uses_var(a, fa, vsid, depth + 1)
-            || node_uses_var(a, fb, vsid, depth + 1)
-            || node_uses_var(a, fc, vsid, depth + 1)
-    }
-    if k == ast.nk_for() || k == ast.nk_par_for() {
-        return node_uses_var(a, fb, vsid, depth + 1)
-            || node_uses_var(a, fc, vsid, depth + 1)
-            || node_uses_var(a, fd, vsid, depth + 1)
-    }
-    if k == ast.nk_block() {
-        var i: i64 = 0
-        while i < fb {
-            if node_uses_var(a, rt.ibuf_get(a.list_items, fa + i), vsid, depth + 1) { return true }
-            i = i + 1
-        }
-        return node_uses_var(a, fc, vsid, depth + 1)
-    }
-    if k == ast.nk_call() {
-        var i: i64 = 0
-        while i < fc {
-            if node_uses_var(a, rt.ibuf_get(a.list_items, fb + i * 2 + 1), vsid, depth + 1) { return true }
-            i = i + 1
-        }
-        return false
-    }
-    if k == ast.nk_method_call() {
-        if node_uses_var(a, fa, vsid, depth + 1) { return true }
-        var i: i64 = 0
-        while i < fd {
-            if node_uses_var(a, rt.ibuf_get(a.list_items, fc + i * 2 + 1), vsid, depth + 1) { return true }
-            i = i + 1
-        }
-        return false
-    }
-    if k == ast.nk_struct_lit() {
-        var i: i64 = 0
-        while i < fc {
-            if node_uses_var(a, rt.ibuf_get(a.list_items, fb + i * 2 + 1), vsid, depth + 1) { return true }
-            i = i + 1
-        }
-        return false
-    }
-    if k == ast.nk_ptr_static() {
-        return node_uses_var(a, fc, vsid, depth + 1)
-    }
-    true
+    return false
+  }
+  if k == ast.nk_ptr_static() { return node_uses_var(a, fc, vsid, depth + 1) }
+  true
 }
 fn expr_is_owned_rvalue(a: ast.Ast, nid: i64) -> bool with ffi {
-    if nid < 0 { return false }
-    let k = rt.ibuf_get(a.nk, nid)
-    k == ast.nk_call() || k == ast.nk_struct_lit() || k == ast.nk_ptr_static()
+  if nid < 0 { return false }
+  let k = rt.ibuf_get(a.nk, nid)
+  k == ast.nk_call() || k == ast.nk_struct_lit() || k == ast.nk_ptr_static()
 }
 fn ty_may_alias_heap(a: ast.Ast, ty: i64) -> bool with ffi {
-    if irb.ty_needs_drop(a, ty) || ast.ty_is_slice(a, ty) || ast.ty_is_ptr(a, ty) || ast.ty_is_enum(a, ty) {
-        return true
+  if irb.ty_needs_drop(a, ty) || ast.ty_is_slice(a, ty) || ast.ty_is_ptr(a, ty) || ast.ty_is_enum(a, ty) { return true }
+  if ast.ty_is_struct(a, ty) {
+    let st_id = rt.ibuf_get(a.ty_elem, ty)
+    if st_id >= 0 && st_id < a.st_name.len {
+      let flen = rt.ibuf_get(a.st_flen, st_id)
+      var i: i64 = 0
+      while i < flen {
+        if ty_may_alias_heap(a, ast.ast_struct_field_ty(a, st_id, i)) { return true }
+        i = i + 1
+      }
     }
-    if ast.ty_is_struct(a, ty) {
-        let st_id = rt.ibuf_get(a.ty_elem, ty)
-        if st_id >= 0 && st_id < a.st_name.len {
-            let flen = rt.ibuf_get(a.st_flen, st_id)
-            var i: i64 = 0
-            while i < flen {
-                if ty_may_alias_heap(a, ast.ast_struct_field_ty(a, st_id, i)) { return true }
-                i = i + 1
-            }
-        }
-    }
-    false
+  }
+  false
 }
 fn fn_param_may_escape_to_ret(a: ast.Ast, nid: i64, psid: i64, in_tail: bool, depth: i64) -> bool with ffi {
-    if nid < 0 || !node_uses_var(a, nid, psid, 0) { return false }
-    if depth > 48 { return true }
-    let k = rt.ibuf_get(a.nk, nid)
-    let fa = rt.ibuf_get(a.na, nid)
-    let fb = rt.ibuf_get(a.nb, nid)
-    let fc = rt.ibuf_get(a.nc, nid)
-    let fd = rt.ibuf_get(a.nd, nid)
-    if k == ast.nk_block() {
-        var i: i64 = 0
-        while i < fb {
-            if fn_param_may_escape_to_ret(a, rt.ibuf_get(a.list_items, fa + i), psid, false, depth + 1) { return true }
-            i = i + 1
-        }
-        return fn_param_may_escape_to_ret(a, fc, psid, in_tail, depth + 1)
+  if nid < 0 || !node_uses_var(a, nid, psid, 0) { return false }
+  if depth > 48 { return true }
+  let k = rt.ibuf_get(a.nk, nid)
+  let fa = rt.ibuf_get(a.na, nid)
+  let fb = rt.ibuf_get(a.nb, nid)
+  let fc = rt.ibuf_get(a.nc, nid)
+  let fd = rt.ibuf_get(a.nd, nid)
+  if k == ast.nk_block() {
+    var i: i64 = 0
+    while i < fb {
+      if fn_param_may_escape_to_ret(a, rt.ibuf_get(a.list_items, fa + i), psid, false, depth + 1) { return true }
+      i = i + 1
     }
-    if k == ast.nk_if() {
-        return fn_param_may_escape_to_ret(a, fa, psid, false, depth + 1)
-            || fn_param_may_escape_to_ret(a, fb, psid, in_tail, depth + 1)
-            || fn_param_may_escape_to_ret(a, fc, psid, in_tail, depth + 1)
+    return fn_param_may_escape_to_ret(a, fc, psid, in_tail, depth + 1)
+  }
+  if k == ast.nk_if() {
+    return fn_param_may_escape_to_ret(a, fa, psid, false, depth + 1)
+      || fn_param_may_escape_to_ret(a, fb, psid, in_tail, depth + 1)
+      || fn_param_may_escape_to_ret(a, fc, psid, in_tail, depth + 1)
+  }
+  if in_tail { return true }
+  if k == ast.nk_var() { return false }
+  if k == ast.nk_while() {
+    return fn_param_may_escape_to_ret(a, fa, psid, false, depth + 1)
+      || fn_param_may_escape_to_ret(a, fb, psid, false, depth + 1)
+  }
+  if k == ast.nk_for() || k == ast.nk_par_for() {
+    return fn_param_may_escape_to_ret(a, fb, psid, false, depth + 1)
+      || fn_param_may_escape_to_ret(a, fc, psid, false, depth + 1)
+      || fn_param_may_escape_to_ret(a, fd, psid, false, depth + 1)
+  }
+  if k == ast.nk_let() {
+    if ty_may_alias_heap(a, fb) { return true }
+    return fn_param_may_escape_to_ret(a, fc, psid, false, depth + 1)
+  }
+  if k == ast.nk_assign() {
+    if ty_may_alias_heap(a, rt.ibuf_get(a.ntype, fa)) { return true }
+    return fn_param_may_escape_to_ret(a, fa, psid, false, depth + 1)
+      || fn_param_may_escape_to_ret(a, fb, psid, false, depth + 1)
+  }
+  if k == ast.nk_expr_stmt() || k == ast.nk_cast() || k == ast.nk_field() || k == ast.nk_assert() {
+    return fn_param_may_escape_to_ret(a, fa, psid, false, depth + 1)
+  }
+  if k == ast.nk_unary() { return fn_param_may_escape_to_ret(a, fb, psid, false, depth + 1) }
+  if k == ast.nk_binary() {
+    return fn_param_may_escape_to_ret(a, fb, psid, false, depth + 1)
+      || fn_param_may_escape_to_ret(a, fc, psid, false, depth + 1)
+  }
+  if k == ast.nk_index() {
+    if ty_may_alias_heap(a, rt.ibuf_get(a.ntype, nid)) { return true }
+    if fn_param_may_escape_to_ret(a, fa, psid, false, depth + 1)
+      || fn_param_may_escape_to_ret(a, fb, psid, false, depth + 1) { return true }
+    return fd != 0 && fn_param_may_escape_to_ret(a, fc, psid, false, depth + 1)
+  }
+  if k == ast.nk_call() {
+    if fd != ast.ck_fn() { return true }
+    if ty_may_alias_heap(a, rt.ibuf_get(a.fn_ret, fa)) { return true }
+    let cps = rt.ibuf_get(a.fn_pstart, fa)
+    var ci: i64 = 0
+    while ci < fc {
+      if rt.ibuf_get(a.param_items, cps + ci * 3 + 2) != 0 { return true }
+      if fn_param_may_escape_to_ret(a, rt.ibuf_get(a.list_items, fb + ci * 2 + 1), psid, false, depth + 1) { return true }
+      ci = ci + 1
     }
-    if in_tail { return true }
-    if k == ast.nk_var() { return false }
-    if k == ast.nk_while() {
-        return fn_param_may_escape_to_ret(a, fa, psid, false, depth + 1)
-            || fn_param_may_escape_to_ret(a, fb, psid, false, depth + 1)
+    return false
+  }
+  if k == ast.nk_ptr_static() {
+    if fb == ast.pso_from_addr() || fb == ast.pso_cast() { return true }
+    return fn_param_may_escape_to_ret(a, fc, psid, false, depth + 1)
+  }
+  if k == ast.nk_method_call() {
+    let ok = tok.str_eq_cstr(a.pool, fb, "len".as_ptr())
+      || tok.str_eq_cstr(a.pool, fb, "cap".as_ptr())
+      || tok.str_eq_cstr(a.pool, fb, "is_empty".as_ptr())
+      || (tok.str_eq_cstr(a.pool, fb, "get".as_ptr()) && !ty_may_alias_heap(a, rt.ibuf_get(a.ntype, nid)))
+    if !ok { return true }
+    if fn_param_may_escape_to_ret(a, fa, psid, false, depth + 1) { return true }
+    var mi: i64 = 0
+    while mi < fd {
+      if fn_param_may_escape_to_ret(a, rt.ibuf_get(a.list_items, fc + mi * 2 + 1), psid, false, depth + 1) { return true }
+      mi = mi + 1
     }
-    if k == ast.nk_for() || k == ast.nk_par_for() {
-        return fn_param_may_escape_to_ret(a, fb, psid, false, depth + 1)
-            || fn_param_may_escape_to_ret(a, fc, psid, false, depth + 1)
-            || fn_param_may_escape_to_ret(a, fd, psid, false, depth + 1)
-    }
-    if k == ast.nk_let() {
-        if ty_may_alias_heap(a, fb) { return true }
-        return fn_param_may_escape_to_ret(a, fc, psid, false, depth + 1)
-    }
-    if k == ast.nk_assign() {
-        if ty_may_alias_heap(a, rt.ibuf_get(a.ntype, fa)) { return true }
-        return fn_param_may_escape_to_ret(a, fa, psid, false, depth + 1)
-            || fn_param_may_escape_to_ret(a, fb, psid, false, depth + 1)
-    }
-    if k == ast.nk_expr_stmt() || k == ast.nk_cast() || k == ast.nk_field() || k == ast.nk_assert() {
-        return fn_param_may_escape_to_ret(a, fa, psid, false, depth + 1)
-    }
-    if k == ast.nk_unary() { return fn_param_may_escape_to_ret(a, fb, psid, false, depth + 1) }
-    if k == ast.nk_binary() {
-        return fn_param_may_escape_to_ret(a, fb, psid, false, depth + 1)
-            || fn_param_may_escape_to_ret(a, fc, psid, false, depth + 1)
-    }
-    if k == ast.nk_index() {
-        if ty_may_alias_heap(a, rt.ibuf_get(a.ntype, nid)) { return true }
-        if fn_param_may_escape_to_ret(a, fa, psid, false, depth + 1)
-            || fn_param_may_escape_to_ret(a, fb, psid, false, depth + 1) { return true }
-        return fd != 0 && fn_param_may_escape_to_ret(a, fc, psid, false, depth + 1)
-    }
-    if k == ast.nk_call() {
-        if fd != ast.ck_fn() { return true }
-        if ty_may_alias_heap(a, rt.ibuf_get(a.fn_ret, fa)) { return true }
-        let cps = rt.ibuf_get(a.fn_pstart, fa)
-        var ci: i64 = 0
-        while ci < fc {
-            if rt.ibuf_get(a.param_items, cps + ci * 3 + 2) != 0 { return true }
-            if fn_param_may_escape_to_ret(a, rt.ibuf_get(a.list_items, fb + ci * 2 + 1), psid, false, depth + 1) { return true }
-            ci = ci + 1
-        }
-        return false
-    }
-    if k == ast.nk_ptr_static() {
-        if fb == ast.pso_from_addr() || fb == ast.pso_cast() { return true }
-        return fn_param_may_escape_to_ret(a, fc, psid, false, depth + 1)
-    }
-    if k == ast.nk_method_call() {
-        let ok = tok.str_eq_cstr(a.pool, fb, "len".as_ptr())
-            || tok.str_eq_cstr(a.pool, fb, "cap".as_ptr())
-            || tok.str_eq_cstr(a.pool, fb, "is_empty".as_ptr())
-            || (tok.str_eq_cstr(a.pool, fb, "get".as_ptr()) && !ty_may_alias_heap(a, rt.ibuf_get(a.ntype, nid)))
-        if !ok { return true }
-        if fn_param_may_escape_to_ret(a, fa, psid, false, depth + 1) { return true }
-        var mi: i64 = 0
-        while mi < fd {
-            if fn_param_may_escape_to_ret(a, rt.ibuf_get(a.list_items, fc + mi * 2 + 1), psid, false, depth + 1) { return true }
-            mi = mi + 1
-        }
-        return false
-    }
-    true
+    return false
+  }
+  true
 }
 fn can_drop_call_rvalue_arg(a: ast.Ast, rid: i64, pstart: i64, arg_idx: i64, ret_ty: i64) -> bool with ffi {
-    if !ty_may_alias_heap(a, ret_ty) { return true }
-    if ast.ty_is_slice(a, ret_ty) || ast.ty_is_ptr(a, ret_ty) { return false }
-    if rid < 0 || rid >= a.fn_body.len { return false }
-    let fbody = rt.ibuf_get(a.fn_body, rid)
-    if fbody < 0 { return false }
-    let psid = rt.ibuf_get(a.param_items, pstart + arg_idx * 3)
-    !fn_param_may_escape_to_ret(a, fbody, psid, true, 0)
+  if !ty_may_alias_heap(a, ret_ty) { return true }
+  if ast.ty_is_slice(a, ret_ty) || ast.ty_is_ptr(a, ret_ty) { return false }
+  if rid < 0 || rid >= a.fn_body.len { return false }
+  let fbody = rt.ibuf_get(a.fn_body, rid)
+  if fbody < 0 { return false }
+  let psid = rt.ibuf_get(a.param_items, pstart + arg_idx * 3)
+  !fn_param_may_escape_to_ret(a, fbody, psid, true, 0)
 }
 fn stmt_may_borrow_vec(a: ast.Ast, st: i64) -> bool with ffi {
-    if st < 0 || rt.ibuf_get(a.nk, st) != ast.nk_let() { return false }
-    let lty = rt.ibuf_get(a.nb, st)
-    ast.ty_is_slice(a, lty) || ast.ty_is_ptr(a, lty) || ast.ty_is_struct(a, lty) || ast.ty_is_enum(a, lty)
+  if st < 0 || rt.ibuf_get(a.nk, st) != ast.nk_let() { return false }
+  let lty = rt.ibuf_get(a.nb, st)
+  ast.ty_is_slice(a, lty) || ast.ty_is_ptr(a, lty) || ast.ty_is_struct(a, lty) || ast.ty_is_enum(a, lty)
 }
 fn emit_for_simd_f64_escape_vec(
-    mut e: irb.Emitter,
-    a: ast.Ast,
-    ws0: i64, ws1: i64, br_cond: i64, ws3: i64, ws4: i64,
-    vnames: RtI64Buf,
-    sv: i64, ev: i64, scale_v: i64, off_v: i64, max_it_v: i64,
-    zr0_s: i64, zi0_s: i64,
-    inv_sid: i64, inv_slot: i64,
-    acc_slot: i64,
-    t_cond_bb: i64,
+  mut e: irb.Emitter,
+  a: ast.Ast,
+  ws0: i64, ws1: i64, br_cond: i64, ws3: i64, ws4: i64,
+  vnames: RtI64Buf,
+  sv: i64, ev: i64, scale_v: i64, off_v: i64, max_it_v: i64,
+  zr0_s: i64, zi0_s: i64,
+  inv_sid: i64, inv_slot: i64,
+  acc_slot: i64,
+  t_cond_bb: i64,
 ) -> i64 with ffi {
-    let sc0 = irb.fresh_tmp(mut e)
-    let v_scale = irb.fresh_tmp(mut e)
-    let of0 = irb.fresh_tmp(mut e)
-    let v_off = irb.fresh_tmp(mut e)
-    let z0a = irb.fresh_tmp(mut e)
-    let v_zr0 = irb.fresh_tmp(mut e)
-    let z1a = irb.fresh_tmp(mut e)
-    let v_zi0 = irb.fresh_tmp(mut e)
+  let sc0 = irb.fresh_tmp(mut e)
+  let v_scale = irb.fresh_tmp(mut e)
+  let of0 = irb.fresh_tmp(mut e)
+  let v_off = irb.fresh_tmp(mut e)
+  let z0a = irb.fresh_tmp(mut e)
+  let v_zr0 = irb.fresh_tmp(mut e)
+  let z1a = irb.fresh_tmp(mut e)
+  let v_zi0 = irb.fresh_tmp(mut e)
+  rt.buf_push_str(mut e.body, "  ")
+  irb.push_tval(mut e.body, sc0)
+  rt.buf_push_str(mut e.body, " = insertelement <2 x double> poison, double ")
+  irb.push_tval(mut e.body, scale_v)
+  rt.buf_push_str(mut e.body, ", i32 0\n  ")
+  irb.push_tval(mut e.body, v_scale)
+  rt.buf_push_str(mut e.body, " = shufflevector <2 x double> ")
+  irb.push_tval(mut e.body, sc0)
+  rt.buf_push_str(mut e.body, ", <2 x double> poison, <2 x i32> zeroinitializer\n  ")
+  irb.push_tval(mut e.body, of0)
+  rt.buf_push_str(mut e.body, " = insertelement <2 x double> poison, double ")
+  irb.push_tval(mut e.body, off_v)
+  rt.buf_push_str(mut e.body, ", i32 0\n  ")
+  irb.push_tval(mut e.body, v_off)
+  rt.buf_push_str(mut e.body, " = shufflevector <2 x double> ")
+  irb.push_tval(mut e.body, of0)
+  rt.buf_push_str(mut e.body, ", <2 x double> poison, <2 x i32> zeroinitializer\n  ")
+  irb.push_tval(mut e.body, z0a)
+  rt.buf_push_str(mut e.body, " = insertelement <2 x double> poison, double ")
+  irb.push_tval(mut e.body, zr0_s)
+  rt.buf_push_str(mut e.body, ", i32 0\n  ")
+  irb.push_tval(mut e.body, v_zr0)
+  rt.buf_push_str(mut e.body, " = shufflevector <2 x double> ")
+  irb.push_tval(mut e.body, z0a)
+  rt.buf_push_str(mut e.body, ", <2 x double> poison, <2 x i32> zeroinitializer\n  ")
+  irb.push_tval(mut e.body, z1a)
+  rt.buf_push_str(mut e.body, " = insertelement <2 x double> poison, double ")
+  irb.push_tval(mut e.body, zi0_s)
+  rt.buf_push_str(mut e.body, ", i32 0\n  ")
+  irb.push_tval(mut e.body, v_zi0)
+  rt.buf_push_str(mut e.body, " = shufflevector <2 x double> ")
+  irb.push_tval(mut e.body, z1a)
+  rt.buf_push_str(mut e.body, ", <2 x double> poison, <2 x i32> zeroinitializer\n")
+  var v_inv: i64 = 0
+  if inv_sid >= 0 {
+    let inv_s = irb.emit_load_val(mut e, a, ast.ty_f64(), inv_slot)
+    let i0 = irb.fresh_tmp(mut e)
+    v_inv = irb.fresh_tmp(mut e)
     rt.buf_push_str(mut e.body, "  ")
-    irb.push_tval(mut e.body, sc0)
+    irb.push_tval(mut e.body, i0)
     rt.buf_push_str(mut e.body, " = insertelement <2 x double> poison, double ")
-    irb.push_tval(mut e.body, scale_v)
+    irb.push_tval(mut e.body, inv_s)
     rt.buf_push_str(mut e.body, ", i32 0\n  ")
-    irb.push_tval(mut e.body, v_scale)
+    irb.push_tval(mut e.body, v_inv)
     rt.buf_push_str(mut e.body, " = shufflevector <2 x double> ")
-    irb.push_tval(mut e.body, sc0)
-    rt.buf_push_str(mut e.body, ", <2 x double> poison, <2 x i32> zeroinitializer\n  ")
-    irb.push_tval(mut e.body, of0)
-    rt.buf_push_str(mut e.body, " = insertelement <2 x double> poison, double ")
-    irb.push_tval(mut e.body, off_v)
-    rt.buf_push_str(mut e.body, ", i32 0\n  ")
-    irb.push_tval(mut e.body, v_off)
-    rt.buf_push_str(mut e.body, " = shufflevector <2 x double> ")
-    irb.push_tval(mut e.body, of0)
-    rt.buf_push_str(mut e.body, ", <2 x double> poison, <2 x i32> zeroinitializer\n  ")
-    irb.push_tval(mut e.body, z0a)
-    rt.buf_push_str(mut e.body, " = insertelement <2 x double> poison, double ")
-    irb.push_tval(mut e.body, zr0_s)
-    rt.buf_push_str(mut e.body, ", i32 0\n  ")
-    irb.push_tval(mut e.body, v_zr0)
-    rt.buf_push_str(mut e.body, " = shufflevector <2 x double> ")
-    irb.push_tval(mut e.body, z0a)
-    rt.buf_push_str(mut e.body, ", <2 x double> poison, <2 x i32> zeroinitializer\n  ")
-    irb.push_tval(mut e.body, z1a)
-    rt.buf_push_str(mut e.body, " = insertelement <2 x double> poison, double ")
-    irb.push_tval(mut e.body, zi0_s)
-    rt.buf_push_str(mut e.body, ", i32 0\n  ")
-    irb.push_tval(mut e.body, v_zi0)
-    rt.buf_push_str(mut e.body, " = shufflevector <2 x double> ")
-    irb.push_tval(mut e.body, z1a)
+    irb.push_tval(mut e.body, i0)
     rt.buf_push_str(mut e.body, ", <2 x double> poison, <2 x i32> zeroinitializer\n")
-    var v_inv: i64 = 0
-    if inv_sid >= 0 {
-        let inv_s = irb.emit_load_val(mut e, a, ast.ty_f64(), inv_slot)
-        let i0 = irb.fresh_tmp(mut e)
-        v_inv = irb.fresh_tmp(mut e)
-        rt.buf_push_str(mut e.body, "  ")
-        irb.push_tval(mut e.body, i0)
-        rt.buf_push_str(mut e.body, " = insertelement <2 x double> poison, double ")
-        irb.push_tval(mut e.body, inv_s)
-        rt.buf_push_str(mut e.body, ", i32 0\n  ")
-        irb.push_tval(mut e.body, v_inv)
-        rt.buf_push_str(mut e.body, " = shufflevector <2 x double> ")
-        irb.push_tval(mut e.body, i0)
-        rt.buf_push_str(mut e.body, ", <2 x double> poison, <2 x i32> zeroinitializer\n")
-    }
-    let szr0 = irb.fresh_tmp(mut e); let szi0 = irb.fresh_tmp(mut e)
-    let szr1 = irb.fresh_tmp(mut e); let szi1 = irb.fresh_tmp(mut e)
-    let szr2 = irb.fresh_tmp(mut e); let szi2 = irb.fresh_tmp(mut e)
-    let szr3 = irb.fresh_tmp(mut e); let szi3 = irb.fresh_tmp(mut e)
-    let sact0 = irb.fresh_tmp(mut e); let sact1 = irb.fresh_tmp(mut e)
-    let sact2 = irb.fresh_tmp(mut e); let sact3 = irb.fresh_tmp(mut e)
-    let sit0 = irb.fresh_tmp(mut e); let sit1 = irb.fresh_tmp(mut e)
-    let sit2 = irb.fresh_tmp(mut e); let sit3 = irb.fresh_tmp(mut e)
-    let sw_it = irb.fresh_tmp(mut e)
-    rt.buf_push_str(mut e.entry, "  ")
-    irb.push_tval(mut e.entry, szr0); rt.buf_push_str(mut e.entry, " = alloca <2 x double>, align 16\n  ")
-    irb.push_tval(mut e.entry, szi0); rt.buf_push_str(mut e.entry, " = alloca <2 x double>, align 16\n  ")
-    irb.push_tval(mut e.entry, szr1); rt.buf_push_str(mut e.entry, " = alloca <2 x double>, align 16\n  ")
-    irb.push_tval(mut e.entry, szi1); rt.buf_push_str(mut e.entry, " = alloca <2 x double>, align 16\n  ")
-    irb.push_tval(mut e.entry, szr2); rt.buf_push_str(mut e.entry, " = alloca <2 x double>, align 16\n  ")
-    irb.push_tval(mut e.entry, szi2); rt.buf_push_str(mut e.entry, " = alloca <2 x double>, align 16\n  ")
-    irb.push_tval(mut e.entry, szr3); rt.buf_push_str(mut e.entry, " = alloca <2 x double>, align 16\n  ")
-    irb.push_tval(mut e.entry, szi3); rt.buf_push_str(mut e.entry, " = alloca <2 x double>, align 16\n  ")
-    irb.push_tval(mut e.entry, sact0); rt.buf_push_str(mut e.entry, " = alloca <2 x i64>, align 16\n  ")
-    irb.push_tval(mut e.entry, sact1); rt.buf_push_str(mut e.entry, " = alloca <2 x i64>, align 16\n  ")
-    irb.push_tval(mut e.entry, sact2); rt.buf_push_str(mut e.entry, " = alloca <2 x i64>, align 16\n  ")
-    irb.push_tval(mut e.entry, sact3); rt.buf_push_str(mut e.entry, " = alloca <2 x i64>, align 16\n  ")
-    irb.push_tval(mut e.entry, sit0); rt.buf_push_str(mut e.entry, " = alloca <2 x i64>, align 16\n  ")
-    irb.push_tval(mut e.entry, sit1); rt.buf_push_str(mut e.entry, " = alloca <2 x i64>, align 16\n  ")
-    irb.push_tval(mut e.entry, sit2); rt.buf_push_str(mut e.entry, " = alloca <2 x i64>, align 16\n  ")
-    irb.push_tval(mut e.entry, sit3); rt.buf_push_str(mut e.entry, " = alloca <2 x i64>, align 16\n  ")
-    irb.push_tval(mut e.entry, sw_it); rt.buf_push_str(mut e.entry, " = alloca i64, align 8\n")
-    let iv_slot = irb.emit_alloca(mut e, a, ast.ty_i64())
-    irb.emit_store_val(mut e, a, ast.ty_i64(), sv, iv_slot)
-    let v_cond_bb = irb.fresh_bb(mut e)
-    let v_body_bb = irb.fresh_bb(mut e)
-    let w4_cond_bb = irb.fresh_bb(mut e)
-    let w4_body_bb = irb.fresh_bb(mut e)
-    let w1_cond_bb = irb.fresh_bb(mut e)
-    let w1_body_bb = irb.fresh_bb(mut e)
-    let w_end_bb = irb.fresh_bb(mut e)
-    irb.em_br_raw(mut e, v_cond_bb)
-    irb.emit_bb(mut e, v_cond_bb)
-    let xcur = irb.emit_load_val(mut e, a, ast.ty_i64(), iv_slot)
-    let x_p8 = irb.fresh_tmp(mut e)
-    let v_ok = irb.fresh_tmp(mut e)
-    rt.buf_push_str(mut e.body, "  ")
-    irb.push_tval(mut e.body, x_p8)
-    rt.buf_push_str(mut e.body, " = add i64 ")
-    irb.push_tval(mut e.body, xcur)
-    rt.buf_push_str(mut e.body, ", 8\n  ")
-    irb.push_tval(mut e.body, v_ok)
-    rt.buf_push_str(mut e.body, " = icmp sle i64 ")
-    irb.push_tval(mut e.body, x_p8)
-    rt.buf_push_str(mut e.body, ", ")
-    irb.push_tval(mut e.body, ev)
-    rt.buf_push_str(mut e.body, "\n  br i1 ")
-    irb.push_tval(mut e.body, v_ok)
-    rt.buf_push_str(mut e.body, ", label %")
-    irb.push_bb_label(mut e.body, v_body_bb)
-    rt.buf_push_str(mut e.body, ", label %")
-    irb.push_bb_label(mut e.body, t_cond_bb)
-    rt.buf_push_str(mut e.body, "\n")
-    irb.emit_bb(mut e, v_body_bb)
-    let xf0 = irb.fresh_tmp(mut e); let vxa = irb.fresh_tmp(mut e); let vxb = irb.fresh_tmp(mut e)
-    let vx0 = irb.fresh_tmp(mut e); let vx1 = irb.fresh_tmp(mut e); let vx2 = irb.fresh_tmp(mut e); let vx3 = irb.fresh_tmp(mut e)
-    let m0 = irb.fresh_tmp(mut e); let vcr0 = irb.fresh_tmp(mut e)
-    let m1 = irb.fresh_tmp(mut e); let vcr1 = irb.fresh_tmp(mut e)
-    let m2 = irb.fresh_tmp(mut e); let vcr2 = irb.fresh_tmp(mut e)
-    let m3 = irb.fresh_tmp(mut e); let vcr3 = irb.fresh_tmp(mut e)
-    rt.buf_push_str(mut e.body, "  ")
-    irb.push_tval(mut e.body, xf0); rt.buf_push_str(mut e.body, " = sitofp i64 "); irb.push_tval(mut e.body, xcur); rt.buf_push_str(mut e.body, " to double\n  ")
-    irb.push_tval(mut e.body, vxa); rt.buf_push_str(mut e.body, " = insertelement <2 x double> poison, double "); irb.push_tval(mut e.body, xf0); rt.buf_push_str(mut e.body, ", i32 0\n  ")
-    irb.push_tval(mut e.body, vxb); rt.buf_push_str(mut e.body, " = shufflevector <2 x double> "); irb.push_tval(mut e.body, vxa); rt.buf_push_str(mut e.body, ", <2 x double> poison, <2 x i32> zeroinitializer\n  ")
-    irb.push_tval(mut e.body, vx0); rt.buf_push_str(mut e.body, " = fadd <2 x double> "); irb.push_tval(mut e.body, vxb); rt.buf_push_str(mut e.body, ", <double 0.0, double 1.0>\n  ")
-    irb.push_tval(mut e.body, vx1); rt.buf_push_str(mut e.body, " = fadd <2 x double> "); irb.push_tval(mut e.body, vxb); rt.buf_push_str(mut e.body, ", <double 2.0, double 3.0>\n  ")
-    irb.push_tval(mut e.body, vx2); rt.buf_push_str(mut e.body, " = fadd <2 x double> "); irb.push_tval(mut e.body, vxb); rt.buf_push_str(mut e.body, ", <double 4.0, double 5.0>\n  ")
-    irb.push_tval(mut e.body, vx3); rt.buf_push_str(mut e.body, " = fadd <2 x double> "); irb.push_tval(mut e.body, vxb); rt.buf_push_str(mut e.body, ", <double 6.0, double 7.0>\n  ")
-    irb.push_tval(mut e.body, m0); rt.buf_push_str(mut e.body, " = fmul <2 x double> "); irb.push_tval(mut e.body, vx0); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, v_scale); rt.buf_push_str(mut e.body, "\n  ")
-    irb.push_tval(mut e.body, vcr0); rt.buf_push_str(mut e.body, " = fsub <2 x double> "); irb.push_tval(mut e.body, m0); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, v_off); rt.buf_push_str(mut e.body, "\n  ")
-    irb.push_tval(mut e.body, m1); rt.buf_push_str(mut e.body, " = fmul <2 x double> "); irb.push_tval(mut e.body, vx1); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, v_scale); rt.buf_push_str(mut e.body, "\n  ")
-    irb.push_tval(mut e.body, vcr1); rt.buf_push_str(mut e.body, " = fsub <2 x double> "); irb.push_tval(mut e.body, m1); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, v_off); rt.buf_push_str(mut e.body, "\n  ")
-    irb.push_tval(mut e.body, m2); rt.buf_push_str(mut e.body, " = fmul <2 x double> "); irb.push_tval(mut e.body, vx2); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, v_scale); rt.buf_push_str(mut e.body, "\n  ")
-    irb.push_tval(mut e.body, vcr2); rt.buf_push_str(mut e.body, " = fsub <2 x double> "); irb.push_tval(mut e.body, m2); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, v_off); rt.buf_push_str(mut e.body, "\n  ")
-    irb.push_tval(mut e.body, m3); rt.buf_push_str(mut e.body, " = fmul <2 x double> "); irb.push_tval(mut e.body, vx3); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, v_scale); rt.buf_push_str(mut e.body, "\n  ")
-    irb.push_tval(mut e.body, vcr3); rt.buf_push_str(mut e.body, " = fsub <2 x double> "); irb.push_tval(mut e.body, m3); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, v_off); rt.buf_push_str(mut e.body, "\n")
-    rt.buf_push_str(mut e.body, "  store <2 x double> "); irb.push_tval(mut e.body, v_zr0); rt.buf_push_str(mut e.body, ", ptr "); irb.push_tval(mut e.body, szr0); rt.buf_push_str(mut e.body, "\n")
-    rt.buf_push_str(mut e.body, "  store <2 x double> "); irb.push_tval(mut e.body, v_zi0); rt.buf_push_str(mut e.body, ", ptr "); irb.push_tval(mut e.body, szi0); rt.buf_push_str(mut e.body, "\n")
-    rt.buf_push_str(mut e.body, "  store <2 x double> "); irb.push_tval(mut e.body, v_zr0); rt.buf_push_str(mut e.body, ", ptr "); irb.push_tval(mut e.body, szr1); rt.buf_push_str(mut e.body, "\n")
-    rt.buf_push_str(mut e.body, "  store <2 x double> "); irb.push_tval(mut e.body, v_zi0); rt.buf_push_str(mut e.body, ", ptr "); irb.push_tval(mut e.body, szi1); rt.buf_push_str(mut e.body, "\n")
-    rt.buf_push_str(mut e.body, "  store <2 x double> "); irb.push_tval(mut e.body, v_zr0); rt.buf_push_str(mut e.body, ", ptr "); irb.push_tval(mut e.body, szr2); rt.buf_push_str(mut e.body, "\n")
-    rt.buf_push_str(mut e.body, "  store <2 x double> "); irb.push_tval(mut e.body, v_zi0); rt.buf_push_str(mut e.body, ", ptr "); irb.push_tval(mut e.body, szi2); rt.buf_push_str(mut e.body, "\n")
-    rt.buf_push_str(mut e.body, "  store <2 x double> "); irb.push_tval(mut e.body, v_zr0); rt.buf_push_str(mut e.body, ", ptr "); irb.push_tval(mut e.body, szr3); rt.buf_push_str(mut e.body, "\n")
-    rt.buf_push_str(mut e.body, "  store <2 x double> "); irb.push_tval(mut e.body, v_zi0); rt.buf_push_str(mut e.body, ", ptr "); irb.push_tval(mut e.body, szi3); rt.buf_push_str(mut e.body, "\n")
-    rt.buf_push_str(mut e.body, "  store <2 x i64> <i64 -1, i64 -1>, ptr "); irb.push_tval(mut e.body, sact0); rt.buf_push_str(mut e.body, "\n")
-    rt.buf_push_str(mut e.body, "  store <2 x i64> <i64 -1, i64 -1>, ptr "); irb.push_tval(mut e.body, sact1); rt.buf_push_str(mut e.body, "\n")
-    rt.buf_push_str(mut e.body, "  store <2 x i64> <i64 -1, i64 -1>, ptr "); irb.push_tval(mut e.body, sact2); rt.buf_push_str(mut e.body, "\n")
-    rt.buf_push_str(mut e.body, "  store <2 x i64> <i64 -1, i64 -1>, ptr "); irb.push_tval(mut e.body, sact3); rt.buf_push_str(mut e.body, "\n")
-    rt.buf_push_str(mut e.body, "  store <2 x i64> zeroinitializer, ptr "); irb.push_tval(mut e.body, sit0); rt.buf_push_str(mut e.body, "\n")
-    rt.buf_push_str(mut e.body, "  store <2 x i64> zeroinitializer, ptr "); irb.push_tval(mut e.body, sit1); rt.buf_push_str(mut e.body, "\n")
-    rt.buf_push_str(mut e.body, "  store <2 x i64> zeroinitializer, ptr "); irb.push_tval(mut e.body, sit2); rt.buf_push_str(mut e.body, "\n")
-    rt.buf_push_str(mut e.body, "  store <2 x i64> zeroinitializer, ptr "); irb.push_tval(mut e.body, sit3); rt.buf_push_str(mut e.body, "\n")
-    rt.buf_push_str(mut e.body, "  store i64 0, ptr "); irb.push_tval(mut e.body, sw_it); rt.buf_push_str(mut e.body, "\n  br label %")
-    irb.push_bb_label(mut e.body, w4_cond_bb); rt.buf_push_str(mut e.body, "\n")
-    irb.emit_bb(mut e, w4_cond_bb)
-    let w4_it = irb.fresh_tmp(mut e); let w4_p4 = irb.fresh_tmp(mut e); let w4_ok = irb.fresh_tmp(mut e)
-    rt.buf_push_str(mut e.body, "  ")
-    irb.push_tval(mut e.body, w4_it); rt.buf_push_str(mut e.body, " = load i64, ptr "); irb.push_tval(mut e.body, sw_it); rt.buf_push_str(mut e.body, "\n  ")
-    irb.push_tval(mut e.body, w4_p4); rt.buf_push_str(mut e.body, " = add i64 "); irb.push_tval(mut e.body, w4_it); rt.buf_push_str(mut e.body, ", 4\n  ")
-    irb.push_tval(mut e.body, w4_ok); rt.buf_push_str(mut e.body, " = icmp sle i64 "); irb.push_tval(mut e.body, w4_p4); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, max_it_v); rt.buf_push_str(mut e.body, "\n  br i1 ")
-    irb.push_tval(mut e.body, w4_ok); rt.buf_push_str(mut e.body, ", label %"); irb.push_bb_label(mut e.body, w4_body_bb); rt.buf_push_str(mut e.body, ", label %"); irb.push_bb_label(mut e.body, w1_cond_bb); rt.buf_push_str(mut e.body, "\n")
-    irb.emit_bb(mut e, w4_body_bb)
-    var a0: i64 = 0; var a1: i64 = 0; var a2: i64 = 0; var a3: i64 = 0
-    var u: i64 = 0
-    while u < 4 {
-        a0 = emit_f64_escape_step_pair(mut e, a, ws0, ws1, br_cond, ws3, ws4, vnames, vcr0, v_inv, inv_sid, szr0, szi0, sact0, sit0)
-        a1 = emit_f64_escape_step_pair(mut e, a, ws0, ws1, br_cond, ws3, ws4, vnames, vcr1, v_inv, inv_sid, szr1, szi1, sact1, sit1)
-        a2 = emit_f64_escape_step_pair(mut e, a, ws0, ws1, br_cond, ws3, ws4, vnames, vcr2, v_inv, inv_sid, szr2, szi2, sact2, sit2)
-        a3 = emit_f64_escape_step_pair(mut e, a, ws0, ws1, br_cond, ws3, ws4, vnames, vcr3, v_inv, inv_sid, szr3, szi3, sact3, sit3)
-        u = u + 1
-    }
-    let or01 = irb.fresh_tmp(mut e); let or23 = irb.fresh_tmp(mut e); let orall = irb.fresh_tmp(mut e)
-    let oe0 = irb.fresh_tmp(mut e); let oe1 = irb.fresh_tmp(mut e); let osum = irb.fresh_tmp(mut e); let oany = irb.fresh_tmp(mut e)
-    rt.buf_push_str(mut e.body, "  ")
-    irb.push_tval(mut e.body, or01); rt.buf_push_str(mut e.body, " = or <2 x i64> "); irb.push_tval(mut e.body, a0); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, a1); rt.buf_push_str(mut e.body, "\n  ")
-    irb.push_tval(mut e.body, or23); rt.buf_push_str(mut e.body, " = or <2 x i64> "); irb.push_tval(mut e.body, a2); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, a3); rt.buf_push_str(mut e.body, "\n  ")
-    irb.push_tval(mut e.body, orall); rt.buf_push_str(mut e.body, " = or <2 x i64> "); irb.push_tval(mut e.body, or01); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, or23); rt.buf_push_str(mut e.body, "\n  ")
-    irb.push_tval(mut e.body, oe0); rt.buf_push_str(mut e.body, " = extractelement <2 x i64> "); irb.push_tval(mut e.body, orall); rt.buf_push_str(mut e.body, ", i32 0\n  ")
-    irb.push_tval(mut e.body, oe1); rt.buf_push_str(mut e.body, " = extractelement <2 x i64> "); irb.push_tval(mut e.body, orall); rt.buf_push_str(mut e.body, ", i32 1\n  ")
-    irb.push_tval(mut e.body, osum); rt.buf_push_str(mut e.body, " = or i64 "); irb.push_tval(mut e.body, oe0); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, oe1); rt.buf_push_str(mut e.body, "\n  ")
-    irb.push_tval(mut e.body, oany); rt.buf_push_str(mut e.body, " = icmp ne i64 "); irb.push_tval(mut e.body, osum); rt.buf_push_str(mut e.body, ", 0\n  store i64 ")
-    irb.push_tval(mut e.body, w4_p4); rt.buf_push_str(mut e.body, ", ptr "); irb.push_tval(mut e.body, sw_it); rt.buf_push_str(mut e.body, "\n  br i1 ")
-    irb.push_tval(mut e.body, oany); rt.buf_push_str(mut e.body, ", label %"); irb.push_bb_label(mut e.body, w4_cond_bb); rt.buf_push_str(mut e.body, ", label %"); irb.push_bb_label(mut e.body, w_end_bb); rt.buf_push_str(mut e.body, "\n")
-    irb.emit_bb(mut e, w1_cond_bb)
-    let w1_it = irb.fresh_tmp(mut e); let w1_ok = irb.fresh_tmp(mut e)
-    rt.buf_push_str(mut e.body, "  ")
-    irb.push_tval(mut e.body, w1_it); rt.buf_push_str(mut e.body, " = load i64, ptr "); irb.push_tval(mut e.body, sw_it); rt.buf_push_str(mut e.body, "\n  ")
-    irb.push_tval(mut e.body, w1_ok); rt.buf_push_str(mut e.body, " = icmp slt i64 "); irb.push_tval(mut e.body, w1_it); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, max_it_v); rt.buf_push_str(mut e.body, "\n  br i1 ")
-    irb.push_tval(mut e.body, w1_ok); rt.buf_push_str(mut e.body, ", label %"); irb.push_bb_label(mut e.body, w1_body_bb); rt.buf_push_str(mut e.body, ", label %"); irb.push_bb_label(mut e.body, w_end_bb); rt.buf_push_str(mut e.body, "\n")
-    irb.emit_bb(mut e, w1_body_bb)
-    let b0 = emit_f64_escape_step_pair(mut e, a, ws0, ws1, br_cond, ws3, ws4, vnames, vcr0, v_inv, inv_sid, szr0, szi0, sact0, sit0)
-    let b1 = emit_f64_escape_step_pair(mut e, a, ws0, ws1, br_cond, ws3, ws4, vnames, vcr1, v_inv, inv_sid, szr1, szi1, sact1, sit1)
-    let b2 = emit_f64_escape_step_pair(mut e, a, ws0, ws1, br_cond, ws3, ws4, vnames, vcr2, v_inv, inv_sid, szr2, szi2, sact2, sit2)
-    let b3 = emit_f64_escape_step_pair(mut e, a, ws0, ws1, br_cond, ws3, ws4, vnames, vcr3, v_inv, inv_sid, szr3, szi3, sact3, sit3)
-    let bor01 = irb.fresh_tmp(mut e); let bor23 = irb.fresh_tmp(mut e); let borall = irb.fresh_tmp(mut e)
-    let boe0 = irb.fresh_tmp(mut e); let boe1 = irb.fresh_tmp(mut e); let bosum = irb.fresh_tmp(mut e); let boany = irb.fresh_tmp(mut e)
-    let w1_n = irb.fresh_tmp(mut e)
-    rt.buf_push_str(mut e.body, "  ")
-    irb.push_tval(mut e.body, bor01); rt.buf_push_str(mut e.body, " = or <2 x i64> "); irb.push_tval(mut e.body, b0); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, b1); rt.buf_push_str(mut e.body, "\n  ")
-    irb.push_tval(mut e.body, bor23); rt.buf_push_str(mut e.body, " = or <2 x i64> "); irb.push_tval(mut e.body, b2); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, b3); rt.buf_push_str(mut e.body, "\n  ")
-    irb.push_tval(mut e.body, borall); rt.buf_push_str(mut e.body, " = or <2 x i64> "); irb.push_tval(mut e.body, bor01); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, bor23); rt.buf_push_str(mut e.body, "\n  ")
-    irb.push_tval(mut e.body, boe0); rt.buf_push_str(mut e.body, " = extractelement <2 x i64> "); irb.push_tval(mut e.body, borall); rt.buf_push_str(mut e.body, ", i32 0\n  ")
-    irb.push_tval(mut e.body, boe1); rt.buf_push_str(mut e.body, " = extractelement <2 x i64> "); irb.push_tval(mut e.body, borall); rt.buf_push_str(mut e.body, ", i32 1\n  ")
-    irb.push_tval(mut e.body, bosum); rt.buf_push_str(mut e.body, " = or i64 "); irb.push_tval(mut e.body, boe0); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, boe1); rt.buf_push_str(mut e.body, "\n  ")
-    irb.push_tval(mut e.body, boany); rt.buf_push_str(mut e.body, " = icmp ne i64 "); irb.push_tval(mut e.body, bosum); rt.buf_push_str(mut e.body, ", 0\n  ")
-    irb.push_tval(mut e.body, w1_n); rt.buf_push_str(mut e.body, " = add i64 "); irb.push_tval(mut e.body, w1_it); rt.buf_push_str(mut e.body, ", 1\n  store i64 ")
-    irb.push_tval(mut e.body, w1_n); rt.buf_push_str(mut e.body, ", ptr "); irb.push_tval(mut e.body, sw_it); rt.buf_push_str(mut e.body, "\n  br i1 ")
-    irb.push_tval(mut e.body, boany); rt.buf_push_str(mut e.body, ", label %"); irb.push_bb_label(mut e.body, w1_cond_bb); rt.buf_push_str(mut e.body, ", label %"); irb.push_bb_label(mut e.body, w_end_bb); rt.buf_push_str(mut e.body, "\n")
-    irb.emit_bb(mut e, w_end_bb)
-    let fit0 = irb.fresh_tmp(mut e); let fit1 = irb.fresh_tmp(mut e); let fit2 = irb.fresh_tmp(mut e); let fit3 = irb.fresh_tmp(mut e)
-    let fs01 = irb.fresh_tmp(mut e); let fs23 = irb.fresh_tmp(mut e); let fsall = irb.fresh_tmp(mut e)
-    let fe0 = irb.fresh_tmp(mut e); let fe1 = irb.fresh_tmp(mut e); let fsum = irb.fresh_tmp(mut e)
-    let acc_old = irb.emit_load_val(mut e, a, ast.ty_i64(), acc_slot)
-    let acc_new = irb.fresh_tmp(mut e)
-    rt.buf_push_str(mut e.body, "  ")
-    irb.push_tval(mut e.body, fit0); rt.buf_push_str(mut e.body, " = load <2 x i64>, ptr "); irb.push_tval(mut e.body, sit0); rt.buf_push_str(mut e.body, "\n  ")
-    irb.push_tval(mut e.body, fit1); rt.buf_push_str(mut e.body, " = load <2 x i64>, ptr "); irb.push_tval(mut e.body, sit1); rt.buf_push_str(mut e.body, "\n  ")
-    irb.push_tval(mut e.body, fit2); rt.buf_push_str(mut e.body, " = load <2 x i64>, ptr "); irb.push_tval(mut e.body, sit2); rt.buf_push_str(mut e.body, "\n  ")
-    irb.push_tval(mut e.body, fit3); rt.buf_push_str(mut e.body, " = load <2 x i64>, ptr "); irb.push_tval(mut e.body, sit3); rt.buf_push_str(mut e.body, "\n  ")
-    irb.push_tval(mut e.body, fs01); rt.buf_push_str(mut e.body, " = add <2 x i64> "); irb.push_tval(mut e.body, fit0); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, fit1); rt.buf_push_str(mut e.body, "\n  ")
-    irb.push_tval(mut e.body, fs23); rt.buf_push_str(mut e.body, " = add <2 x i64> "); irb.push_tval(mut e.body, fit2); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, fit3); rt.buf_push_str(mut e.body, "\n  ")
-    irb.push_tval(mut e.body, fsall); rt.buf_push_str(mut e.body, " = add <2 x i64> "); irb.push_tval(mut e.body, fs01); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, fs23); rt.buf_push_str(mut e.body, "\n  ")
-    irb.push_tval(mut e.body, fe0); rt.buf_push_str(mut e.body, " = extractelement <2 x i64> "); irb.push_tval(mut e.body, fsall); rt.buf_push_str(mut e.body, ", i32 0\n  ")
-    irb.push_tval(mut e.body, fe1); rt.buf_push_str(mut e.body, " = extractelement <2 x i64> "); irb.push_tval(mut e.body, fsall); rt.buf_push_str(mut e.body, ", i32 1\n  ")
-    irb.push_tval(mut e.body, fsum); rt.buf_push_str(mut e.body, " = add i64 "); irb.push_tval(mut e.body, fe0); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, fe1); rt.buf_push_str(mut e.body, "\n  ")
-    irb.push_tval(mut e.body, acc_new); rt.buf_push_str(mut e.body, " = add i64 "); irb.push_tval(mut e.body, acc_old); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, fsum); rt.buf_push_str(mut e.body, "\n")
-    irb.emit_store_val(mut e, a, ast.ty_i64(), acc_new, acc_slot)
-    irb.emit_store_val(mut e, a, ast.ty_i64(), x_p8, iv_slot)
-    irb.em_br_raw(mut e, v_cond_bb)
-    irb.emit_bb(mut e, t_cond_bb)
-    iv_slot
+  }
+  let szr0 = irb.fresh_tmp(mut e); let szi0 = irb.fresh_tmp(mut e)
+  let szr1 = irb.fresh_tmp(mut e); let szi1 = irb.fresh_tmp(mut e)
+  let szr2 = irb.fresh_tmp(mut e); let szi2 = irb.fresh_tmp(mut e)
+  let szr3 = irb.fresh_tmp(mut e); let szi3 = irb.fresh_tmp(mut e)
+  let sact0 = irb.fresh_tmp(mut e); let sact1 = irb.fresh_tmp(mut e)
+  let sact2 = irb.fresh_tmp(mut e); let sact3 = irb.fresh_tmp(mut e)
+  let sit0 = irb.fresh_tmp(mut e); let sit1 = irb.fresh_tmp(mut e)
+  let sit2 = irb.fresh_tmp(mut e); let sit3 = irb.fresh_tmp(mut e)
+  let sw_it = irb.fresh_tmp(mut e)
+  rt.buf_push_str(mut e.entry, "  ")
+  irb.push_tval(mut e.entry, szr0); rt.buf_push_str(mut e.entry, " = alloca <2 x double>, align 16\n  ")
+  irb.push_tval(mut e.entry, szi0); rt.buf_push_str(mut e.entry, " = alloca <2 x double>, align 16\n  ")
+  irb.push_tval(mut e.entry, szr1); rt.buf_push_str(mut e.entry, " = alloca <2 x double>, align 16\n  ")
+  irb.push_tval(mut e.entry, szi1); rt.buf_push_str(mut e.entry, " = alloca <2 x double>, align 16\n  ")
+  irb.push_tval(mut e.entry, szr2); rt.buf_push_str(mut e.entry, " = alloca <2 x double>, align 16\n  ")
+  irb.push_tval(mut e.entry, szi2); rt.buf_push_str(mut e.entry, " = alloca <2 x double>, align 16\n  ")
+  irb.push_tval(mut e.entry, szr3); rt.buf_push_str(mut e.entry, " = alloca <2 x double>, align 16\n  ")
+  irb.push_tval(mut e.entry, szi3); rt.buf_push_str(mut e.entry, " = alloca <2 x double>, align 16\n  ")
+  irb.push_tval(mut e.entry, sact0); rt.buf_push_str(mut e.entry, " = alloca <2 x i64>, align 16\n  ")
+  irb.push_tval(mut e.entry, sact1); rt.buf_push_str(mut e.entry, " = alloca <2 x i64>, align 16\n  ")
+  irb.push_tval(mut e.entry, sact2); rt.buf_push_str(mut e.entry, " = alloca <2 x i64>, align 16\n  ")
+  irb.push_tval(mut e.entry, sact3); rt.buf_push_str(mut e.entry, " = alloca <2 x i64>, align 16\n  ")
+  irb.push_tval(mut e.entry, sit0); rt.buf_push_str(mut e.entry, " = alloca <2 x i64>, align 16\n  ")
+  irb.push_tval(mut e.entry, sit1); rt.buf_push_str(mut e.entry, " = alloca <2 x i64>, align 16\n  ")
+  irb.push_tval(mut e.entry, sit2); rt.buf_push_str(mut e.entry, " = alloca <2 x i64>, align 16\n  ")
+  irb.push_tval(mut e.entry, sit3); rt.buf_push_str(mut e.entry, " = alloca <2 x i64>, align 16\n  ")
+  irb.push_tval(mut e.entry, sw_it); rt.buf_push_str(mut e.entry, " = alloca i64, align 8\n")
+  let iv_slot = irb.emit_alloca(mut e, a, ast.ty_i64())
+  irb.emit_store_val(mut e, a, ast.ty_i64(), sv, iv_slot)
+  let v_cond_bb = irb.fresh_bb(mut e)
+  let v_body_bb = irb.fresh_bb(mut e)
+  let w4_cond_bb = irb.fresh_bb(mut e)
+  let w4_body_bb = irb.fresh_bb(mut e)
+  let w1_cond_bb = irb.fresh_bb(mut e)
+  let w1_body_bb = irb.fresh_bb(mut e)
+  let w_end_bb = irb.fresh_bb(mut e)
+  irb.em_br_raw(mut e, v_cond_bb)
+  irb.emit_bb(mut e, v_cond_bb)
+  let xcur = irb.emit_load_val(mut e, a, ast.ty_i64(), iv_slot)
+  let x_p8 = irb.fresh_tmp(mut e)
+  let v_ok = irb.fresh_tmp(mut e)
+  rt.buf_push_str(mut e.body, "  ")
+  irb.push_tval(mut e.body, x_p8)
+  rt.buf_push_str(mut e.body, " = add i64 ")
+  irb.push_tval(mut e.body, xcur)
+  rt.buf_push_str(mut e.body, ", 8\n  ")
+  irb.push_tval(mut e.body, v_ok)
+  rt.buf_push_str(mut e.body, " = icmp sle i64 ")
+  irb.push_tval(mut e.body, x_p8)
+  rt.buf_push_str(mut e.body, ", ")
+  irb.push_tval(mut e.body, ev)
+  rt.buf_push_str(mut e.body, "\n  br i1 ")
+  irb.push_tval(mut e.body, v_ok)
+  rt.buf_push_str(mut e.body, ", label %")
+  irb.push_bb_label(mut e.body, v_body_bb)
+  rt.buf_push_str(mut e.body, ", label %")
+  irb.push_bb_label(mut e.body, t_cond_bb)
+  rt.buf_push_str(mut e.body, "\n")
+  irb.emit_bb(mut e, v_body_bb)
+  let xf0 = irb.fresh_tmp(mut e); let vxa = irb.fresh_tmp(mut e); let vxb = irb.fresh_tmp(mut e)
+  let vx0 = irb.fresh_tmp(mut e); let vx1 = irb.fresh_tmp(mut e); let vx2 = irb.fresh_tmp(mut e); let vx3 = irb.fresh_tmp(mut e)
+  let m0 = irb.fresh_tmp(mut e); let vcr0 = irb.fresh_tmp(mut e)
+  let m1 = irb.fresh_tmp(mut e); let vcr1 = irb.fresh_tmp(mut e)
+  let m2 = irb.fresh_tmp(mut e); let vcr2 = irb.fresh_tmp(mut e)
+  let m3 = irb.fresh_tmp(mut e); let vcr3 = irb.fresh_tmp(mut e)
+  rt.buf_push_str(mut e.body, "  ")
+  irb.push_tval(mut e.body, xf0); rt.buf_push_str(mut e.body, " = sitofp i64 "); irb.push_tval(mut e.body, xcur); rt.buf_push_str(mut e.body, " to double\n  ")
+  irb.push_tval(mut e.body, vxa); rt.buf_push_str(mut e.body, " = insertelement <2 x double> poison, double "); irb.push_tval(mut e.body, xf0); rt.buf_push_str(mut e.body, ", i32 0\n  ")
+  irb.push_tval(mut e.body, vxb); rt.buf_push_str(mut e.body, " = shufflevector <2 x double> "); irb.push_tval(mut e.body, vxa); rt.buf_push_str(mut e.body, ", <2 x double> poison, <2 x i32> zeroinitializer\n  ")
+  irb.push_tval(mut e.body, vx0); rt.buf_push_str(mut e.body, " = fadd <2 x double> "); irb.push_tval(mut e.body, vxb); rt.buf_push_str(mut e.body, ", <double 0.0, double 1.0>\n  ")
+  irb.push_tval(mut e.body, vx1); rt.buf_push_str(mut e.body, " = fadd <2 x double> "); irb.push_tval(mut e.body, vxb); rt.buf_push_str(mut e.body, ", <double 2.0, double 3.0>\n  ")
+  irb.push_tval(mut e.body, vx2); rt.buf_push_str(mut e.body, " = fadd <2 x double> "); irb.push_tval(mut e.body, vxb); rt.buf_push_str(mut e.body, ", <double 4.0, double 5.0>\n  ")
+  irb.push_tval(mut e.body, vx3); rt.buf_push_str(mut e.body, " = fadd <2 x double> "); irb.push_tval(mut e.body, vxb); rt.buf_push_str(mut e.body, ", <double 6.0, double 7.0>\n  ")
+  irb.push_tval(mut e.body, m0); rt.buf_push_str(mut e.body, " = fmul <2 x double> "); irb.push_tval(mut e.body, vx0); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, v_scale); rt.buf_push_str(mut e.body, "\n  ")
+  irb.push_tval(mut e.body, vcr0); rt.buf_push_str(mut e.body, " = fsub <2 x double> "); irb.push_tval(mut e.body, m0); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, v_off); rt.buf_push_str(mut e.body, "\n  ")
+  irb.push_tval(mut e.body, m1); rt.buf_push_str(mut e.body, " = fmul <2 x double> "); irb.push_tval(mut e.body, vx1); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, v_scale); rt.buf_push_str(mut e.body, "\n  ")
+  irb.push_tval(mut e.body, vcr1); rt.buf_push_str(mut e.body, " = fsub <2 x double> "); irb.push_tval(mut e.body, m1); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, v_off); rt.buf_push_str(mut e.body, "\n  ")
+  irb.push_tval(mut e.body, m2); rt.buf_push_str(mut e.body, " = fmul <2 x double> "); irb.push_tval(mut e.body, vx2); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, v_scale); rt.buf_push_str(mut e.body, "\n  ")
+  irb.push_tval(mut e.body, vcr2); rt.buf_push_str(mut e.body, " = fsub <2 x double> "); irb.push_tval(mut e.body, m2); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, v_off); rt.buf_push_str(mut e.body, "\n  ")
+  irb.push_tval(mut e.body, m3); rt.buf_push_str(mut e.body, " = fmul <2 x double> "); irb.push_tval(mut e.body, vx3); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, v_scale); rt.buf_push_str(mut e.body, "\n  ")
+  irb.push_tval(mut e.body, vcr3); rt.buf_push_str(mut e.body, " = fsub <2 x double> "); irb.push_tval(mut e.body, m3); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, v_off); rt.buf_push_str(mut e.body, "\n")
+  rt.buf_push_str(mut e.body, "  store <2 x double> "); irb.push_tval(mut e.body, v_zr0); rt.buf_push_str(mut e.body, ", ptr "); irb.push_tval(mut e.body, szr0); rt.buf_push_str(mut e.body, "\n")
+  rt.buf_push_str(mut e.body, "  store <2 x double> "); irb.push_tval(mut e.body, v_zi0); rt.buf_push_str(mut e.body, ", ptr "); irb.push_tval(mut e.body, szi0); rt.buf_push_str(mut e.body, "\n")
+  rt.buf_push_str(mut e.body, "  store <2 x double> "); irb.push_tval(mut e.body, v_zr0); rt.buf_push_str(mut e.body, ", ptr "); irb.push_tval(mut e.body, szr1); rt.buf_push_str(mut e.body, "\n")
+  rt.buf_push_str(mut e.body, "  store <2 x double> "); irb.push_tval(mut e.body, v_zi0); rt.buf_push_str(mut e.body, ", ptr "); irb.push_tval(mut e.body, szi1); rt.buf_push_str(mut e.body, "\n")
+  rt.buf_push_str(mut e.body, "  store <2 x double> "); irb.push_tval(mut e.body, v_zr0); rt.buf_push_str(mut e.body, ", ptr "); irb.push_tval(mut e.body, szr2); rt.buf_push_str(mut e.body, "\n")
+  rt.buf_push_str(mut e.body, "  store <2 x double> "); irb.push_tval(mut e.body, v_zi0); rt.buf_push_str(mut e.body, ", ptr "); irb.push_tval(mut e.body, szi2); rt.buf_push_str(mut e.body, "\n")
+  rt.buf_push_str(mut e.body, "  store <2 x double> "); irb.push_tval(mut e.body, v_zr0); rt.buf_push_str(mut e.body, ", ptr "); irb.push_tval(mut e.body, szr3); rt.buf_push_str(mut e.body, "\n")
+  rt.buf_push_str(mut e.body, "  store <2 x double> "); irb.push_tval(mut e.body, v_zi0); rt.buf_push_str(mut e.body, ", ptr "); irb.push_tval(mut e.body, szi3); rt.buf_push_str(mut e.body, "\n")
+  rt.buf_push_str(mut e.body, "  store <2 x i64> <i64 -1, i64 -1>, ptr "); irb.push_tval(mut e.body, sact0); rt.buf_push_str(mut e.body, "\n")
+  rt.buf_push_str(mut e.body, "  store <2 x i64> <i64 -1, i64 -1>, ptr "); irb.push_tval(mut e.body, sact1); rt.buf_push_str(mut e.body, "\n")
+  rt.buf_push_str(mut e.body, "  store <2 x i64> <i64 -1, i64 -1>, ptr "); irb.push_tval(mut e.body, sact2); rt.buf_push_str(mut e.body, "\n")
+  rt.buf_push_str(mut e.body, "  store <2 x i64> <i64 -1, i64 -1>, ptr "); irb.push_tval(mut e.body, sact3); rt.buf_push_str(mut e.body, "\n")
+  rt.buf_push_str(mut e.body, "  store <2 x i64> zeroinitializer, ptr "); irb.push_tval(mut e.body, sit0); rt.buf_push_str(mut e.body, "\n")
+  rt.buf_push_str(mut e.body, "  store <2 x i64> zeroinitializer, ptr "); irb.push_tval(mut e.body, sit1); rt.buf_push_str(mut e.body, "\n")
+  rt.buf_push_str(mut e.body, "  store <2 x i64> zeroinitializer, ptr "); irb.push_tval(mut e.body, sit2); rt.buf_push_str(mut e.body, "\n")
+  rt.buf_push_str(mut e.body, "  store <2 x i64> zeroinitializer, ptr "); irb.push_tval(mut e.body, sit3); rt.buf_push_str(mut e.body, "\n")
+  rt.buf_push_str(mut e.body, "  store i64 0, ptr "); irb.push_tval(mut e.body, sw_it); rt.buf_push_str(mut e.body, "\n  br label %")
+  irb.push_bb_label(mut e.body, w4_cond_bb); rt.buf_push_str(mut e.body, "\n")
+  irb.emit_bb(mut e, w4_cond_bb)
+  let w4_it = irb.fresh_tmp(mut e); let w4_p4 = irb.fresh_tmp(mut e); let w4_ok = irb.fresh_tmp(mut e)
+  rt.buf_push_str(mut e.body, "  ")
+  irb.push_tval(mut e.body, w4_it); rt.buf_push_str(mut e.body, " = load i64, ptr "); irb.push_tval(mut e.body, sw_it); rt.buf_push_str(mut e.body, "\n  ")
+  irb.push_tval(mut e.body, w4_p4); rt.buf_push_str(mut e.body, " = add i64 "); irb.push_tval(mut e.body, w4_it); rt.buf_push_str(mut e.body, ", 4\n  ")
+  irb.push_tval(mut e.body, w4_ok); rt.buf_push_str(mut e.body, " = icmp sle i64 "); irb.push_tval(mut e.body, w4_p4); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, max_it_v); rt.buf_push_str(mut e.body, "\n  br i1 ")
+  irb.push_tval(mut e.body, w4_ok); rt.buf_push_str(mut e.body, ", label %"); irb.push_bb_label(mut e.body, w4_body_bb); rt.buf_push_str(mut e.body, ", label %"); irb.push_bb_label(mut e.body, w1_cond_bb); rt.buf_push_str(mut e.body, "\n")
+  irb.emit_bb(mut e, w4_body_bb)
+  var a0: i64 = 0; var a1: i64 = 0; var a2: i64 = 0; var a3: i64 = 0
+  var u: i64 = 0
+  while u < 4 {
+    a0 = emit_f64_escape_step_pair(mut e, a, ws0, ws1, br_cond, ws3, ws4, vnames, vcr0, v_inv, inv_sid, szr0, szi0, sact0, sit0)
+    a1 = emit_f64_escape_step_pair(mut e, a, ws0, ws1, br_cond, ws3, ws4, vnames, vcr1, v_inv, inv_sid, szr1, szi1, sact1, sit1)
+    a2 = emit_f64_escape_step_pair(mut e, a, ws0, ws1, br_cond, ws3, ws4, vnames, vcr2, v_inv, inv_sid, szr2, szi2, sact2, sit2)
+    a3 = emit_f64_escape_step_pair(mut e, a, ws0, ws1, br_cond, ws3, ws4, vnames, vcr3, v_inv, inv_sid, szr3, szi3, sact3, sit3)
+    u = u + 1
+  }
+  let or01 = irb.fresh_tmp(mut e); let or23 = irb.fresh_tmp(mut e); let orall = irb.fresh_tmp(mut e)
+  let oe0 = irb.fresh_tmp(mut e); let oe1 = irb.fresh_tmp(mut e); let osum = irb.fresh_tmp(mut e); let oany = irb.fresh_tmp(mut e)
+  rt.buf_push_str(mut e.body, "  ")
+  irb.push_tval(mut e.body, or01); rt.buf_push_str(mut e.body, " = or <2 x i64> "); irb.push_tval(mut e.body, a0); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, a1); rt.buf_push_str(mut e.body, "\n  ")
+  irb.push_tval(mut e.body, or23); rt.buf_push_str(mut e.body, " = or <2 x i64> "); irb.push_tval(mut e.body, a2); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, a3); rt.buf_push_str(mut e.body, "\n  ")
+  irb.push_tval(mut e.body, orall); rt.buf_push_str(mut e.body, " = or <2 x i64> "); irb.push_tval(mut e.body, or01); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, or23); rt.buf_push_str(mut e.body, "\n  ")
+  irb.push_tval(mut e.body, oe0); rt.buf_push_str(mut e.body, " = extractelement <2 x i64> "); irb.push_tval(mut e.body, orall); rt.buf_push_str(mut e.body, ", i32 0\n  ")
+  irb.push_tval(mut e.body, oe1); rt.buf_push_str(mut e.body, " = extractelement <2 x i64> "); irb.push_tval(mut e.body, orall); rt.buf_push_str(mut e.body, ", i32 1\n  ")
+  irb.push_tval(mut e.body, osum); rt.buf_push_str(mut e.body, " = or i64 "); irb.push_tval(mut e.body, oe0); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, oe1); rt.buf_push_str(mut e.body, "\n  ")
+  irb.push_tval(mut e.body, oany); rt.buf_push_str(mut e.body, " = icmp ne i64 "); irb.push_tval(mut e.body, osum); rt.buf_push_str(mut e.body, ", 0\n  store i64 ")
+  irb.push_tval(mut e.body, w4_p4); rt.buf_push_str(mut e.body, ", ptr "); irb.push_tval(mut e.body, sw_it); rt.buf_push_str(mut e.body, "\n  br i1 ")
+  irb.push_tval(mut e.body, oany); rt.buf_push_str(mut e.body, ", label %"); irb.push_bb_label(mut e.body, w4_cond_bb); rt.buf_push_str(mut e.body, ", label %"); irb.push_bb_label(mut e.body, w_end_bb); rt.buf_push_str(mut e.body, "\n")
+  irb.emit_bb(mut e, w1_cond_bb)
+  let w1_it = irb.fresh_tmp(mut e); let w1_ok = irb.fresh_tmp(mut e)
+  rt.buf_push_str(mut e.body, "  ")
+  irb.push_tval(mut e.body, w1_it); rt.buf_push_str(mut e.body, " = load i64, ptr "); irb.push_tval(mut e.body, sw_it); rt.buf_push_str(mut e.body, "\n  ")
+  irb.push_tval(mut e.body, w1_ok); rt.buf_push_str(mut e.body, " = icmp slt i64 "); irb.push_tval(mut e.body, w1_it); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, max_it_v); rt.buf_push_str(mut e.body, "\n  br i1 ")
+  irb.push_tval(mut e.body, w1_ok); rt.buf_push_str(mut e.body, ", label %"); irb.push_bb_label(mut e.body, w1_body_bb); rt.buf_push_str(mut e.body, ", label %"); irb.push_bb_label(mut e.body, w_end_bb); rt.buf_push_str(mut e.body, "\n")
+  irb.emit_bb(mut e, w1_body_bb)
+  let b0 = emit_f64_escape_step_pair(mut e, a, ws0, ws1, br_cond, ws3, ws4, vnames, vcr0, v_inv, inv_sid, szr0, szi0, sact0, sit0)
+  let b1 = emit_f64_escape_step_pair(mut e, a, ws0, ws1, br_cond, ws3, ws4, vnames, vcr1, v_inv, inv_sid, szr1, szi1, sact1, sit1)
+  let b2 = emit_f64_escape_step_pair(mut e, a, ws0, ws1, br_cond, ws3, ws4, vnames, vcr2, v_inv, inv_sid, szr2, szi2, sact2, sit2)
+  let b3 = emit_f64_escape_step_pair(mut e, a, ws0, ws1, br_cond, ws3, ws4, vnames, vcr3, v_inv, inv_sid, szr3, szi3, sact3, sit3)
+  let bor01 = irb.fresh_tmp(mut e); let bor23 = irb.fresh_tmp(mut e); let borall = irb.fresh_tmp(mut e)
+  let boe0 = irb.fresh_tmp(mut e); let boe1 = irb.fresh_tmp(mut e); let bosum = irb.fresh_tmp(mut e); let boany = irb.fresh_tmp(mut e)
+  let w1_n = irb.fresh_tmp(mut e)
+  rt.buf_push_str(mut e.body, "  ")
+  irb.push_tval(mut e.body, bor01); rt.buf_push_str(mut e.body, " = or <2 x i64> "); irb.push_tval(mut e.body, b0); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, b1); rt.buf_push_str(mut e.body, "\n  ")
+  irb.push_tval(mut e.body, bor23); rt.buf_push_str(mut e.body, " = or <2 x i64> "); irb.push_tval(mut e.body, b2); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, b3); rt.buf_push_str(mut e.body, "\n  ")
+  irb.push_tval(mut e.body, borall); rt.buf_push_str(mut e.body, " = or <2 x i64> "); irb.push_tval(mut e.body, bor01); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, bor23); rt.buf_push_str(mut e.body, "\n  ")
+  irb.push_tval(mut e.body, boe0); rt.buf_push_str(mut e.body, " = extractelement <2 x i64> "); irb.push_tval(mut e.body, borall); rt.buf_push_str(mut e.body, ", i32 0\n  ")
+  irb.push_tval(mut e.body, boe1); rt.buf_push_str(mut e.body, " = extractelement <2 x i64> "); irb.push_tval(mut e.body, borall); rt.buf_push_str(mut e.body, ", i32 1\n  ")
+  irb.push_tval(mut e.body, bosum); rt.buf_push_str(mut e.body, " = or i64 "); irb.push_tval(mut e.body, boe0); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, boe1); rt.buf_push_str(mut e.body, "\n  ")
+  irb.push_tval(mut e.body, boany); rt.buf_push_str(mut e.body, " = icmp ne i64 "); irb.push_tval(mut e.body, bosum); rt.buf_push_str(mut e.body, ", 0\n  ")
+  irb.push_tval(mut e.body, w1_n); rt.buf_push_str(mut e.body, " = add i64 "); irb.push_tval(mut e.body, w1_it); rt.buf_push_str(mut e.body, ", 1\n  store i64 ")
+  irb.push_tval(mut e.body, w1_n); rt.buf_push_str(mut e.body, ", ptr "); irb.push_tval(mut e.body, sw_it); rt.buf_push_str(mut e.body, "\n  br i1 ")
+  irb.push_tval(mut e.body, boany); rt.buf_push_str(mut e.body, ", label %"); irb.push_bb_label(mut e.body, w1_cond_bb); rt.buf_push_str(mut e.body, ", label %"); irb.push_bb_label(mut e.body, w_end_bb); rt.buf_push_str(mut e.body, "\n")
+  irb.emit_bb(mut e, w_end_bb)
+  let fit0 = irb.fresh_tmp(mut e); let fit1 = irb.fresh_tmp(mut e); let fit2 = irb.fresh_tmp(mut e); let fit3 = irb.fresh_tmp(mut e)
+  let fs01 = irb.fresh_tmp(mut e); let fs23 = irb.fresh_tmp(mut e); let fsall = irb.fresh_tmp(mut e)
+  let fe0 = irb.fresh_tmp(mut e); let fe1 = irb.fresh_tmp(mut e); let fsum = irb.fresh_tmp(mut e)
+  let acc_old = irb.emit_load_val(mut e, a, ast.ty_i64(), acc_slot)
+  let acc_new = irb.fresh_tmp(mut e)
+  rt.buf_push_str(mut e.body, "  ")
+  irb.push_tval(mut e.body, fit0); rt.buf_push_str(mut e.body, " = load <2 x i64>, ptr "); irb.push_tval(mut e.body, sit0); rt.buf_push_str(mut e.body, "\n  ")
+  irb.push_tval(mut e.body, fit1); rt.buf_push_str(mut e.body, " = load <2 x i64>, ptr "); irb.push_tval(mut e.body, sit1); rt.buf_push_str(mut e.body, "\n  ")
+  irb.push_tval(mut e.body, fit2); rt.buf_push_str(mut e.body, " = load <2 x i64>, ptr "); irb.push_tval(mut e.body, sit2); rt.buf_push_str(mut e.body, "\n  ")
+  irb.push_tval(mut e.body, fit3); rt.buf_push_str(mut e.body, " = load <2 x i64>, ptr "); irb.push_tval(mut e.body, sit3); rt.buf_push_str(mut e.body, "\n  ")
+  irb.push_tval(mut e.body, fs01); rt.buf_push_str(mut e.body, " = add <2 x i64> "); irb.push_tval(mut e.body, fit0); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, fit1); rt.buf_push_str(mut e.body, "\n  ")
+  irb.push_tval(mut e.body, fs23); rt.buf_push_str(mut e.body, " = add <2 x i64> "); irb.push_tval(mut e.body, fit2); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, fit3); rt.buf_push_str(mut e.body, "\n  ")
+  irb.push_tval(mut e.body, fsall); rt.buf_push_str(mut e.body, " = add <2 x i64> "); irb.push_tval(mut e.body, fs01); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, fs23); rt.buf_push_str(mut e.body, "\n  ")
+  irb.push_tval(mut e.body, fe0); rt.buf_push_str(mut e.body, " = extractelement <2 x i64> "); irb.push_tval(mut e.body, fsall); rt.buf_push_str(mut e.body, ", i32 0\n  ")
+  irb.push_tval(mut e.body, fe1); rt.buf_push_str(mut e.body, " = extractelement <2 x i64> "); irb.push_tval(mut e.body, fsall); rt.buf_push_str(mut e.body, ", i32 1\n  ")
+  irb.push_tval(mut e.body, fsum); rt.buf_push_str(mut e.body, " = add i64 "); irb.push_tval(mut e.body, fe0); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, fe1); rt.buf_push_str(mut e.body, "\n  ")
+  irb.push_tval(mut e.body, acc_new); rt.buf_push_str(mut e.body, " = add i64 "); irb.push_tval(mut e.body, acc_old); rt.buf_push_str(mut e.body, ", "); irb.push_tval(mut e.body, fsum); rt.buf_push_str(mut e.body, "\n")
+  irb.emit_store_val(mut e, a, ast.ty_i64(), acc_new, acc_slot)
+  irb.emit_store_val(mut e, a, ast.ty_i64(), x_p8, iv_slot)
+  irb.em_br_raw(mut e, v_cond_bb)
+  irb.emit_bb(mut e, t_cond_bb)
+  iv_slot
 }

@@ -46,9 +46,7 @@ fn __tl_f64_qnan() -> i64 { 0x7FF8000000000000 }
 fn __tl_validate_dq_esc(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
   if p0 + 1 >= end { return -1 }
   let e = __cfg_u8(rp, p0 + 1)
-  if e == 98 || e == 116 || e == 110 || e == 102 || e == 114 || e == 34 || e == 92 {
-    return p0 + 2
-  }
+  if e == 98 || e == 116 || e == 110 || e == 102 || e == 114 || e == 34 || e == 92 { return p0 + 2 }
   if e == 117 {
     if p0 + 6 > end { return -1 }
     var cp: i64 = 0
@@ -143,12 +141,8 @@ fn __tl_validate_num_or_dt(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
     let a = __cfg_u8(rp, sp)
     let b = __cfg_u8(rp, sp + 1)
     let c = __cfg_u8(rp, sp + 2)
-    if a == 105 && b == 110 && c == 102 {
-      return sp + 3
-    }
-    if a == 110 && b == 97 && c == 110 {
-      return sp + 3
-    }
+    if a == 105 && b == 110 && c == 102 { return sp + 3 }
+    if a == 110 && b == 97 && c == 110 { return sp + 3 }
   }
   if c0 == 48 && p + 2 <= end {
     let b1 = __cfg_u8(rp, p + 1)
@@ -255,9 +249,7 @@ fn __tl_validate_num_or_dt(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
     let ex = __cfg_u8(rp, p)
     if ex == 101 || ex == 69 {
       p = p + 1
-      if p < end && (__cfg_u8(rp, p) == 43 || __cfg_u8(rp, p) == 45) {
-        p = p + 1
-      }
+      if p < end && (__cfg_u8(rp, p) == 43 || __cfg_u8(rp, p) == 45) { p = p + 1 }
       if p >= end || !__cfg_is_digit(__cfg_u8(rp, p)) { return -1 }
       var prev_us = false
       p = p + 1
@@ -428,9 +420,7 @@ fn __tl_try_validate_inline_arr(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
 fn __tl_try_flat_aot(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<i64>, mut hints_out: Vec<i64>) -> i64 {
   if n <= 0 || n > 0x7fffffff { return -2 }
   var pos: i64 = 0
-  if n >= 3 && __cfg_u8(rp, 0) == 0xEF && __cfg_u8(rp, 1) == 0xBB && __cfg_u8(rp, 2) == 0xBF {
-    pos = 3
-  }
+  if n >= 3 && __cfg_u8(rp, 0) == 0xEF && __cfg_u8(rp, 1) == 0xBB && __cfg_u8(rp, 2) == 0xBF { pos = 3 }
   let cfg_box = __zl_c_calloc(7 as u64, 8 as u64)
   let masks5_p = MutPtr<i64>::cast(cfg_box)
   let in_str_p = MutPtr<i64>::cast(cfg_box.offset(40))
@@ -473,9 +463,7 @@ fn __tl_try_flat_aot(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
         let tz = __zl_hw_ctz64(nl_mask)
         let hit = cur_blk_start + tz
         nl_mask = nl_mask & (nl_mask - 1)
-        if hit >= ls {
-          le = hit
-        }
+        if hit >= ls { le = hit }
       } else if blk + 64 <= n {
         cur_blk_start = blk
         in_str_p.write(0, 0)
@@ -1327,9 +1315,7 @@ fn __tl_dom_parse_val(mut d: CfgDom, p0: i64, end: i64, koff: i64, klen: i64, ki
         is_dt = true
         break
       }
-      if ch == 46 || ch == 101 || ch == 69 {
-        is_flt = true
-      }
+      if ch == 46 || ch == 101 || ch == 69 { is_flt = true }
       i = i + 1
     }
   }
@@ -1404,9 +1390,7 @@ fn __tl_dom_parse_kv_line(mut d: CfgDom, root_tbl: i64, p0: i64, end: i64, is_in
 fn __tl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
   var d = __cfg_dom_new(rp, n, true)
   var p: i64 = 0
-  if n >= 3 && __cfg_u8(rp, 0) == 0xEF && __cfg_u8(rp, 1) == 0xBB && __cfg_u8(rp, 2) == 0xBF {
-    p = 3
-  }
+  if n >= 3 && __cfg_u8(rp, 0) == 0xEF && __cfg_u8(rp, 1) == 0xBB && __cfg_u8(rp, 2) == 0xBF { p = 3 }
   var cur_tbl: i64 = 0
   let info = MutPtr<i64>::cast(__zl_c_malloc(24 as u64))
   var ok = true
@@ -1462,9 +1446,7 @@ fn __tl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
             p = p + 1
             let ex = __cfg_dom_find_child(d, tbl, kp, klen)
             if ex >= 0 {
-              if d.n_kind[ex] != 8 || (d.n_flags[ex] & 1) != 0 || (d.n_flags[ex] & 2) != 0 {
-                ok = false; break
-              }
+              if d.n_kind[ex] != 8 || (d.n_flags[ex] & 1) != 0 || (d.n_flags[ex] & 2) != 0 { ok = false; break }
               d.n_flags[ex] = d.n_flags[ex] | 1
               cur_tbl = ex
             } else {
@@ -1510,9 +1492,7 @@ fn __tl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
     if !ok { break }
   }
   __zl_c_free(MutPtr<u8>::cast(info))
-  if !ok {
-    d.n_kind = Vec<i64>::new()
-  }
+  if !ok { d.n_kind = Vec<i64>::new() }
   d
 }
 struct TomlDoc {
@@ -1586,19 +1566,13 @@ impl TomlDoc {
     0
   }
   fn has_key(self, key: str) -> bool {
-    if self.mode == 1 {
-      return __cfg_bytes_eq_str(__tl_doc_raw(self), self.sec_off, self.sec_len, key)
-    }
-    if self.mode == 2 {
-      return __cfg_dom_find_child(self.dom, 0, key.as_ptr(), str_len(key)) >= 0
-    }
+    if self.mode == 1 { return __cfg_bytes_eq_str(__tl_doc_raw(self), self.sec_off, self.sec_len, key) }
+    if self.mode == 2 { return __cfg_dom_find_child(self.dom, 0, key.as_ptr(), str_len(key)) >= 0 }
     false
   }
   fn path_len(self, path: str) -> i64 {
     if self.mode == 1 {
-      if __cfg_bytes_eq_str(__tl_doc_raw(self), self.sec_off, self.sec_len, path) {
-        return self.spans.len()
-      }
+      if __cfg_bytes_eq_str(__tl_doc_raw(self), self.sec_off, self.sec_len, path) { return self.spans.len() }
       return 0
     }
     if self.mode == 2 {

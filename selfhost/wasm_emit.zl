@@ -7,983 +7,963 @@ fn w_f32() -> i64 { 0x7d }
 fn w_f64() -> i64 { 0x7c }
 fn w_void() -> i64 { 0x40 }
 fn emit_u8(mut b: RtByteBuf, v: i64) with ffi {
-    rt.buf_push_u8(mut b, (v & 255) as u8)
+  rt.buf_push_u8(mut b, (v & 255) as u8)
 }
 fn emit_uleb128(mut b: RtByteBuf, val_in: i64) with ffi {
-    var v = val_in
-    while true {
-        var byte = v & 0x7f
-        v = (v >> 7) & 0x01ffffffffffffff
-        if v != 0 {
-            byte = byte | 0x80
-        }
-        emit_u8(mut b, byte)
-        if v == 0 { break }
-    }
+  var v = val_in
+  while true {
+    var byte = v & 0x7f
+    v = (v >> 7) & 0x01ffffffffffffff
+    if v != 0 { byte = byte | 0x80 }
+    emit_u8(mut b, byte)
+    if v == 0 { break }
+  }
 }
 fn emit_sleb128(mut b: RtByteBuf, val_in: i64) with ffi {
-    var v = val_in
-    while true {
-        var byte = v & 0x7f
-        v = v >> 7
-        let done = (v == 0 && (byte & 0x40) == 0) || (v == -1 && (byte & 0x40) != 0)
-        if !done {
-            byte = byte | 0x80
-        }
-        emit_u8(mut b, byte)
-        if done { break }
-    }
+  var v = val_in
+  while true {
+    var byte = v & 0x7f
+    v = v >> 7
+    let done = (v == 0 && (byte & 0x40) == 0) || (v == -1 && (byte & 0x40) != 0)
+    if !done { byte = byte | 0x80 }
+    emit_u8(mut b, byte)
+    if done { break }
+  }
 }
 fn emit_buf_append(mut dst: RtByteBuf, src: RtByteBuf) with ffi {
-    if src.len <= 0 { return }
-    rt.buf_reserve(mut dst, src.len)
-    var i: i64 = 0
-    while i < src.len {
-        dst.data.write(dst.len + i, src.data.read(i))
-        i = i + 1
-    }
-    dst.len = dst.len + src.len
+  if src.len <= 0 { return }
+  rt.buf_reserve(mut dst, src.len)
+  var i: i64 = 0
+  while i < src.len {
+    dst.data.write(dst.len + i, src.data.read(i))
+    i = i + 1
+  }
+  dst.len = dst.len + src.len
 }
 fn emit_section(mut out: RtByteBuf, sec_id: i64, payload: RtByteBuf) with ffi {
-    if payload.len <= 0 { return }
-    emit_u8(mut out, sec_id)
-    emit_uleb128(mut out, payload.len)
-    emit_buf_append(mut out, payload)
+  if payload.len <= 0 { return }
+  emit_u8(mut out, sec_id)
+  emit_uleb128(mut out, payload.len)
+  emit_buf_append(mut out, payload)
 }
 fn emit_name_bytes(mut b: RtByteBuf, ptr: Ptr<u8>, len: i64) with ffi {
-    emit_uleb128(mut b, len)
-    var i: i64 = 0
-    while i < len {
-        rt.buf_push_u8(mut b, ptr.read(i))
-        i = i + 1
-    }
+  emit_uleb128(mut b, len)
+  var i: i64 = 0
+  while i < len {
+    rt.buf_push_u8(mut b, ptr.read(i))
+    i = i + 1
+  }
 }
 fn emit_name_cstr(mut b: RtByteBuf, s: Ptr<u8>) with ffi {
-    emit_name_bytes(mut b, s, rt.cstr_len(s))
+  emit_name_bytes(mut b, s, rt.cstr_len(s))
 }
 fn wasm_valtype(a: ast.Ast, ty: i64) -> i64 with ffi {
-    if ty == ast.ty_void() { return w_void() }
-    if ty == ast.ty_i64() || ty == ast.ty_u64() { return w_i64() }
-    if ty == ast.ty_f32() { return w_f32() }
-    if ty == ast.ty_f64() { return w_f64() }
-    w_i32()
+  if ty == ast.ty_void() { return w_void() }
+  if ty == ast.ty_i64() || ty == ast.ty_u64() { return w_i64() }
+  if ty == ast.ty_f32() { return w_f32() }
+  if ty == ast.ty_f64() { return w_f64() }
+  w_i32()
 }
 fn wasm_is_i64(ty: i64) -> bool {
-    ty == ast.ty_i64() || ty == ast.ty_u64()
+  ty == ast.ty_i64() || ty == ast.ty_u64()
 }
 struct WasmState {
-    data_buf: RtByteBuf,
-    str_sids: RtI64Buf,
-    str_offs: RtI64Buf,
-    loc_name: RtI64Buf,
-    loc_idx: RtI64Buf,
-    loc_wty: RtI64Buf,
-    loc_ty: RtI64Buf,
-    loc_depth: RtI64Buf,
-    extra_locals_wty: RtI64Buf,
-    num_params: i64,
-    depth: i64,
-    ctl_depth: i64,
-    loop_break_depth: RtI64Buf,
-    loop_cont_depth: RtI64Buf,
-    cur_ret_wty: i64,
-    cur_ret_ty: i64,
-    num_imports: i64,
+  data_buf: RtByteBuf,
+  str_sids: RtI64Buf,
+  str_offs: RtI64Buf,
+  loc_name: RtI64Buf,
+  loc_idx: RtI64Buf,
+  loc_wty: RtI64Buf,
+  loc_ty: RtI64Buf,
+  loc_depth: RtI64Buf,
+  extra_locals_wty: RtI64Buf,
+  num_params: i64,
+  depth: i64,
+  ctl_depth: i64,
+  loop_break_depth: RtI64Buf,
+  loop_cont_depth: RtI64Buf,
+  cur_ret_wty: i64,
+  cur_ret_ty: i64,
+  num_imports: i64,
 }
 fn ws_new(num_imports: i64) -> WasmState with ffi {
-    WasmState {
-        data_buf: rt.buf_new(1024),
-        str_sids: rt.ibuf_new(64),
-        str_offs: rt.ibuf_new(64),
-        loc_name: rt.ibuf_new(64),
-        loc_idx: rt.ibuf_new(64),
-        loc_wty: rt.ibuf_new(64),
-        loc_ty: rt.ibuf_new(64),
-        loc_depth: rt.ibuf_new(64),
-        extra_locals_wty: rt.ibuf_new(64),
-        num_params: 0,
-        depth: 0,
-        ctl_depth: 0,
-        loop_break_depth: rt.ibuf_new(16),
-        loop_cont_depth: rt.ibuf_new(16),
-        cur_ret_wty: w_void(),
-        cur_ret_ty: ast.ty_void(),
-        num_imports: num_imports,
-    }
+  WasmState {
+    data_buf: rt.buf_new(1024),
+    str_sids: rt.ibuf_new(64),
+    str_offs: rt.ibuf_new(64),
+    loc_name: rt.ibuf_new(64),
+    loc_idx: rt.ibuf_new(64),
+    loc_wty: rt.ibuf_new(64),
+    loc_ty: rt.ibuf_new(64),
+    loc_depth: rt.ibuf_new(64),
+    extra_locals_wty: rt.ibuf_new(64),
+    num_params: 0,
+    depth: 0,
+    ctl_depth: 0,
+    loop_break_depth: rt.ibuf_new(16),
+    loop_cont_depth: rt.ibuf_new(16),
+    cur_ret_wty: w_void(),
+    cur_ret_ty: ast.ty_void(),
+    num_imports: num_imports,
+  }
 }
 fn ws_free(mut s: WasmState) with ffi {
-    rt.buf_free(mut s.data_buf)
-    rt.ibuf_free(mut s.str_sids)
-    rt.ibuf_free(mut s.str_offs)
-    rt.ibuf_free(mut s.loc_name)
-    rt.ibuf_free(mut s.loc_idx)
-    rt.ibuf_free(mut s.loc_wty)
-    rt.ibuf_free(mut s.loc_ty)
-    rt.ibuf_free(mut s.loc_depth)
-    rt.ibuf_free(mut s.extra_locals_wty)
-    rt.ibuf_free(mut s.loop_break_depth)
-    rt.ibuf_free(mut s.loop_cont_depth)
+  rt.buf_free(mut s.data_buf)
+  rt.ibuf_free(mut s.str_sids)
+  rt.ibuf_free(mut s.str_offs)
+  rt.ibuf_free(mut s.loc_name)
+  rt.ibuf_free(mut s.loc_idx)
+  rt.ibuf_free(mut s.loc_wty)
+  rt.ibuf_free(mut s.loc_ty)
+  rt.ibuf_free(mut s.loc_depth)
+  rt.ibuf_free(mut s.extra_locals_wty)
+  rt.ibuf_free(mut s.loop_break_depth)
+  rt.ibuf_free(mut s.loop_cont_depth)
 }
 fn ws_intern_str(mut s: WasmState, a: ast.Ast, sid: i64) -> i64 with ffi {
-    var i: i64 = 0
-    while i < s.str_sids.len {
-        if rt.ibuf_get(s.str_sids, i) == sid {
-            return rt.ibuf_get(s.str_offs, i)
-        }
-        i = i + 1
-    }
-    while (s.data_buf.len & 3) != 0 {
-        rt.buf_push_u8(mut s.data_buf, 0 as u8)
-    }
-    let n = tok.str_len(a.pool, sid)
-    rt.buf_push_u8(mut s.data_buf, (n & 255) as u8)
-    rt.buf_push_u8(mut s.data_buf, ((n >> 8) & 255) as u8)
-    rt.buf_push_u8(mut s.data_buf, ((n >> 16) & 255) as u8)
-    rt.buf_push_u8(mut s.data_buf, ((n >> 24) & 255) as u8)
-    let off = 16 + s.data_buf.len
-    rt.ibuf_push(mut s.str_sids, sid)
-    rt.ibuf_push(mut s.str_offs, off)
-    let ptr = tok.str_ptr(a.pool, sid)
-    var j: i64 = 0
-    while j < n {
-        rt.buf_push_u8(mut s.data_buf, ptr.read(j))
-        j = j + 1
-    }
-    rt.buf_push_u8(mut s.data_buf, 0 as u8)
-    off
+  var i: i64 = 0
+  while i < s.str_sids.len {
+    if rt.ibuf_get(s.str_sids, i) == sid { return rt.ibuf_get(s.str_offs, i) }
+    i = i + 1
+  }
+  while (s.data_buf.len & 3) != 0 { rt.buf_push_u8(mut s.data_buf, 0 as u8) }
+  let n = tok.str_len(a.pool, sid)
+  rt.buf_push_u8(mut s.data_buf, (n & 255) as u8)
+  rt.buf_push_u8(mut s.data_buf, ((n >> 8) & 255) as u8)
+  rt.buf_push_u8(mut s.data_buf, ((n >> 16) & 255) as u8)
+  rt.buf_push_u8(mut s.data_buf, ((n >> 24) & 255) as u8)
+  let off = 16 + s.data_buf.len
+  rt.ibuf_push(mut s.str_sids, sid)
+  rt.ibuf_push(mut s.str_offs, off)
+  let ptr = tok.str_ptr(a.pool, sid)
+  var j: i64 = 0
+  while j < n {
+    rt.buf_push_u8(mut s.data_buf, ptr.read(j))
+    j = j + 1
+  }
+  rt.buf_push_u8(mut s.data_buf, 0 as u8)
+  off
 }
 fn ws_add_param(mut s: WasmState, name_sid: i64, ty: i64, wty: i64) -> i64 with ffi {
-    let idx = s.num_params
-    s.num_params = idx + 1
-    rt.ibuf_push(mut s.loc_name, name_sid)
-    rt.ibuf_push(mut s.loc_idx, idx)
-    rt.ibuf_push(mut s.loc_wty, wty)
-    rt.ibuf_push(mut s.loc_ty, ty)
-    rt.ibuf_push(mut s.loc_depth, s.depth)
-    idx
+  let idx = s.num_params
+  s.num_params = idx + 1
+  rt.ibuf_push(mut s.loc_name, name_sid)
+  rt.ibuf_push(mut s.loc_idx, idx)
+  rt.ibuf_push(mut s.loc_wty, wty)
+  rt.ibuf_push(mut s.loc_ty, ty)
+  rt.ibuf_push(mut s.loc_depth, s.depth)
+  idx
 }
 fn ws_add_local(mut s: WasmState, name_sid: i64, ty: i64, wty: i64) -> i64 with ffi {
-    let idx = s.num_params + s.extra_locals_wty.len
-    rt.ibuf_push(mut s.extra_locals_wty, wty)
-    rt.ibuf_push(mut s.loc_name, name_sid)
-    rt.ibuf_push(mut s.loc_idx, idx)
-    rt.ibuf_push(mut s.loc_wty, wty)
-    rt.ibuf_push(mut s.loc_ty, ty)
-    rt.ibuf_push(mut s.loc_depth, s.depth)
-    idx
+  let idx = s.num_params + s.extra_locals_wty.len
+  rt.ibuf_push(mut s.extra_locals_wty, wty)
+  rt.ibuf_push(mut s.loc_name, name_sid)
+  rt.ibuf_push(mut s.loc_idx, idx)
+  rt.ibuf_push(mut s.loc_wty, wty)
+  rt.ibuf_push(mut s.loc_ty, ty)
+  rt.ibuf_push(mut s.loc_depth, s.depth)
+  idx
 }
 fn ws_alloc_temp(mut s: WasmState, wty: i64) -> i64 with ffi {
-    let idx = s.num_params + s.extra_locals_wty.len
-    rt.ibuf_push(mut s.extra_locals_wty, wty)
-    idx
+  let idx = s.num_params + s.extra_locals_wty.len
+  rt.ibuf_push(mut s.extra_locals_wty, wty)
+  idx
 }
 fn ws_find_local(s: WasmState, name_sid: i64) -> i64 with ffi {
-    var i = s.loc_name.len - 1
-    while i >= 0 {
-        if rt.ibuf_get(s.loc_name, i) == name_sid {
-            return i
-        }
-        i = i - 1
-    }
-    -1
+  var i = s.loc_name.len - 1
+  while i >= 0 {
+    if rt.ibuf_get(s.loc_name, i) == name_sid { return i }
+    i = i - 1
+  }
+  -1
 }
 fn ws_pop_scope(mut s: WasmState) with ffi {
-    while s.loc_depth.len > 0 && rt.ibuf_get(s.loc_depth, s.loc_depth.len - 1) == s.depth {
-        s.loc_name.len = s.loc_name.len - 1
-        s.loc_idx.len = s.loc_idx.len - 1
-        s.loc_wty.len = s.loc_wty.len - 1
-        s.loc_ty.len = s.loc_ty.len - 1
-        s.loc_depth.len = s.loc_depth.len - 1
-    }
-    s.depth = s.depth - 1
+  while s.loc_depth.len > 0 && rt.ibuf_get(s.loc_depth, s.loc_depth.len - 1) == s.depth {
+    s.loc_name.len = s.loc_name.len - 1
+    s.loc_idx.len = s.loc_idx.len - 1
+    s.loc_wty.len = s.loc_wty.len - 1
+    s.loc_ty.len = s.loc_ty.len - 1
+    s.loc_depth.len = s.loc_depth.len - 1
+  }
+  s.depth = s.depth - 1
 }
 fn emit_norm_narrow_w(mut code: RtByteBuf, ty: i64) with ffi {
-    if ty == ast.ty_u8() { emit_u8(mut code, 0x41); emit_sleb128(mut code, 255); emit_u8(mut code, 0x71) }
+  if ty == ast.ty_u8() { emit_u8(mut code, 0x41); emit_sleb128(mut code, 255); emit_u8(mut code, 0x71) }
 }
 fn emit_coerce_w(mut code: RtByteBuf, from_wty: i64, to_wty: i64, is_uns: bool) with ffi {
-    if from_wty == to_wty || to_wty == w_void() { return }
-    if from_wty == w_i64() && to_wty == w_i32() {
-        emit_u8(mut code, 0xa7)
-        return
-    }
-    if from_wty == w_i32() && to_wty == w_i64() {
-        if is_uns { emit_u8(mut code, 0xad) } else { emit_u8(mut code, 0xac) }
-        return
-    }
-    if from_wty == w_f64() && to_wty == w_f32() { emit_u8(mut code, 0xb6); return }
-    if from_wty == w_f32() && to_wty == w_f64() { emit_u8(mut code, 0xbb) }
+  if from_wty == to_wty || to_wty == w_void() { return }
+  if from_wty == w_i64() && to_wty == w_i32() {
+    emit_u8(mut code, 0xa7)
+    return
+  }
+  if from_wty == w_i32() && to_wty == w_i64() {
+    if is_uns { emit_u8(mut code, 0xad) } else { emit_u8(mut code, 0xac) }
+    return
+  }
+  if from_wty == w_f64() && to_wty == w_f32() { emit_u8(mut code, 0xb6); return }
+  if from_wty == w_f32() && to_wty == w_f64() { emit_u8(mut code, 0xbb) }
 }
 fn emit_zero_w(mut code: RtByteBuf, wty: i64) with ffi {
-    if wty == w_i64() {
-        emit_u8(mut code, 0x42)
-        emit_sleb128(mut code, 0)
-    } else if wty == w_i32() {
-        emit_u8(mut code, 0x41)
-        emit_sleb128(mut code, 0)
-    } else if wty == w_f64() {
-        emit_u8(mut code, 0x44)
-        var i: i64 = 0
-        while i < 8 { emit_u8(mut code, 0); i = i + 1 }
-    } else if wty == w_f32() {
-        emit_u8(mut code, 0x43)
-        var i: i64 = 0
-        while i < 4 { emit_u8(mut code, 0); i = i + 1 }
-    }
+  if wty == w_i64() {
+    emit_u8(mut code, 0x42)
+    emit_sleb128(mut code, 0)
+  } else if wty == w_i32() {
+    emit_u8(mut code, 0x41)
+    emit_sleb128(mut code, 0)
+  } else if wty == w_f64() {
+    emit_u8(mut code, 0x44)
+    var i: i64 = 0
+    while i < 8 { emit_u8(mut code, 0); i = i + 1 }
+  } else if wty == w_f32() {
+    emit_u8(mut code, 0x43)
+    var i: i64 = 0
+    while i < 4 { emit_u8(mut code, 0); i = i + 1 }
+  }
 }
 fn emit_expr_w(mut s: WasmState, a: ast.Ast, mut code: RtByteBuf, nid: i64, want_wty: i64) with ffi {
-    if nid < 0 {
-        if want_wty != w_void() { emit_zero_w(mut code, want_wty) }
-        return
-    }
-    let k = rt.ibuf_get(a.nk, nid)
-    let ty = rt.ibuf_get(a.ntype, nid)
-    let wty = wasm_valtype(a, ty)
-    if k == ast.nk_int() {
-        let val = rt.ibuf_get(a.na, nid)
-        if want_wty == w_i32() {
-            emit_u8(mut code, 0x41)
-            emit_sleb128(mut code, (val as i32) as i64)
-            emit_norm_narrow_w(mut code, ty)
-        } else {
-            emit_u8(mut code, 0x42)
-            emit_sleb128(mut code, val)
-            if want_wty != w_void() {
-                emit_coerce_w(mut code, w_i64(), want_wty, ast.ty_is_unsigned(ty))
-            }
-        }
-        return
-    }
-    if k == ast.nk_bool() {
-        emit_u8(mut code, 0x41)
-        emit_sleb128(mut code, rt.ibuf_get(a.na, nid))
-        if want_wty != w_void() {
-            emit_coerce_w(mut code, w_i32(), want_wty, true)
-        }
-        return
-    }
-    if k == ast.nk_float() {
-        let fwty = if want_wty == w_f32() || (want_wty == w_void() && wty == w_f32()) { w_f32() } else { w_f64() }
-        let fp = tok.str_ptr(a.pool, rt.ibuf_get(a.na, nid))
-        var fb = rt.buf_new(16)
-        if fwty == w_f32() {
-            rt.parse_f32_le(fp, mut fb)
-            emit_u8(mut code, 0x43)
-        } else {
-            rt.parse_f64_le(fp, mut fb)
-            emit_u8(mut code, 0x44)
-        }
-        var fi: i64 = 0
-        while fi < fb.len { emit_u8(mut code, (rt.buf_get_u8(fb, fi) as i64) & 255); fi = fi + 1 }
-        rt.buf_free(mut fb)
-        if want_wty != w_void() { emit_coerce_w(mut code, fwty, want_wty, false) }
-        return
-    }
-    if k == ast.nk_str() {
-        let off = ws_intern_str(mut s, a, rt.ibuf_get(a.na, nid))
-        emit_u8(mut code, 0x41)
-        emit_sleb128(mut code, off)
-        if want_wty != w_void() {
-            emit_coerce_w(mut code, w_i32(), want_wty, true)
-        }
-        return
-    }
-    if k == ast.nk_var() {
-        if rt.ibuf_get(a.nb, nid) == 2 {
-            let ci = rt.ibuf_get(a.nc, nid)
-            emit_expr_w(mut s, a, mut code, rt.ibuf_get(a.cn_expr, ci), want_wty)
-            return
-        }
-        let name = rt.ibuf_get(a.na, nid)
-        let li = ws_find_local(s, name)
-        if li >= 0 {
-            let lidx = rt.ibuf_get(s.loc_idx, li)
-            let lwty = rt.ibuf_get(s.loc_wty, li)
-            emit_u8(mut code, 0x20)
-            emit_uleb128(mut code, lidx)
-            if want_wty != w_void() {
-                emit_coerce_w(mut code, lwty, want_wty, ast.ty_is_unsigned(ty))
-            }
-        } else if want_wty != w_void() {
-            emit_zero_w(mut code, want_wty)
-        }
-        return
-    }
-    if k == ast.nk_unary() {
-        let op = rt.ibuf_get(a.na, nid)
-        let sub = rt.ibuf_get(a.nb, nid)
-        let swty = wasm_valtype(a, rt.ibuf_get(a.ntype, sub))
-        if op == ast.uop_neg() {
-            if swty == w_f32() {
-                emit_expr_w(mut s, a, mut code, sub, w_f32())
-                emit_u8(mut code, 0x8c)
-            } else if swty == w_f64() {
-                emit_expr_w(mut s, a, mut code, sub, w_f64())
-                emit_u8(mut code, 0x9a)
-            } else {
-                emit_zero_w(mut code, swty)
-                emit_expr_w(mut s, a, mut code, sub, swty)
-                emit_u8(mut code, if swty == w_i64() { 0x7d } else { 0x6b })
-                emit_norm_narrow_w(mut code, ty)
-            }
-        } else if op == ast.uop_not() {
-            emit_expr_w(mut s, a, mut code, sub, w_i32())
-            emit_u8(mut code, 0x45)
-        } else {
-            emit_expr_w(mut s, a, mut code, sub, swty)
-            if swty == w_i64() {
-                emit_u8(mut code, 0x42); emit_sleb128(mut code, -1); emit_u8(mut code, 0x85)
-            } else {
-                emit_u8(mut code, 0x41); emit_sleb128(mut code, -1); emit_u8(mut code, 0x73)
-                emit_norm_narrow_w(mut code, ty)
-            }
-        }
-        if want_wty != w_void() { emit_coerce_w(mut code, wty, want_wty, ast.ty_is_unsigned(ty)) }
-        return
-    }
-    if k == ast.nk_binary() {
-        let op = rt.ibuf_get(a.na, nid)
-        let lhs = rt.ibuf_get(a.nb, nid)
-        let rhs = rt.ibuf_get(a.nc, nid)
-        let lt = rt.ibuf_get(a.ntype, lhs)
-        let nd_ty = rt.ibuf_get(a.nd, nid)
-        let is_shift = op == ast.bop_shl() || op == ast.bop_shr()
-        let op_ty = if is_shift || nd_ty <= 0 { lt } else { nd_ty }
-        let lwty = wasm_valtype(a, op_ty)
-        let is_uns = ast.ty_is_unsigned(op_ty)
-        if op == ast.bop_and() {
-            emit_expr_w(mut s, a, mut code, lhs, w_i32())
-            emit_u8(mut code, 0x04); emit_u8(mut code, w_i32())
-            s.ctl_depth = s.ctl_depth + 1
-            emit_expr_w(mut s, a, mut code, rhs, w_i32())
-            emit_u8(mut code, 0x05)
-            emit_u8(mut code, 0x41); emit_sleb128(mut code, 0)
-            emit_u8(mut code, 0x0b)
-            s.ctl_depth = s.ctl_depth - 1
-            if want_wty != w_void() { emit_coerce_w(mut code, w_i32(), want_wty, true) }
-            return
-        }
-        if op == ast.bop_or() {
-            emit_expr_w(mut s, a, mut code, lhs, w_i32())
-            emit_u8(mut code, 0x04); emit_u8(mut code, w_i32())
-            s.ctl_depth = s.ctl_depth + 1
-            emit_u8(mut code, 0x41); emit_sleb128(mut code, 1)
-            emit_u8(mut code, 0x05)
-            emit_expr_w(mut s, a, mut code, rhs, w_i32())
-            emit_u8(mut code, 0x0b)
-            s.ctl_depth = s.ctl_depth - 1
-            if want_wty != w_void() { emit_coerce_w(mut code, w_i32(), want_wty, true) }
-            return
-        }
-        emit_expr_w(mut s, a, mut code, lhs, lwty)
-        if lwty == w_i32() { emit_norm_narrow_w(mut code, op_ty) }
-        emit_expr_w(mut s, a, mut code, rhs, lwty)
-        if lwty == w_i32() && !is_shift { emit_norm_narrow_w(mut code, op_ty) }
-        if lwty == w_f64() {
-            if op == ast.bop_add() { emit_u8(mut code, 0xa0) }
-            else if op == ast.bop_sub() { emit_u8(mut code, 0xa1) }
-            else if op == ast.bop_mul() { emit_u8(mut code, 0xa2) }
-            else if op == ast.bop_div() { emit_u8(mut code, 0xa3) }
-            else if op == ast.bop_eq() { emit_u8(mut code, 0x61) }
-            else if op == ast.bop_ne() { emit_u8(mut code, 0x62) }
-            else if op == ast.bop_lt() { emit_u8(mut code, 0x63) }
-            else if op == ast.bop_gt() { emit_u8(mut code, 0x64) }
-            else if op == ast.bop_le() { emit_u8(mut code, 0x65) }
-            else if op == ast.bop_ge() { emit_u8(mut code, 0x66) }
-        } else if lwty == w_f32() {
-            if op == ast.bop_add() { emit_u8(mut code, 0x92) }
-            else if op == ast.bop_sub() { emit_u8(mut code, 0x93) }
-            else if op == ast.bop_mul() { emit_u8(mut code, 0x94) }
-            else if op == ast.bop_div() { emit_u8(mut code, 0x95) }
-            else if op == ast.bop_eq() { emit_u8(mut code, 0x5b) }
-            else if op == ast.bop_ne() { emit_u8(mut code, 0x5c) }
-            else if op == ast.bop_lt() { emit_u8(mut code, 0x5d) }
-            else if op == ast.bop_gt() { emit_u8(mut code, 0x5e) }
-            else if op == ast.bop_le() { emit_u8(mut code, 0x5f) }
-            else if op == ast.bop_ge() { emit_u8(mut code, 0x60) }
-        } else if lwty == w_i64() {
-            if op == ast.bop_add() { emit_u8(mut code, 0x7c) }
-            else if op == ast.bop_sub() { emit_u8(mut code, 0x7d) }
-            else if op == ast.bop_mul() { emit_u8(mut code, 0x7e) }
-            else if op == ast.bop_div() { emit_u8(mut code, if is_uns { 0x80 } else { 0x7f }) }
-            else if op == ast.bop_mod() { emit_u8(mut code, if is_uns { 0x82 } else { 0x81 }) }
-            else if op == ast.bop_bitand() { emit_u8(mut code, 0x83) }
-            else if op == ast.bop_bitor() { emit_u8(mut code, 0x84) }
-            else if op == ast.bop_bitxor() { emit_u8(mut code, 0x85) }
-            else if op == ast.bop_shl() { emit_u8(mut code, 0x86) }
-            else if op == ast.bop_shr() { emit_u8(mut code, if is_uns { 0x88 } else { 0x87 }) }
-            else if op == ast.bop_eq() { emit_u8(mut code, 0x51) }
-            else if op == ast.bop_ne() { emit_u8(mut code, 0x52) }
-            else if op == ast.bop_lt() { emit_u8(mut code, if is_uns { 0x54 } else { 0x53 }) }
-            else if op == ast.bop_gt() { emit_u8(mut code, if is_uns { 0x56 } else { 0x55 }) }
-            else if op == ast.bop_le() { emit_u8(mut code, if is_uns { 0x58 } else { 0x57 }) }
-            else if op == ast.bop_ge() { emit_u8(mut code, if is_uns { 0x5a } else { 0x59 }) }
-        } else {
-            if op == ast.bop_add() { emit_u8(mut code, 0x6a) }
-            else if op == ast.bop_sub() { emit_u8(mut code, 0x6b) }
-            else if op == ast.bop_mul() { emit_u8(mut code, 0x6c) }
-            else if op == ast.bop_div() { emit_u8(mut code, if is_uns { 0x6e } else { 0x6d }) }
-            else if op == ast.bop_mod() { emit_u8(mut code, if is_uns { 0x70 } else { 0x6f }) }
-            else if op == ast.bop_bitand() { emit_u8(mut code, 0x71) }
-            else if op == ast.bop_bitor() { emit_u8(mut code, 0x72) }
-            else if op == ast.bop_bitxor() { emit_u8(mut code, 0x73) }
-            else if op == ast.bop_shl() { emit_u8(mut code, 0x74) }
-            else if op == ast.bop_shr() { emit_u8(mut code, if is_uns { 0x76 } else { 0x75 }) }
-            else if op == ast.bop_eq() { emit_u8(mut code, 0x46) }
-            else if op == ast.bop_ne() { emit_u8(mut code, 0x47) }
-            else if op == ast.bop_lt() { emit_u8(mut code, if is_uns { 0x49 } else { 0x48 }) }
-            else if op == ast.bop_gt() { emit_u8(mut code, if is_uns { 0x4b } else { 0x4a }) }
-            else if op == ast.bop_le() { emit_u8(mut code, if is_uns { 0x4d } else { 0x4c }) }
-            else if op == ast.bop_ge() { emit_u8(mut code, if is_uns { 0x4f } else { 0x4e }) }
-        }
-        if wty != ast.ty_bool() && lwty == w_i32() && op != ast.bop_eq() && op != ast.bop_ne() && op != ast.bop_lt() && op != ast.bop_gt() && op != ast.bop_le() && op != ast.bop_ge() {
-            emit_norm_narrow_w(mut code, ty)
-        }
-        if want_wty != w_void() { emit_coerce_w(mut code, wty, want_wty, ast.ty_is_unsigned(ty)) }
-        return
-    }
-    if k == ast.nk_cast() {
-        let sub = rt.ibuf_get(a.na, nid)
-        let target = rt.ibuf_get(a.nb, nid)
-        let swty = wasm_valtype(a, rt.ibuf_get(a.ntype, sub))
-        let twty = wasm_valtype(a, target)
-        emit_expr_w(mut s, a, mut code, sub, swty)
-        emit_coerce_w(mut code, swty, twty, ast.ty_is_unsigned(rt.ibuf_get(a.ntype, sub)))
-        emit_norm_narrow_w(mut code, target)
-        if want_wty != w_void() { emit_coerce_w(mut code, twty, want_wty, ast.ty_is_unsigned(target)) }
-        return
-    }
-    if k == ast.nk_ptr_static() {
-        let op = rt.ibuf_get(a.nb, nid)
-        let arg = rt.ibuf_get(a.nc, nid)
-        let ptr_ty = rt.ibuf_get(a.na, nid)
-        let elem_ty = rt.ibuf_get(a.ty_elem, ptr_ty)
-        if op == ast.pso_null() {
-            emit_u8(mut code, 0x41); emit_sleb128(mut code, 0)
-        } else if op == ast.pso_size() {
-            emit_u8(mut code, 0x42); emit_sleb128(mut code, ast.ty_byte_size(a, elem_ty))
-        } else if op == ast.pso_align() {
-            emit_u8(mut code, 0x42); emit_sleb128(mut code, ast.ty_byte_align(a, elem_ty))
-        } else {
-            emit_expr_w(mut s, a, mut code, arg, w_i32())
-        }
-        if want_wty != w_void() && op != ast.pso_size() && op != ast.pso_align() {
-            emit_coerce_w(mut code, w_i32(), want_wty, true)
-        }
-        return
-    }
-    if k == ast.nk_method_call() {
-        let recv = rt.ibuf_get(a.na, nid)
-        let msid = rt.ibuf_get(a.nb, nid)
-        let astart = rt.ibuf_get(a.nc, nid)
-        let recv_ty = rt.ibuf_get(a.ntype, recv)
-        if tok.str_eq_cstr(a.pool, msid, "as_ptr".as_ptr()) || tok.str_eq_cstr(a.pool, msid, "as_const".as_ptr()) {
-            emit_expr_w(mut s, a, mut code, recv, w_i32())
-            if want_wty != w_void() { emit_coerce_w(mut code, w_i32(), want_wty, true) }
-            return
-        }
-        if tok.str_eq_cstr(a.pool, msid, "is_null".as_ptr()) {
-            emit_expr_w(mut s, a, mut code, recv, w_i32())
-            emit_u8(mut code, 0x45)
-            return
-        }
-        if tok.str_eq_cstr(a.pool, msid, "addr".as_ptr()) {
-            emit_expr_w(mut s, a, mut code, recv, w_i32())
-            if want_wty == w_i64() { emit_u8(mut code, 0xad) }
-            return
-        }
-        let elem_ty = if ast.ty_is_ptr(a, recv_ty) { rt.ibuf_get(a.ty_elem, recv_ty) } else { ast.ty_u8() }
-        let elem_sz: i64 = if elem_ty == ast.ty_i64() || elem_ty == ast.ty_u64() { 8 }
-            else if elem_ty == ast.ty_i32() || elem_ty == ast.ty_u32() { 4 }
-            else { 1 }
-        let idx_e = rt.ibuf_get(a.list_items, astart + 1)
-        emit_expr_w(mut s, a, mut code, recv, w_i32())
-        emit_expr_w(mut s, a, mut code, idx_e, w_i32())
-        if elem_sz > 1 {
-            emit_u8(mut code, 0x41); emit_sleb128(mut code, elem_sz)
-            emit_u8(mut code, 0x6c)
-        }
-        emit_u8(mut code, 0x6a)
-        if tok.str_eq_cstr(a.pool, msid, "offset".as_ptr()) {
-            if want_wty != w_void() { emit_coerce_w(mut code, w_i32(), want_wty, true) }
-            return
-        }
-        if tok.str_eq_cstr(a.pool, msid, "read".as_ptr()) {
-            if elem_sz == 1 {
-                emit_u8(mut code, 0x2d); emit_u8(mut code, 0); emit_u8(mut code, 0)
-                if want_wty != w_void() { emit_coerce_w(mut code, w_i32(), want_wty, true) }
-            } else if elem_sz == 4 {
-                emit_u8(mut code, 0x28); emit_u8(mut code, 2); emit_u8(mut code, 0)
-                if want_wty != w_void() { emit_coerce_w(mut code, w_i32(), want_wty, ast.ty_is_unsigned(elem_ty)) }
-            } else {
-                emit_u8(mut code, 0x29); emit_u8(mut code, 3); emit_u8(mut code, 0)
-                if want_wty != w_void() { emit_coerce_w(mut code, w_i64(), want_wty, ast.ty_is_unsigned(elem_ty)) }
-            }
-            return
-        }
-        let val_e = rt.ibuf_get(a.list_items, astart + 3)
-        if elem_sz == 1 {
-            emit_expr_w(mut s, a, mut code, val_e, w_i32())
-            emit_u8(mut code, 0x3a); emit_u8(mut code, 0); emit_u8(mut code, 0)
-        } else if elem_sz == 4 {
-            emit_expr_w(mut s, a, mut code, val_e, w_i32())
-            emit_u8(mut code, 0x36); emit_u8(mut code, 2); emit_u8(mut code, 0)
-        } else {
-            emit_expr_w(mut s, a, mut code, val_e, w_i64())
-            emit_u8(mut code, 0x37); emit_u8(mut code, 3); emit_u8(mut code, 0)
-        }
-        return
-    }
-    if k == ast.nk_enum_val() {
-        let en_id = rt.ibuf_get(a.nd, nid)
-        let var_sid = rt.ibuf_get(a.nb, nid)
-        let vidx = ast.ast_find_enum_variant(a, en_id, var_sid)
-        let tag_val = if vidx >= 0 { ast.ast_enum_var_tag(a, en_id, vidx) } else { 0 }
-        emit_u8(mut code, 0x41)
-        emit_sleb128(mut code, tag_val)
-        if want_wty != w_void() { emit_coerce_w(mut code, w_i32(), want_wty, false) }
-        return
-    }
-    if k == ast.nk_match() {
-        emit_match_w(mut s, a, mut code, nid, want_wty)
-        return
-    }
-    if k == ast.nk_call() {
-        let rid = rt.ibuf_get(a.na, nid)
-        let astart = rt.ibuf_get(a.nb, nid)
-        let alen = rt.ibuf_get(a.nc, nid)
-        let ckind = rt.ibuf_get(a.nd, nid)
-        if ckind == ast.ck_str_len() {
-            if alen > 0 {
-                let arg_e = rt.ibuf_get(a.list_items, astart + 1)
-                emit_expr_w(mut s, a, mut code, arg_e, w_i32())
-                emit_u8(mut code, 0x41); emit_sleb128(mut code, 4)
-                emit_u8(mut code, 0x6b)
-                emit_u8(mut code, 0x28); emit_u8(mut code, 0x02); emit_u8(mut code, 0x00)
-                emit_u8(mut code, 0xad)
-                if want_wty == w_void() { emit_u8(mut code, 0x1a) }
-                else if want_wty != w_i64() { emit_coerce_w(mut code, w_i64(), want_wty, true) }
-            }
-            return
-        }
-        let pstart = if ckind == ast.ck_extern() { rt.ibuf_get(a.ex_pstart, rid) } else { rt.ibuf_get(a.fn_pstart, rid) }
-        let ret_ty = if ckind == ast.ck_extern() { rt.ibuf_get(a.ex_ret, rid) } else { rt.ibuf_get(a.fn_ret, rid) }
-        var i: i64 = 0
-        while i < alen {
-            let arg_e = rt.ibuf_get(a.list_items, astart + i * 2 + 1)
-            let p_ty = rt.ibuf_get(a.param_items, pstart + i * 3 + 1)
-            emit_expr_w(mut s, a, mut code, arg_e, wasm_valtype(a, p_ty))
-            i = i + 1
-        }
-        let target_idx = if ckind == ast.ck_extern() { rid } else { s.num_imports + rid }
-        emit_u8(mut code, 0x10)
-        emit_uleb128(mut code, target_idx)
-        let rwty = wasm_valtype(a, ret_ty)
-        if want_wty == w_void() && rwty != w_void() {
-            emit_u8(mut code, 0x1a)
-        } else if want_wty != w_void() && rwty != w_void() {
-            emit_coerce_w(mut code, rwty, want_wty, ast.ty_is_unsigned(ret_ty))
-        }
-        return
-    }
-    if k == ast.nk_if() {
-        emit_if_w(mut s, a, mut code, nid, want_wty)
-        return
-    }
-    if k == ast.nk_block() {
-        emit_block_w(mut s, a, mut code, nid, want_wty)
-        return
-    }
-    if want_wty != w_void() {
-        emit_zero_w(mut code, want_wty)
-    }
-}
-fn emit_match_w(mut s: WasmState, a: ast.Ast, mut code: RtByteBuf, nid: i64, want_wty: i64) with ffi {
-    let scrut = rt.ibuf_get(a.na, nid)
-    let astart = rt.ibuf_get(a.nb, nid)
-    let alen = rt.ibuf_get(a.nc, nid)
-    let scrut_ty = rt.ibuf_get(a.ntype, scrut)
-    let is_enum = ast.ty_is_enum(a, scrut_ty)
-    let en_id = if is_enum { rt.ibuf_get(a.ty_elem, scrut_ty) } else { -1 }
-    let tag_loc = ws_alloc_temp(mut s, w_i32())
-    emit_expr_w(mut s, a, mut code, scrut, w_i32())
-    emit_u8(mut code, 0x21); emit_uleb128(mut code, tag_loc)
-    let bt = if want_wty != w_void() { want_wty } else { w_void() }
-    var ai: i64 = 0
-    while ai < alen {
-        let base = astart + ai * 5
-        let pat_kind = rt.ibuf_get(a.list_items, base)
-        let pat_en_sid = rt.ibuf_get(a.list_items, base + 1)
-        let pat_var_sid = rt.ibuf_get(a.list_items, base + 2)
-        let pat_aux = rt.ibuf_get(a.list_items, base + 3)
-        let arm_body = rt.ibuf_get(a.list_items, base + 4)
-        if pat_kind == ast.pat_wild() || ai == alen - 1 {
-            emit_expr_w(mut s, a, mut code, arm_body, want_wty)
-            break
-        }
-        var cmp_val: i64 = 0
-        if pat_kind == ast.pat_int() || pat_kind == ast.pat_bool() {
-            cmp_val = pat_aux
-        } else if pat_kind == ast.pat_enum() {
-            let target_en = if pat_en_sid > 0 { ast.ast_find_enum(a, pat_en_sid) } else { en_id }
-            let vidx = ast.ast_find_enum_variant(a, target_en, pat_var_sid)
-            if vidx >= 0 { cmp_val = ast.ast_enum_var_tag(a, target_en, vidx) }
-        }
-        emit_u8(mut code, 0x20); emit_uleb128(mut code, tag_loc)
-        emit_u8(mut code, 0x41); emit_sleb128(mut code, (cmp_val as i32) as i64)
-        emit_u8(mut code, 0x46)
-        emit_u8(mut code, 0x04); emit_u8(mut code, bt)
-        s.ctl_depth = s.ctl_depth + 1
-        emit_expr_w(mut s, a, mut code, arm_body, want_wty)
-        emit_u8(mut code, 0x05)
-        ai = ai + 1
-    }
-    var ci: i64 = 0
-    while ci < ai {
-        emit_u8(mut code, 0x0b)
-        s.ctl_depth = s.ctl_depth - 1
-        ci = ci + 1
-    }
-}
-fn emit_if_w(mut s: WasmState, a: ast.Ast, mut code: RtByteBuf, nid: i64, want_wty: i64) with ffi {
-    let cond = rt.ibuf_get(a.na, nid)
-    let then_blk = rt.ibuf_get(a.nb, nid)
-    let else_node = rt.ibuf_get(a.nc, nid)
-    emit_expr_w(mut s, a, mut code, cond, w_i32())
-    emit_u8(mut code, 0x04)
-    emit_u8(mut code, want_wty)
-    s.ctl_depth = s.ctl_depth + 1
-    emit_block_w(mut s, a, mut code, then_blk, want_wty)
-    if else_node >= 0 {
-        emit_u8(mut code, 0x05)
-        emit_expr_w(mut s, a, mut code, else_node, want_wty)
-    } else if want_wty != w_void() {
-        emit_u8(mut code, 0x05)
-        emit_zero_w(mut code, want_wty)
-    }
-    emit_u8(mut code, 0x0b)
-    s.ctl_depth = s.ctl_depth - 1
-}
-fn emit_stmt_w(mut s: WasmState, a: ast.Ast, mut code: RtByteBuf, nid: i64) with ffi {
-    if nid < 0 { return }
-    let k = rt.ibuf_get(a.nk, nid)
-    if k == ast.nk_let() {
-        let name = rt.ibuf_get(a.na, nid)
-        let ty = rt.ibuf_get(a.nb, nid)
-        let init = rt.ibuf_get(a.nc, nid)
-        let wty = wasm_valtype(a, ty)
-        let lidx = ws_add_local(mut s, name, ty, wty)
-        emit_expr_w(mut s, a, mut code, init, wty)
-        emit_u8(mut code, 0x21)
-        emit_uleb128(mut code, lidx)
-        return
-    }
-    if k == ast.nk_assign() {
-        let target = rt.ibuf_get(a.na, nid)
-        let rhs = rt.ibuf_get(a.nb, nid)
-        let op = rt.ibuf_get(a.nc, nid)
-        if rt.ibuf_get(a.nk, target) == ast.nk_var() {
-            let li = ws_find_local(s, rt.ibuf_get(a.na, target))
-            if li >= 0 {
-                let lidx = rt.ibuf_get(s.loc_idx, li)
-                let lwty = rt.ibuf_get(s.loc_wty, li)
-                if op == ast.aop_eq() {
-                    emit_expr_w(mut s, a, mut code, rhs, lwty)
-                } else {
-                    emit_u8(mut code, 0x20); emit_uleb128(mut code, lidx)
-                    emit_expr_w(mut s, a, mut code, rhs, lwty)
-                    if op == ast.aop_add_eq() {
-                        emit_u8(mut code, if lwty == w_i64() { 0x7c } else { 0x6a })
-                    } else {
-                        emit_u8(mut code, if lwty == w_i64() { 0x7d } else { 0x6b })
-                    }
-                }
-                emit_norm_narrow_w(mut code, rt.ibuf_get(s.loc_ty, li))
-                emit_u8(mut code, 0x21); emit_uleb128(mut code, lidx)
-            }
-        }
-        return
-    }
-    if k == ast.nk_return() {
-        let val = rt.ibuf_get(a.na, nid)
-        if val >= 0 && s.cur_ret_wty != w_void() {
-            let rwty = s.cur_ret_wty
-            emit_expr_w(mut s, a, mut code, val, rwty)
-        }
-        emit_u8(mut code, 0x0f)
-        return
-    }
-    if k == ast.nk_become() {
-        let rid = rt.ibuf_get(a.na, nid)
-        let astart = rt.ibuf_get(a.nb, nid)
-        let alen = rt.ibuf_get(a.nc, nid)
-        let ckind = rt.ibuf_get(a.nd, nid)
-        let pstart = if ckind == ast.ck_extern() { rt.ibuf_get(a.ex_pstart, rid) } else { rt.ibuf_get(a.fn_pstart, rid) }
-        var i: i64 = 0
-        while i < alen {
-            let arg_e = rt.ibuf_get(a.list_items, astart + i * 2 + 1)
-            let p_ty = rt.ibuf_get(a.param_items, pstart + i * 3 + 1)
-            emit_expr_w(mut s, a, mut code, arg_e, wasm_valtype(a, p_ty))
-            i = i + 1
-        }
-        let target_idx = if ckind == ast.ck_extern() { rid } else { s.num_imports + rid }
-        emit_u8(mut code, 0x10); emit_uleb128(mut code, target_idx)
-        emit_u8(mut code, 0x0f)
-        return
-    }
-    if k == ast.nk_break() {
-        if s.loop_break_depth.len > 0 {
-            let bd = rt.ibuf_get(s.loop_break_depth, s.loop_break_depth.len - 1)
-            emit_u8(mut code, 0x0c)
-            emit_uleb128(mut code, s.ctl_depth - bd)
-        }
-        return
-    }
-    if k == ast.nk_continue() {
-        if s.loop_cont_depth.len > 0 {
-            let cd = rt.ibuf_get(s.loop_cont_depth, s.loop_cont_depth.len - 1)
-            emit_u8(mut code, 0x0c)
-            emit_uleb128(mut code, s.ctl_depth - cd)
-        }
-        return
-    }
-    if k == ast.nk_while() {
-        let cond = rt.ibuf_get(a.na, nid)
-        let body = rt.ibuf_get(a.nb, nid)
-        emit_u8(mut code, 0x02); emit_u8(mut code, w_void())
-        s.ctl_depth = s.ctl_depth + 1
-        let break_d = s.ctl_depth
-        emit_u8(mut code, 0x03); emit_u8(mut code, w_void())
-        s.ctl_depth = s.ctl_depth + 1
-        let cont_d = s.ctl_depth
-        emit_expr_w(mut s, a, mut code, cond, w_i32())
-        emit_u8(mut code, 0x45)
-        emit_u8(mut code, 0x0d); emit_uleb128(mut code, s.ctl_depth - break_d)
-        rt.ibuf_push(mut s.loop_break_depth, break_d)
-        rt.ibuf_push(mut s.loop_cont_depth, cont_d)
-        emit_block_w(mut s, a, mut code, body, w_void())
-        s.loop_break_depth.len = s.loop_break_depth.len - 1
-        s.loop_cont_depth.len = s.loop_cont_depth.len - 1
-        emit_u8(mut code, 0x0c); emit_uleb128(mut code, 0)
-        emit_u8(mut code, 0x0b)
-        s.ctl_depth = s.ctl_depth - 1
-        emit_u8(mut code, 0x0b)
-        s.ctl_depth = s.ctl_depth - 1
-        return
-    }
-    if k == ast.nk_for() {
-        let vname = rt.ibuf_get(a.na, nid)
-        let start_e = rt.ibuf_get(a.nb, nid)
-        let end_e = rt.ibuf_get(a.nc, nid)
-        let body = rt.ibuf_get(a.nd, nid)
-        s.depth = s.depth + 1
-        let iv = ws_add_local(mut s, vname, ast.ty_i64(), w_i64())
-        let ev = ws_alloc_temp(mut s, w_i64())
-        emit_expr_w(mut s, a, mut code, start_e, w_i64())
-        emit_u8(mut code, 0x21); emit_uleb128(mut code, iv)
-        emit_expr_w(mut s, a, mut code, end_e, w_i64())
-        emit_u8(mut code, 0x21); emit_uleb128(mut code, ev)
-        emit_u8(mut code, 0x02); emit_u8(mut code, w_void())
-        s.ctl_depth = s.ctl_depth + 1
-        let break_d = s.ctl_depth
-        emit_u8(mut code, 0x03); emit_u8(mut code, w_void())
-        s.ctl_depth = s.ctl_depth + 1
-        let cont_d = s.ctl_depth
-        emit_u8(mut code, 0x20); emit_uleb128(mut code, iv)
-        emit_u8(mut code, 0x20); emit_uleb128(mut code, ev)
-        emit_u8(mut code, 0x5a)
-        emit_u8(mut code, 0x0d); emit_uleb128(mut code, s.ctl_depth - break_d)
-        rt.ibuf_push(mut s.loop_break_depth, break_d)
-        rt.ibuf_push(mut s.loop_cont_depth, cont_d)
-        emit_block_w(mut s, a, mut code, body, w_void())
-        s.loop_break_depth.len = s.loop_break_depth.len - 1
-        s.loop_cont_depth.len = s.loop_cont_depth.len - 1
-        emit_u8(mut code, 0x20); emit_uleb128(mut code, iv)
-        emit_u8(mut code, 0x42); emit_sleb128(mut code, 1)
-        emit_u8(mut code, 0x7c)
-        emit_u8(mut code, 0x21); emit_uleb128(mut code, iv)
-        emit_u8(mut code, 0x0c); emit_uleb128(mut code, 0)
-        emit_u8(mut code, 0x0b)
-        s.ctl_depth = s.ctl_depth - 1
-        emit_u8(mut code, 0x0b)
-        s.ctl_depth = s.ctl_depth - 1
-        ws_pop_scope(mut s)
-        return
-    }
-    if k == ast.nk_expr_stmt() {
-        emit_expr_w(mut s, a, mut code, rt.ibuf_get(a.na, nid), w_void())
-        return
-    }
-    emit_expr_w(mut s, a, mut code, nid, w_void())
-}
-fn emit_block_w(mut s: WasmState, a: ast.Ast, mut code: RtByteBuf, blk: i64, want_wty: i64) with ffi {
-    s.depth = s.depth + 1
-    let sstart = rt.ibuf_get(a.na, blk)
-    let slen = rt.ibuf_get(a.nb, blk)
-    let tail = rt.ibuf_get(a.nc, blk)
-    var i: i64 = 0
-    while i < slen {
-        emit_stmt_w(mut s, a, mut code, rt.ibuf_get(a.list_items, sstart + i))
-        i = i + 1
-    }
-    if tail >= 0 {
-        emit_expr_w(mut s, a, mut code, tail, want_wty)
-    } else if want_wty != w_void() {
-        emit_zero_w(mut code, want_wty)
-    }
-    ws_pop_scope(mut s)
-}
-fn emit_func_type(mut b: RtByteBuf, a: ast.Ast, pstart: i64, plen: i64, ret_ty: i64) with ffi {
-    emit_u8(mut b, 0x60)
-    emit_uleb128(mut b, plen)
-    var pi: i64 = 0
-    while pi < plen {
-        let pty = rt.ibuf_get(a.param_items, pstart + pi * 3 + 1)
-        emit_u8(mut b, wasm_valtype(a, pty))
-        pi = pi + 1
-    }
-    let rwty = wasm_valtype(a, ret_ty)
-    if rwty == w_void() {
-        emit_uleb128(mut b, 0)
+  if nid < 0 {
+    if want_wty != w_void() { emit_zero_w(mut code, want_wty) }
+    return
+  }
+  let k = rt.ibuf_get(a.nk, nid)
+  let ty = rt.ibuf_get(a.ntype, nid)
+  let wty = wasm_valtype(a, ty)
+  if k == ast.nk_int() {
+    let val = rt.ibuf_get(a.na, nid)
+    if want_wty == w_i32() {
+      emit_u8(mut code, 0x41)
+      emit_sleb128(mut code, (val as i32) as i64)
+      emit_norm_narrow_w(mut code, ty)
     } else {
-        emit_uleb128(mut b, 1)
-        emit_u8(mut b, rwty)
+      emit_u8(mut code, 0x42)
+      emit_sleb128(mut code, val)
+      if want_wty != w_void() { emit_coerce_w(mut code, w_i64(), want_wty, ast.ty_is_unsigned(ty)) }
     }
-}
-fn emit_module_wasm(a: ast.Ast, mut out: RtByteBuf) with ffi {
-    emit_u8(mut out, 0x00)
-    emit_u8(mut out, 0x61)
-    emit_u8(mut out, 0x73)
-    emit_u8(mut out, 0x6d)
-    emit_u8(mut out, 0x01)
-    emit_u8(mut out, 0x00)
-    emit_u8(mut out, 0x00)
-    emit_u8(mut out, 0x00)
-    let n_ex = a.ex_name.len
-    let n_fn = a.fn_name.len
-    var s = ws_new(n_ex)
-    var sec_type = rt.buf_new(512)
-    emit_uleb128(mut sec_type, n_ex + n_fn)
-    var ei: i64 = 0
-    while ei < n_ex {
-        emit_func_type(mut sec_type, a, rt.ibuf_get(a.ex_pstart, ei), rt.ibuf_get(a.ex_plen, ei), rt.ibuf_get(a.ex_ret, ei))
-        ei = ei + 1
+    return
+  }
+  if k == ast.nk_bool() {
+    emit_u8(mut code, 0x41)
+    emit_sleb128(mut code, rt.ibuf_get(a.na, nid))
+    if want_wty != w_void() { emit_coerce_w(mut code, w_i32(), want_wty, true) }
+    return
+  }
+  if k == ast.nk_float() {
+    let fwty = if want_wty == w_f32() || (want_wty == w_void() && wty == w_f32()) { w_f32() } else { w_f64() }
+    let fp = tok.str_ptr(a.pool, rt.ibuf_get(a.na, nid))
+    var fb = rt.buf_new(16)
+    if fwty == w_f32() {
+      rt.parse_f32_le(fp, mut fb)
+      emit_u8(mut code, 0x43)
+    } else {
+      rt.parse_f64_le(fp, mut fb)
+      emit_u8(mut code, 0x44)
     }
     var fi: i64 = 0
-    while fi < n_fn {
-        emit_func_type(mut sec_type, a, rt.ibuf_get(a.fn_pstart, fi), rt.ibuf_get(a.fn_plen, fi), rt.ibuf_get(a.fn_ret, fi))
-        fi = fi + 1
+    while fi < fb.len { emit_u8(mut code, (rt.buf_get_u8(fb, fi) as i64) & 255); fi = fi + 1 }
+    rt.buf_free(mut fb)
+    if want_wty != w_void() { emit_coerce_w(mut code, fwty, want_wty, false) }
+    return
+  }
+  if k == ast.nk_str() {
+    let off = ws_intern_str(mut s, a, rt.ibuf_get(a.na, nid))
+    emit_u8(mut code, 0x41)
+    emit_sleb128(mut code, off)
+    if want_wty != w_void() { emit_coerce_w(mut code, w_i32(), want_wty, true) }
+    return
+  }
+  if k == ast.nk_var() {
+    if rt.ibuf_get(a.nb, nid) == 2 {
+      let ci = rt.ibuf_get(a.nc, nid)
+      emit_expr_w(mut s, a, mut code, rt.ibuf_get(a.cn_expr, ci), want_wty)
+      return
     }
-    emit_section(mut out, 1, sec_type)
-    rt.buf_free(mut sec_type)
-    if n_ex > 0 {
-        var sec_imp = rt.buf_new(256)
-        emit_uleb128(mut sec_imp, n_ex)
-        var ii: i64 = 0
-        while ii < n_ex {
-            emit_name_cstr(mut sec_imp, "env".as_ptr())
-            let csym = rt.ibuf_get(a.ex_csym, ii)
-            emit_name_bytes(mut sec_imp, tok.str_ptr(a.pool, csym), tok.str_len(a.pool, csym))
-            emit_u8(mut sec_imp, 0x00)
-            emit_uleb128(mut sec_imp, ii)
-            ii = ii + 1
+    let name = rt.ibuf_get(a.na, nid)
+    let li = ws_find_local(s, name)
+    if li >= 0 {
+      let lidx = rt.ibuf_get(s.loc_idx, li)
+      let lwty = rt.ibuf_get(s.loc_wty, li)
+      emit_u8(mut code, 0x20)
+      emit_uleb128(mut code, lidx)
+      if want_wty != w_void() { emit_coerce_w(mut code, lwty, want_wty, ast.ty_is_unsigned(ty)) }
+    } else if want_wty != w_void() {
+      emit_zero_w(mut code, want_wty)
+    }
+    return
+  }
+  if k == ast.nk_unary() {
+    let op = rt.ibuf_get(a.na, nid)
+    let sub = rt.ibuf_get(a.nb, nid)
+    let swty = wasm_valtype(a, rt.ibuf_get(a.ntype, sub))
+    if op == ast.uop_neg() {
+      if swty == w_f32() {
+        emit_expr_w(mut s, a, mut code, sub, w_f32())
+        emit_u8(mut code, 0x8c)
+      } else if swty == w_f64() {
+        emit_expr_w(mut s, a, mut code, sub, w_f64())
+        emit_u8(mut code, 0x9a)
+      } else {
+        emit_zero_w(mut code, swty)
+        emit_expr_w(mut s, a, mut code, sub, swty)
+        emit_u8(mut code, if swty == w_i64() { 0x7d } else { 0x6b })
+        emit_norm_narrow_w(mut code, ty)
+      }
+    } else if op == ast.uop_not() {
+      emit_expr_w(mut s, a, mut code, sub, w_i32())
+      emit_u8(mut code, 0x45)
+    } else {
+      emit_expr_w(mut s, a, mut code, sub, swty)
+      if swty == w_i64() {
+        emit_u8(mut code, 0x42); emit_sleb128(mut code, -1); emit_u8(mut code, 0x85)
+      } else {
+        emit_u8(mut code, 0x41); emit_sleb128(mut code, -1); emit_u8(mut code, 0x73)
+        emit_norm_narrow_w(mut code, ty)
+      }
+    }
+    if want_wty != w_void() { emit_coerce_w(mut code, wty, want_wty, ast.ty_is_unsigned(ty)) }
+    return
+  }
+  if k == ast.nk_binary() {
+    let op = rt.ibuf_get(a.na, nid)
+    let lhs = rt.ibuf_get(a.nb, nid)
+    let rhs = rt.ibuf_get(a.nc, nid)
+    let lt = rt.ibuf_get(a.ntype, lhs)
+    let nd_ty = rt.ibuf_get(a.nd, nid)
+    let is_shift = op == ast.bop_shl() || op == ast.bop_shr()
+    let op_ty = if is_shift || nd_ty <= 0 { lt } else { nd_ty }
+    let lwty = wasm_valtype(a, op_ty)
+    let is_uns = ast.ty_is_unsigned(op_ty)
+    if op == ast.bop_and() {
+      emit_expr_w(mut s, a, mut code, lhs, w_i32())
+      emit_u8(mut code, 0x04); emit_u8(mut code, w_i32())
+      s.ctl_depth = s.ctl_depth + 1
+      emit_expr_w(mut s, a, mut code, rhs, w_i32())
+      emit_u8(mut code, 0x05)
+      emit_u8(mut code, 0x41); emit_sleb128(mut code, 0)
+      emit_u8(mut code, 0x0b)
+      s.ctl_depth = s.ctl_depth - 1
+      if want_wty != w_void() { emit_coerce_w(mut code, w_i32(), want_wty, true) }
+      return
+    }
+    if op == ast.bop_or() {
+      emit_expr_w(mut s, a, mut code, lhs, w_i32())
+      emit_u8(mut code, 0x04); emit_u8(mut code, w_i32())
+      s.ctl_depth = s.ctl_depth + 1
+      emit_u8(mut code, 0x41); emit_sleb128(mut code, 1)
+      emit_u8(mut code, 0x05)
+      emit_expr_w(mut s, a, mut code, rhs, w_i32())
+      emit_u8(mut code, 0x0b)
+      s.ctl_depth = s.ctl_depth - 1
+      if want_wty != w_void() { emit_coerce_w(mut code, w_i32(), want_wty, true) }
+      return
+    }
+    emit_expr_w(mut s, a, mut code, lhs, lwty)
+    if lwty == w_i32() { emit_norm_narrow_w(mut code, op_ty) }
+    emit_expr_w(mut s, a, mut code, rhs, lwty)
+    if lwty == w_i32() && !is_shift { emit_norm_narrow_w(mut code, op_ty) }
+    if lwty == w_f64() {
+      if op == ast.bop_add() { emit_u8(mut code, 0xa0) }
+      else if op == ast.bop_sub() { emit_u8(mut code, 0xa1) }
+      else if op == ast.bop_mul() { emit_u8(mut code, 0xa2) }
+      else if op == ast.bop_div() { emit_u8(mut code, 0xa3) }
+      else if op == ast.bop_eq() { emit_u8(mut code, 0x61) }
+      else if op == ast.bop_ne() { emit_u8(mut code, 0x62) }
+      else if op == ast.bop_lt() { emit_u8(mut code, 0x63) }
+      else if op == ast.bop_gt() { emit_u8(mut code, 0x64) }
+      else if op == ast.bop_le() { emit_u8(mut code, 0x65) }
+      else if op == ast.bop_ge() { emit_u8(mut code, 0x66) }
+    } else if lwty == w_f32() {
+      if op == ast.bop_add() { emit_u8(mut code, 0x92) }
+      else if op == ast.bop_sub() { emit_u8(mut code, 0x93) }
+      else if op == ast.bop_mul() { emit_u8(mut code, 0x94) }
+      else if op == ast.bop_div() { emit_u8(mut code, 0x95) }
+      else if op == ast.bop_eq() { emit_u8(mut code, 0x5b) }
+      else if op == ast.bop_ne() { emit_u8(mut code, 0x5c) }
+      else if op == ast.bop_lt() { emit_u8(mut code, 0x5d) }
+      else if op == ast.bop_gt() { emit_u8(mut code, 0x5e) }
+      else if op == ast.bop_le() { emit_u8(mut code, 0x5f) }
+      else if op == ast.bop_ge() { emit_u8(mut code, 0x60) }
+    } else if lwty == w_i64() {
+      if op == ast.bop_add() { emit_u8(mut code, 0x7c) }
+      else if op == ast.bop_sub() { emit_u8(mut code, 0x7d) }
+      else if op == ast.bop_mul() { emit_u8(mut code, 0x7e) }
+      else if op == ast.bop_div() { emit_u8(mut code, if is_uns { 0x80 } else { 0x7f }) }
+      else if op == ast.bop_mod() { emit_u8(mut code, if is_uns { 0x82 } else { 0x81 }) }
+      else if op == ast.bop_bitand() { emit_u8(mut code, 0x83) }
+      else if op == ast.bop_bitor() { emit_u8(mut code, 0x84) }
+      else if op == ast.bop_bitxor() { emit_u8(mut code, 0x85) }
+      else if op == ast.bop_shl() { emit_u8(mut code, 0x86) }
+      else if op == ast.bop_shr() { emit_u8(mut code, if is_uns { 0x88 } else { 0x87 }) }
+      else if op == ast.bop_eq() { emit_u8(mut code, 0x51) }
+      else if op == ast.bop_ne() { emit_u8(mut code, 0x52) }
+      else if op == ast.bop_lt() { emit_u8(mut code, if is_uns { 0x54 } else { 0x53 }) }
+      else if op == ast.bop_gt() { emit_u8(mut code, if is_uns { 0x56 } else { 0x55 }) }
+      else if op == ast.bop_le() { emit_u8(mut code, if is_uns { 0x58 } else { 0x57 }) }
+      else if op == ast.bop_ge() { emit_u8(mut code, if is_uns { 0x5a } else { 0x59 }) }
+    } else {
+      if op == ast.bop_add() { emit_u8(mut code, 0x6a) }
+      else if op == ast.bop_sub() { emit_u8(mut code, 0x6b) }
+      else if op == ast.bop_mul() { emit_u8(mut code, 0x6c) }
+      else if op == ast.bop_div() { emit_u8(mut code, if is_uns { 0x6e } else { 0x6d }) }
+      else if op == ast.bop_mod() { emit_u8(mut code, if is_uns { 0x70 } else { 0x6f }) }
+      else if op == ast.bop_bitand() { emit_u8(mut code, 0x71) }
+      else if op == ast.bop_bitor() { emit_u8(mut code, 0x72) }
+      else if op == ast.bop_bitxor() { emit_u8(mut code, 0x73) }
+      else if op == ast.bop_shl() { emit_u8(mut code, 0x74) }
+      else if op == ast.bop_shr() { emit_u8(mut code, if is_uns { 0x76 } else { 0x75 }) }
+      else if op == ast.bop_eq() { emit_u8(mut code, 0x46) }
+      else if op == ast.bop_ne() { emit_u8(mut code, 0x47) }
+      else if op == ast.bop_lt() { emit_u8(mut code, if is_uns { 0x49 } else { 0x48 }) }
+      else if op == ast.bop_gt() { emit_u8(mut code, if is_uns { 0x4b } else { 0x4a }) }
+      else if op == ast.bop_le() { emit_u8(mut code, if is_uns { 0x4d } else { 0x4c }) }
+      else if op == ast.bop_ge() { emit_u8(mut code, if is_uns { 0x4f } else { 0x4e }) }
+    }
+    if wty != ast.ty_bool() && lwty == w_i32() && op != ast.bop_eq() && op != ast.bop_ne() && op != ast.bop_lt() && op != ast.bop_gt() && op != ast.bop_le() && op != ast.bop_ge() {
+      emit_norm_narrow_w(mut code, ty)
+    }
+    if want_wty != w_void() { emit_coerce_w(mut code, wty, want_wty, ast.ty_is_unsigned(ty)) }
+    return
+  }
+  if k == ast.nk_cast() {
+    let sub = rt.ibuf_get(a.na, nid)
+    let target = rt.ibuf_get(a.nb, nid)
+    let swty = wasm_valtype(a, rt.ibuf_get(a.ntype, sub))
+    let twty = wasm_valtype(a, target)
+    emit_expr_w(mut s, a, mut code, sub, swty)
+    emit_coerce_w(mut code, swty, twty, ast.ty_is_unsigned(rt.ibuf_get(a.ntype, sub)))
+    emit_norm_narrow_w(mut code, target)
+    if want_wty != w_void() { emit_coerce_w(mut code, twty, want_wty, ast.ty_is_unsigned(target)) }
+    return
+  }
+  if k == ast.nk_ptr_static() {
+    let op = rt.ibuf_get(a.nb, nid)
+    let arg = rt.ibuf_get(a.nc, nid)
+    let ptr_ty = rt.ibuf_get(a.na, nid)
+    let elem_ty = rt.ibuf_get(a.ty_elem, ptr_ty)
+    if op == ast.pso_null() {
+      emit_u8(mut code, 0x41); emit_sleb128(mut code, 0)
+    } else if op == ast.pso_size() {
+      emit_u8(mut code, 0x42); emit_sleb128(mut code, ast.ty_byte_size(a, elem_ty))
+    } else if op == ast.pso_align() {
+      emit_u8(mut code, 0x42); emit_sleb128(mut code, ast.ty_byte_align(a, elem_ty))
+    } else {
+      emit_expr_w(mut s, a, mut code, arg, w_i32())
+    }
+    if want_wty != w_void() && op != ast.pso_size() && op != ast.pso_align() {
+      emit_coerce_w(mut code, w_i32(), want_wty, true)
+    }
+    return
+  }
+  if k == ast.nk_method_call() {
+    let recv = rt.ibuf_get(a.na, nid)
+    let msid = rt.ibuf_get(a.nb, nid)
+    let astart = rt.ibuf_get(a.nc, nid)
+    let recv_ty = rt.ibuf_get(a.ntype, recv)
+    if tok.str_eq_cstr(a.pool, msid, "as_ptr".as_ptr()) || tok.str_eq_cstr(a.pool, msid, "as_const".as_ptr()) {
+      emit_expr_w(mut s, a, mut code, recv, w_i32())
+      if want_wty != w_void() { emit_coerce_w(mut code, w_i32(), want_wty, true) }
+      return
+    }
+    if tok.str_eq_cstr(a.pool, msid, "is_null".as_ptr()) {
+      emit_expr_w(mut s, a, mut code, recv, w_i32())
+      emit_u8(mut code, 0x45)
+      return
+    }
+    if tok.str_eq_cstr(a.pool, msid, "addr".as_ptr()) {
+      emit_expr_w(mut s, a, mut code, recv, w_i32())
+      if want_wty == w_i64() { emit_u8(mut code, 0xad) }
+      return
+    }
+    let elem_ty = if ast.ty_is_ptr(a, recv_ty) { rt.ibuf_get(a.ty_elem, recv_ty) } else { ast.ty_u8() }
+    let elem_sz: i64 = if elem_ty == ast.ty_i64() || elem_ty == ast.ty_u64() { 8 }
+      else if elem_ty == ast.ty_i32() || elem_ty == ast.ty_u32() { 4 }
+      else { 1 }
+    let idx_e = rt.ibuf_get(a.list_items, astart + 1)
+    emit_expr_w(mut s, a, mut code, recv, w_i32())
+    emit_expr_w(mut s, a, mut code, idx_e, w_i32())
+    if elem_sz > 1 {
+      emit_u8(mut code, 0x41); emit_sleb128(mut code, elem_sz)
+      emit_u8(mut code, 0x6c)
+    }
+    emit_u8(mut code, 0x6a)
+    if tok.str_eq_cstr(a.pool, msid, "offset".as_ptr()) {
+      if want_wty != w_void() { emit_coerce_w(mut code, w_i32(), want_wty, true) }
+      return
+    }
+    if tok.str_eq_cstr(a.pool, msid, "read".as_ptr()) {
+      if elem_sz == 1 {
+        emit_u8(mut code, 0x2d); emit_u8(mut code, 0); emit_u8(mut code, 0)
+        if want_wty != w_void() { emit_coerce_w(mut code, w_i32(), want_wty, true) }
+      } else if elem_sz == 4 {
+        emit_u8(mut code, 0x28); emit_u8(mut code, 2); emit_u8(mut code, 0)
+        if want_wty != w_void() { emit_coerce_w(mut code, w_i32(), want_wty, ast.ty_is_unsigned(elem_ty)) }
+      } else {
+        emit_u8(mut code, 0x29); emit_u8(mut code, 3); emit_u8(mut code, 0)
+        if want_wty != w_void() { emit_coerce_w(mut code, w_i64(), want_wty, ast.ty_is_unsigned(elem_ty)) }
+      }
+      return
+    }
+    let val_e = rt.ibuf_get(a.list_items, astart + 3)
+    if elem_sz == 1 {
+      emit_expr_w(mut s, a, mut code, val_e, w_i32())
+      emit_u8(mut code, 0x3a); emit_u8(mut code, 0); emit_u8(mut code, 0)
+    } else if elem_sz == 4 {
+      emit_expr_w(mut s, a, mut code, val_e, w_i32())
+      emit_u8(mut code, 0x36); emit_u8(mut code, 2); emit_u8(mut code, 0)
+    } else {
+      emit_expr_w(mut s, a, mut code, val_e, w_i64())
+      emit_u8(mut code, 0x37); emit_u8(mut code, 3); emit_u8(mut code, 0)
+    }
+    return
+  }
+  if k == ast.nk_enum_val() {
+    let en_id = rt.ibuf_get(a.nd, nid)
+    let var_sid = rt.ibuf_get(a.nb, nid)
+    let vidx = ast.ast_find_enum_variant(a, en_id, var_sid)
+    let tag_val = if vidx >= 0 { ast.ast_enum_var_tag(a, en_id, vidx) } else { 0 }
+    emit_u8(mut code, 0x41)
+    emit_sleb128(mut code, tag_val)
+    if want_wty != w_void() { emit_coerce_w(mut code, w_i32(), want_wty, false) }
+    return
+  }
+  if k == ast.nk_match() {
+    emit_match_w(mut s, a, mut code, nid, want_wty)
+    return
+  }
+  if k == ast.nk_call() {
+    let rid = rt.ibuf_get(a.na, nid)
+    let astart = rt.ibuf_get(a.nb, nid)
+    let alen = rt.ibuf_get(a.nc, nid)
+    let ckind = rt.ibuf_get(a.nd, nid)
+    if ckind == ast.ck_str_len() {
+      if alen > 0 {
+        let arg_e = rt.ibuf_get(a.list_items, astart + 1)
+        emit_expr_w(mut s, a, mut code, arg_e, w_i32())
+        emit_u8(mut code, 0x41); emit_sleb128(mut code, 4)
+        emit_u8(mut code, 0x6b)
+        emit_u8(mut code, 0x28); emit_u8(mut code, 0x02); emit_u8(mut code, 0x00)
+        emit_u8(mut code, 0xad)
+        if want_wty == w_void() { emit_u8(mut code, 0x1a) }
+        else if want_wty != w_i64() { emit_coerce_w(mut code, w_i64(), want_wty, true) }
+      }
+      return
+    }
+    let pstart = if ckind == ast.ck_extern() { rt.ibuf_get(a.ex_pstart, rid) } else { rt.ibuf_get(a.fn_pstart, rid) }
+    let ret_ty = if ckind == ast.ck_extern() { rt.ibuf_get(a.ex_ret, rid) } else { rt.ibuf_get(a.fn_ret, rid) }
+    var i: i64 = 0
+    while i < alen {
+      let arg_e = rt.ibuf_get(a.list_items, astart + i * 2 + 1)
+      let p_ty = rt.ibuf_get(a.param_items, pstart + i * 3 + 1)
+      emit_expr_w(mut s, a, mut code, arg_e, wasm_valtype(a, p_ty))
+      i = i + 1
+    }
+    let target_idx = if ckind == ast.ck_extern() { rid } else { s.num_imports + rid }
+    emit_u8(mut code, 0x10)
+    emit_uleb128(mut code, target_idx)
+    let rwty = wasm_valtype(a, ret_ty)
+    if want_wty == w_void() && rwty != w_void() {
+      emit_u8(mut code, 0x1a)
+    } else if want_wty != w_void() && rwty != w_void() {
+      emit_coerce_w(mut code, rwty, want_wty, ast.ty_is_unsigned(ret_ty))
+    }
+    return
+  }
+  if k == ast.nk_if() {
+    emit_if_w(mut s, a, mut code, nid, want_wty)
+    return
+  }
+  if k == ast.nk_block() {
+    emit_block_w(mut s, a, mut code, nid, want_wty)
+    return
+  }
+  if want_wty != w_void() { emit_zero_w(mut code, want_wty) }
+}
+fn emit_match_w(mut s: WasmState, a: ast.Ast, mut code: RtByteBuf, nid: i64, want_wty: i64) with ffi {
+  let scrut = rt.ibuf_get(a.na, nid)
+  let astart = rt.ibuf_get(a.nb, nid)
+  let alen = rt.ibuf_get(a.nc, nid)
+  let scrut_ty = rt.ibuf_get(a.ntype, scrut)
+  let is_enum = ast.ty_is_enum(a, scrut_ty)
+  let en_id = if is_enum { rt.ibuf_get(a.ty_elem, scrut_ty) } else { -1 }
+  let tag_loc = ws_alloc_temp(mut s, w_i32())
+  emit_expr_w(mut s, a, mut code, scrut, w_i32())
+  emit_u8(mut code, 0x21); emit_uleb128(mut code, tag_loc)
+  let bt = if want_wty != w_void() { want_wty } else { w_void() }
+  var ai: i64 = 0
+  while ai < alen {
+    let base = astart + ai * 5
+    let pat_kind = rt.ibuf_get(a.list_items, base)
+    let pat_en_sid = rt.ibuf_get(a.list_items, base + 1)
+    let pat_var_sid = rt.ibuf_get(a.list_items, base + 2)
+    let pat_aux = rt.ibuf_get(a.list_items, base + 3)
+    let arm_body = rt.ibuf_get(a.list_items, base + 4)
+    if pat_kind == ast.pat_wild() || ai == alen - 1 {
+      emit_expr_w(mut s, a, mut code, arm_body, want_wty)
+      break
+    }
+    var cmp_val: i64 = 0
+    if pat_kind == ast.pat_int() || pat_kind == ast.pat_bool() {
+      cmp_val = pat_aux
+    } else if pat_kind == ast.pat_enum() {
+      let target_en = if pat_en_sid > 0 { ast.ast_find_enum(a, pat_en_sid) } else { en_id }
+      let vidx = ast.ast_find_enum_variant(a, target_en, pat_var_sid)
+      if vidx >= 0 { cmp_val = ast.ast_enum_var_tag(a, target_en, vidx) }
+    }
+    emit_u8(mut code, 0x20); emit_uleb128(mut code, tag_loc)
+    emit_u8(mut code, 0x41); emit_sleb128(mut code, (cmp_val as i32) as i64)
+    emit_u8(mut code, 0x46)
+    emit_u8(mut code, 0x04); emit_u8(mut code, bt)
+    s.ctl_depth = s.ctl_depth + 1
+    emit_expr_w(mut s, a, mut code, arm_body, want_wty)
+    emit_u8(mut code, 0x05)
+    ai = ai + 1
+  }
+  var ci: i64 = 0
+  while ci < ai {
+    emit_u8(mut code, 0x0b)
+    s.ctl_depth = s.ctl_depth - 1
+    ci = ci + 1
+  }
+}
+fn emit_if_w(mut s: WasmState, a: ast.Ast, mut code: RtByteBuf, nid: i64, want_wty: i64) with ffi {
+  let cond = rt.ibuf_get(a.na, nid)
+  let then_blk = rt.ibuf_get(a.nb, nid)
+  let else_node = rt.ibuf_get(a.nc, nid)
+  emit_expr_w(mut s, a, mut code, cond, w_i32())
+  emit_u8(mut code, 0x04)
+  emit_u8(mut code, want_wty)
+  s.ctl_depth = s.ctl_depth + 1
+  emit_block_w(mut s, a, mut code, then_blk, want_wty)
+  if else_node >= 0 {
+    emit_u8(mut code, 0x05)
+    emit_expr_w(mut s, a, mut code, else_node, want_wty)
+  } else if want_wty != w_void() {
+    emit_u8(mut code, 0x05)
+    emit_zero_w(mut code, want_wty)
+  }
+  emit_u8(mut code, 0x0b)
+  s.ctl_depth = s.ctl_depth - 1
+}
+fn emit_stmt_w(mut s: WasmState, a: ast.Ast, mut code: RtByteBuf, nid: i64) with ffi {
+  if nid < 0 { return }
+  let k = rt.ibuf_get(a.nk, nid)
+  if k == ast.nk_let() {
+    let name = rt.ibuf_get(a.na, nid)
+    let ty = rt.ibuf_get(a.nb, nid)
+    let init = rt.ibuf_get(a.nc, nid)
+    let wty = wasm_valtype(a, ty)
+    let lidx = ws_add_local(mut s, name, ty, wty)
+    emit_expr_w(mut s, a, mut code, init, wty)
+    emit_u8(mut code, 0x21)
+    emit_uleb128(mut code, lidx)
+    return
+  }
+  if k == ast.nk_assign() {
+    let target = rt.ibuf_get(a.na, nid)
+    let rhs = rt.ibuf_get(a.nb, nid)
+    let op = rt.ibuf_get(a.nc, nid)
+    if rt.ibuf_get(a.nk, target) == ast.nk_var() {
+      let li = ws_find_local(s, rt.ibuf_get(a.na, target))
+      if li >= 0 {
+        let lidx = rt.ibuf_get(s.loc_idx, li)
+        let lwty = rt.ibuf_get(s.loc_wty, li)
+        if op == ast.aop_eq() {
+          emit_expr_w(mut s, a, mut code, rhs, lwty)
+        } else {
+          emit_u8(mut code, 0x20); emit_uleb128(mut code, lidx)
+          emit_expr_w(mut s, a, mut code, rhs, lwty)
+          if op == ast.aop_add_eq() {
+            emit_u8(mut code, if lwty == w_i64() { 0x7c } else { 0x6a })
+          } else {
+            emit_u8(mut code, if lwty == w_i64() { 0x7d } else { 0x6b })
+          }
         }
-        emit_section(mut out, 2, sec_imp)
-        rt.buf_free(mut sec_imp)
+        emit_norm_narrow_w(mut code, rt.ibuf_get(s.loc_ty, li))
+        emit_u8(mut code, 0x21); emit_uleb128(mut code, lidx)
+      }
     }
-    if n_fn > 0 {
-        var sec_fn = rt.buf_new(128)
-        emit_uleb128(mut sec_fn, n_fn)
-        var f1: i64 = 0
-        while f1 < n_fn {
-            emit_uleb128(mut sec_fn, n_ex + f1)
-            f1 = f1 + 1
-        }
-        emit_section(mut out, 3, sec_fn)
-        rt.buf_free(mut sec_fn)
+    return
+  }
+  if k == ast.nk_return() {
+    let val = rt.ibuf_get(a.na, nid)
+    if val >= 0 && s.cur_ret_wty != w_void() {
+      let rwty = s.cur_ret_wty
+      emit_expr_w(mut s, a, mut code, val, rwty)
     }
-    var sec_mem = rt.buf_new(16)
-    emit_uleb128(mut sec_mem, 1)
-    emit_u8(mut sec_mem, 0x00)
-    emit_uleb128(mut sec_mem, 128)
-    emit_section(mut out, 5, sec_mem)
-    rt.buf_free(mut sec_mem)
-    var sec_exp = rt.buf_new(256)
-    emit_uleb128(mut sec_exp, 1 + n_fn)
-    emit_name_cstr(mut sec_exp, "memory".as_ptr())
-    emit_u8(mut sec_exp, 0x02)
-    emit_uleb128(mut sec_exp, 0)
-    var f2: i64 = 0
-    while f2 < n_fn {
-        let fname = rt.ibuf_get(a.fn_orig, f2)
-        emit_name_bytes(mut sec_exp, tok.str_ptr(a.pool, fname), tok.str_len(a.pool, fname))
-        emit_u8(mut sec_exp, 0x00)
-        emit_uleb128(mut sec_exp, n_ex + f2)
-        f2 = f2 + 1
+    emit_u8(mut code, 0x0f)
+    return
+  }
+  if k == ast.nk_become() {
+    let rid = rt.ibuf_get(a.na, nid)
+    let astart = rt.ibuf_get(a.nb, nid)
+    let alen = rt.ibuf_get(a.nc, nid)
+    let ckind = rt.ibuf_get(a.nd, nid)
+    let pstart = if ckind == ast.ck_extern() { rt.ibuf_get(a.ex_pstart, rid) } else { rt.ibuf_get(a.fn_pstart, rid) }
+    var i: i64 = 0
+    while i < alen {
+      let arg_e = rt.ibuf_get(a.list_items, astart + i * 2 + 1)
+      let p_ty = rt.ibuf_get(a.param_items, pstart + i * 3 + 1)
+      emit_expr_w(mut s, a, mut code, arg_e, wasm_valtype(a, p_ty))
+      i = i + 1
     }
-    emit_section(mut out, 7, sec_exp)
-    rt.buf_free(mut sec_exp)
-    if n_fn > 0 {
-        var sec_code = rt.buf_new(4096)
-        emit_uleb128(mut sec_code, n_fn)
-        var cf: i64 = 0
-        while cf < n_fn {
-            s.loc_name.len = 0
-            s.loc_idx.len = 0
-            s.loc_wty.len = 0
-            s.loc_ty.len = 0
-            s.loc_depth.len = 0
-            s.extra_locals_wty.len = 0
-            s.num_params = 0
-            s.depth = 0
-            s.ctl_depth = 0
-            s.loop_break_depth.len = 0
-            s.loop_cont_depth.len = 0
-            s.cur_ret_ty = rt.ibuf_get(a.fn_ret, cf)
-            s.cur_ret_wty = wasm_valtype(a, s.cur_ret_ty)
-            let pstart = rt.ibuf_get(a.fn_pstart, cf)
-            let plen = rt.ibuf_get(a.fn_plen, cf)
-            var pi: i64 = 0
-            while pi < plen {
-                let pname = rt.ibuf_get(a.param_items, pstart + pi * 3)
-                let pty = rt.ibuf_get(a.param_items, pstart + pi * 3 + 1)
-                let _ = ws_add_param(mut s, pname, pty, wasm_valtype(a, pty))
-                pi = pi + 1
-            }
-            var body_code = rt.buf_new(512)
-            let fn_blk = rt.ibuf_get(a.fn_body, cf)
-            let rwty = s.cur_ret_wty
-            emit_block_w(mut s, a, mut body_code, fn_blk, rwty)
-            emit_u8(mut body_code, 0x0b)
-            var fn_buf = rt.buf_new(body_code.len + 64)
-            let nloc = s.extra_locals_wty.len
-            emit_uleb128(mut fn_buf, nloc)
-            var li: i64 = 0
-            while li < nloc {
-                emit_uleb128(mut fn_buf, 1)
-                emit_u8(mut fn_buf, rt.ibuf_get(s.extra_locals_wty, li))
-                li = li + 1
-            }
-            emit_buf_append(mut fn_buf, body_code)
-            rt.buf_free(mut body_code)
-            emit_uleb128(mut sec_code, fn_buf.len)
-            emit_buf_append(mut sec_code, fn_buf)
-            rt.buf_free(mut fn_buf)
-            cf = cf + 1
-        }
-        emit_section(mut out, 10, sec_code)
-        rt.buf_free(mut sec_code)
+    let target_idx = if ckind == ast.ck_extern() { rid } else { s.num_imports + rid }
+    emit_u8(mut code, 0x10); emit_uleb128(mut code, target_idx)
+    emit_u8(mut code, 0x0f)
+    return
+  }
+  if k == ast.nk_break() {
+    if s.loop_break_depth.len > 0 {
+      let bd = rt.ibuf_get(s.loop_break_depth, s.loop_break_depth.len - 1)
+      emit_u8(mut code, 0x0c)
+      emit_uleb128(mut code, s.ctl_depth - bd)
     }
-    if s.data_buf.len > 0 {
-        var sec_data = rt.buf_new(s.data_buf.len + 32)
-        emit_uleb128(mut sec_data, 1)
-        emit_u8(mut sec_data, 0x00)
-        emit_u8(mut sec_data, 0x41)
-        emit_sleb128(mut sec_data, 16)
-        emit_u8(mut sec_data, 0x0b)
-        emit_uleb128(mut sec_data, s.data_buf.len)
-        emit_buf_append(mut sec_data, s.data_buf)
-        emit_section(mut out, 11, sec_data)
-        rt.buf_free(mut sec_data)
+    return
+  }
+  if k == ast.nk_continue() {
+    if s.loop_cont_depth.len > 0 {
+      let cd = rt.ibuf_get(s.loop_cont_depth, s.loop_cont_depth.len - 1)
+      emit_u8(mut code, 0x0c)
+      emit_uleb128(mut code, s.ctl_depth - cd)
     }
-    ws_free(mut s)
+    return
+  }
+  if k == ast.nk_while() {
+    let cond = rt.ibuf_get(a.na, nid)
+    let body = rt.ibuf_get(a.nb, nid)
+    emit_u8(mut code, 0x02); emit_u8(mut code, w_void())
+    s.ctl_depth = s.ctl_depth + 1
+    let break_d = s.ctl_depth
+    emit_u8(mut code, 0x03); emit_u8(mut code, w_void())
+    s.ctl_depth = s.ctl_depth + 1
+    let cont_d = s.ctl_depth
+    emit_expr_w(mut s, a, mut code, cond, w_i32())
+    emit_u8(mut code, 0x45)
+    emit_u8(mut code, 0x0d); emit_uleb128(mut code, s.ctl_depth - break_d)
+    rt.ibuf_push(mut s.loop_break_depth, break_d)
+    rt.ibuf_push(mut s.loop_cont_depth, cont_d)
+    emit_block_w(mut s, a, mut code, body, w_void())
+    s.loop_break_depth.len = s.loop_break_depth.len - 1
+    s.loop_cont_depth.len = s.loop_cont_depth.len - 1
+    emit_u8(mut code, 0x0c); emit_uleb128(mut code, 0)
+    emit_u8(mut code, 0x0b)
+    s.ctl_depth = s.ctl_depth - 1
+    emit_u8(mut code, 0x0b)
+    s.ctl_depth = s.ctl_depth - 1
+    return
+  }
+  if k == ast.nk_for() {
+    let vname = rt.ibuf_get(a.na, nid)
+    let start_e = rt.ibuf_get(a.nb, nid)
+    let end_e = rt.ibuf_get(a.nc, nid)
+    let body = rt.ibuf_get(a.nd, nid)
+    s.depth = s.depth + 1
+    let iv = ws_add_local(mut s, vname, ast.ty_i64(), w_i64())
+    let ev = ws_alloc_temp(mut s, w_i64())
+    emit_expr_w(mut s, a, mut code, start_e, w_i64())
+    emit_u8(mut code, 0x21); emit_uleb128(mut code, iv)
+    emit_expr_w(mut s, a, mut code, end_e, w_i64())
+    emit_u8(mut code, 0x21); emit_uleb128(mut code, ev)
+    emit_u8(mut code, 0x02); emit_u8(mut code, w_void())
+    s.ctl_depth = s.ctl_depth + 1
+    let break_d = s.ctl_depth
+    emit_u8(mut code, 0x03); emit_u8(mut code, w_void())
+    s.ctl_depth = s.ctl_depth + 1
+    let cont_d = s.ctl_depth
+    emit_u8(mut code, 0x20); emit_uleb128(mut code, iv)
+    emit_u8(mut code, 0x20); emit_uleb128(mut code, ev)
+    emit_u8(mut code, 0x5a)
+    emit_u8(mut code, 0x0d); emit_uleb128(mut code, s.ctl_depth - break_d)
+    rt.ibuf_push(mut s.loop_break_depth, break_d)
+    rt.ibuf_push(mut s.loop_cont_depth, cont_d)
+    emit_block_w(mut s, a, mut code, body, w_void())
+    s.loop_break_depth.len = s.loop_break_depth.len - 1
+    s.loop_cont_depth.len = s.loop_cont_depth.len - 1
+    emit_u8(mut code, 0x20); emit_uleb128(mut code, iv)
+    emit_u8(mut code, 0x42); emit_sleb128(mut code, 1)
+    emit_u8(mut code, 0x7c)
+    emit_u8(mut code, 0x21); emit_uleb128(mut code, iv)
+    emit_u8(mut code, 0x0c); emit_uleb128(mut code, 0)
+    emit_u8(mut code, 0x0b)
+    s.ctl_depth = s.ctl_depth - 1
+    emit_u8(mut code, 0x0b)
+    s.ctl_depth = s.ctl_depth - 1
+    ws_pop_scope(mut s)
+    return
+  }
+  if k == ast.nk_expr_stmt() {
+    emit_expr_w(mut s, a, mut code, rt.ibuf_get(a.na, nid), w_void())
+    return
+  }
+  emit_expr_w(mut s, a, mut code, nid, w_void())
+}
+fn emit_block_w(mut s: WasmState, a: ast.Ast, mut code: RtByteBuf, blk: i64, want_wty: i64) with ffi {
+  s.depth = s.depth + 1
+  let sstart = rt.ibuf_get(a.na, blk)
+  let slen = rt.ibuf_get(a.nb, blk)
+  let tail = rt.ibuf_get(a.nc, blk)
+  var i: i64 = 0
+  while i < slen {
+    emit_stmt_w(mut s, a, mut code, rt.ibuf_get(a.list_items, sstart + i))
+    i = i + 1
+  }
+  if tail >= 0 {
+    emit_expr_w(mut s, a, mut code, tail, want_wty)
+  } else if want_wty != w_void() {
+    emit_zero_w(mut code, want_wty)
+  }
+  ws_pop_scope(mut s)
+}
+fn emit_func_type(mut b: RtByteBuf, a: ast.Ast, pstart: i64, plen: i64, ret_ty: i64) with ffi {
+  emit_u8(mut b, 0x60)
+  emit_uleb128(mut b, plen)
+  var pi: i64 = 0
+  while pi < plen {
+    let pty = rt.ibuf_get(a.param_items, pstart + pi * 3 + 1)
+    emit_u8(mut b, wasm_valtype(a, pty))
+    pi = pi + 1
+  }
+  let rwty = wasm_valtype(a, ret_ty)
+  if rwty == w_void() {
+    emit_uleb128(mut b, 0)
+  } else {
+    emit_uleb128(mut b, 1)
+    emit_u8(mut b, rwty)
+  }
+}
+fn emit_module_wasm(a: ast.Ast, mut out: RtByteBuf) with ffi {
+  emit_u8(mut out, 0x00)
+  emit_u8(mut out, 0x61)
+  emit_u8(mut out, 0x73)
+  emit_u8(mut out, 0x6d)
+  emit_u8(mut out, 0x01)
+  emit_u8(mut out, 0x00)
+  emit_u8(mut out, 0x00)
+  emit_u8(mut out, 0x00)
+  let n_ex = a.ex_name.len
+  let n_fn = a.fn_name.len
+  var s = ws_new(n_ex)
+  var sec_type = rt.buf_new(512)
+  emit_uleb128(mut sec_type, n_ex + n_fn)
+  var ei: i64 = 0
+  while ei < n_ex {
+    emit_func_type(mut sec_type, a, rt.ibuf_get(a.ex_pstart, ei), rt.ibuf_get(a.ex_plen, ei), rt.ibuf_get(a.ex_ret, ei))
+    ei = ei + 1
+  }
+  var fi: i64 = 0
+  while fi < n_fn {
+    emit_func_type(mut sec_type, a, rt.ibuf_get(a.fn_pstart, fi), rt.ibuf_get(a.fn_plen, fi), rt.ibuf_get(a.fn_ret, fi))
+    fi = fi + 1
+  }
+  emit_section(mut out, 1, sec_type)
+  rt.buf_free(mut sec_type)
+  if n_ex > 0 {
+    var sec_imp = rt.buf_new(256)
+    emit_uleb128(mut sec_imp, n_ex)
+    var ii: i64 = 0
+    while ii < n_ex {
+      emit_name_cstr(mut sec_imp, "env".as_ptr())
+      let csym = rt.ibuf_get(a.ex_csym, ii)
+      emit_name_bytes(mut sec_imp, tok.str_ptr(a.pool, csym), tok.str_len(a.pool, csym))
+      emit_u8(mut sec_imp, 0x00)
+      emit_uleb128(mut sec_imp, ii)
+      ii = ii + 1
+    }
+    emit_section(mut out, 2, sec_imp)
+    rt.buf_free(mut sec_imp)
+  }
+  if n_fn > 0 {
+    var sec_fn = rt.buf_new(128)
+    emit_uleb128(mut sec_fn, n_fn)
+    var f1: i64 = 0
+    while f1 < n_fn {
+      emit_uleb128(mut sec_fn, n_ex + f1)
+      f1 = f1 + 1
+    }
+    emit_section(mut out, 3, sec_fn)
+    rt.buf_free(mut sec_fn)
+  }
+  var sec_mem = rt.buf_new(16)
+  emit_uleb128(mut sec_mem, 1)
+  emit_u8(mut sec_mem, 0x00)
+  emit_uleb128(mut sec_mem, 128)
+  emit_section(mut out, 5, sec_mem)
+  rt.buf_free(mut sec_mem)
+  var sec_exp = rt.buf_new(256)
+  emit_uleb128(mut sec_exp, 1 + n_fn)
+  emit_name_cstr(mut sec_exp, "memory".as_ptr())
+  emit_u8(mut sec_exp, 0x02)
+  emit_uleb128(mut sec_exp, 0)
+  var f2: i64 = 0
+  while f2 < n_fn {
+    let fname = rt.ibuf_get(a.fn_orig, f2)
+    emit_name_bytes(mut sec_exp, tok.str_ptr(a.pool, fname), tok.str_len(a.pool, fname))
+    emit_u8(mut sec_exp, 0x00)
+    emit_uleb128(mut sec_exp, n_ex + f2)
+    f2 = f2 + 1
+  }
+  emit_section(mut out, 7, sec_exp)
+  rt.buf_free(mut sec_exp)
+  if n_fn > 0 {
+    var sec_code = rt.buf_new(4096)
+    emit_uleb128(mut sec_code, n_fn)
+    var cf: i64 = 0
+    while cf < n_fn {
+      s.loc_name.len = 0
+      s.loc_idx.len = 0
+      s.loc_wty.len = 0
+      s.loc_ty.len = 0
+      s.loc_depth.len = 0
+      s.extra_locals_wty.len = 0
+      s.num_params = 0
+      s.depth = 0
+      s.ctl_depth = 0
+      s.loop_break_depth.len = 0
+      s.loop_cont_depth.len = 0
+      s.cur_ret_ty = rt.ibuf_get(a.fn_ret, cf)
+      s.cur_ret_wty = wasm_valtype(a, s.cur_ret_ty)
+      let pstart = rt.ibuf_get(a.fn_pstart, cf)
+      let plen = rt.ibuf_get(a.fn_plen, cf)
+      var pi: i64 = 0
+      while pi < plen {
+        let pname = rt.ibuf_get(a.param_items, pstart + pi * 3)
+        let pty = rt.ibuf_get(a.param_items, pstart + pi * 3 + 1)
+        let _ = ws_add_param(mut s, pname, pty, wasm_valtype(a, pty))
+        pi = pi + 1
+      }
+      var body_code = rt.buf_new(512)
+      let fn_blk = rt.ibuf_get(a.fn_body, cf)
+      let rwty = s.cur_ret_wty
+      emit_block_w(mut s, a, mut body_code, fn_blk, rwty)
+      emit_u8(mut body_code, 0x0b)
+      var fn_buf = rt.buf_new(body_code.len + 64)
+      let nloc = s.extra_locals_wty.len
+      emit_uleb128(mut fn_buf, nloc)
+      var li: i64 = 0
+      while li < nloc {
+        emit_uleb128(mut fn_buf, 1)
+        emit_u8(mut fn_buf, rt.ibuf_get(s.extra_locals_wty, li))
+        li = li + 1
+      }
+      emit_buf_append(mut fn_buf, body_code)
+      rt.buf_free(mut body_code)
+      emit_uleb128(mut sec_code, fn_buf.len)
+      emit_buf_append(mut sec_code, fn_buf)
+      rt.buf_free(mut fn_buf)
+      cf = cf + 1
+    }
+    emit_section(mut out, 10, sec_code)
+    rt.buf_free(mut sec_code)
+  }
+  if s.data_buf.len > 0 {
+    var sec_data = rt.buf_new(s.data_buf.len + 32)
+    emit_uleb128(mut sec_data, 1)
+    emit_u8(mut sec_data, 0x00)
+    emit_u8(mut sec_data, 0x41)
+    emit_sleb128(mut sec_data, 16)
+    emit_u8(mut sec_data, 0x0b)
+    emit_uleb128(mut sec_data, s.data_buf.len)
+    emit_buf_append(mut sec_data, s.data_buf)
+    emit_section(mut out, 11, sec_data)
+    rt.buf_free(mut sec_data)
+  }
+  ws_free(mut s)
 }

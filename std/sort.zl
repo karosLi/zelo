@@ -103,9 +103,7 @@ fn __zl_lsd12_bucket_i64(data: MutPtr<i64>, n: i64, rem_bits: i64, tmp: MutPtr<i
     let cnt0 = cnt_buf
     let cnt1 = cnt_buf.offset(4096)
     let _ = __zl_c_memset(MutPtr<u8>::cast(cnt0), 0 as i32, (b0_bins * 8) as u64)
-    if do_p1 {
-      let _ = __zl_c_memset(MutPtr<u8>::cast(cnt1), 0 as i32, (b1_bins * 8) as u64)
-    }
+    if do_p1 { let _ = __zl_c_memset(MutPtr<u8>::cast(cnt1), 0 as i32, (b1_bins * 8) as u64) }
     var i: i64 = 0
     if do_p1 {
       while i < n {
@@ -184,9 +182,7 @@ fn __zl_lsd12_bucket_i64(data: MutPtr<i64>, n: i64, rem_bits: i64, tmp: MutPtr<i
         }
       }
     }
-    if cur_in_tmp {
-      let _ = __zl_c_memcpy(MutPtr<u8>::cast(data), Ptr<u8>::cast(tmp.as_const()), (n * 8) as u64)
-    }
+    if cur_in_tmp { let _ = __zl_c_memcpy(MutPtr<u8>::cast(data), Ptr<u8>::cast(tmp.as_const()), (n * 8) as u64) }
     return
   }
   var src = data
@@ -310,9 +306,7 @@ fn __zl_hybrid_sort_i64(data: MutPtr<i64>, n: i64, rem_bits_in: i64, cnt_buf: Mu
     b = b + 1
   }
   if max_b == n {
-    if top_shift > 0 && depth < 8 {
-      __zl_hybrid_sort_i64(data, n, top_shift, cnt_buf, depth + 1)
-    }
+    if top_shift > 0 && depth < 8 { __zl_hybrid_sort_i64(data, n, top_shift, cnt_buf, depth + 1) }
     return
   }
   b = 0
@@ -691,9 +685,7 @@ fn __zl_lsd12_bucket_u32(data: MutPtr<u32>, n: i64, rem_bits: i64, tmp: MutPtr<u
   let cnt0 = cnt_buf
   let cnt1 = cnt_buf.offset(4096)
   let _ = __zl_c_memset(MutPtr<u8>::cast(cnt0), 0 as i32, (b0_bins * 8) as u64)
-  if do_p1 {
-    let _ = __zl_c_memset(MutPtr<u8>::cast(cnt1), 0 as i32, (b1_bins * 8) as u64)
-  }
+  if do_p1 { let _ = __zl_c_memset(MutPtr<u8>::cast(cnt1), 0 as i32, (b1_bins * 8) as u64) }
   var i: i64 = 0
   if do_p1 {
     while i < n {
@@ -770,9 +762,7 @@ fn __zl_lsd12_bucket_u32(data: MutPtr<u32>, n: i64, rem_bits: i64, tmp: MutPtr<u
       }
     }
   }
-  if cur_in_tmp {
-    let _ = __zl_c_memcpy(MutPtr<u8>::cast(data), Ptr<u8>::cast(tmp.as_const()), (n * 4) as u64)
-  }
+  if cur_in_tmp { let _ = __zl_c_memcpy(MutPtr<u8>::cast(data), Ptr<u8>::cast(tmp.as_const()), (n * 4) as u64) }
 }
 @trusted_rt
 fn __zl_sort_u32_raw(data: MutPtr<u32>, n: i64) {
@@ -909,12 +899,8 @@ fn std_sort__heapsort<T: Ord>(mut s: Slice<T>, lo: i64, hi: i64) {
     while root * 2 + 1 < n {
       let left = root * 2 + 1
       var swap_idx = root
-      if Ord::cmp(s[lo + swap_idx], s[lo + left]) < 0 {
-        swap_idx = left
-      }
-      if left + 1 < n && Ord::cmp(s[lo + swap_idx], s[lo + left + 1]) < 0 {
-        swap_idx = left + 1
-      }
+      if Ord::cmp(s[lo + swap_idx], s[lo + left]) < 0 { swap_idx = left }
+      if left + 1 < n && Ord::cmp(s[lo + swap_idx], s[lo + left + 1]) < 0 { swap_idx = left + 1 }
       if swap_idx == root { break }
       let tmp = s[lo + root]
       s[lo + root] = s[lo + swap_idx]
@@ -932,12 +918,8 @@ fn std_sort__heapsort<T: Ord>(mut s: Slice<T>, lo: i64, hi: i64) {
     while root * 2 + 1 < end {
       let left = root * 2 + 1
       var swap_idx = root
-      if Ord::cmp(s[lo + swap_idx], s[lo + left]) < 0 {
-        swap_idx = left
-      }
-      if left + 1 < end && Ord::cmp(s[lo + swap_idx], s[lo + left + 1]) < 0 {
-        swap_idx = left + 1
-      }
+      if Ord::cmp(s[lo + swap_idx], s[lo + left]) < 0 { swap_idx = left }
+      if left + 1 < end && Ord::cmp(s[lo + swap_idx], s[lo + left + 1]) < 0 { swap_idx = left + 1 }
       if swap_idx == root { break }
       let tmp = s[lo + root]
       s[lo + root] = s[lo + swap_idx]
@@ -1000,9 +982,7 @@ fn std_sort__introsort<T: Ord>(mut s: Slice<T>, lo0: i64, hi0: i64, depth0: i64)
       hi = j
     }
   }
-  if lo < hi {
-    std_sort__insertion(mut s, lo, hi)
-  }
+  if lo < hi { std_sort__insertion(mut s, lo, hi) }
 }
 fn std_sort__sort_slice<T: Ord>(mut s: Slice<T>) {
   let n = s.len()

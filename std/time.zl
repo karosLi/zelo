@@ -29,9 +29,7 @@ fn std_time__now_ns() -> i64 {
     clk_id = if is_lin { 1 as i32 } else { 6 as i32 }
   }
   let raw = __zl_time_malloc(16 as u64)
-  if raw.is_null() {
-    return 0
-  }
+  if raw.is_null() { return 0 }
   let tp = MutPtr<i64>::cast(raw)
   tp.write(0, 0)
   tp.write(1, 0)
@@ -39,8 +37,6 @@ fn std_time__now_ns() -> i64 {
   let sec = tp.read(0)
   let nsec = tp.read(1)
   __zl_time_free(raw)
-  if rc != (0 as i32) {
-    return 0
-  }
+  if rc != (0 as i32) { return 0 }
   sec * 1000000000 + nsec
 }

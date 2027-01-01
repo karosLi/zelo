@@ -113,6 +113,7 @@ impl BigInt {
   fn push_dec(self, mut out: Vec<u8>) {
     let n = self.limbs.len()
     if n == 0 { out.push(48); return }
+    out.reserve(n * 9)
     let top = n - 1
     var x = self.limbs[top]
     if x == 0 {
@@ -132,15 +133,24 @@ impl BigInt {
     }
     var idx = top - 1
     while idx >= 0 {
-      var v = self.limbs[idx]
-      let start = out.len()
-      for _ in 0..9 { out.push(48) }
-      var k: i64 = 8
-      while k >= 0 && v > 0 {
-        out[start + k] = (48 + ((v % 10) as i64)) as u8
-        v = v / 10
-        k = k - 1
-      }
+      let v = self.limbs[idx]
+      let hi = v / (100000 as u64)
+      let lo = v % (100000 as u64)
+      let h0 = hi / (100 as u64)
+      let h1 = hi % (100 as u64)
+      out.push((48 + ((h0 / (10 as u64)) as i64)) as u8)
+      out.push((48 + ((h0 % (10 as u64)) as i64)) as u8)
+      out.push((48 + ((h1 / (10 as u64)) as i64)) as u8)
+      out.push((48 + ((h1 % (10 as u64)) as i64)) as u8)
+      let l0 = lo / (10000 as u64)
+      let lr = lo % (10000 as u64)
+      let l1 = lr / (100 as u64)
+      let l2 = lr % (100 as u64)
+      out.push((48 + (l0 as i64)) as u8)
+      out.push((48 + ((l1 / (10 as u64)) as i64)) as u8)
+      out.push((48 + ((l1 % (10 as u64)) as i64)) as u8)
+      out.push((48 + ((l2 / (10 as u64)) as i64)) as u8)
+      out.push((48 + ((l2 % (10 as u64)) as i64)) as u8)
       idx = idx - 1
     }
   }

@@ -79,9 +79,7 @@ fn run_emit_obj(target: Ptr<u8>, out_path: Ptr<u8>) -> i64 {
   if sp == (0 as i32) {
     let wr = lc_waitpid(pid_p.read(0), st_p, 0 as i32)
     let st = st_p.read(0) as i64
-    if wr >= (0 as i32) && (st & 127) == 0 {
-      rc = (st >> 8) & 255
-    }
+    if wr >= (0 as i32) && (st & 127) == 0 { rc = (st >> 8) & 255 }
   }
   __zl_c_free(pid_raw)
   __zl_c_free(argv_raw)
@@ -123,9 +121,7 @@ fn run_emit_nolibc_obj(target: Ptr<u8>, out_path: Ptr<u8>) -> i64 {
   if sp == (0 as i32) {
     let wr = lc_waitpid(pid_p.read(0), st_p, 0 as i32)
     let st = st_p.read(0) as i64
-    if wr >= (0 as i32) && (st & 127) == 0 {
-      rc = (st >> 8) & 255
-    }
+    if wr >= (0 as i32) && (st & 127) == 0 { rc = (st >> 8) & 255 }
   }
   __zl_c_free(pid_raw)
   __zl_c_free(argv_raw)

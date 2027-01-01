@@ -67,9 +67,7 @@ impl Accum {
   }
 }
 fn safe_half(x: i64) -> Result<i64, str> {
-  if (x & 1) != 0 {
-    return Result<i64, str>::Err("odd")
-  }
+  if (x & 1) != 0 { return Result<i64, str>::Err("odd") }
   Result<i64, str>::Ok(x / 2)
 }
 fn double_half(x: i64) -> Result<i64, str> {

@@ -59,9 +59,7 @@ fn test_spatial_exact_10k_parity() -> i64 {
     let enemy = ((state >> (48 as u64)) & (3 as u64)) as i64
     let gh = g.query_packed(qx, qy, enemy)
     let bh = bf_nearest_packed(packed, qx, qy, enemy)
-    if gh.idx != bh.idx || gh.d2 != bh.d2 {
-      return 1000 + q
-    }
+    if gh.idx != bh.idx || gh.d2 != bh.d2 { return 1000 + q }
   }
   0
 }
@@ -147,9 +145,7 @@ fn test_dynamic_grid_incremental() -> i64 {
     let enemy = ((s >> (48 as u64)) & (3 as u64)) as i64
     let gh = dg.query_packed(qx, qy, enemy)
     let bh = bf_nearest_packed(packed, qx, qy, enemy)
-    if gh.idx != bh.idx || gh.d2 != bh.d2 {
-      return 200 + q
-    }
+    if gh.idx != bh.idx || gh.d2 != bh.d2 { return 200 + q }
   }
   0
 }

@@ -24,9 +24,7 @@ fn __yl_strip_comment_eol(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
     } else {
       if b == 34 { in_dq = true }
       else if b == 39 { in_sq = true }
-      else if b == 35 && (p == p0 || __cfg_is_hws(__cfg_u8(rp, p - 1))) {
-        break
-      }
+      else if b == 35 && (p == p0 || __cfg_is_hws(__cfg_u8(rp, p - 1))) { break }
     }
     p = p + 1
   }
@@ -181,9 +179,7 @@ fn __yl_tier1_val_ok(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
 fn __yl_try_flat_seq(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<i64>, mut hints_out: Vec<i64>) -> i64 {
   if n <= 0 || n > 0x7fffffff { return -2 }
   var pos: i64 = 0
-  if n >= 3 && __cfg_u8(rp, 0) == 0xEF && __cfg_u8(rp, 1) == 0xBB && __cfg_u8(rp, 2) == 0xBF {
-    pos = 3
-  }
+  if n >= 3 && __cfg_u8(rp, 0) == 0xEF && __cfg_u8(rp, 1) == 0xBB && __cfg_u8(rp, 2) == 0xBF { pos = 3 }
   let cfg_box = __zl_c_calloc(7 as u64, 8 as u64)
   let masks5_p = MutPtr<i64>::cast(cfg_box)
   let in_str_p = MutPtr<i64>::cast(cfg_box.offset(40))
@@ -707,9 +703,7 @@ fn __yl_dom_add_anchor(mut d: CfgDom, off: i64, len: i64, nid: i64) {
 fn __yl_dom_find_anchor(d: CfgDom, off: i64, len: i64) -> i64 {
   var i = d.anc_off.len() - 1
   while i >= 0 {
-    if __cfg_bytes_eq(d.rp, d.anc_off[i], d.anc_len[i], off, len) {
-      return d.anc_node[i]
-    }
+    if __cfg_bytes_eq(d.rp, d.anc_off[i], d.anc_len[i], off, len) { return d.anc_node[i] }
     i = i - 1
   }
   -1
@@ -856,12 +850,8 @@ fn __yl_dom_make_plain_scalar(mut d: CfgDom, off: i64, len: i64, koff: i64, klen
   if __cfg_bytes_eq_str(rp, off, len, ".inf") || __cfg_bytes_eq_str(rp, off, len, "+.inf") {
     return __cfg_dom_add(mut d, 3, 0, 0x7FF0000000000000, 0, 0, koff, klen, kin_ar)
   }
-  if __cfg_bytes_eq_str(rp, off, len, "-.inf") {
-    return __cfg_dom_add(mut d, 3, 0, -4503599627370496, 0, 0, koff, klen, kin_ar)
-  }
-  if __cfg_bytes_eq_str(rp, off, len, ".nan") {
-    return __cfg_dom_add(mut d, 3, 0, 0x7FF8000000000000, 0, 0, koff, klen, kin_ar)
-  }
+  if __cfg_bytes_eq_str(rp, off, len, "-.inf") { return __cfg_dom_add(mut d, 3, 0, -4503599627370496, 0, 0, koff, klen, kin_ar) }
+  if __cfg_bytes_eq_str(rp, off, len, ".nan") { return __cfg_dom_add(mut d, 3, 0, 0x7FF8000000000000, 0, 0, koff, klen, kin_ar) }
   if len >= 3 && __cfg_u8(rp, off) == 48 {
     let b1 = __cfg_u8(rp, off + 1)
     if b1 == 120 || b1 == 111 {
@@ -903,9 +893,7 @@ fn __yl_dom_make_plain_scalar(mut d: CfgDom, off: i64, len: i64, koff: i64, klen
     if is_int {
       return __cfg_dom_add(mut d, 2, 0, if neg { 0 - acc } else { acc }, 0, 0, koff, klen, kin_ar)
     }
-    if is_flt {
-      return __cfg_dom_add(mut d, 3, 0, __cfg_f64_to_bits(__cfg_parse_f64_bytes(rp, off, len, false)), 0, 0, koff, klen, kin_ar)
-    }
+    if is_flt { return __cfg_dom_add(mut d, 3, 0, __cfg_f64_to_bits(__cfg_parse_f64_bytes(rp, off, len, false)), 0, 0, koff, klen, kin_ar) }
   }
   __cfg_dom_add(mut d, 4, 0, off, len, 0, koff, klen, kin_ar)
 }
@@ -1174,14 +1162,10 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
       var cp = iq
       if __cfg_u8(rp, cp) == 34 {
         let qe = __yl_scan_dq_end(rp, cp, ik_end)
-        if qe > 0 && qe < ik_end && __cfg_u8(rp, __cfg_skip_hws(rp, qe, ik_end)) == 58 {
-          colon = __cfg_skip_hws(rp, qe, ik_end)
-        }
+        if qe > 0 && qe < ik_end && __cfg_u8(rp, __cfg_skip_hws(rp, qe, ik_end)) == 58 { colon = __cfg_skip_hws(rp, qe, ik_end) }
       } else if __cfg_u8(rp, cp) == 39 {
         let qe = __yl_scan_sq_end(rp, cp, ik_end)
-        if qe > 0 && qe < ik_end && __cfg_u8(rp, __cfg_skip_hws(rp, qe, ik_end)) == 58 {
-          colon = __cfg_skip_hws(rp, qe, ik_end)
-        }
+        if qe > 0 && qe < ik_end && __cfg_u8(rp, __cfg_skip_hws(rp, qe, ik_end)) == 58 { colon = __cfg_skip_hws(rp, qe, ik_end) }
       } else {
         while cp < ik_end {
           let cb = __cfg_u8(rp, cp)
@@ -1306,8 +1290,7 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
   }
   if d.valid != 0 && root_id < 0 {
     let _ = __cfg_dom_add(mut d, 0, 0, 0, 0, 0, 0, 0, 0)
-  } else if root_id > 0 {
-  }
+  } else if root_id > 0 {}
   d
 }
 struct YamlDoc {
@@ -1390,9 +1373,7 @@ impl YamlDoc {
   }
   fn path_len(self, path: str) -> i64 {
     if self.mode == 1 {
-      if self.root_off >= 0 && __cfg_bytes_eq_str(__yl_doc_raw(self), self.root_off, self.root_len, path) {
-        return self.spans.len()
-      }
+      if self.root_off >= 0 && __cfg_bytes_eq_str(__yl_doc_raw(self), self.root_off, self.root_len, path) { return self.spans.len() }
       return 0
     }
     if self.mode == 2 {
@@ -1455,9 +1436,7 @@ impl YamlDoc {
       var c = self.dom.n_val[0]
       var i: i64 = 0
       while c >= 0 && i < idx { c = self.dom.n_next[c]; i = i + 1 }
-      if c >= 0 && self.dom.n_kind[c] == 4 {
-        return __cfg_str_from_slice(__cfg_dom_str_ptr(self.dom, c), 0, self.dom.n_extra[c])
-      }
+      if c >= 0 && self.dom.n_kind[c] == 4 { return __cfg_str_from_slice(__cfg_dom_str_ptr(self.dom, c), 0, self.dom.n_extra[c]) }
     }
     ""
   }
@@ -1466,9 +1445,7 @@ impl YamlDoc {
       var c = self.dom.n_val[0]
       var i: i64 = 0
       while c >= 0 && i < idx { c = self.dom.n_next[c]; i = i + 1 }
-      if c >= 0 && self.dom.n_kind[c] == 2 {
-        return self.dom.n_val[c]
-      }
+      if c >= 0 && self.dom.n_kind[c] == 2 { return self.dom.n_val[c] }
     }
     def
   }

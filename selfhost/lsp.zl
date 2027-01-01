@@ -6,1140 +6,1097 @@ use ./mono as mono
 use ./sema as sema
 use ./verify as verify
 fn lsp_cstr_eq(a: Ptr<u8>, b: Ptr<u8>) -> bool with ffi {
-    let na = rt.cstr_len(a)
-    let nb = rt.cstr_len(b)
-    if na != nb { return false }
-    var i: i64 = 0
-    while i < na {
-        if a.read(i) != b.read(i) { return false }
-        i = i + 1
-    }
-    true
+  let na = rt.cstr_len(a)
+  let nb = rt.cstr_len(b)
+  if na != nb { return false }
+  var i: i64 = 0
+  while i < na {
+    if a.read(i) != b.read(i) { return false }
+    i = i + 1
+  }
+  true
 }
 fn lsp_buf_eq_cstr(b: RtByteBuf, lit: Ptr<u8>) -> bool with ffi {
-    let n = rt.cstr_len(lit)
-    if b.len != n { return false }
-    var i: i64 = 0
-    while i < n {
-        if ((rt.buf_get_u8(b, i) as i64) & 255) != ((lit.read(i) as i64) & 255) {
-            return false
-        }
-        i = i + 1
-    }
-    true
+  let n = rt.cstr_len(lit)
+  if b.len != n { return false }
+  var i: i64 = 0
+  while i < n {
+    if ((rt.buf_get_u8(b, i) as i64) & 255) != ((lit.read(i) as i64) & 255) { return false }
+    i = i + 1
+  }
+  true
 }
 fn lsp_begin_resp(id_raw: RtByteBuf, cap: i64) -> RtByteBuf with ffi {
-    var r = rt.buf_new(cap)
-    rt.buf_push_str(mut r, "{\"jsonrpc\":\"2.0\",\"id\":")
-    rt.buf_reserve(mut r, id_raw.len)
-    var k: i64 = 0
-    while k < id_raw.len { rt.buf_push_u8(mut r, rt.buf_get_u8(id_raw, k)); k += 1 }
-    r
+  var r = rt.buf_new(cap)
+  rt.buf_push_str(mut r, "{\"jsonrpc\":\"2.0\",\"id\":")
+  rt.buf_reserve(mut r, id_raw.len)
+  var k: i64 = 0
+  while k < id_raw.len { rt.buf_push_u8(mut r, rt.buf_get_u8(id_raw, k)); k += 1 }
+  r
 }
 fn lsp_build_line_offs(src: RtByteBuf, mut offs: RtI64Buf) with ffi {
-    offs.len = 0
-    rt.ibuf_push(mut offs, 0)
-    var i: i64 = 0
-    while i < src.len {
-        if ((rt.buf_get_u8(src, i) as i64) & 255) == 10 {
-            rt.ibuf_push(mut offs, i + 1)
-        }
-        i = i + 1
-    }
+  offs.len = 0
+  rt.ibuf_push(mut offs, 0)
+  var i: i64 = 0
+  while i < src.len {
+    if ((rt.buf_get_u8(src, i) as i64) & 255) == 10 { rt.ibuf_push(mut offs, i + 1) }
+    i = i + 1
+  }
 }
 fn lsp_line_off_fast(offs: RtI64Buf, line0: i64) -> i64 with ffi {
-    if line0 <= 0 { return 0 }
-    if line0 < offs.len { return rt.ibuf_get(offs, line0) }
-    if offs.len > 0 { return rt.ibuf_get(offs, offs.len - 1) }
-    0
+  if line0 <= 0 { return 0 }
+  if line0 < offs.len { return rt.ibuf_get(offs, line0) }
+  if offs.len > 0 { return rt.ibuf_get(offs, offs.len - 1) }
+  0
 }
 fn lsp_extract_use_stub(src: RtByteBuf, mut stub: RtByteBuf) -> i64 with ffi {
-    stub.len = 0; var h: i64 = 0xcbf29ce484222325; var i: i64 = 0
-    while i < src.len {
-        var ls = i
-        while ls < src.len && ((rt.buf_get_u8(src, ls) as i64) & 255) == 32 { ls = ls + 1 }
-        var le = ls
-        while le < src.len && ((rt.buf_get_u8(src, le) as i64) & 255) != 10 { le = le + 1 }
-        if ls + 4 <= le && ((rt.buf_get_u8(src, ls) as i64) & 255) == 117
-            && ((rt.buf_get_u8(src, ls + 1) as i64) & 255) == 115
-            && ((rt.buf_get_u8(src, ls + 2) as i64) & 255) == 101
-            && ((rt.buf_get_u8(src, ls + 3) as i64) & 255) == 32 {
-            var j = ls
-            while j < le { let b = rt.buf_get_u8(src, j); rt.buf_push_u8(mut stub, b); h = (h ^ ((b as i64) & 255)) * 0x100000001b3; j = j + 1 }
-            rt.buf_push_u8(mut stub, 10 as u8); h = (h ^ 10) * 0x100000001b3
-        }
-        i = le + 1
+  stub.len = 0; var h: i64 = 0xcbf29ce484222325; var i: i64 = 0
+  while i < src.len {
+    var ls = i
+    while ls < src.len && ((rt.buf_get_u8(src, ls) as i64) & 255) == 32 { ls = ls + 1 }
+    var le = ls
+    while le < src.len && ((rt.buf_get_u8(src, le) as i64) & 255) != 10 { le = le + 1 }
+    if ls + 4 <= le && ((rt.buf_get_u8(src, ls) as i64) & 255) == 117
+      && ((rt.buf_get_u8(src, ls + 1) as i64) & 255) == 115
+      && ((rt.buf_get_u8(src, ls + 2) as i64) & 255) == 101
+      && ((rt.buf_get_u8(src, ls + 3) as i64) & 255) == 32 {
+      var j = ls
+      while j < le { let b = rt.buf_get_u8(src, j); rt.buf_push_u8(mut stub, b); h = (h ^ ((b as i64) & 255)) * 0x100000001b3; j = j + 1 }
+      rt.buf_push_u8(mut stub, 10 as u8); h = (h ^ 10) * 0x100000001b3
     }
-    h
+    i = le + 1
+  }
+  h
 }
 fn lsp_json_push_esc(mut out: RtByteBuf, ptr: Ptr<u8>, len: i64) with ffi {
-    rt.buf_push_u8(mut out, 34 as u8)
-    var i: i64 = 0
-    while i < len {
-        let ch = (ptr.read(i) as i64) & 255
-        if ch == 34 { rt.buf_push_str(mut out, "\\\"") }
-        else if ch == 92 { rt.buf_push_str(mut out, "\\\\") }
-        else if ch == 10 { rt.buf_push_str(mut out, "\\n") }
-        else if ch == 13 { rt.buf_push_str(mut out, "\\r") }
-        else if ch == 9 { rt.buf_push_str(mut out, "\\t") }
-        else if ch < 32 { rt.buf_push_u8(mut out, 32 as u8) }
-        else { rt.buf_push_u8(mut out, ch as u8) }
-        i = i + 1
-    }
-    rt.buf_push_u8(mut out, 34 as u8)
+  rt.buf_push_u8(mut out, 34 as u8)
+  var i: i64 = 0
+  while i < len {
+    let ch = (ptr.read(i) as i64) & 255
+    if ch == 34 { rt.buf_push_str(mut out, "\\\"") }
+    else if ch == 92 { rt.buf_push_str(mut out, "\\\\") }
+    else if ch == 10 { rt.buf_push_str(mut out, "\\n") }
+    else if ch == 13 { rt.buf_push_str(mut out, "\\r") }
+    else if ch == 9 { rt.buf_push_str(mut out, "\\t") }
+    else if ch < 32 { rt.buf_push_u8(mut out, 32 as u8) }
+    else { rt.buf_push_u8(mut out, ch as u8) }
+    i = i + 1
+  }
+  rt.buf_push_u8(mut out, 34 as u8)
 }
-fn lsp_json_push_esc_cstr(mut out: RtByteBuf, s: Ptr<u8>) with ffi {
-    lsp_json_push_esc(mut out, s, rt.cstr_len(s))
-}
+fn lsp_json_push_esc_cstr(mut out: RtByteBuf, s: Ptr<u8>) with ffi { lsp_json_push_esc(mut out, s, rt.cstr_len(s)) }
 fn lsp_json_push_esc_sid(mut out: RtByteBuf, pool: tok.StrPool, sid: i64) with ffi {
-    lsp_json_push_esc(mut out, tok.str_ptr(pool, sid), tok.str_len(pool, sid))
+  lsp_json_push_esc(mut out, tok.str_ptr(pool, sid), tok.str_len(pool, sid))
 }
 fn lsp_json_find_key(src: RtByteBuf, start: i64, end: i64, key: Ptr<u8>) -> i64 with ffi {
-    let klen = rt.cstr_len(key)
-    var i = start
-    while i + klen + 2 < end {
-        let ch = (rt.buf_get_u8(src, i) as i64) & 255
-        if ch == 34 {
-            var ok = true
-            var j: i64 = 0
-            while j < klen {
-                if ((rt.buf_get_u8(src, i + 1 + j) as i64) & 255) != ((key.read(j) as i64) & 255) {
-                    ok = false
-                    break
-                }
-                j = j + 1
-            }
-            if ok && ((rt.buf_get_u8(src, i + 1 + klen) as i64) & 255) == 34 {
-                var p = i + 2 + klen
-                while p < end {
-                    let ws = (rt.buf_get_u8(src, p) as i64) & 255
-                    if ws == 32 || ws == 9 || ws == 10 || ws == 13 { p = p + 1 }
-                    else { break }
-                }
-                if p < end && ((rt.buf_get_u8(src, p) as i64) & 255) == 58 {
-                    p = p + 1
-                    while p < end {
-                        let ws2 = (rt.buf_get_u8(src, p) as i64) & 255
-                        if ws2 == 32 || ws2 == 9 || ws2 == 10 || ws2 == 13 { p = p + 1 }
-                        else { break }
-                    }
-                    return p
-                }
-            }
-            i = i + 1
-            while i < end {
-                let sc = (rt.buf_get_u8(src, i) as i64) & 255
-                if sc == 92 { i = i + 2; continue }
-                if sc == 34 { break }
-                i = i + 1
-            }
+  let klen = rt.cstr_len(key)
+  var i = start
+  while i + klen + 2 < end {
+    let ch = (rt.buf_get_u8(src, i) as i64) & 255
+    if ch == 34 {
+      var ok = true
+      var j: i64 = 0
+      while j < klen {
+        if ((rt.buf_get_u8(src, i + 1 + j) as i64) & 255) != ((key.read(j) as i64) & 255) { ok = false; break }
+        j = j + 1
+      }
+      if ok && ((rt.buf_get_u8(src, i + 1 + klen) as i64) & 255) == 34 {
+        var p = i + 2 + klen
+        while p < end {
+          let ws = (rt.buf_get_u8(src, p) as i64) & 255
+          if ws == 32 || ws == 9 || ws == 10 || ws == 13 { p = p + 1 }
+          else { break }
         }
+        if p < end && ((rt.buf_get_u8(src, p) as i64) & 255) == 58 {
+          p = p + 1
+          while p < end {
+            let ws2 = (rt.buf_get_u8(src, p) as i64) & 255
+            if ws2 == 32 || ws2 == 9 || ws2 == 10 || ws2 == 13 { p = p + 1 }
+            else { break }
+          }
+          return p
+        }
+      }
+      i = i + 1
+      while i < end {
+        let sc = (rt.buf_get_u8(src, i) as i64) & 255
+        if sc == 92 { i = i + 2; continue }
+        if sc == 34 { break }
         i = i + 1
+      }
     }
-    -1
+    i = i + 1
+  }
+  -1
 }
 fn lsp_hex_digit(ch: i64) -> i64 {
-    if ch >= 48 && ch <= 57 { return ch - 48 }
-    if ch >= 97 && ch <= 102 { return ch - 87 }
-    if ch >= 65 && ch <= 70 { return ch - 55 }
-    -1
+  if ch >= 48 && ch <= 57 { return ch - 48 }
+  if ch >= 97 && ch <= 102 { return ch - 87 }
+  if ch >= 65 && ch <= 70 { return ch - 55 }
+  -1
 }
 fn lsp_json_decode_str(src: RtByteBuf, val_pos: i64, end: i64, mut out: RtByteBuf) -> bool with ffi {
-    out.len = 0
-    if val_pos < 0 || val_pos >= end { return false }
-    if ((rt.buf_get_u8(src, val_pos) as i64) & 255) != 34 { return false }
-    var i = val_pos + 1
-    while i < end {
-        let ch = (rt.buf_get_u8(src, i) as i64) & 255
-        if ch == 34 { return true }
-        if ch == 92 && i + 1 < end {
-            let esc = (rt.buf_get_u8(src, i + 1) as i64) & 255
-            if esc == 110 { rt.buf_push_u8(mut out, 10 as u8); i = i + 2 }
-            else if esc == 114 { rt.buf_push_u8(mut out, 13 as u8); i = i + 2 }
-            else if esc == 116 { rt.buf_push_u8(mut out, 9 as u8); i = i + 2 }
-            else if esc == 34 { rt.buf_push_u8(mut out, 34 as u8); i = i + 2 }
-            else if esc == 92 { rt.buf_push_u8(mut out, 92 as u8); i = i + 2 }
-            else if esc == 47 { rt.buf_push_u8(mut out, 47 as u8); i = i + 2 }
-            else if esc == 117 && i + 5 < end {
-                let d0 = lsp_hex_digit((rt.buf_get_u8(src, i + 2) as i64) & 255)
-                let d1 = lsp_hex_digit((rt.buf_get_u8(src, i + 3) as i64) & 255)
-                let d2 = lsp_hex_digit((rt.buf_get_u8(src, i + 4) as i64) & 255)
-                let d3 = lsp_hex_digit((rt.buf_get_u8(src, i + 5) as i64) & 255)
-                if d0 >= 0 && d1 >= 0 && d2 >= 0 && d3 >= 0 {
-                    let cp = (d0 << 12) | (d1 << 8) | (d2 << 4) | d3
-                    if cp < 128 { rt.buf_push_u8(mut out, cp as u8) }
-                    else { rt.buf_push_u8(mut out, 63 as u8) }
-                    i = i + 6
-                } else {
-                    rt.buf_push_u8(mut out, esc as u8)
-                    i = i + 2
-                }
-            } else {
-                rt.buf_push_u8(mut out, esc as u8)
-                i = i + 2
-            }
+  out.len = 0
+  if val_pos < 0 || val_pos >= end { return false }
+  if ((rt.buf_get_u8(src, val_pos) as i64) & 255) != 34 { return false }
+  var i = val_pos + 1
+  while i < end {
+    let ch = (rt.buf_get_u8(src, i) as i64) & 255
+    if ch == 34 { return true }
+    if ch == 92 && i + 1 < end {
+      let esc = (rt.buf_get_u8(src, i + 1) as i64) & 255
+      if esc == 110 { rt.buf_push_u8(mut out, 10 as u8); i = i + 2 }
+      else if esc == 114 { rt.buf_push_u8(mut out, 13 as u8); i = i + 2 }
+      else if esc == 116 { rt.buf_push_u8(mut out, 9 as u8); i = i + 2 }
+      else if esc == 34 { rt.buf_push_u8(mut out, 34 as u8); i = i + 2 }
+      else if esc == 92 { rt.buf_push_u8(mut out, 92 as u8); i = i + 2 }
+      else if esc == 47 { rt.buf_push_u8(mut out, 47 as u8); i = i + 2 }
+      else if esc == 117 && i + 5 < end {
+        let d0 = lsp_hex_digit((rt.buf_get_u8(src, i + 2) as i64) & 255)
+        let d1 = lsp_hex_digit((rt.buf_get_u8(src, i + 3) as i64) & 255)
+        let d2 = lsp_hex_digit((rt.buf_get_u8(src, i + 4) as i64) & 255)
+        let d3 = lsp_hex_digit((rt.buf_get_u8(src, i + 5) as i64) & 255)
+        if d0 >= 0 && d1 >= 0 && d2 >= 0 && d3 >= 0 {
+          let cp = (d0 << 12) | (d1 << 8) | (d2 << 4) | d3
+          if cp < 128 { rt.buf_push_u8(mut out, cp as u8) }
+          else { rt.buf_push_u8(mut out, 63 as u8) }
+          i = i + 6
         } else {
-            rt.buf_push_u8(mut out, ch as u8)
-            i = i + 1
+          rt.buf_push_u8(mut out, esc as u8)
+          i = i + 2
         }
+      } else {
+        rt.buf_push_u8(mut out, esc as u8)
+        i = i + 2
+      }
+    } else {
+      rt.buf_push_u8(mut out, ch as u8)
+      i = i + 1
     }
-    false
+  }
+  false
 }
 fn lsp_json_get_str(src: RtByteBuf, key: Ptr<u8>, mut out: RtByteBuf) -> bool with ffi {
-    let vp = lsp_json_find_key(src, 0, src.len, key)
-    if vp < 0 { return false }
-    lsp_json_decode_str(src, vp, src.len, mut out)
+  let vp = lsp_json_find_key(src, 0, src.len, key)
+  if vp < 0 { return false }
+  lsp_json_decode_str(src, vp, src.len, mut out)
 }
 fn lsp_json_get_str_from(src: RtByteBuf, start: i64, key: Ptr<u8>, mut out: RtByteBuf) -> bool with ffi {
-    let vp = lsp_json_find_key(src, start, src.len, key)
-    if vp < 0 { return false }
-    lsp_json_decode_str(src, vp, src.len, mut out)
+  let vp = lsp_json_find_key(src, start, src.len, key)
+  if vp < 0 { return false }
+  lsp_json_decode_str(src, vp, src.len, mut out)
 }
 fn lsp_json_get_int_from(src: RtByteBuf, start: i64, key: Ptr<u8>, def: i64) -> i64 with ffi {
-    let vp = lsp_json_find_key(src, start, src.len, key)
-    if vp < 0 || vp >= src.len { return def }
-    var i = vp
-    var neg = false
-    if ((rt.buf_get_u8(src, i) as i64) & 255) == 45 { neg = true; i = i + 1 }
-    var acc: i64 = 0
-    var any = false
-    while i < src.len {
-        let d = (rt.buf_get_u8(src, i) as i64) & 255
-        if d < 48 || d > 57 { break }
-        acc = acc * 10 + (d - 48)
-        any = true
-        i = i + 1
-    }
-    if !any { return def }
-    if neg { 0 - acc } else { acc }
+  let vp = lsp_json_find_key(src, start, src.len, key)
+  if vp < 0 || vp >= src.len { return def }
+  var i = vp
+  var neg = false
+  if ((rt.buf_get_u8(src, i) as i64) & 255) == 45 { neg = true; i = i + 1 }
+  var acc: i64 = 0
+  var any = false
+  while i < src.len {
+    let d = (rt.buf_get_u8(src, i) as i64) & 255
+    if d < 48 || d > 57 { break }
+    acc = acc * 10 + (d - 48)
+    any = true
+    i = i + 1
+  }
+  if !any { return def }
+  if neg { 0 - acc } else { acc }
 }
 fn lsp_json_get_raw_id(src: RtByteBuf, mut out: RtByteBuf) -> bool with ffi {
-    out.len = 0
-    let vp = lsp_json_find_key(src, 0, src.len, "id".as_ptr())
-    if vp < 0 || vp >= src.len { return false }
-    let first = (rt.buf_get_u8(src, vp) as i64) & 255
-    if first == 34 {
-        var i = vp
-        rt.buf_push_u8(mut out, 34 as u8)
-        i = i + 1
-        while i < src.len {
-            let ch = (rt.buf_get_u8(src, i) as i64) & 255
-            rt.buf_push_u8(mut out, ch as u8)
-            if ch == 92 && i + 1 < src.len {
-                i = i + 1
-                rt.buf_push_u8(mut out, rt.buf_get_u8(src, i))
-            } else if ch == 34 {
-                return true
-            }
-            i = i + 1
-        }
-        return false
-    }
+  out.len = 0
+  let vp = lsp_json_find_key(src, 0, src.len, "id".as_ptr())
+  if vp < 0 || vp >= src.len { return false }
+  let first = (rt.buf_get_u8(src, vp) as i64) & 255
+  if first == 34 {
     var i = vp
+    rt.buf_push_u8(mut out, 34 as u8)
+    i = i + 1
     while i < src.len {
-        let ch = (rt.buf_get_u8(src, i) as i64) & 255
-        if ch == 44 || ch == 125 || ch == 32 || ch == 9 || ch == 10 || ch == 13 { break }
-        rt.buf_push_u8(mut out, ch as u8)
+      let ch = (rt.buf_get_u8(src, i) as i64) & 255
+      rt.buf_push_u8(mut out, ch as u8)
+      if ch == 92 && i + 1 < src.len {
         i = i + 1
+        rt.buf_push_u8(mut out, rt.buf_get_u8(src, i))
+      } else if ch == 34 {
+        return true
+      }
+      i = i + 1
     }
-    out.len > 0
+    return false
+  }
+  var i = vp
+  while i < src.len {
+    let ch = (rt.buf_get_u8(src, i) as i64) & 255
+    if ch == 44 || ch == 125 || ch == 32 || ch == 9 || ch == 10 || ch == 13 { break }
+    rt.buf_push_u8(mut out, ch as u8)
+    i = i + 1
+  }
+  out.len > 0
 }
 fn lsp_uri_to_path(uri: RtByteBuf, mut out_path: RtByteBuf) with ffi {
-    out_path.len = 0
-    var i: i64 = 0
-    if uri.len >= 7
-        && ((rt.buf_get_u8(uri, 0) as i64) & 255) == 102
-        && ((rt.buf_get_u8(uri, 4) as i64) & 255) == 58
-        && ((rt.buf_get_u8(uri, 5) as i64) & 255) == 47
-        && ((rt.buf_get_u8(uri, 6) as i64) & 255) == 47 {
-        i = 7
+  out_path.len = 0
+  var i: i64 = 0
+  if uri.len >= 7
+    && ((rt.buf_get_u8(uri, 0) as i64) & 255) == 102
+    && ((rt.buf_get_u8(uri, 4) as i64) & 255) == 58
+    && ((rt.buf_get_u8(uri, 5) as i64) & 255) == 47
+    && ((rt.buf_get_u8(uri, 6) as i64) & 255) == 47 {
+    i = 7
+  }
+  while i < uri.len {
+    let ch = (rt.buf_get_u8(uri, i) as i64) & 255
+    if ch == 37 && i + 2 < uri.len {
+      let hi = lsp_hex_digit((rt.buf_get_u8(uri, i + 1) as i64) & 255)
+      let lo = lsp_hex_digit((rt.buf_get_u8(uri, i + 2) as i64) & 255)
+      if hi >= 0 && lo >= 0 {
+        rt.buf_push_u8(mut out_path, ((hi << 4) | lo) as u8)
+        i = i + 3
+        continue
+      }
     }
-    while i < uri.len {
-        let ch = (rt.buf_get_u8(uri, i) as i64) & 255
-        if ch == 37 && i + 2 < uri.len {
-            let hi = lsp_hex_digit((rt.buf_get_u8(uri, i + 1) as i64) & 255)
-            let lo = lsp_hex_digit((rt.buf_get_u8(uri, i + 2) as i64) & 255)
-            if hi >= 0 && lo >= 0 {
-                rt.buf_push_u8(mut out_path, ((hi << 4) | lo) as u8)
-                i = i + 3
-                continue
-            }
-        }
-        rt.buf_push_u8(mut out_path, ch as u8)
-        i = i + 1
-    }
-    rt.buf_push_u8(mut out_path, 0 as u8)
+    rt.buf_push_u8(mut out_path, ch as u8)
+    i = i + 1
+  }
+  rt.buf_push_u8(mut out_path, 0 as u8)
 }
 fn lsp_push_path_uri(mut out: RtByteBuf, path_ptr: Ptr<u8>) with ffi {
-    rt.buf_push_str(mut out, "\"file://")
-    let n = rt.cstr_len(path_ptr)
-    var i: i64 = 0
-    while i < n {
-        let ch = (path_ptr.read(i) as i64) & 255
-        if ch == 32 { rt.buf_push_str(mut out, "%20") }
-        else if ch == 34 { rt.buf_push_str(mut out, "\\\"") }
-        else if ch == 92 { rt.buf_push_str(mut out, "\\\\") }
-        else { rt.buf_push_u8(mut out, ch as u8) }
-        i = i + 1
-    }
-    rt.buf_push_u8(mut out, 34 as u8)
+  rt.buf_push_str(mut out, "\"file://")
+  let n = rt.cstr_len(path_ptr)
+  var i: i64 = 0
+  while i < n {
+    let ch = (path_ptr.read(i) as i64) & 255
+    if ch == 32 { rt.buf_push_str(mut out, "%20") }
+    else if ch == 34 { rt.buf_push_str(mut out, "\\\"") }
+    else if ch == 92 { rt.buf_push_str(mut out, "\\\\") }
+    else { rt.buf_push_u8(mut out, ch as u8) }
+    i = i + 1
+  }
+  rt.buf_push_u8(mut out, 34 as u8)
 }
 fn lsp_emit_frame(payload: RtByteBuf, mut out_all: RtByteBuf, use_stdout: bool) with ffi {
-    var hdr = rt.buf_new(48)
-    rt.buf_push_str(mut hdr, "Content-Length: ")
-    rt.buf_push_i64_dec(mut hdr, payload.len)
-    rt.buf_push_str(mut hdr, "\r\n\r\n")
-    if use_stdout {
-        rt.write_stdout(hdr.data.as_const(), hdr.len)
-        rt.write_stdout(payload.data.as_const(), payload.len)
-    } else {
-        var i: i64 = 0
-        while i < hdr.len { rt.buf_push_u8(mut out_all, rt.buf_get_u8(hdr, i)); i = i + 1 }
-        var j: i64 = 0
-        while j < payload.len { rt.buf_push_u8(mut out_all, rt.buf_get_u8(payload, j)); j = j + 1 }
-    }
-    rt.buf_free(mut hdr)
+  var hdr = rt.buf_new(48)
+  rt.buf_push_str(mut hdr, "Content-Length: ")
+  rt.buf_push_i64_dec(mut hdr, payload.len)
+  rt.buf_push_str(mut hdr, "\r\n\r\n")
+  if use_stdout {
+    rt.write_stdout(hdr.data.as_const(), hdr.len)
+    rt.write_stdout(payload.data.as_const(), payload.len)
+  } else {
+    var i: i64 = 0
+    while i < hdr.len { rt.buf_push_u8(mut out_all, rt.buf_get_u8(hdr, i)); i = i + 1 }
+    var j: i64 = 0
+    while j < payload.len { rt.buf_push_u8(mut out_all, rt.buf_get_u8(payload, j)); j = j + 1 }
+  }
+  rt.buf_free(mut hdr)
 }
 fn lsp_parse_content_length(hdr: RtByteBuf) -> i64 with ffi {
-    var i: i64 = 0
-    while i + 15 < hdr.len {
-        var b0 = (rt.buf_get_u8(hdr, i) as i64) & 255
-        if i == 0 || b0 == 10 {
-            let p = if b0 == 10 { i + 1 } else { i }
-            let k = "content-length:".as_ptr()
-            var ok = true
-            var j: i64 = 0
-            while j < 15 && p + j < hdr.len {
-                var ch = (rt.buf_get_u8(hdr, p + j) as i64) & 255
-                if ch >= 65 && ch <= 90 { ch = ch + 32 }
-                if ch != ((k.read(j) as i64) & 255) { ok = false; break }
-                j = j + 1
-            }
-            if ok && j == 15 {
-                var q = p + 15
-                while q < hdr.len {
-                    let ws = (rt.buf_get_u8(hdr, q) as i64) & 255
-                    if ws == 32 || ws == 9 { q = q + 1 } else { break }
-                }
-                var v: i64 = 0
-                while q < hdr.len {
-                    let d = (rt.buf_get_u8(hdr, q) as i64) & 255
-                    if d >= 48 && d <= 57 { v = v * 10 + (d - 48); q = q + 1 } else { break }
-                }
-                return v
-            }
+  var i: i64 = 0
+  while i + 15 < hdr.len {
+    var b0 = (rt.buf_get_u8(hdr, i) as i64) & 255
+    if i == 0 || b0 == 10 {
+      let p = if b0 == 10 { i + 1 } else { i }
+      let k = "content-length:".as_ptr()
+      var ok = true
+      var j: i64 = 0
+      while j < 15 && p + j < hdr.len {
+        var ch = (rt.buf_get_u8(hdr, p + j) as i64) & 255
+        if ch >= 65 && ch <= 90 { ch = ch + 32 }
+        if ch != ((k.read(j) as i64) & 255) { ok = false; break }
+        j = j + 1
+      }
+      if ok && j == 15 {
+        var q = p + 15
+        while q < hdr.len {
+          let ws = (rt.buf_get_u8(hdr, q) as i64) & 255
+          if ws == 32 || ws == 9 { q = q + 1 } else { break }
         }
-        i = i + 1
+        var v: i64 = 0
+        while q < hdr.len {
+          let d = (rt.buf_get_u8(hdr, q) as i64) & 255
+          if d >= 48 && d <= 57 { v = v * 10 + (d - 48); q = q + 1 } else { break }
+        }
+        return v
+      }
     }
-    -1
+    i = i + 1
+  }
+  -1
 }
 fn lsp_read_stdin_msg(mut out_msg: RtByteBuf) -> bool with ffi {
-    out_msg.len = 0
-    var hdr = rt.buf_new(256)
-    let one = rt.malloc_u8(4)
-    var crlf_state: i64 = 0
-    while true {
-        let n = rt.read_stdin(one, 1)
-        if n <= 0 {
-            rt.free_u8(one)
-            rt.buf_free(mut hdr)
-            return false
-        }
-        let ch = (one.read(0) as i64) & 255
-        rt.buf_push_u8(mut hdr, ch as u8)
-        if ch == 10 {
-            if crlf_state == 1 || crlf_state == 3 { break }
-            crlf_state = 1
-        } else if ch == 13 {
-            if crlf_state == 1 { crlf_state = 3 } else { crlf_state = 0 }
-        } else {
-            crlf_state = 0
-        }
+  out_msg.len = 0
+  var hdr = rt.buf_new(256)
+  let one = rt.malloc_u8(4)
+  var crlf_state: i64 = 0
+  while true {
+    let n = rt.read_stdin(one, 1)
+    if n <= 0 {
+      rt.free_u8(one)
+      rt.buf_free(mut hdr)
+      return false
     }
-    rt.free_u8(one)
-    let clen = lsp_parse_content_length(hdr)
-    rt.buf_free(mut hdr)
-    if clen <= 0 || clen > 33554432 { return false }
-    rt.buf_reserve(mut out_msg, clen)
-    var got: i64 = 0
-    while got < clen {
-        let n = rt.read_stdin(out_msg.data.offset(got), clen - got)
-        if n <= 0 { return false }
-        got = got + n
+    let ch = (one.read(0) as i64) & 255
+    rt.buf_push_u8(mut hdr, ch as u8)
+    if ch == 10 {
+      if crlf_state == 1 || crlf_state == 3 { break }
+      crlf_state = 1
+    } else if ch == 13 {
+      if crlf_state == 1 { crlf_state = 3 } else { crlf_state = 0 }
+    } else {
+      crlf_state = 0
     }
-    out_msg.len = clen
-    true
+  }
+  rt.free_u8(one)
+  let clen = lsp_parse_content_length(hdr)
+  rt.buf_free(mut hdr)
+  if clen <= 0 || clen > 33554432 { return false }
+  rt.buf_reserve(mut out_msg, clen)
+  var got: i64 = 0
+  while got < clen {
+    let n = rt.read_stdin(out_msg.data.offset(got), clen - got)
+    if n <= 0 { return false }
+    got = got + n
+  }
+  out_msg.len = clen
+  true
 }
 fn lsp_read_batch_msg(all: RtByteBuf, mut cursor: RtI64Buf, mut out_msg: RtByteBuf) -> bool with ffi {
-    out_msg.len = 0
-    var pos = rt.ibuf_get(cursor, 0)
-    if pos >= all.len { return false }
-    var hdr = rt.buf_new(128)
-    var hdr_end: i64 = -1
-    var i = pos
-    while i + 3 < all.len {
-        let c0 = (rt.buf_get_u8(all, i) as i64) & 255
-        let c1 = (rt.buf_get_u8(all, i + 1) as i64) & 255
-        let c2 = (rt.buf_get_u8(all, i + 2) as i64) & 255
-        let c3 = (rt.buf_get_u8(all, i + 3) as i64) & 255
-        if c0 == 13 && c1 == 10 && c2 == 13 && c3 == 10 {
-            hdr_end = i + 4
-            break
-        }
-        rt.buf_push_u8(mut hdr, c0 as u8)
-        i = i + 1
-    }
-    if hdr_end < 0 {
-        rt.buf_free(mut hdr)
-        return false
-    }
-    let clen = lsp_parse_content_length(hdr)
-    rt.buf_free(mut hdr)
-    if clen <= 0 || hdr_end + clen > all.len { return false }
-    var j: i64 = 0
-    while j < clen {
-        rt.buf_push_u8(mut out_msg, rt.buf_get_u8(all, hdr_end + j))
-        j = j + 1
-    }
-    rt.ibuf_set(mut cursor, 0, hdr_end + clen)
-    true
+  out_msg.len = 0
+  var pos = rt.ibuf_get(cursor, 0)
+  if pos >= all.len { return false }
+  var hdr = rt.buf_new(128)
+  var hdr_end: i64 = -1
+  var i = pos
+  while i + 3 < all.len {
+    let c0 = (rt.buf_get_u8(all, i) as i64) & 255
+    let c1 = (rt.buf_get_u8(all, i + 1) as i64) & 255
+    let c2 = (rt.buf_get_u8(all, i + 2) as i64) & 255
+    let c3 = (rt.buf_get_u8(all, i + 3) as i64) & 255
+    if c0 == 13 && c1 == 10 && c2 == 13 && c3 == 10 { hdr_end = i + 4; break }
+    rt.buf_push_u8(mut hdr, c0 as u8)
+    i = i + 1
+  }
+  if hdr_end < 0 { rt.buf_free(mut hdr); return false }
+  let clen = lsp_parse_content_length(hdr)
+  rt.buf_free(mut hdr)
+  if clen <= 0 || hdr_end + clen > all.len { return false }
+  var j: i64 = 0
+  while j < clen {
+    rt.buf_push_u8(mut out_msg, rt.buf_get_u8(all, hdr_end + j))
+    j = j + 1
+  }
+  rt.ibuf_set(mut cursor, 0, hdr_end + clen)
+  true
 }
 fn lsp_analyze_deps(path_cstr: Ptr<u8>, stub_src: RtByteBuf, mut a: ast.Ast, mut snap: RtI64Buf) with ffi {
-    a.diag_mode = 1
-    a.cur_diag_mod = 0
-    a.exe_path = tok.str_intern_cstr(mut a.pool, rt.argv_cstr(0))
-    let path_sid = tok.str_intern_cstr(mut a.pool, path_cstr)
-    a.has_ovr = 1
-    a.ovr_path = path_sid
-    rt.buf_copy_bytes(mut a.ovr_buf, stub_src.data.as_const(), stub_src.len)
-    parser.parse_program_entry(mut a, path_cstr)
-    if a.uses_std_rt == 0 { a.needs_std_runtime = 1 }
-    if a.needs_std_runtime != 0 {
-        let entry_dir = parser.dirname_sid(mut a, path_sid)
-        let rt_sid = tok.str_intern_cstr(mut a.pool, "runtime".as_ptr())
-        let rt_path = parser.locate_std_file(mut a, entry_dir, rt_sid)
-        if rt_path >= 0 { parser.parse_file_recursive(mut a, rt_path, entry_dir, 0) }
-    }
-    ast.ast_rebuild_fn_index(mut a)
-    if a.err_count == 0 {
-        mono.monomorphize(mut a)
-        ast.ast_rebuild_fn_index(mut a)
-    }
-    if a.err_count == 0 { sema.sema_check(mut a) }
-    ast.ast_snap_save(a, mut snap)
+  a.diag_mode = 1
+  a.cur_diag_mod = 0
+  a.exe_path = tok.str_intern_cstr(mut a.pool, rt.argv_cstr(0))
+  let path_sid = tok.str_intern_cstr(mut a.pool, path_cstr)
+  a.has_ovr = 1
+  a.ovr_path = path_sid
+  rt.buf_copy_bytes(mut a.ovr_buf, stub_src.data.as_const(), stub_src.len)
+  parser.parse_program_entry(mut a, path_cstr)
+  if a.uses_std_rt == 0 { a.needs_std_runtime = 1 }
+  if a.needs_std_runtime != 0 {
+    let entry_dir = parser.dirname_sid(mut a, path_sid)
+    let rt_sid = tok.str_intern_cstr(mut a.pool, "runtime".as_ptr())
+    let rt_path = parser.locate_std_file(mut a, entry_dir, rt_sid)
+    if rt_path >= 0 { parser.parse_file_recursive(mut a, rt_path, entry_dir, 0) }
+  }
+  ast.ast_rebuild_fn_index(mut a)
+  if a.err_count == 0 { mono.monomorphize(mut a); ast.ast_rebuild_fn_index(mut a) }
+  if a.err_count == 0 { sema.sema_check(mut a) }
+  ast.ast_snap_save(a, mut snap)
 }
 fn lsp_analyze_mod0(path_cstr: Ptr<u8>, src_buf: RtByteBuf, mut a: ast.Ast, snap: RtI64Buf) with ffi {
-    let gty_s = rt.ibuf_get(snap, 5)
-    let nk_s = rt.ibuf_get(snap, 1)
-    let fn_s = rt.ibuf_get(snap, 12)
-    let cn_s = rt.ibuf_get(snap, 10)
-    ast.ast_snap_restore(mut a, snap)
-    a.diag_mode = 1
-    a.cur_diag_mod = 0
-    a.exe_path = tok.str_intern_cstr(mut a.pool, rt.argv_cstr(0))
-    let path_sid = tok.str_intern_cstr(mut a.pool, path_cstr)
-    parser.parse_mod0_overlay(mut a, path_sid, src_buf)
-    ast.ast_rebuild_fn_index(mut a)
-    if a.err_count == 0 {
-        mono.monomorphize_from(mut a, gty_s, nk_s, fn_s)
-        ast.ast_rebuild_fn_index(mut a)
-    }
-    if a.err_count == 0 { sema.sema_check_from(mut a, fn_s, cn_s) }
-    if a.err_count == 0 { verify.verify_lsp_mod0(mut a, fn_s) }
+  let gty_s = rt.ibuf_get(snap, 5)
+  let nk_s = rt.ibuf_get(snap, 1)
+  let fn_s = rt.ibuf_get(snap, 12)
+  let cn_s = rt.ibuf_get(snap, 10)
+  ast.ast_snap_restore(mut a, snap)
+  a.diag_mode = 1
+  a.cur_diag_mod = 0
+  a.exe_path = tok.str_intern_cstr(mut a.pool, rt.argv_cstr(0))
+  let path_sid = tok.str_intern_cstr(mut a.pool, path_cstr)
+  parser.parse_mod0_overlay(mut a, path_sid, src_buf)
+  ast.ast_rebuild_fn_index(mut a)
+  if a.err_count == 0 { mono.monomorphize_from(mut a, gty_s, nk_s, fn_s); ast.ast_rebuild_fn_index(mut a) }
+  if a.err_count == 0 { sema.sema_check_from(mut a, fn_s, cn_s) }
+  if a.err_count == 0 { verify.verify_lsp_mod0(mut a, fn_s) }
 }
 fn lsp_emit_diagnostics(uri_buf: RtByteBuf, a: ast.Ast, mut out_all: RtByteBuf, use_stdout: bool) with ffi {
-    var resp = rt.buf_new(256)
-    rt.buf_push_str(mut resp, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":")
-    lsp_json_push_esc(mut resp, uri_buf.data.as_const(), uri_buf.len)
-    rt.buf_push_str(mut resp, ",\"diagnostics\":[")
-    var emitted: i64 = 0
-    var i: i64 = 0
-    while i < a.diag_line.len {
-        if rt.ibuf_get(a.diag_mod, i) == 0 {
-            if emitted > 0 { rt.buf_push_u8(mut resp, 44 as u8) }
-            let dline = rt.ibuf_get(a.diag_line, i)
-            let l0 = if dline > 0 { dline - 1 } else { 0 }
-            rt.buf_push_str(mut resp, "{\"range\":{\"start\":{\"line\":")
-            rt.buf_push_i64_dec(mut resp, l0)
-            rt.buf_push_str(mut resp, ",\"character\":0},\"end\":{\"line\":")
-            rt.buf_push_i64_dec(mut resp, l0)
-            rt.buf_push_str(mut resp, ",\"character\":80}},\"severity\":1,\"source\":\"zeloc\",\"code\":")
-            lsp_json_push_esc_sid(mut resp, a.pool, rt.ibuf_get(a.diag_code, i))
-            rt.buf_push_str(mut resp, ",\"message\":")
-            lsp_json_push_esc_sid(mut resp, a.pool, rt.ibuf_get(a.diag_msg, i))
-            rt.buf_push_str(mut resp, "}")
-            emitted = emitted + 1
-        }
-        i = i + 1
+  var resp = rt.buf_new(256)
+  rt.buf_push_str(mut resp, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":")
+  lsp_json_push_esc(mut resp, uri_buf.data.as_const(), uri_buf.len)
+  rt.buf_push_str(mut resp, ",\"diagnostics\":[")
+  var emitted: i64 = 0
+  var i: i64 = 0
+  while i < a.diag_line.len {
+    if rt.ibuf_get(a.diag_mod, i) == 0 {
+      if emitted > 0 { rt.buf_push_u8(mut resp, 44 as u8) }
+      let dline = rt.ibuf_get(a.diag_line, i)
+      let l0 = if dline > 0 { dline - 1 } else { 0 }
+      rt.buf_push_str(mut resp, "{\"range\":{\"start\":{\"line\":")
+      rt.buf_push_i64_dec(mut resp, l0)
+      rt.buf_push_str(mut resp, ",\"character\":0},\"end\":{\"line\":")
+      rt.buf_push_i64_dec(mut resp, l0)
+      rt.buf_push_str(mut resp, ",\"character\":80}},\"severity\":1,\"source\":\"zeloc\",\"code\":")
+      lsp_json_push_esc_sid(mut resp, a.pool, rt.ibuf_get(a.diag_code, i))
+      rt.buf_push_str(mut resp, ",\"message\":")
+      lsp_json_push_esc_sid(mut resp, a.pool, rt.ibuf_get(a.diag_msg, i))
+      rt.buf_push_str(mut resp, "}")
+      emitted = emitted + 1
     }
-    rt.buf_push_str(mut resp, "]}}")
-    lsp_emit_frame(resp, mut out_all, use_stdout)
-    rt.buf_free(mut resp)
+    i = i + 1
+  }
+  rt.buf_push_str(mut resp, "]}}")
+  lsp_emit_frame(resp, mut out_all, use_stdout)
+  rt.buf_free(mut resp)
 }
 fn lsp_line_offset(src: RtByteBuf, target_line0: i64) -> i64 with ffi {
-    var line: i64 = 0
-    var i: i64 = 0
-    while i < src.len && line < target_line0 {
-        if ((rt.buf_get_u8(src, i) as i64) & 255) == 10 { line = line + 1 }
-        i = i + 1
-    }
-    i
+  var line: i64 = 0
+  var i: i64 = 0
+  while i < src.len && line < target_line0 {
+    if ((rt.buf_get_u8(src, i) as i64) & 255) == 10 { line = line + 1 }
+    i = i + 1
+  }
+  i
 }
 fn lsp_ident_at(src: RtByteBuf, line0: i64, col0: i64, mut out_ident: RtByteBuf, mut out_prefix: RtByteBuf) -> bool with ffi {
-    out_ident.len = 0
-    out_prefix.len = 0
-    let ls = lsp_line_offset(src, line0)
-    var pos = ls + col0
-    if pos > src.len { pos = src.len }
-    if pos == src.len && pos > ls { pos = pos - 1 }
-    var s = pos
-    while s > ls {
-        let ch = (rt.buf_get_u8(src, s - 1) as i64) & 255
-        if tok.is_alnum(ch) { s = s - 1 } else { break }
+  out_ident.len = 0
+  out_prefix.len = 0
+  let ls = lsp_line_offset(src, line0)
+  var pos = ls + col0
+  if pos > src.len { pos = src.len }
+  if pos == src.len && pos > ls { pos = pos - 1 }
+  var s = pos
+  while s > ls {
+    let ch = (rt.buf_get_u8(src, s - 1) as i64) & 255
+    if tok.is_alnum(ch) { s = s - 1 } else { break }
+  }
+  var e = pos
+  while e < src.len {
+    let ch = (rt.buf_get_u8(src, e) as i64) & 255
+    if tok.is_alnum(ch) { e = e + 1 } else { break }
+  }
+  if e <= s { return false }
+  var i = s
+  while i < e {
+    rt.buf_push_u8(mut out_ident, rt.buf_get_u8(src, i))
+    i = i + 1
+  }
+  if s > ls + 1 && ((rt.buf_get_u8(src, s - 1) as i64) & 255) == 46 {
+    var pe = s - 1
+    var ps = pe
+    while ps > ls {
+      let ch = (rt.buf_get_u8(src, ps - 1) as i64) & 255
+      if tok.is_alnum(ch) { ps = ps - 1 } else { break }
     }
-    var e = pos
-    while e < src.len {
-        let ch = (rt.buf_get_u8(src, e) as i64) & 255
-        if tok.is_alnum(ch) { e = e + 1 } else { break }
+    var j = ps
+    while j < pe {
+      rt.buf_push_u8(mut out_prefix, rt.buf_get_u8(src, j))
+      j = j + 1
     }
-    if e <= s { return false }
-    var i = s
-    while i < e {
-        rt.buf_push_u8(mut out_ident, rt.buf_get_u8(src, i))
-        i = i + 1
-    }
-    if s > ls + 1 && ((rt.buf_get_u8(src, s - 1) as i64) & 255) == 46 {
-        var pe = s - 1
-        var ps = pe
-        while ps > ls {
-            let ch = (rt.buf_get_u8(src, ps - 1) as i64) & 255
-            if tok.is_alnum(ch) { ps = ps - 1 } else { break }
-        }
-        var j = ps
-        while j < pe {
-            rt.buf_push_u8(mut out_prefix, rt.buf_get_u8(src, j))
-            j = j + 1
-        }
-    }
-    true
+  }
+  true
 }
 fn lsp_push_ty_name(mut out: RtByteBuf, a: ast.Ast, ty: i64) with ffi {
-    if ty == ast.ty_void() { rt.buf_push_str(mut out, "void"); return }
-    if ty == ast.ty_bool() { rt.buf_push_str(mut out, "bool"); return }
-    if ty == ast.ty_u8() { rt.buf_push_str(mut out, "u8"); return }
-    if ty == ast.ty_i32() { rt.buf_push_str(mut out, "i32"); return }
-    if ty == ast.ty_u32() { rt.buf_push_str(mut out, "u32"); return }
-    if ty == ast.ty_i64() { rt.buf_push_str(mut out, "i64"); return }
-    if ty == ast.ty_u64() { rt.buf_push_str(mut out, "u64"); return }
-    if ty == ast.ty_f16() { rt.buf_push_str(mut out, "f16"); return }
-    if ty == ast.ty_f32() { rt.buf_push_str(mut out, "f32"); return }
-    if ty == ast.ty_f64() { rt.buf_push_str(mut out, "f64"); return }
-    if ty == ast.ty_str() { rt.buf_push_str(mut out, "str"); return }
-    if ast.ty_is_vec(a, ty) {
-        rt.buf_push_str(mut out, "Vec<")
-        lsp_push_ty_name(mut out, a, rt.ibuf_get(a.ty_elem, ty))
-        rt.buf_push_u8(mut out, 62 as u8)
-        return
-    }
-    if ast.ty_is_slice(a, ty) {
-        rt.buf_push_str(mut out, "Slice<")
-        lsp_push_ty_name(mut out, a, rt.ibuf_get(a.ty_elem, ty))
-        rt.buf_push_u8(mut out, 62 as u8)
-        return
-    }
-    if ast.ty_is_ptr(a, ty) {
-        rt.buf_push_str(mut out, if ast.ty_is_mut_ptr(a, ty) { "MutPtr<" } else { "Ptr<" })
-        lsp_push_ty_name(mut out, a, rt.ibuf_get(a.ty_elem, ty))
-        rt.buf_push_u8(mut out, 62 as u8)
-        return
-    }
-    if ast.ty_is_map(a, ty) {
-        rt.buf_push_str(mut out, "Map<")
-        lsp_push_ty_name(mut out, a, rt.ibuf_get(a.ty_elem, ty))
-        rt.buf_push_str(mut out, ", ")
-        lsp_push_ty_name(mut out, a, rt.ibuf_get(a.ty_aux, ty))
-        rt.buf_push_u8(mut out, 62 as u8)
-        return
-    }
-    if ast.ty_is_struct(a, ty) || ast.ty_is_enum(a, ty) {
-        let nsid = rt.ibuf_get(a.ty_name, ty)
-        if nsid > 0 { tok.buf_push_sid(mut out, a.pool, nsid); return }
-    }
-    rt.buf_push_str(mut out, "unknown")
+  if ty == ast.ty_void() { rt.buf_push_str(mut out, "void"); return }
+  if ty == ast.ty_bool() { rt.buf_push_str(mut out, "bool"); return }
+  if ty == ast.ty_u8() { rt.buf_push_str(mut out, "u8"); return }
+  if ty == ast.ty_i32() { rt.buf_push_str(mut out, "i32"); return }
+  if ty == ast.ty_u32() { rt.buf_push_str(mut out, "u32"); return }
+  if ty == ast.ty_i64() { rt.buf_push_str(mut out, "i64"); return }
+  if ty == ast.ty_u64() { rt.buf_push_str(mut out, "u64"); return }
+  if ty == ast.ty_f16() { rt.buf_push_str(mut out, "f16"); return }
+  if ty == ast.ty_f32() { rt.buf_push_str(mut out, "f32"); return }
+  if ty == ast.ty_f64() { rt.buf_push_str(mut out, "f64"); return }
+  if ty == ast.ty_str() { rt.buf_push_str(mut out, "str"); return }
+  if ast.ty_is_vec(a, ty) {
+    rt.buf_push_str(mut out, "Vec<")
+    lsp_push_ty_name(mut out, a, rt.ibuf_get(a.ty_elem, ty))
+    rt.buf_push_u8(mut out, 62 as u8)
+    return
+  }
+  if ast.ty_is_slice(a, ty) {
+    rt.buf_push_str(mut out, "Slice<")
+    lsp_push_ty_name(mut out, a, rt.ibuf_get(a.ty_elem, ty))
+    rt.buf_push_u8(mut out, 62 as u8)
+    return
+  }
+  if ast.ty_is_ptr(a, ty) {
+    rt.buf_push_str(mut out, if ast.ty_is_mut_ptr(a, ty) { "MutPtr<" } else { "Ptr<" })
+    lsp_push_ty_name(mut out, a, rt.ibuf_get(a.ty_elem, ty))
+    rt.buf_push_u8(mut out, 62 as u8)
+    return
+  }
+  if ast.ty_is_map(a, ty) {
+    rt.buf_push_str(mut out, "Map<")
+    lsp_push_ty_name(mut out, a, rt.ibuf_get(a.ty_elem, ty))
+    rt.buf_push_str(mut out, ", ")
+    lsp_push_ty_name(mut out, a, rt.ibuf_get(a.ty_aux, ty))
+    rt.buf_push_u8(mut out, 62 as u8)
+    return
+  }
+  if ast.ty_is_struct(a, ty) || ast.ty_is_enum(a, ty) {
+    let nsid = rt.ibuf_get(a.ty_name, ty)
+    if nsid > 0 { tok.buf_push_sid(mut out, a.pool, nsid); return }
+  }
+  rt.buf_push_str(mut out, "unknown")
 }
 fn lsp_find_decl_loc(
-    src: RtByteBuf,
-    kw: i64,
-    name_ptr: Ptr<u8>,
-    name_len: i64,
-    out_l0_c0_c1: MutPtr<i64>,
+  src: RtByteBuf,
+  kw: i64,
+  name_ptr: Ptr<u8>,
+  name_len: i64,
+  out_l0_c0_c1: MutPtr<i64>,
 ) -> bool with ffi {
-    var kinds = rt.ibuf_new(256)
-    var starts = rt.ibuf_new(256)
-    var lens = rt.ibuf_new(256)
-    var lines = rt.ibuf_new(256)
-    let _ = tok.lex_all(src, mut kinds, mut starts, mut lens, mut lines)
-    var found = false
-    var i: i64 = 0
-    while i + 1 < kinds.len {
-        let k0 = rt.ibuf_get(kinds, i)
-        let k1 = rt.ibuf_get(kinds, i + 1)
-        if k0 == kw && k1 == tok.tok_ident() {
-            let ns = rt.ibuf_get(starts, i + 1)
-            let nl = rt.ibuf_get(lens, i + 1)
-            if nl == name_len {
-                var ok = true
-                var j: i64 = 0
-                while j < nl {
-                    if ((rt.buf_get_u8(src, ns + j) as i64) & 255) != ((name_ptr.read(j) as i64) & 255) {
-                        ok = false; break
-                    }
-                    j = j + 1
-                }
-                if ok {
-                    let ln1 = rt.ibuf_get(lines, i + 1)
-                    let l0 = if ln1 > 0 { ln1 - 1 } else { 0 }
-                    let lstart = lsp_line_offset(src, l0)
-                    let c0 = ns - lstart
-                    out_l0_c0_c1.write(0, l0)
-                    out_l0_c0_c1.write(1, c0)
-                    out_l0_c0_c1.write(2, c0 + nl)
-                    found = true
-                    break
-                }
-            }
+  var kinds = rt.ibuf_new(256)
+  var starts = rt.ibuf_new(256)
+  var lens = rt.ibuf_new(256)
+  var lines = rt.ibuf_new(256)
+  let _ = tok.lex_all(src, mut kinds, mut starts, mut lens, mut lines)
+  var found = false
+  var i: i64 = 0
+  while i + 1 < kinds.len {
+    let k0 = rt.ibuf_get(kinds, i)
+    let k1 = rt.ibuf_get(kinds, i + 1)
+    if k0 == kw && k1 == tok.tok_ident() {
+      let ns = rt.ibuf_get(starts, i + 1)
+      let nl = rt.ibuf_get(lens, i + 1)
+      if nl == name_len {
+        var ok = true
+        var j: i64 = 0
+        while j < nl {
+          if ((rt.buf_get_u8(src, ns + j) as i64) & 255) != ((name_ptr.read(j) as i64) & 255) { ok = false; break }
+          j = j + 1
         }
-        i = i + 1
+        if ok {
+          let ln1 = rt.ibuf_get(lines, i + 1)
+          let l0 = if ln1 > 0 { ln1 - 1 } else { 0 }
+          let lstart = lsp_line_offset(src, l0)
+          let c0 = ns - lstart
+          out_l0_c0_c1.write(0, l0)
+          out_l0_c0_c1.write(1, c0)
+          out_l0_c0_c1.write(2, c0 + nl)
+          found = true
+          break
+        }
+      }
     }
-    rt.ibuf_free(mut lines)
-    rt.ibuf_free(mut lens)
-    rt.ibuf_free(mut starts)
-    rt.ibuf_free(mut kinds)
-    found
+    i = i + 1
+  }
+  rt.ibuf_free(mut lines)
+  rt.ibuf_free(mut lens)
+  rt.ibuf_free(mut starts)
+  rt.ibuf_free(mut kinds)
+  found
 }
 fn lsp_find_fn_match(a: ast.Ast, ident: RtByteBuf, prefix: RtByteBuf) -> i64 with ffi {
-    var target_mod: i64 = -1
-    if prefix.len > 0 {
-        var ai: i64 = 0
-        while ai < a.alias_mod.len {
-            if rt.ibuf_get(a.alias_mod, ai) == 0 {
-                let an = rt.ibuf_get(a.alias_name, ai)
-                if lsp_buf_eq_cstr(prefix, tok.str_ptr(a.pool, an)) {
-                    let apfx = rt.ibuf_get(a.alias_prefix, ai)
-                    var mi: i64 = 0
-                    while mi < a.mod_prefix.len {
-                        if rt.ibuf_get(a.mod_prefix, mi) == apfx {
-                            target_mod = mi
-                            break
-                        }
-                        mi = mi + 1
-                    }
-                    break
-                }
-            }
-            ai = ai + 1
+  var target_mod: i64 = -1
+  if prefix.len > 0 {
+    var ai: i64 = 0
+    while ai < a.alias_mod.len {
+      if rt.ibuf_get(a.alias_mod, ai) == 0 {
+        let an = rt.ibuf_get(a.alias_name, ai)
+        if lsp_buf_eq_cstr(prefix, tok.str_ptr(a.pool, an)) {
+          let apfx = rt.ibuf_get(a.alias_prefix, ai)
+          var mi: i64 = 0
+          while mi < a.mod_prefix.len {
+            if rt.ibuf_get(a.mod_prefix, mi) == apfx { target_mod = mi; break }
+            mi = mi + 1
+          }
+          break
         }
+      }
+      ai = ai + 1
     }
-    var fi: i64 = 0
-    while fi < a.fn_name.len {
-        let fmod = rt.ibuf_get(a.fn_mod, fi)
-        let orig = rt.ibuf_get(a.fn_orig, fi)
-        let fsid = rt.ibuf_get(a.fn_name, fi)
-        if target_mod >= 0 {
-            if fmod == target_mod && lsp_buf_eq_cstr(ident, tok.str_ptr(a.pool, orig)) {
-                return fi
-            }
-        } else {
-            if (fmod == 0 && lsp_buf_eq_cstr(ident, tok.str_ptr(a.pool, orig)))
-                || lsp_buf_eq_cstr(ident, tok.str_ptr(a.pool, fsid)) {
-                return fi
-            }
-        }
-        fi = fi + 1
+  }
+  var fi: i64 = 0
+  while fi < a.fn_name.len {
+    let fmod = rt.ibuf_get(a.fn_mod, fi)
+    let orig = rt.ibuf_get(a.fn_orig, fi)
+    let fsid = rt.ibuf_get(a.fn_name, fi)
+    if target_mod >= 0 {
+      if fmod == target_mod && lsp_buf_eq_cstr(ident, tok.str_ptr(a.pool, orig)) { return fi }
+    } else {
+      if (fmod == 0 && lsp_buf_eq_cstr(ident, tok.str_ptr(a.pool, orig)))
+        || lsp_buf_eq_cstr(ident, tok.str_ptr(a.pool, fsid)) {
+        return fi
+      }
     }
-    -1
+    fi = fi + 1
+  }
+  -1
 }
 fn lsp_line_proof_mask(a: ast.Ast, line1: i64) -> i64 with ffi {
-    var mask: i64 = 0
-    var i: i64 = 0
-    while i < a.nline.len {
-        if rt.ibuf_get(a.nline, i) == line1 {
-            mask = mask | rt.ibuf_get(a.nproved, i)
-        }
-        i = i + 1
-    }
-    mask
+  var mask: i64 = 0
+  var i: i64 = 0
+  while i < a.nline.len {
+    if rt.ibuf_get(a.nline, i) == line1 { mask = mask | rt.ibuf_get(a.nproved, i) }
+    i = i + 1
+  }
+  mask
 }
 fn lsp_append_proof_label(mut dst: RtByteBuf, mask: i64) with ffi {
-    var first = true
-    if (mask & ast.proof_bounds()) != 0 {
-        rt.buf_push_str(mut dst, "bounds")
-        first = false
-    }
-    if (mask & ast.proof_div0()) != 0 {
-        if !first { rt.buf_push_str(mut dst, ", ") }
-        rt.buf_push_str(mut dst, "div!=0")
-        first = false
-    }
-    if (mask & ast.proof_nonneg()) != 0 {
-        if !first { rt.buf_push_str(mut dst, ", ") }
-        rt.buf_push_str(mut dst, "non-negative")
-    }
+  var first = true
+  if (mask & ast.proof_bounds()) != 0 { rt.buf_push_str(mut dst, "bounds"); first = false }
+  if (mask & ast.proof_div0()) != 0 {
+    if !first { rt.buf_push_str(mut dst, ", ") }
+    rt.buf_push_str(mut dst, "div!=0")
+    first = false
+  }
+  if (mask & ast.proof_nonneg()) != 0 {
+    if !first { rt.buf_push_str(mut dst, ", ") }
+    rt.buf_push_str(mut dst, "non-negative")
+  }
 }
 fn lsp_handle_hover(
-    id_raw: RtByteBuf,
-    a: ast.Ast,
-    doc_src: RtByteBuf,
-    line0: i64,
-    col0: i64,
-    mut out_all: RtByteBuf,
-    use_stdout: bool,
+  id_raw: RtByteBuf,
+  a: ast.Ast,
+  doc_src: RtByteBuf,
+  line0: i64,
+  col0: i64,
+  mut out_all: RtByteBuf,
+  use_stdout: bool,
 ) with ffi {
-    var ident = rt.buf_new(64)
-    var prefix = rt.buf_new(64)
-    let has_id = lsp_ident_at(doc_src, line0, col0, mut ident, mut prefix)
-    var md = rt.buf_new(256)
-    if has_id {
-        let fi = lsp_find_fn_match(a, ident, prefix)
-        if fi >= 0 {
-            rt.buf_push_str(mut md, "```zelo\nfn ")
-            tok.buf_push_sid(mut md, a.pool, rt.ibuf_get(a.fn_orig, fi))
-            rt.buf_push_u8(mut md, 40 as u8)
-            let ps = rt.ibuf_get(a.fn_pstart, fi)
-            let pl = rt.ibuf_get(a.fn_plen, fi)
-            var pi: i64 = 0
-            while pi < pl {
-                if pi > 0 { rt.buf_push_str(mut md, ", ") }
-                if rt.ibuf_get(a.param_items, ps + pi * 3 + 2) != 0 { rt.buf_push_str(mut md, "mut ") }
-                tok.buf_push_sid(mut md, a.pool, rt.ibuf_get(a.param_items, ps + pi * 3))
-                rt.buf_push_str(mut md, ": ")
-                lsp_push_ty_name(mut md, a, rt.ibuf_get(a.param_items, ps + pi * 3 + 1))
-                pi = pi + 1
-            }
-            rt.buf_push_str(mut md, ") -> ")
-            lsp_push_ty_name(mut md, a, rt.ibuf_get(a.fn_ret, fi))
-            let caps = rt.ibuf_get(a.fn_caps, fi)
-            if rt.ibuf_get(a.fn_ffi, fi) != 0 || caps != 0 {
-                rt.buf_push_str(mut md, " with ")
-                var cf = false
-                if rt.ibuf_get(a.fn_ffi, fi) != 0 || (caps & ast.cap_ffi()) != 0 { rt.buf_push_str(mut md, "ffi"); cf = true }
-                if (caps & ast.cap_io()) != 0 { if cf { rt.buf_push_str(mut md, ", ") }; rt.buf_push_str(mut md, "io"); cf = true }
-                if (caps & ast.cap_fs()) != 0 { if cf { rt.buf_push_str(mut md, ", ") }; rt.buf_push_str(mut md, "fs"); cf = true }
-                if (caps & ast.cap_net()) != 0 { if cf { rt.buf_push_str(mut md, ", ") }; rt.buf_push_str(mut md, "net") }
-            }
-            rt.buf_push_str(mut md, "\n```")
-        }
+  var ident = rt.buf_new(64)
+  var prefix = rt.buf_new(64)
+  let has_id = lsp_ident_at(doc_src, line0, col0, mut ident, mut prefix)
+  var md = rt.buf_new(256)
+  if has_id {
+    let fi = lsp_find_fn_match(a, ident, prefix)
+    if fi >= 0 {
+      rt.buf_push_str(mut md, "```zelo\nfn ")
+      tok.buf_push_sid(mut md, a.pool, rt.ibuf_get(a.fn_orig, fi))
+      rt.buf_push_u8(mut md, 40 as u8)
+      let ps = rt.ibuf_get(a.fn_pstart, fi)
+      let pl = rt.ibuf_get(a.fn_plen, fi)
+      var pi: i64 = 0
+      while pi < pl {
+        if pi > 0 { rt.buf_push_str(mut md, ", ") }
+        if rt.ibuf_get(a.param_items, ps + pi * 3 + 2) != 0 { rt.buf_push_str(mut md, "mut ") }
+        tok.buf_push_sid(mut md, a.pool, rt.ibuf_get(a.param_items, ps + pi * 3))
+        rt.buf_push_str(mut md, ": ")
+        lsp_push_ty_name(mut md, a, rt.ibuf_get(a.param_items, ps + pi * 3 + 1))
+        pi = pi + 1
+      }
+      rt.buf_push_str(mut md, ") -> ")
+      lsp_push_ty_name(mut md, a, rt.ibuf_get(a.fn_ret, fi))
+      let caps = rt.ibuf_get(a.fn_caps, fi)
+      if rt.ibuf_get(a.fn_ffi, fi) != 0 || caps != 0 {
+        rt.buf_push_str(mut md, " with ")
+        var cf = false
+        if rt.ibuf_get(a.fn_ffi, fi) != 0 || (caps & ast.cap_ffi()) != 0 { rt.buf_push_str(mut md, "ffi"); cf = true }
+        if (caps & ast.cap_io()) != 0 { if cf { rt.buf_push_str(mut md, ", ") }; rt.buf_push_str(mut md, "io"); cf = true }
+        if (caps & ast.cap_fs()) != 0 { if cf { rt.buf_push_str(mut md, ", ") }; rt.buf_push_str(mut md, "fs"); cf = true }
+        if (caps & ast.cap_net()) != 0 { if cf { rt.buf_push_str(mut md, ", ") }; rt.buf_push_str(mut md, "net") }
+      }
+      rt.buf_push_str(mut md, "\n```")
     }
-    let pmask = lsp_line_proof_mask(a, line0 + 1)
-    if pmask != 0 {
-        if md.len > 0 { rt.buf_push_str(mut md, "\n\n") }
-        rt.buf_push_str(mut md, "DBM proved: ")
-        lsp_append_proof_label(mut md, pmask)
-    }
-    var resp = lsp_begin_resp(id_raw, md.len + 128)
-    if md.len > 0 {
-        rt.buf_push_str(mut resp, ",\"result\":{\"contents\":{\"kind\":\"markdown\",\"value\":")
-        lsp_json_push_esc(mut resp, md.data.as_const(), md.len)
-        rt.buf_push_str(mut resp, "}}}")
-    } else {
-        rt.buf_push_str(mut resp, ",\"result\":null}")
-    }
-    lsp_emit_frame(resp, mut out_all, use_stdout)
-    rt.buf_free(mut resp)
-    rt.buf_free(mut md)
-    rt.buf_free(mut prefix)
-    rt.buf_free(mut ident)
+  }
+  let pmask = lsp_line_proof_mask(a, line0 + 1)
+  if pmask != 0 {
+    if md.len > 0 { rt.buf_push_str(mut md, "\n\n") }
+    rt.buf_push_str(mut md, "DBM proved: ")
+    lsp_append_proof_label(mut md, pmask)
+  }
+  var resp = lsp_begin_resp(id_raw, md.len + 128)
+  if md.len > 0 {
+    rt.buf_push_str(mut resp, ",\"result\":{\"contents\":{\"kind\":\"markdown\",\"value\":")
+    lsp_json_push_esc(mut resp, md.data.as_const(), md.len)
+    rt.buf_push_str(mut resp, "}}}")
+  } else {
+    rt.buf_push_str(mut resp, ",\"result\":null}")
+  }
+  lsp_emit_frame(resp, mut out_all, use_stdout)
+  rt.buf_free(mut resp)
+  rt.buf_free(mut md)
+  rt.buf_free(mut prefix)
+  rt.buf_free(mut ident)
 }
 fn lsp_handle_definition(
-    id_raw: RtByteBuf,
-    a: ast.Ast,
-    doc_src: RtByteBuf,
-    doc_path: Ptr<u8>,
-    line0: i64,
-    col0: i64,
-    mut out_all: RtByteBuf,
-    use_stdout: bool,
+  id_raw: RtByteBuf,
+  a: ast.Ast,
+  doc_src: RtByteBuf,
+  doc_path: Ptr<u8>,
+  line0: i64,
+  col0: i64,
+  mut out_all: RtByteBuf,
+  use_stdout: bool,
 ) with ffi {
-    var ident = rt.buf_new(64)
-    var prefix = rt.buf_new(64)
-    var found = false
-    var target_path = doc_path
-    let pos3 = MutPtr<i64>::cast(rt.malloc_u8(24))
-    pos3.write(0, 0); pos3.write(1, 0); pos3.write(2, 0)
-    if lsp_ident_at(doc_src, line0, col0, mut ident, mut prefix) {
-        let fi = lsp_find_fn_match(a, ident, prefix)
-        if fi >= 0 {
-            let fmod = rt.ibuf_get(a.fn_mod, fi)
-            let orig = rt.ibuf_get(a.fn_orig, fi)
-            let on = tok.str_len(a.pool, orig)
-            let op = tok.str_ptr(a.pool, orig)
-            if fmod == 0 {
-                found = lsp_find_decl_loc(doc_src, tok.tok_kw_fn(), op, on, pos3)
-            } else if fmod < a.mod_path.len {
-                target_path = tok.str_ptr(a.pool, rt.ibuf_get(a.mod_path, fmod))
-                var msrc = rt.buf_new(4096)
-                if rt.read_file_into(target_path, mut msrc) >= 0 {
-                    found = lsp_find_decl_loc(msrc, tok.tok_kw_fn(), op, on, pos3)
-                }
-                rt.buf_free(mut msrc)
-            }
-        }
-        if !found {
-            ident.len = ident.len
-            found = lsp_find_decl_loc(doc_src, tok.tok_kw_struct(), ident.data.as_const(), ident.len, pos3)
-                || lsp_find_decl_loc(doc_src, tok.tok_kw_enum(), ident.data.as_const(), ident.len, pos3)
-                || lsp_find_decl_loc(doc_src, tok.tok_kw_const(), ident.data.as_const(), ident.len, pos3)
-        }
+  var ident = rt.buf_new(64)
+  var prefix = rt.buf_new(64)
+  var found = false
+  var target_path = doc_path
+  let pos3 = MutPtr<i64>::cast(rt.malloc_u8(24))
+  pos3.write(0, 0); pos3.write(1, 0); pos3.write(2, 0)
+  if lsp_ident_at(doc_src, line0, col0, mut ident, mut prefix) {
+    let fi = lsp_find_fn_match(a, ident, prefix)
+    if fi >= 0 {
+      let fmod = rt.ibuf_get(a.fn_mod, fi)
+      let orig = rt.ibuf_get(a.fn_orig, fi)
+      let on = tok.str_len(a.pool, orig)
+      let op = tok.str_ptr(a.pool, orig)
+      if fmod == 0 {
+        found = lsp_find_decl_loc(doc_src, tok.tok_kw_fn(), op, on, pos3)
+      } else if fmod < a.mod_path.len {
+        target_path = tok.str_ptr(a.pool, rt.ibuf_get(a.mod_path, fmod))
+        var msrc = rt.buf_new(4096)
+        if rt.read_file_into(target_path, mut msrc) >= 0 { found = lsp_find_decl_loc(msrc, tok.tok_kw_fn(), op, on, pos3) }
+        rt.buf_free(mut msrc)
+      }
     }
-    var resp = lsp_begin_resp(id_raw, 256)
-    if found {
-        rt.buf_push_str(mut resp, ",\"result\":{\"uri\":")
-        lsp_push_path_uri(mut resp, target_path)
-        rt.buf_push_str(mut resp, ",\"range\":{\"start\":{\"line\":")
-        rt.buf_push_i64_dec(mut resp, pos3.read(0))
-        rt.buf_push_str(mut resp, ",\"character\":")
-        rt.buf_push_i64_dec(mut resp, pos3.read(1))
-        rt.buf_push_str(mut resp, "},\"end\":{\"line\":")
-        rt.buf_push_i64_dec(mut resp, pos3.read(0))
-        rt.buf_push_str(mut resp, ",\"character\":")
-        rt.buf_push_i64_dec(mut resp, pos3.read(2))
-        rt.buf_push_str(mut resp, "}}}}")
-    } else {
-        rt.buf_push_str(mut resp, ",\"result\":null}")
+    if !found {
+      ident.len = ident.len
+      found = lsp_find_decl_loc(doc_src, tok.tok_kw_struct(), ident.data.as_const(), ident.len, pos3)
+        || lsp_find_decl_loc(doc_src, tok.tok_kw_enum(), ident.data.as_const(), ident.len, pos3)
+        || lsp_find_decl_loc(doc_src, tok.tok_kw_const(), ident.data.as_const(), ident.len, pos3)
     }
-    lsp_emit_frame(resp, mut out_all, use_stdout)
-    rt.free_u8(MutPtr<u8>::cast(pos3))
-    rt.buf_free(mut resp)
-    rt.buf_free(mut prefix)
-    rt.buf_free(mut ident)
+  }
+  var resp = lsp_begin_resp(id_raw, 256)
+  if found {
+    rt.buf_push_str(mut resp, ",\"result\":{\"uri\":")
+    lsp_push_path_uri(mut resp, target_path)
+    rt.buf_push_str(mut resp, ",\"range\":{\"start\":{\"line\":")
+    rt.buf_push_i64_dec(mut resp, pos3.read(0))
+    rt.buf_push_str(mut resp, ",\"character\":")
+    rt.buf_push_i64_dec(mut resp, pos3.read(1))
+    rt.buf_push_str(mut resp, "},\"end\":{\"line\":")
+    rt.buf_push_i64_dec(mut resp, pos3.read(0))
+    rt.buf_push_str(mut resp, ",\"character\":")
+    rt.buf_push_i64_dec(mut resp, pos3.read(2))
+    rt.buf_push_str(mut resp, "}}}}")
+  } else {
+    rt.buf_push_str(mut resp, ",\"result\":null}")
+  }
+  lsp_emit_frame(resp, mut out_all, use_stdout)
+  rt.free_u8(MutPtr<u8>::cast(pos3))
+  rt.buf_free(mut resp)
+  rt.buf_free(mut prefix)
+  rt.buf_free(mut ident)
 }
 fn lsp_handle_doc_symbols(
-    id_raw: RtByteBuf,
-    doc_src: RtByteBuf,
-    line_offs: RtI64Buf,
-    mut out_all: RtByteBuf,
-    use_stdout: bool,
+  id_raw: RtByteBuf,
+  doc_src: RtByteBuf,
+  line_offs: RtI64Buf,
+  mut out_all: RtByteBuf,
+  use_stdout: bool,
 ) with ffi {
-    var kinds = rt.ibuf_new(256)
-    var starts = rt.ibuf_new(256)
-    var lens = rt.ibuf_new(256)
-    var lines = rt.ibuf_new(256)
-    let _ = tok.lex_all(doc_src, mut kinds, mut starts, mut lens, mut lines)
-    var resp = lsp_begin_resp(id_raw, 512)
-    rt.buf_push_str(mut resp, ",\"result\":[")
-    var emitted: i64 = 0
-    var i: i64 = 0
-    while i + 1 < kinds.len {
-        let k0 = rt.ibuf_get(kinds, i)
-        let k1 = rt.ibuf_get(kinds, i + 1)
-        var skind: i64 = 0
-        if k0 == tok.tok_kw_fn() { skind = 12 }
-        else if k0 == tok.tok_kw_struct() || k0 == tok.tok_kw_table() { skind = 23 }
-        else if k0 == tok.tok_kw_enum() { skind = 10 }
-        else if k0 == tok.tok_kw_const() { skind = 14 }
-        if skind != 0 && k1 == tok.tok_ident() {
-            if emitted > 0 { rt.buf_push_u8(mut resp, 44 as u8) }
-            let ns = rt.ibuf_get(starts, i + 1)
-            let nl = rt.ibuf_get(lens, i + 1)
-            let l0 = if rt.ibuf_get(lines, i + 1) > 0 { rt.ibuf_get(lines, i + 1) - 1 } else { 0 }
-            let c0 = ns - lsp_line_off_fast(line_offs, l0)
-            rt.buf_push_str(mut resp, "{\"name\":")
-            lsp_json_push_esc(mut resp, doc_src.data.as_const().offset(ns), nl)
-            rt.buf_push_str(mut resp, ",\"kind\":")
-            rt.buf_push_i64_dec(mut resp, skind)
-            rt.buf_push_str(mut resp, ",\"range\":{\"start\":{\"line\":")
-            rt.buf_push_i64_dec(mut resp, l0)
-            rt.buf_push_str(mut resp, ",\"character\":")
-            rt.buf_push_i64_dec(mut resp, c0)
-            rt.buf_push_str(mut resp, "},\"end\":{\"line\":")
-            rt.buf_push_i64_dec(mut resp, l0)
-            rt.buf_push_str(mut resp, ",\"character\":")
-            rt.buf_push_i64_dec(mut resp, c0 + nl)
-            rt.buf_push_str(mut resp, "}},\"selectionRange\":{\"start\":{\"line\":")
-            rt.buf_push_i64_dec(mut resp, l0)
-            rt.buf_push_str(mut resp, ",\"character\":")
-            rt.buf_push_i64_dec(mut resp, c0)
-            rt.buf_push_str(mut resp, "},\"end\":{\"line\":")
-            rt.buf_push_i64_dec(mut resp, l0)
-            rt.buf_push_str(mut resp, ",\"character\":")
-            rt.buf_push_i64_dec(mut resp, c0 + nl)
-            rt.buf_push_str(mut resp, "}}}")
-            emitted = emitted + 1
-        }
-        i = i + 1
+  var kinds = rt.ibuf_new(256)
+  var starts = rt.ibuf_new(256)
+  var lens = rt.ibuf_new(256)
+  var lines = rt.ibuf_new(256)
+  let _ = tok.lex_all(doc_src, mut kinds, mut starts, mut lens, mut lines)
+  var resp = lsp_begin_resp(id_raw, 512)
+  rt.buf_push_str(mut resp, ",\"result\":[")
+  var emitted: i64 = 0
+  var i: i64 = 0
+  while i + 1 < kinds.len {
+    let k0 = rt.ibuf_get(kinds, i)
+    let k1 = rt.ibuf_get(kinds, i + 1)
+    var skind: i64 = 0
+    if k0 == tok.tok_kw_fn() { skind = 12 }
+    else if k0 == tok.tok_kw_struct() || k0 == tok.tok_kw_table() { skind = 23 }
+    else if k0 == tok.tok_kw_enum() { skind = 10 }
+    else if k0 == tok.tok_kw_const() { skind = 14 }
+    if skind != 0 && k1 == tok.tok_ident() {
+      if emitted > 0 { rt.buf_push_u8(mut resp, 44 as u8) }
+      let ns = rt.ibuf_get(starts, i + 1)
+      let nl = rt.ibuf_get(lens, i + 1)
+      let l0 = if rt.ibuf_get(lines, i + 1) > 0 { rt.ibuf_get(lines, i + 1) - 1 } else { 0 }
+      let c0 = ns - lsp_line_off_fast(line_offs, l0)
+      rt.buf_push_str(mut resp, "{\"name\":")
+      lsp_json_push_esc(mut resp, doc_src.data.as_const().offset(ns), nl)
+      rt.buf_push_str(mut resp, ",\"kind\":")
+      rt.buf_push_i64_dec(mut resp, skind)
+      rt.buf_push_str(mut resp, ",\"range\":{\"start\":{\"line\":")
+      rt.buf_push_i64_dec(mut resp, l0)
+      rt.buf_push_str(mut resp, ",\"character\":")
+      rt.buf_push_i64_dec(mut resp, c0)
+      rt.buf_push_str(mut resp, "},\"end\":{\"line\":")
+      rt.buf_push_i64_dec(mut resp, l0)
+      rt.buf_push_str(mut resp, ",\"character\":")
+      rt.buf_push_i64_dec(mut resp, c0 + nl)
+      rt.buf_push_str(mut resp, "}},\"selectionRange\":{\"start\":{\"line\":")
+      rt.buf_push_i64_dec(mut resp, l0)
+      rt.buf_push_str(mut resp, ",\"character\":")
+      rt.buf_push_i64_dec(mut resp, c0)
+      rt.buf_push_str(mut resp, "},\"end\":{\"line\":")
+      rt.buf_push_i64_dec(mut resp, l0)
+      rt.buf_push_str(mut resp, ",\"character\":")
+      rt.buf_push_i64_dec(mut resp, c0 + nl)
+      rt.buf_push_str(mut resp, "}}}")
+      emitted = emitted + 1
     }
-    rt.buf_push_str(mut resp, "]}")
-    lsp_emit_frame(resp, mut out_all, use_stdout)
-    rt.buf_free(mut resp)
-    rt.ibuf_free(mut lines)
-    rt.ibuf_free(mut lens)
-    rt.ibuf_free(mut starts)
-    rt.ibuf_free(mut kinds)
+    i = i + 1
+  }
+  rt.buf_push_str(mut resp, "]}")
+  lsp_emit_frame(resp, mut out_all, use_stdout)
+  rt.buf_free(mut resp)
+  rt.ibuf_free(mut lines)
+  rt.ibuf_free(mut lens)
+  rt.ibuf_free(mut starts)
+  rt.ibuf_free(mut kinds)
 }
 fn lsp_collect_inlay_node(
-    a: ast.Ast,
-    nid: i64,
-    mut seen_lines: RtI64Buf,
-    mut resp: RtByteBuf,
-    mut emitted: RtI64Buf,
+  a: ast.Ast,
+  nid: i64,
+  mut seen_lines: RtI64Buf,
+  mut resp: RtByteBuf,
+  mut emitted: RtI64Buf,
 ) with ffi {
-    if nid < 0 || nid >= a.nk.len { return }
-    let pm = rt.ibuf_get(a.nproved, nid)
-    if pm != 0 {
-        let ln1 = rt.ibuf_get(a.nline, nid)
-        var dup = false
-        var si: i64 = 0
-        while si < seen_lines.len {
-            if rt.ibuf_get(seen_lines, si) == ln1 { dup = true; break }
-            si = si + 1
-        }
-        if !dup && ln1 > 0 {
-            rt.ibuf_push(mut seen_lines, ln1)
-            let ec = rt.ibuf_get(emitted, 0)
-            if ec > 0 { rt.buf_push_u8(mut resp, 44 as u8) }
-            rt.buf_push_str(mut resp, "{\"position\":{\"line\":")
-            rt.buf_push_i64_dec(mut resp, ln1 - 1)
-            rt.buf_push_str(mut resp, ",\"character\":120},\"label\":\" /* DBM proved: ")
-            lsp_append_proof_label(mut resp, pm)
-            rt.buf_push_str(mut resp, " */\",\"paddingLeft\":true}")
-            rt.ibuf_set(mut emitted, 0, ec + 1)
-        }
+  if nid < 0 || nid >= a.nk.len { return }
+  let pm = rt.ibuf_get(a.nproved, nid)
+  if pm != 0 {
+    let ln1 = rt.ibuf_get(a.nline, nid)
+    var dup = false
+    var si: i64 = 0
+    while si < seen_lines.len {
+      if rt.ibuf_get(seen_lines, si) == ln1 { dup = true; break }
+      si = si + 1
     }
-    var kids = rt.ibuf_new(8)
-    verify.verify_push_children(a, nid, mut kids)
-    var ki: i64 = 0
-    while ki < kids.len {
-        lsp_collect_inlay_node(a, rt.ibuf_get(kids, ki), mut seen_lines, mut resp, mut emitted)
-        ki = ki + 1
+    if !dup && ln1 > 0 {
+      rt.ibuf_push(mut seen_lines, ln1)
+      let ec = rt.ibuf_get(emitted, 0)
+      if ec > 0 { rt.buf_push_u8(mut resp, 44 as u8) }
+      rt.buf_push_str(mut resp, "{\"position\":{\"line\":")
+      rt.buf_push_i64_dec(mut resp, ln1 - 1)
+      rt.buf_push_str(mut resp, ",\"character\":120},\"label\":\" /* DBM proved: ")
+      lsp_append_proof_label(mut resp, pm)
+      rt.buf_push_str(mut resp, " */\",\"paddingLeft\":true}")
+      rt.ibuf_set(mut emitted, 0, ec + 1)
     }
-    rt.ibuf_free(mut kids)
+  }
+  var kids = rt.ibuf_new(8)
+  verify.verify_push_children(a, nid, mut kids)
+  var ki: i64 = 0
+  while ki < kids.len {
+    lsp_collect_inlay_node(a, rt.ibuf_get(kids, ki), mut seen_lines, mut resp, mut emitted)
+    ki = ki + 1
+  }
+  rt.ibuf_free(mut kids)
 }
 fn lsp_handle_inlay(
-    id_raw: RtByteBuf,
-    a: ast.Ast,
-    mut out_all: RtByteBuf,
-    use_stdout: bool,
+  id_raw: RtByteBuf,
+  a: ast.Ast,
+  mut out_all: RtByteBuf,
+  use_stdout: bool,
 ) with ffi {
-    var resp = lsp_begin_resp(id_raw, 256)
-    rt.buf_push_str(mut resp, ",\"result\":[")
-    var seen_lines = rt.ibuf_new(32)
-    var emitted = rt.ibuf_new(1)
-    rt.ibuf_push(mut emitted, 0)
-    var fi: i64 = 0
-    while fi < a.fn_name.len {
-        if rt.ibuf_get(a.fn_mod, fi) == 0 {
-            lsp_collect_inlay_node(a, rt.ibuf_get(a.fn_body, fi), mut seen_lines, mut resp, mut emitted)
-        }
-        fi = fi + 1
-    }
-    rt.buf_push_str(mut resp, "]}")
-    lsp_emit_frame(resp, mut out_all, use_stdout)
-    rt.ibuf_free(mut emitted)
-    rt.ibuf_free(mut seen_lines)
-    rt.buf_free(mut resp)
+  var resp = lsp_begin_resp(id_raw, 256)
+  rt.buf_push_str(mut resp, ",\"result\":[")
+  var seen_lines = rt.ibuf_new(32)
+  var emitted = rt.ibuf_new(1)
+  rt.ibuf_push(mut emitted, 0)
+  var fi: i64 = 0
+  while fi < a.fn_name.len {
+    if rt.ibuf_get(a.fn_mod, fi) == 0 { lsp_collect_inlay_node(a, rt.ibuf_get(a.fn_body, fi), mut seen_lines, mut resp, mut emitted) }
+    fi = fi + 1
+  }
+  rt.buf_push_str(mut resp, "]}")
+  lsp_emit_frame(resp, mut out_all, use_stdout)
+  rt.ibuf_free(mut emitted)
+  rt.ibuf_free(mut seen_lines)
+  rt.buf_free(mut resp)
 }
 fn lsp_push_comp_item(mut resp: RtByteBuf, mut emitted: RtI64Buf, label: Ptr<u8>, kind: i64) with ffi {
-    let ec = rt.ibuf_get(emitted, 0)
-    if ec > 0 { rt.buf_push_u8(mut resp, 44 as u8) }
-    rt.buf_push_str(mut resp, "{\"label\":")
-    lsp_json_push_esc_cstr(mut resp, label)
-    rt.buf_push_str(mut resp, ",\"kind\":")
-    rt.buf_push_i64_dec(mut resp, kind)
-    rt.buf_push_u8(mut resp, 125 as u8)
-    rt.ibuf_set(mut emitted, 0, ec + 1)
+  let ec = rt.ibuf_get(emitted, 0)
+  if ec > 0 { rt.buf_push_u8(mut resp, 44 as u8) }
+  rt.buf_push_str(mut resp, "{\"label\":")
+  lsp_json_push_esc_cstr(mut resp, label)
+  rt.buf_push_str(mut resp, ",\"kind\":")
+  rt.buf_push_i64_dec(mut resp, kind)
+  rt.buf_push_u8(mut resp, 125 as u8)
+  rt.ibuf_set(mut emitted, 0, ec + 1)
 }
 fn lsp_handle_completion(
-    id_raw: RtByteBuf,
-    a: ast.Ast,
-    mut out_all: RtByteBuf,
-    use_stdout: bool,
+  id_raw: RtByteBuf,
+  a: ast.Ast,
+  mut out_all: RtByteBuf,
+  use_stdout: bool,
 ) with ffi {
-    var resp = lsp_begin_resp(id_raw, 512)
-    rt.buf_push_str(mut resp, ",\"result\":[")
-    var emitted = rt.ibuf_new(1)
-    rt.ibuf_push(mut emitted, 0)
-    var fi: i64 = 0
-    while fi < a.fn_name.len && rt.ibuf_get(emitted, 0) < 64 {
-        if rt.ibuf_get(a.fn_mod, fi) == 0 {
-            lsp_push_comp_item(mut resp, mut emitted, tok.str_ptr(a.pool, rt.ibuf_get(a.fn_orig, fi)), 3)
-        }
-        fi = fi + 1
-    }
-    var si: i64 = 0
-    while si < a.st_name.len && rt.ibuf_get(emitted, 0) < 80 {
-        lsp_push_comp_item(mut resp, mut emitted, tok.str_ptr(a.pool, rt.ibuf_get(a.st_name, si)), 22)
-        si = si + 1
-    }
-    lsp_push_comp_item(mut resp, mut emitted, "fn".as_ptr(), 14)
-    lsp_push_comp_item(mut resp, mut emitted, "let".as_ptr(), 14)
-    lsp_push_comp_item(mut resp, mut emitted, "var".as_ptr(), 14)
-    lsp_push_comp_item(mut resp, mut emitted, "struct".as_ptr(), 14)
-    lsp_push_comp_item(mut resp, mut emitted, "enum".as_ptr(), 14)
-    lsp_push_comp_item(mut resp, mut emitted, "match".as_ptr(), 14)
-    lsp_push_comp_item(mut resp, mut emitted, "for".as_ptr(), 14)
-    lsp_push_comp_item(mut resp, mut emitted, "while".as_ptr(), 14)
-    lsp_push_comp_item(mut resp, mut emitted, "requires".as_ptr(), 14)
-    lsp_push_comp_item(mut resp, mut emitted, "ensures".as_ptr(), 14)
-    rt.buf_push_str(mut resp, "]}")
-    lsp_emit_frame(resp, mut out_all, use_stdout)
-    rt.ibuf_free(mut emitted)
-    rt.buf_free(mut resp)
+  var resp = lsp_begin_resp(id_raw, 512)
+  rt.buf_push_str(mut resp, ",\"result\":[")
+  var emitted = rt.ibuf_new(1)
+  rt.ibuf_push(mut emitted, 0)
+  var fi: i64 = 0
+  while fi < a.fn_name.len && rt.ibuf_get(emitted, 0) < 64 {
+    if rt.ibuf_get(a.fn_mod, fi) == 0 { lsp_push_comp_item(mut resp, mut emitted, tok.str_ptr(a.pool, rt.ibuf_get(a.fn_orig, fi)), 3) }
+    fi = fi + 1
+  }
+  var si: i64 = 0
+  while si < a.st_name.len && rt.ibuf_get(emitted, 0) < 80 {
+    lsp_push_comp_item(mut resp, mut emitted, tok.str_ptr(a.pool, rt.ibuf_get(a.st_name, si)), 22)
+    si = si + 1
+  }
+  lsp_push_comp_item(mut resp, mut emitted, "fn".as_ptr(), 14)
+  lsp_push_comp_item(mut resp, mut emitted, "let".as_ptr(), 14)
+  lsp_push_comp_item(mut resp, mut emitted, "var".as_ptr(), 14)
+  lsp_push_comp_item(mut resp, mut emitted, "struct".as_ptr(), 14)
+  lsp_push_comp_item(mut resp, mut emitted, "enum".as_ptr(), 14)
+  lsp_push_comp_item(mut resp, mut emitted, "match".as_ptr(), 14)
+  lsp_push_comp_item(mut resp, mut emitted, "for".as_ptr(), 14)
+  lsp_push_comp_item(mut resp, mut emitted, "while".as_ptr(), 14)
+  lsp_push_comp_item(mut resp, mut emitted, "requires".as_ptr(), 14)
+  lsp_push_comp_item(mut resp, mut emitted, "ensures".as_ptr(), 14)
+  rt.buf_push_str(mut resp, "]}")
+  lsp_emit_frame(resp, mut out_all, use_stdout)
+  rt.ibuf_free(mut emitted)
+  rt.buf_free(mut resp)
 }
 fn lsp_emit_vscode_ext(dir: Ptr<u8>) -> i64 with ffi {
-    rt.ensure_dir(dir)
-    var p_pkg = rt.buf_new(160)
-    rt.buf_push_cstr(mut p_pkg, dir)
-    rt.buf_push_str(mut p_pkg, "/package.json")
-    rt.buf_push_u8(mut p_pkg, 0 as u8)
-    let pkg_json = "{\n  \"name\": \"zelo-lsp\",\n  \"displayName\": \"Zelo Language Server\",\n  \"version\": \"0.5.2\",\n  \"engines\": { \"vscode\": \"^1.85.0\" },\n  \"activationEvents\": [\"onLanguage:zelo\"],\n  \"main\": \"./extension.js\",\n  \"contributes\": {\n    \"languages\": [{ \"id\": \"zelo\", \"extensions\": [\".zl\"] }]\n  }\n}\n"
-    let _ = rt.write_file(p_pkg.data.as_const(), pkg_json.as_ptr(), rt.cstr_len(pkg_json.as_ptr()))
-    rt.buf_free(mut p_pkg)
-    var p_js = rt.buf_new(160)
-    rt.buf_push_cstr(mut p_js, dir)
-    rt.buf_push_str(mut p_js, "/extension.js")
-    rt.buf_push_u8(mut p_js, 0 as u8)
-    let ext_js = "const { LanguageClient, TransportKind } = require('vscode-languageclient/node');\nlet client;\nfunction activate(ctx) {\n  client = new LanguageClient('zelocLsp', 'Zelo LSP', { command: 'zeloc', args: ['lsp'], transport: TransportKind.stdio }, { documentSelector: [{ scheme: 'file', language: 'zelo' }] });\n  ctx.subscriptions.push(client.start());\n}\nfunction deactivate() { return client ? client.stop() : undefined; }\nmodule.exports = { activate, deactivate };\n"
-    let _ = rt.write_file(p_js.data.as_const(), ext_js.as_ptr(), rt.cstr_len(ext_js.as_ptr()))
-    rt.buf_free(mut p_js)
-    rt.println_s("zeloc lsp: wrote VS Code LSP extension files")
-    0
+  rt.ensure_dir(dir)
+  var p_pkg = rt.buf_new(160)
+  rt.buf_push_cstr(mut p_pkg, dir)
+  rt.buf_push_str(mut p_pkg, "/package.json")
+  rt.buf_push_u8(mut p_pkg, 0 as u8)
+  let pkg_json = "{\n  \"name\": \"zelo-lsp\",\n  \"displayName\": \"Zelo Language Server\",\n  \"version\": \"0.5.2\",\n  \"engines\": { \"vscode\": \"^1.85.0\" },\n  \"activationEvents\": [\"onLanguage:zelo\"],\n  \"main\": \"./extension.js\",\n  \"contributes\": {\n    \"languages\": [{ \"id\": \"zelo\", \"extensions\": [\".zl\"] }]\n  }\n}\n"
+  let _ = rt.write_file(p_pkg.data.as_const(), pkg_json.as_ptr(), rt.cstr_len(pkg_json.as_ptr()))
+  rt.buf_free(mut p_pkg)
+  var p_js = rt.buf_new(160)
+  rt.buf_push_cstr(mut p_js, dir)
+  rt.buf_push_str(mut p_js, "/extension.js")
+  rt.buf_push_u8(mut p_js, 0 as u8)
+  let ext_js = "const { LanguageClient, TransportKind } = require('vscode-languageclient/node');\nlet client;\nfunction activate(ctx) {\n  client = new LanguageClient('zelocLsp', 'Zelo LSP', { command: 'zeloc', args: ['lsp'], transport: TransportKind.stdio }, { documentSelector: [{ scheme: 'file', language: 'zelo' }] });\n  ctx.subscriptions.push(client.start());\n}\nfunction deactivate() { return client ? client.stop() : undefined; }\nmodule.exports = { activate, deactivate };\n"
+  let _ = rt.write_file(p_js.data.as_const(), ext_js.as_ptr(), rt.cstr_len(ext_js.as_ptr()))
+  rt.buf_free(mut p_js)
+  rt.println_s("zeloc lsp: wrote VS Code LSP extension files")
+  0
 }
 fn run_lsp_cli() -> i64 with ffi {
-    let argc = rt.argc()
-    var batch_in = Ptr<u8>::null()
-    var batch_out = Ptr<u8>::null()
-    var i: i64 = 2
-    while i < argc {
-        let arg = rt.argv_cstr(i)
-        if lsp_cstr_eq(arg, "--emit-vscode".as_ptr()) && i + 1 < argc {
-            return lsp_emit_vscode_ext(rt.argv_cstr(i + 1))
-        }
-        if lsp_cstr_eq(arg, "--batch".as_ptr()) && i + 1 < argc {
-            batch_in = rt.argv_cstr(i + 1)
-            i = i + 2
-            continue
-        }
-        if lsp_cstr_eq(arg, "-o".as_ptr()) && i + 1 < argc {
-            batch_out = rt.argv_cstr(i + 1)
-            i = i + 2
-            continue
-        }
-        i = i + 1
+  let argc = rt.argc()
+  var batch_in = Ptr<u8>::null()
+  var batch_out = Ptr<u8>::null()
+  var i: i64 = 2
+  while i < argc {
+    let arg = rt.argv_cstr(i)
+    if lsp_cstr_eq(arg, "--emit-vscode".as_ptr()) && i + 1 < argc { return lsp_emit_vscode_ext(rt.argv_cstr(i + 1)) }
+    if lsp_cstr_eq(arg, "--batch".as_ptr()) && i + 1 < argc {
+      batch_in = rt.argv_cstr(i + 1)
+      i = i + 2
+      continue
     }
-    let is_batch = !batch_in.is_null()
-    var batch_buf = rt.buf_new(256)
-    var batch_cur = rt.ibuf_new(1)
-    rt.ibuf_push(mut batch_cur, 0)
-    if is_batch {
-        if rt.read_file_into(batch_in, mut batch_buf) < 0 {
-            rt.ibuf_free(mut batch_cur)
-            rt.buf_free(mut batch_buf)
-            return 1
-        }
+    if lsp_cstr_eq(arg, "-o".as_ptr()) && i + 1 < argc {
+      batch_out = rt.argv_cstr(i + 1)
+      i = i + 2
+      continue
     }
-    var out_all = rt.buf_new(4096)
-    var msg = rt.buf_new(4096)
-    var method = rt.buf_new(64)
-    var id_raw = rt.buf_new(64)
-    var uri = rt.buf_new(256)
-    var doc_path = rt.buf_new(256)
-    var doc_src = rt.buf_new(4096)
-    var stub_src = rt.buf_new(512)
-    var snap_path = rt.buf_new(256)
-    var snap = rt.ibuf_new(24)
-    var line_offs = rt.ibuf_new(256)
-    var has_snap = false
-    var snap_use_hash: i64 = 0
-    var has_doc = false
-    var a = ast.ast_new()
-    var has_ast = false
-    while true {
-        let got = if is_batch {
-            lsp_read_batch_msg(batch_buf, mut batch_cur, mut msg)
-        } else {
-            lsp_read_stdin_msg(mut msg)
-        }
-        if !got { break }
-        method.len = 0
-        id_raw.len = 0
-        let _ = lsp_json_get_str(msg, "method".as_ptr(), mut method)
-        if lsp_buf_eq_cstr(method, "initialize".as_ptr()) {
-            let _ = lsp_json_get_raw_id(msg, mut id_raw)
-            var resp = lsp_begin_resp(id_raw, 512)
-            rt.buf_push_str(mut resp, ",\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"documentSymbolProvider\":true,\"inlayHintProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\",\":\"]}},\"serverInfo\":{\"name\":\"zeloc-lsp\",\"version\":\"0.5.2\"}}}")
-            lsp_emit_frame(resp, mut out_all, !is_batch)
-            rt.buf_free(mut resp)
-        } else if lsp_buf_eq_cstr(method, "textDocument/didOpen".as_ptr()) || lsp_buf_eq_cstr(method, "textDocument/didChange".as_ptr()) || (lsp_buf_eq_cstr(method, "textDocument/didSave".as_ptr()) && has_doc) {
-            let is_save = lsp_buf_eq_cstr(method, "textDocument/didSave".as_ptr())
-            if !is_save {
-                let _ = lsp_json_get_str(msg, "uri".as_ptr(), mut uri)
-                if !lsp_json_get_str(msg, "text".as_ptr(), mut doc_src) || uri.len <= 0 { continue }
-                lsp_uri_to_path(uri, mut doc_path); lsp_build_line_offs(doc_src, mut line_offs); has_doc = true
-            }
-            let uh = lsp_extract_use_stub(doc_src, mut stub_src)
-            if !has_snap || uh != snap_use_hash || !lsp_buf_eq_cstr(snap_path, doc_path.data.as_const()) {
-                if has_ast { ast.ast_free(mut a) }
-                a = ast.ast_new(); lsp_analyze_deps(doc_path.data.as_const(), stub_src, mut a, mut snap)
-                rt.buf_copy_bytes(mut snap_path, doc_path.data.as_const(), doc_path.len); snap_use_hash = uh; has_snap = true; has_ast = true
-            }
-            lsp_analyze_mod0(doc_path.data.as_const(), doc_src, mut a, snap)
-            lsp_emit_diagnostics(uri, a, mut out_all, !is_batch)
-        } else if lsp_buf_eq_cstr(method, "textDocument/didClose".as_ptr()) {
-            let _ = lsp_json_get_str(msg, "uri".as_ptr(), mut uri)
-            var empty_resp = rt.buf_new(256)
-            rt.buf_push_str(mut empty_resp, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":")
-            lsp_json_push_esc(mut empty_resp, uri.data.as_const(), uri.len)
-            rt.buf_push_str(mut empty_resp, ",\"diagnostics\":[]}}")
-            lsp_emit_frame(empty_resp, mut out_all, !is_batch)
-            rt.buf_free(mut empty_resp)
-            has_doc = false
-        } else if lsp_buf_eq_cstr(method, "textDocument/hover".as_ptr()) && has_ast {
-            let _ = lsp_json_get_raw_id(msg, mut id_raw)
-            let ppos = lsp_json_find_key(msg, 0, msg.len, "position".as_ptr())
-            let l0 = lsp_json_get_int_from(msg, if ppos >= 0 { ppos } else { 0 }, "line".as_ptr(), 0)
-            let c0 = lsp_json_get_int_from(msg, if ppos >= 0 { ppos } else { 0 }, "character".as_ptr(), 0)
-            lsp_handle_hover(id_raw, a, doc_src, l0, c0, mut out_all, !is_batch)
-        } else if lsp_buf_eq_cstr(method, "textDocument/definition".as_ptr()) && has_ast {
-            let _ = lsp_json_get_raw_id(msg, mut id_raw)
-            let ppos = lsp_json_find_key(msg, 0, msg.len, "position".as_ptr())
-            let l0 = lsp_json_get_int_from(msg, if ppos >= 0 { ppos } else { 0 }, "line".as_ptr(), 0)
-            let c0 = lsp_json_get_int_from(msg, if ppos >= 0 { ppos } else { 0 }, "character".as_ptr(), 0)
-            lsp_handle_definition(id_raw, a, doc_src, doc_path.data.as_const(), l0, c0, mut out_all, !is_batch)
-        } else if lsp_buf_eq_cstr(method, "textDocument/documentSymbol".as_ptr()) && has_doc {
-            let _ = lsp_json_get_raw_id(msg, mut id_raw)
-            lsp_handle_doc_symbols(id_raw, doc_src, line_offs, mut out_all, !is_batch)
-        } else if lsp_buf_eq_cstr(method, "textDocument/inlayHint".as_ptr()) && has_ast {
-            let _ = lsp_json_get_raw_id(msg, mut id_raw)
-            lsp_handle_inlay(id_raw, a, mut out_all, !is_batch)
-        } else if lsp_buf_eq_cstr(method, "textDocument/completion".as_ptr()) && has_ast {
-            let _ = lsp_json_get_raw_id(msg, mut id_raw)
-            lsp_handle_completion(id_raw, a, mut out_all, !is_batch)
-        } else if lsp_buf_eq_cstr(method, "shutdown".as_ptr()) {
-            let _ = lsp_json_get_raw_id(msg, mut id_raw)
-            var resp = lsp_begin_resp(id_raw, 96)
-            rt.buf_push_str(mut resp, ",\"result\":null}")
-            lsp_emit_frame(resp, mut out_all, !is_batch)
-            rt.buf_free(mut resp)
-        } else if lsp_buf_eq_cstr(method, "exit".as_ptr()) {
-            break
-        }
+    i = i + 1
+  }
+  let is_batch = !batch_in.is_null()
+  var batch_buf = rt.buf_new(256)
+  var batch_cur = rt.ibuf_new(1)
+  rt.ibuf_push(mut batch_cur, 0)
+  if is_batch {
+    if rt.read_file_into(batch_in, mut batch_buf) < 0 {
+      rt.ibuf_free(mut batch_cur)
+      rt.buf_free(mut batch_buf)
+      return 1
     }
-    if is_batch && !batch_out.is_null() {
-        let _ = rt.write_file(batch_out, out_all.data.as_const(), out_all.len)
+  }
+  var out_all = rt.buf_new(4096)
+  var msg = rt.buf_new(4096)
+  var method = rt.buf_new(64)
+  var id_raw = rt.buf_new(64)
+  var uri = rt.buf_new(256)
+  var doc_path = rt.buf_new(256)
+  var doc_src = rt.buf_new(4096)
+  var stub_src = rt.buf_new(512)
+  var snap_path = rt.buf_new(256)
+  var snap = rt.ibuf_new(24)
+  var line_offs = rt.ibuf_new(256)
+  var has_snap = false
+  var snap_use_hash: i64 = 0
+  var has_doc = false
+  var a = ast.ast_new()
+  var has_ast = false
+  while true {
+    let got = if is_batch {
+      lsp_read_batch_msg(batch_buf, mut batch_cur, mut msg)
+    } else {
+      lsp_read_stdin_msg(mut msg)
     }
-    ast.ast_free(mut a)
-    rt.ibuf_free(mut line_offs)
-    rt.ibuf_free(mut snap)
-    rt.buf_free(mut snap_path)
-    rt.buf_free(mut stub_src)
-    rt.buf_free(mut doc_src)
-    rt.buf_free(mut doc_path)
-    rt.buf_free(mut uri)
-    rt.buf_free(mut id_raw)
-    rt.buf_free(mut method)
-    rt.buf_free(mut msg)
-    rt.buf_free(mut out_all)
-    rt.ibuf_free(mut batch_cur)
-    rt.buf_free(mut batch_buf)
-    0
+    if !got { break }
+    method.len = 0
+    id_raw.len = 0
+    let _ = lsp_json_get_str(msg, "method".as_ptr(), mut method)
+    if lsp_buf_eq_cstr(method, "initialize".as_ptr()) {
+      let _ = lsp_json_get_raw_id(msg, mut id_raw)
+      var resp = lsp_begin_resp(id_raw, 512)
+      rt.buf_push_str(mut resp, ",\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"documentSymbolProvider\":true,\"inlayHintProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\",\":\"]}},\"serverInfo\":{\"name\":\"zeloc-lsp\",\"version\":\"0.5.2\"}}}")
+      lsp_emit_frame(resp, mut out_all, !is_batch)
+      rt.buf_free(mut resp)
+    } else if lsp_buf_eq_cstr(method, "textDocument/didOpen".as_ptr()) || lsp_buf_eq_cstr(method, "textDocument/didChange".as_ptr()) || (lsp_buf_eq_cstr(method, "textDocument/didSave".as_ptr()) && has_doc) {
+      let is_save = lsp_buf_eq_cstr(method, "textDocument/didSave".as_ptr())
+      if !is_save {
+        let _ = lsp_json_get_str(msg, "uri".as_ptr(), mut uri)
+        if !lsp_json_get_str(msg, "text".as_ptr(), mut doc_src) || uri.len <= 0 { continue }
+        lsp_uri_to_path(uri, mut doc_path); lsp_build_line_offs(doc_src, mut line_offs); has_doc = true
+      }
+      let uh = lsp_extract_use_stub(doc_src, mut stub_src)
+      if !has_snap || uh != snap_use_hash || !lsp_buf_eq_cstr(snap_path, doc_path.data.as_const()) {
+        if has_ast { ast.ast_free(mut a) }
+        a = ast.ast_new(); lsp_analyze_deps(doc_path.data.as_const(), stub_src, mut a, mut snap)
+        rt.buf_copy_bytes(mut snap_path, doc_path.data.as_const(), doc_path.len); snap_use_hash = uh; has_snap = true; has_ast = true
+      }
+      lsp_analyze_mod0(doc_path.data.as_const(), doc_src, mut a, snap)
+      lsp_emit_diagnostics(uri, a, mut out_all, !is_batch)
+    } else if lsp_buf_eq_cstr(method, "textDocument/didClose".as_ptr()) {
+      let _ = lsp_json_get_str(msg, "uri".as_ptr(), mut uri)
+      var empty_resp = rt.buf_new(256)
+      rt.buf_push_str(mut empty_resp, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":")
+      lsp_json_push_esc(mut empty_resp, uri.data.as_const(), uri.len)
+      rt.buf_push_str(mut empty_resp, ",\"diagnostics\":[]}}")
+      lsp_emit_frame(empty_resp, mut out_all, !is_batch)
+      rt.buf_free(mut empty_resp)
+      has_doc = false
+    } else if lsp_buf_eq_cstr(method, "textDocument/hover".as_ptr()) && has_ast {
+      let _ = lsp_json_get_raw_id(msg, mut id_raw)
+      let ppos = lsp_json_find_key(msg, 0, msg.len, "position".as_ptr())
+      let l0 = lsp_json_get_int_from(msg, if ppos >= 0 { ppos } else { 0 }, "line".as_ptr(), 0)
+      let c0 = lsp_json_get_int_from(msg, if ppos >= 0 { ppos } else { 0 }, "character".as_ptr(), 0)
+      lsp_handle_hover(id_raw, a, doc_src, l0, c0, mut out_all, !is_batch)
+    } else if lsp_buf_eq_cstr(method, "textDocument/definition".as_ptr()) && has_ast {
+      let _ = lsp_json_get_raw_id(msg, mut id_raw)
+      let ppos = lsp_json_find_key(msg, 0, msg.len, "position".as_ptr())
+      let l0 = lsp_json_get_int_from(msg, if ppos >= 0 { ppos } else { 0 }, "line".as_ptr(), 0)
+      let c0 = lsp_json_get_int_from(msg, if ppos >= 0 { ppos } else { 0 }, "character".as_ptr(), 0)
+      lsp_handle_definition(id_raw, a, doc_src, doc_path.data.as_const(), l0, c0, mut out_all, !is_batch)
+    } else if lsp_buf_eq_cstr(method, "textDocument/documentSymbol".as_ptr()) && has_doc {
+      let _ = lsp_json_get_raw_id(msg, mut id_raw)
+      lsp_handle_doc_symbols(id_raw, doc_src, line_offs, mut out_all, !is_batch)
+    } else if lsp_buf_eq_cstr(method, "textDocument/inlayHint".as_ptr()) && has_ast {
+      let _ = lsp_json_get_raw_id(msg, mut id_raw)
+      lsp_handle_inlay(id_raw, a, mut out_all, !is_batch)
+    } else if lsp_buf_eq_cstr(method, "textDocument/completion".as_ptr()) && has_ast {
+      let _ = lsp_json_get_raw_id(msg, mut id_raw)
+      lsp_handle_completion(id_raw, a, mut out_all, !is_batch)
+    } else if lsp_buf_eq_cstr(method, "shutdown".as_ptr()) {
+      let _ = lsp_json_get_raw_id(msg, mut id_raw)
+      var resp = lsp_begin_resp(id_raw, 96)
+      rt.buf_push_str(mut resp, ",\"result\":null}")
+      lsp_emit_frame(resp, mut out_all, !is_batch)
+      rt.buf_free(mut resp)
+    } else if lsp_buf_eq_cstr(method, "exit".as_ptr()) {
+      break
+    }
+  }
+  if is_batch && !batch_out.is_null() { let _ = rt.write_file(batch_out, out_all.data.as_const(), out_all.len) }
+  ast.ast_free(mut a)
+  rt.ibuf_free(mut line_offs)
+  rt.ibuf_free(mut snap)
+  rt.buf_free(mut snap_path)
+  rt.buf_free(mut stub_src)
+  rt.buf_free(mut doc_src)
+  rt.buf_free(mut doc_path)
+  rt.buf_free(mut uri)
+  rt.buf_free(mut id_raw)
+  rt.buf_free(mut method)
+  rt.buf_free(mut msg)
+  rt.buf_free(mut out_all)
+  rt.ibuf_free(mut batch_cur)
+  rt.buf_free(mut batch_buf)
+  0
 }

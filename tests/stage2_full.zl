@@ -1,4 +1,5 @@
 use std.bigint as bi
+use std.bits as bits
 use std.collections as col
 use std.crypto as crypto
 use std.datetime as dt
@@ -23,9 +24,7 @@ fn eval_expr(e: ExprVal) -> i64 {
   }
 }
 fn safe_div(a: i64, b: i64) -> Result<i64, str> {
-  if b == 0 {
-    return Result<i64, str>::Err("div0")
-  }
+  if b == 0 { return Result<i64, str>::Err("div0") }
   Result<i64, str>::Ok(a / b)
 }
 fn chain_div(a: i64, b: i64, c: i64) -> Result<i64, str> {
@@ -127,6 +126,14 @@ fn test_stdlib_bigint_datetime_lru_str() {
   assert(lru.remove(1) && !lru.remove(1))
   lru.put(4, 40)
   assert(lru.len() == 2 && lru.get_or(4, -1) == 40)
+  var lru2 = col.lru_new(2); lru2.put(-1, 7); lru2.put(0, 8)
+  assert(lru2.get_or(-1, 0) == 7 && lru2.get_or(0, 0) == 8 && lru2.remove(-1))
+  var cnt = col.counter_with_capacity(8)
+  for i in 0..40 { let _ = cnt.inc(i % 25) }
+  assert(cnt.len() == 25)
+  let top = cnt.most_common_slots(2)
+  assert(top.len() == 2 && cnt.slot_count(top[0]) == 2 && cnt.slot_key(top[0]) == 0)
+  assert(bits.ctz(0) == 64 && bits.ctz(16) == 4 && bits.clz(0) == 64 && bits.popcnt(255) == 8)
   assert(s.trim("  hi \t\n") == "hi")
   let parts = s.split_ws("  mix  42  99 ")
   assert(parts.len() == 3 && parts[0] == "mix" && s.parse_u64_or(parts[1], 0) == 42)

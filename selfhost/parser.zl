@@ -2,2205 +2,2095 @@ use std.rt as rt
 use ./tok as tok
 use ./ast as ast
 struct Parser {
-    src: RtByteBuf,
-    kinds: RtI64Buf,
-    starts: RtI64Buf,
-    lens: RtI64Buf,
-    lines: RtI64Buf,
-    pos: i64,
-    ntok: i64,
-    pending_gt: i64,
-    mod_idx: i64,
-    mod_prefix: i64,
-    cur_dir: i64,
-    entry_dir: i64,
-    tparams: RtI64Buf,
+  src: RtByteBuf,
+  kinds: RtI64Buf,
+  starts: RtI64Buf,
+  lens: RtI64Buf,
+  lines: RtI64Buf,
+  pos: i64,
+  ntok: i64,
+  pending_gt: i64,
+  mod_idx: i64,
+  mod_prefix: i64,
+  cur_dir: i64,
+  entry_dir: i64,
+  tparams: RtI64Buf,
 }
 fn p_kind(p: Parser) -> i64 with ffi {
-    if p.pending_gt != 0 { return tok.tok_gt() }
-    if p.pos >= p.ntok { return tok.tok_eof() }
-    rt.ibuf_get(p.kinds, p.pos)
+  if p.pending_gt != 0 { return tok.tok_gt() }
+  if p.pos >= p.ntok { return tok.tok_eof() }
+  rt.ibuf_get(p.kinds, p.pos)
 }
 fn p_peek_kind(p: Parser, off: i64) -> i64 with ffi {
-    if off == 0 { return p_kind(p) }
-    var eff_off = off
-    if p.pending_gt != 0 {
-        if off == 1 {
-            if p.pos >= p.ntok { return tok.tok_eof() }
-            return rt.ibuf_get(p.kinds, p.pos)
-        }
-        eff_off = off - 1
+  if off == 0 { return p_kind(p) }
+  var eff_off = off
+  if p.pending_gt != 0 {
+    if off == 1 {
+      if p.pos >= p.ntok { return tok.tok_eof() }
+      return rt.ibuf_get(p.kinds, p.pos)
     }
-    let idx = p.pos + eff_off
-    if idx < 0 || idx >= p.ntok { return tok.tok_eof() }
-    rt.ibuf_get(p.kinds, idx)
+    eff_off = off - 1
+  }
+  let idx = p.pos + eff_off
+  if idx < 0 || idx >= p.ntok { return tok.tok_eof() }
+  rt.ibuf_get(p.kinds, idx)
 }
 fn p_line(p: Parser) -> i64 with ffi {
-    if p.pos >= p.ntok { return 0 }
-    rt.ibuf_get(p.lines, p.pos)
+  if p.pos >= p.ntok { return 0 }
+  rt.ibuf_get(p.lines, p.pos)
 }
 fn p_start(p: Parser) -> i64 with ffi {
-    if p.pos >= p.ntok { return 0 }
-    rt.ibuf_get(p.starts, p.pos)
+  if p.pos >= p.ntok { return 0 }
+  rt.ibuf_get(p.starts, p.pos)
 }
 fn p_len(p: Parser) -> i64 with ffi {
-    if p.pos >= p.ntok { return 0 }
-    rt.ibuf_get(p.lens, p.pos)
+  if p.pos >= p.ntok { return 0 }
+  rt.ibuf_get(p.lens, p.pos)
 }
 fn p_start_at(p: Parser, idx: i64) -> i64 with ffi {
-    if idx < 0 || idx >= p.ntok { return 0 }
-    rt.ibuf_get(p.starts, idx)
+  if idx < 0 || idx >= p.ntok { return 0 }
+  rt.ibuf_get(p.starts, idx)
 }
 fn p_len_at(p: Parser, idx: i64) -> i64 with ffi {
-    if idx < 0 || idx >= p.ntok { return 0 }
-    rt.ibuf_get(p.lens, idx)
+  if idx < 0 || idx >= p.ntok { return 0 }
+  rt.ibuf_get(p.lens, idx)
 }
 fn p_advance(mut p: Parser) -> i64 with ffi {
-    if p.pending_gt != 0 {
-        p.pending_gt = 0
-        return tok.tok_gt()
-    }
-    let k = p_kind(p)
-    if p.pos < p.ntok {
-        p.pos = p.pos + 1
-    }
-    k
+  if p.pending_gt != 0 { p.pending_gt = 0; return tok.tok_gt() }
+  let k = p_kind(p)
+  if p.pos < p.ntok { p.pos = p.pos + 1 }
+  k
 }
 fn p_eat(mut p: Parser, kind: i64) -> bool with ffi {
-    if p_kind(p) == kind {
-        if p.pending_gt != 0 {
-            p.pending_gt = 0
-        } else {
-            p.pos = p.pos + 1
-        }
-        return true
+  if p_kind(p) == kind {
+    if p.pending_gt != 0 {
+      p.pending_gt = 0
+    } else {
+      p.pos = p.pos + 1
     }
-    false
+    return true
+  }
+  false
 }
 fn p_eat_gt(mut p: Parser) -> bool with ffi {
-    if p.pending_gt != 0 {
-        p.pending_gt = 0
-        return true
-    }
-    let k = p_kind(p)
-    if k == tok.tok_gt() {
-        p.pos = p.pos + 1
-        return true
-    }
-    if k == tok.tok_shr() {
-        p.pos = p.pos + 1
-        p.pending_gt = 1
-        return true
-    }
-    false
+  if p.pending_gt != 0 { p.pending_gt = 0; return true }
+  let k = p_kind(p)
+  if k == tok.tok_gt() { p.pos = p.pos + 1; return true }
+  if k == tok.tok_shr() {
+    p.pos = p.pos + 1
+    p.pending_gt = 1
+    return true
+  }
+  false
 }
 fn p_expect_gt(mut p: Parser, mut a: ast.Ast, msg: Ptr<u8>) -> bool with ffi {
-    if p_eat_gt(mut p) {
-        return true
-    }
-    ast.ast_err(mut a, p_line(p), "E0100".as_ptr(), msg)
-    false
+  if p_eat_gt(mut p) { return true }
+  ast.ast_err(mut a, p_line(p), "E0100".as_ptr(), msg)
+  false
 }
 fn p_expect(mut p: Parser, mut a: ast.Ast, kind: i64, msg: Ptr<u8>) -> bool with ffi {
-    if kind == tok.tok_gt() {
-        return p_expect_gt(mut p, mut a, msg)
+  if kind == tok.tok_gt() { return p_expect_gt(mut p, mut a, msg) }
+  if p_kind(p) == kind {
+    if p.pending_gt != 0 {
+      p.pending_gt = 0
+    } else {
+      p.pos = p.pos + 1
     }
-    if p_kind(p) == kind {
-        if p.pending_gt != 0 {
-            p.pending_gt = 0
-        } else {
-            p.pos = p.pos + 1
-        }
-        return true
-    }
-    ast.ast_err(mut a, p_line(p), "E0100".as_ptr(), msg)
-    false
+    return true
+  }
+  ast.ast_err(mut a, p_line(p), "E0100".as_ptr(), msg)
+  false
 }
 fn p_intern_cur(mut p: Parser, mut a: ast.Ast) -> i64 with ffi {
-    let st = p_start(p)
-    let ln = p_len(p)
-    p.pos = p.pos + 1
-    tok.str_intern_span(mut a.pool, p.src, st, ln)
+  let st = p_start(p)
+  let ln = p_len(p)
+  p.pos = p.pos + 1
+  tok.str_intern_span(mut a.pool, p.src, st, ln)
 }
 fn p_concat_prefix(mut a: ast.Ast, prefix_sid: i64, name_sid: i64) -> i64 with ffi {
-    if prefix_sid <= 0 || tok.str_len(a.pool, prefix_sid) == 0 {
-        return name_sid
-    }
-    var b = rt.buf_new(64)
-    tok.buf_push_sid(mut b, a.pool, prefix_sid)
-    tok.buf_push_sid(mut b, a.pool, name_sid)
-    let sid = tok.str_intern_buf(mut a.pool, b)
-    rt.buf_free(mut b)
-    sid
+  if prefix_sid <= 0 || tok.str_len(a.pool, prefix_sid) == 0 { return name_sid }
+  var b = rt.buf_new(64)
+  tok.buf_push_sid(mut b, a.pool, prefix_sid)
+  tok.buf_push_sid(mut b, a.pool, name_sid)
+  let sid = tok.str_intern_buf(mut a.pool, b)
+  rt.buf_free(mut b)
+  sid
 }
 fn p_concat_method(mut a: ast.Ast, type_sid: i64, method_sid: i64) -> i64 with ffi {
-    var b = rt.buf_new(64)
-    tok.buf_push_sid(mut b, a.pool, type_sid)
-    rt.buf_push_str(mut b, "__")
-    tok.buf_push_sid(mut b, a.pool, method_sid)
-    let sid = tok.str_intern_buf(mut a.pool, b)
-    rt.buf_free(mut b)
-    sid
+  var b = rt.buf_new(64)
+  tok.buf_push_sid(mut b, a.pool, type_sid)
+  rt.buf_push_str(mut b, "__")
+  tok.buf_push_sid(mut b, a.pool, method_sid)
+  let sid = tok.str_intern_buf(mut a.pool, b)
+  rt.buf_free(mut b)
+  sid
 }
 fn p_has_tparam(p: Parser, sid: i64) -> bool with ffi {
-    var i: i64 = 0
-    while i < p.tparams.len {
-        if rt.ibuf_get(p.tparams, i) == sid {
-            return true
-        }
-        i = i + 1
-    }
-    false
+  var i: i64 = 0
+  while i < p.tparams.len {
+    if rt.ibuf_get(p.tparams, i) == sid { return true }
+    i = i + 1
+  }
+  false
 }
 fn dirname_sid(mut a: ast.Ast, path_sid: i64) -> i64 with ffi {
-    let ptr = tok.str_ptr(a.pool, path_sid)
-    let n = tok.str_len(a.pool, path_sid)
-    var last_slash: i64 = -1
-    var i: i64 = 0
-    while i < n {
-        if ((ptr.read(i) as i64) & 255) == 47 {
-            last_slash = i
-        }
-        i = i + 1
-    }
-    if last_slash < 0 {
-        return tok.str_intern_cstr(mut a.pool, ".".as_ptr())
-    }
-    if last_slash == 0 {
-        return tok.str_intern_cstr(mut a.pool, "/".as_ptr())
-    }
-    tok.str_intern_bytes(mut a.pool, ptr, last_slash)
+  let ptr = tok.str_ptr(a.pool, path_sid)
+  let n = tok.str_len(a.pool, path_sid)
+  var last_slash: i64 = -1
+  var i: i64 = 0
+  while i < n {
+    if ((ptr.read(i) as i64) & 255) == 47 { last_slash = i }
+    i = i + 1
+  }
+  if last_slash < 0 { return tok.str_intern_cstr(mut a.pool, ".".as_ptr()) }
+  if last_slash == 0 { return tok.str_intern_cstr(mut a.pool, "/".as_ptr()) }
+  tok.str_intern_bytes(mut a.pool, ptr, last_slash)
 }
 fn join_path_sid(mut a: ast.Ast, dir_sid: i64, rel: Ptr<u8>, rel_len: i64, suffix: Ptr<u8>) -> i64 with ffi {
-    var b = rt.buf_new(128)
-    tok.buf_push_sid(mut b, a.pool, dir_sid)
-    if b.len > 0 && ((rt.buf_get_u8(b, b.len - 1) as i64) & 255) != 47 {
-        rt.buf_push_u8(mut b, 47 as u8)
-    }
-    var i: i64 = 0
-    while i < rel_len {
-        rt.buf_push_u8(mut b, rel.read(i))
-        i = i + 1
-    }
-    rt.buf_push_cstr(mut b, suffix)
-    let sid = tok.str_intern_buf(mut a.pool, b)
-    rt.buf_free(mut b)
-    sid
+  var b = rt.buf_new(128)
+  tok.buf_push_sid(mut b, a.pool, dir_sid)
+  if b.len > 0 && ((rt.buf_get_u8(b, b.len - 1) as i64) & 255) != 47 { rt.buf_push_u8(mut b, 47 as u8) }
+  var i: i64 = 0
+  while i < rel_len {
+    rt.buf_push_u8(mut b, rel.read(i))
+    i = i + 1
+  }
+  rt.buf_push_cstr(mut b, suffix)
+  let sid = tok.str_intern_buf(mut a.pool, b)
+  rt.buf_free(mut b)
+  sid
 }
 fn locate_std_file(mut a: ast.Ast, entry_dir: i64, mod_sid: i64) -> i64 with ffi {
-    let mptr = tok.str_ptr(a.pool, mod_sid)
-    let mlen = tok.str_len(a.pool, mod_sid)
-    let env_dir = rt.getenv_cstr("ZELO_STDLIB_DIR".as_ptr())
-    if !env_dir.is_null() {
-        let edir_sid = tok.str_intern_cstr(mut a.pool, env_dir)
-        let cand = join_path_sid(mut a, edir_sid, mptr, mlen, ".zl".as_ptr())
-        if rt.file_exists(tok.str_ptr(a.pool, cand)) { return cand }
+  let mptr = tok.str_ptr(a.pool, mod_sid)
+  let mlen = tok.str_len(a.pool, mod_sid)
+  let env_dir = rt.getenv_cstr("ZELO_STDLIB_DIR".as_ptr())
+  if !env_dir.is_null() {
+    let edir_sid = tok.str_intern_cstr(mut a.pool, env_dir)
+    let cand = join_path_sid(mut a, edir_sid, mptr, mlen, ".zl".as_ptr())
+    if rt.file_exists(tok.str_ptr(a.pool, cand)) { return cand }
+  }
+  if a.exe_path > 0 {
+    let ep = a.exe_path
+    let ep_p = tok.str_ptr(a.pool, ep)
+    let ep_n = tok.str_len(a.pool, ep)
+    var has_slash = false
+    var si: i64 = 0
+    while si < ep_n {
+      if ((ep_p.read(si) as i64) & 255) == 47 { has_slash = true; break }
+      si = si + 1
     }
-    if a.exe_path > 0 {
-        let ep = a.exe_path
-        let ep_p = tok.str_ptr(a.pool, ep)
-        let ep_n = tok.str_len(a.pool, ep)
-        var has_slash = false
-        var si: i64 = 0
-        while si < ep_n {
-            if ((ep_p.read(si) as i64) & 255) == 47 { has_slash = true; break }
-            si = si + 1
+    var exe_dir: i64 = 0
+    if has_slash {
+      exe_dir = dirname_sid(mut a, ep)
+    } else {
+      let path_env = rt.getenv_cstr("PATH".as_ptr())
+      if !path_env.is_null() {
+        let plen = rt.cstr_len(path_env)
+        var pos: i64 = 0
+        while pos <= plen {
+          var end = pos
+          while end < plen && ((path_env.read(end) as i64) & 255) != 58 { end = end + 1 }
+          if end > pos {
+            let dsid = tok.str_intern_bytes(mut a.pool, path_env.offset(pos), end - pos)
+            let full = join_path_sid(mut a, dsid, ep_p, ep_n, "".as_ptr())
+            if rt.file_exists(tok.str_ptr(a.pool, full)) { exe_dir = dsid; break }
+          }
+          pos = end + 1
         }
-        var exe_dir: i64 = 0
-        if has_slash {
-            exe_dir = dirname_sid(mut a, ep)
-        } else {
-            let path_env = rt.getenv_cstr("PATH".as_ptr())
-            if !path_env.is_null() {
-                let plen = rt.cstr_len(path_env)
-                var pos: i64 = 0
-                while pos <= plen {
-                    var end = pos
-                    while end < plen && ((path_env.read(end) as i64) & 255) != 58 { end = end + 1 }
-                    if end > pos {
-                        let dsid = tok.str_intern_bytes(mut a.pool, path_env.offset(pos), end - pos)
-                        let full = join_path_sid(mut a, dsid, ep_p, ep_n, "".as_ptr())
-                        if rt.file_exists(tok.str_ptr(a.pool, full)) { exe_dir = dsid; break }
-                    }
-                    pos = end + 1
-                }
-            }
-        }
-        if exe_dir > 0 {
-            let cand_e1 = join_path_sid(mut a, exe_dir, "../std/".as_ptr(), 7, "".as_ptr())
-            let cand_e1b = join_path_sid(mut a, cand_e1, mptr, mlen, ".zl".as_ptr())
-            if rt.file_exists(tok.str_ptr(a.pool, cand_e1b)) { return cand_e1b }
-            let cand_e2 = join_path_sid(mut a, exe_dir, "std/".as_ptr(), 4, "".as_ptr())
-            let cand_e2b = join_path_sid(mut a, cand_e2, mptr, mlen, ".zl".as_ptr())
-            if rt.file_exists(tok.str_ptr(a.pool, cand_e2b)) { return cand_e2b }
-        }
+      }
     }
-    let cwd_std = tok.str_intern_cstr(mut a.pool, "./std".as_ptr())
-    let cand1 = join_path_sid(mut a, cwd_std, mptr, mlen, ".zl".as_ptr())
-    if rt.file_exists(tok.str_ptr(a.pool, cand1)) { return cand1 }
-    let opt_std = tok.str_intern_cstr(mut a.pool, "/opt/zelo/std".as_ptr())
-    let cand_opt = join_path_sid(mut a, opt_std, mptr, mlen, ".zl".as_ptr())
-    if rt.file_exists(tok.str_ptr(a.pool, cand_opt)) { return cand_opt }
-    let ent_std = join_path_sid(mut a, entry_dir, "../std".as_ptr(), 6, "".as_ptr())
-    let cand2 = join_path_sid(mut a, ent_std, mptr, mlen, ".zl".as_ptr())
-    if rt.file_exists(tok.str_ptr(a.pool, cand2)) { return cand2 }
-    -1
+    if exe_dir > 0 {
+      let cand_e1 = join_path_sid(mut a, exe_dir, "../std/".as_ptr(), 7, "".as_ptr())
+      let cand_e1b = join_path_sid(mut a, cand_e1, mptr, mlen, ".zl".as_ptr())
+      if rt.file_exists(tok.str_ptr(a.pool, cand_e1b)) { return cand_e1b }
+      let cand_e2 = join_path_sid(mut a, exe_dir, "std/".as_ptr(), 4, "".as_ptr())
+      let cand_e2b = join_path_sid(mut a, cand_e2, mptr, mlen, ".zl".as_ptr())
+      if rt.file_exists(tok.str_ptr(a.pool, cand_e2b)) { return cand_e2b }
+    }
+  }
+  let cwd_std = tok.str_intern_cstr(mut a.pool, "./std".as_ptr())
+  let cand1 = join_path_sid(mut a, cwd_std, mptr, mlen, ".zl".as_ptr())
+  if rt.file_exists(tok.str_ptr(a.pool, cand1)) { return cand1 }
+  let opt_std = tok.str_intern_cstr(mut a.pool, "/opt/zelo/std".as_ptr())
+  let cand_opt = join_path_sid(mut a, opt_std, mptr, mlen, ".zl".as_ptr())
+  if rt.file_exists(tok.str_ptr(a.pool, cand_opt)) { return cand_opt }
+  let ent_std = join_path_sid(mut a, entry_dir, "../std".as_ptr(), 6, "".as_ptr())
+  let cand2 = join_path_sid(mut a, ent_std, mptr, mlen, ".zl".as_ptr())
+  if rt.file_exists(tok.str_ptr(a.pool, cand2)) { return cand2 }
+  -1
 }
 fn parse_tparam_decl_list(mut p: Parser, mut a: ast.Ast) -> i64 with ffi {
-    if !p_eat(mut p, tok.tok_lt()) {
-        return 0
+  if !p_eat(mut p, tok.tok_lt()) { return 0 }
+  var count: i64 = 0
+  while p_kind(p) != tok.tok_gt() && p_kind(p) != tok.tok_shr() && p_kind(p) != tok.tok_eof() {
+    if p_kind(p) != tok.tok_ident() {
+      ast.ast_err(mut a, p_line(p), "E0101".as_ptr(), "expected type parameter name".as_ptr())
+      break
     }
-    var count: i64 = 0
-    while p_kind(p) != tok.tok_gt() && p_kind(p) != tok.tok_shr() && p_kind(p) != tok.tok_eof() {
-        if p_kind(p) != tok.tok_ident() {
-            ast.ast_err(mut a, p_line(p), "E0101".as_ptr(), "expected type parameter name".as_ptr())
-            break
-        }
-        let tp_sid = p_intern_cur(mut p, mut a)
-        rt.ibuf_push(mut a.tparam_sids, tp_sid)
-        rt.ibuf_push(mut p.tparams, tp_sid)
-        count = count + 1
-        if p_eat(mut p, tok.tok_colon()) {
-            while p_kind(p) == tok.tok_ident() {
-                p.pos = p.pos + 1
-                if !p_eat(mut p, tok.tok_plus()) { break }
-            }
-        }
-        if !p_eat(mut p, tok.tok_comma()) {
-            break
-        }
+    let tp_sid = p_intern_cur(mut p, mut a)
+    rt.ibuf_push(mut a.tparam_sids, tp_sid)
+    rt.ibuf_push(mut p.tparams, tp_sid)
+    count = count + 1
+    if p_eat(mut p, tok.tok_colon()) {
+      while p_kind(p) == tok.tok_ident() {
+        p.pos = p.pos + 1
+        if !p_eat(mut p, tok.tok_plus()) { break }
+      }
     }
-    let _ = p_expect_gt(mut p, mut a, "expected '>' after generic parameter list".as_ptr())
-    count
+    if !p_eat(mut p, tok.tok_comma()) { break }
+  }
+  let _ = p_expect_gt(mut p, mut a, "expected '>' after generic parameter list".as_ptr())
+  count
 }
 fn parse_type_arg_list(mut p: Parser, mut a: ast.Ast, mut out_buf: RtI64Buf) with ffi {
-    let _ = p_expect(mut p, mut a, tok.tok_lt(), "expected '<'".as_ptr())
-    while p_kind(p) != tok.tok_gt() && p_kind(p) != tok.tok_shr() && p_kind(p) != tok.tok_eof() {
-        let ty = parse_type(mut p, mut a)
-        rt.ibuf_push(mut out_buf, ty)
-        if !p_eat(mut p, tok.tok_comma()) {
-            break
-        }
-    }
-    let _ = p_expect_gt(mut p, mut a, "expected '>' after type arguments".as_ptr())
+  let _ = p_expect(mut p, mut a, tok.tok_lt(), "expected '<'".as_ptr())
+  while p_kind(p) != tok.tok_gt() && p_kind(p) != tok.tok_shr() && p_kind(p) != tok.tok_eof() {
+    let ty = parse_type(mut p, mut a)
+    rt.ibuf_push(mut out_buf, ty)
+    if !p_eat(mut p, tok.tok_comma()) { break }
+  }
+  let _ = p_expect_gt(mut p, mut a, "expected '>' after type arguments".as_ptr())
 }
 fn looks_like_turbofish(p: Parser) -> bool with ffi {
-    if p_kind(p) != tok.tok_lt() { return false }
-    var idx = p.pos + 1
-    var depth: i64 = 1
-    while idx < p.ntok && depth > 0 {
-        let k = rt.ibuf_get(p.kinds, idx)
-        if k == tok.tok_lt() {
-            depth = depth + 1
-        } else if k == tok.tok_gt() {
-            depth = depth - 1
-        } else if k == tok.tok_shr() {
-            depth = depth - 2
-            if depth < 0 { depth = 0 }
-        } else if k == tok.tok_ident() || k == tok.tok_comma() || k == tok.tok_dot() {
-        } else {
-            return false
-        }
-        idx = idx + 1
+  if p_kind(p) != tok.tok_lt() { return false }
+  var idx = p.pos + 1
+  var depth: i64 = 1
+  while idx < p.ntok && depth > 0 {
+    let k = rt.ibuf_get(p.kinds, idx)
+    if k == tok.tok_lt() {
+      depth = depth + 1
+    } else if k == tok.tok_gt() {
+      depth = depth - 1
+    } else if k == tok.tok_shr() {
+      depth = depth - 2
+      if depth < 0 { depth = 0 }
+    } else if k == tok.tok_ident() || k == tok.tok_comma() || k == tok.tok_dot() {
+    } else {
+      return false
     }
-    if depth != 0 || idx >= p.ntok { return false }
-    let after = rt.ibuf_get(p.kinds, idx)
-    after == tok.tok_lparen() || after == tok.tok_lbrace() || after == tok.tok_colon_colon()
+    idx = idx + 1
+  }
+  if depth != 0 || idx >= p.ntok { return false }
+  let after = rt.ibuf_get(p.kinds, idx)
+  after == tok.tok_lparen() || after == tok.tok_lbrace() || after == tok.tok_colon_colon()
 }
 fn parse_type(mut p: Parser, mut a: ast.Ast) -> i64 with ffi {
-    if p_kind(p) != tok.tok_ident() {
-        ast.ast_err(mut a, p_line(p), "E0101".as_ptr(), "expected type name".as_ptr())
-        return ast.ty_i64()
-    }
-    var name_sid = p_intern_cur(mut p, mut a)
-    if p_eat(mut p, tok.tok_dot()) && p_kind(p) == tok.tok_ident() {
-        name_sid = p_intern_cur(mut p, mut a)
-    }
-    if tok.str_eq_cstr(a.pool, name_sid, "void".as_ptr()) { return ast.ty_void() }
-    if tok.str_eq_cstr(a.pool, name_sid, "bool".as_ptr()) { return ast.ty_bool() }
-    if tok.str_eq_cstr(a.pool, name_sid, "u8".as_ptr()) { return ast.ty_u8() }
-    if tok.str_eq_cstr(a.pool, name_sid, "i32".as_ptr()) { return ast.ty_i32() }
-    if tok.str_eq_cstr(a.pool, name_sid, "u32".as_ptr()) { return ast.ty_u32() }
-    if tok.str_eq_cstr(a.pool, name_sid, "i64".as_ptr()) { return ast.ty_i64() }
-    if tok.str_eq_cstr(a.pool, name_sid, "u64".as_ptr()) { return ast.ty_u64() }
-    if tok.str_eq_cstr(a.pool, name_sid, "f16".as_ptr()) { return ast.ty_f16() }
-    if tok.str_eq_cstr(a.pool, name_sid, "f32".as_ptr()) { return ast.ty_f32() }
-    if tok.str_eq_cstr(a.pool, name_sid, "f64".as_ptr()) { return ast.ty_f64() }
-    if tok.str_eq_cstr(a.pool, name_sid, "str".as_ptr()) { return ast.ty_str() }
-    if p_has_tparam(p, name_sid) {
-        return ast.ast_intern_tparam(mut a, name_sid)
-    }
-    if tok.str_eq_cstr(a.pool, name_sid, "Ptr".as_ptr()) {
-        let _ = p_expect(mut p, mut a, tok.tok_lt(), "expected '<' after Ptr".as_ptr())
-        let inner = parse_type(mut p, mut a)
-        let _ = p_expect_gt(mut p, mut a, "expected '>' after Ptr<T>".as_ptr())
-        return ast.ast_intern_ptr(mut a, inner, false)
-    }
-    if tok.str_eq_cstr(a.pool, name_sid, "MutPtr".as_ptr()) {
-        let _ = p_expect(mut p, mut a, tok.tok_lt(), "expected '<' after MutPtr".as_ptr())
-        let inner = parse_type(mut p, mut a)
-        let _ = p_expect_gt(mut p, mut a, "expected '>' after MutPtr<T>".as_ptr())
-        return ast.ast_intern_ptr(mut a, inner, true)
-    }
-    if tok.str_eq_cstr(a.pool, name_sid, "Vec".as_ptr()) {
-        let _ = p_expect(mut p, mut a, tok.tok_lt(), "expected '<' after Vec".as_ptr())
-        let inner = parse_type(mut p, mut a)
-        let _ = p_expect_gt(mut p, mut a, "expected '>' after Vec<T>".as_ptr())
-        return ast.ast_intern_vec(mut a, inner)
-    }
-    if tok.str_eq_cstr(a.pool, name_sid, "Slice".as_ptr()) {
-        let _ = p_expect(mut p, mut a, tok.tok_lt(), "expected '<' after Slice".as_ptr())
-        let inner = parse_type(mut p, mut a)
-        let _ = p_expect_gt(mut p, mut a, "expected '>' after Slice<T>".as_ptr())
-        return ast.ast_intern_slice(mut a, inner)
-    }
-    if tok.str_eq_cstr(a.pool, name_sid, "Map".as_ptr()) {
-        let _ = p_expect(mut p, mut a, tok.tok_lt(), "expected '<' after Map".as_ptr())
-        let k_ty = parse_type(mut p, mut a)
-        let _ = p_expect(mut p, mut a, tok.tok_comma(), "expected ',' in Map<K, V>".as_ptr())
-        let v_ty = parse_type(mut p, mut a)
-        let _ = p_expect_gt(mut p, mut a, "expected '>' after Map<K, V>".as_ptr())
-        return ast.ast_intern_map(mut a, k_ty, v_ty)
-    }
-    if p_kind(p) == tok.tok_lt() {
-        var targs = rt.ibuf_new(4)
-        parse_type_arg_list(mut p, mut a, mut targs)
-        let is_enum = ast.ast_find_enum(a, name_sid) >= 0
-            || tok.str_eq_cstr(a.pool, name_sid, "Option".as_ptr())
-            || tok.str_eq_cstr(a.pool, name_sid, "Result".as_ptr())
-        let tid = ast.ast_record_generic_ty_ref(mut a, name_sid, targs, is_enum)
-        rt.ibuf_free(mut targs)
-        return tid
-    }
-    ast.ast_intern_struct_ty(mut a, name_sid)
+  if p_kind(p) != tok.tok_ident() {
+    ast.ast_err(mut a, p_line(p), "E0101".as_ptr(), "expected type name".as_ptr())
+    return ast.ty_i64()
+  }
+  var name_sid = p_intern_cur(mut p, mut a)
+  if p_eat(mut p, tok.tok_dot()) && p_kind(p) == tok.tok_ident() { name_sid = p_intern_cur(mut p, mut a) }
+  if tok.str_eq_cstr(a.pool, name_sid, "void".as_ptr()) { return ast.ty_void() }
+  if tok.str_eq_cstr(a.pool, name_sid, "bool".as_ptr()) { return ast.ty_bool() }
+  if tok.str_eq_cstr(a.pool, name_sid, "u8".as_ptr()) { return ast.ty_u8() }
+  if tok.str_eq_cstr(a.pool, name_sid, "i32".as_ptr()) { return ast.ty_i32() }
+  if tok.str_eq_cstr(a.pool, name_sid, "u32".as_ptr()) { return ast.ty_u32() }
+  if tok.str_eq_cstr(a.pool, name_sid, "i64".as_ptr()) { return ast.ty_i64() }
+  if tok.str_eq_cstr(a.pool, name_sid, "u64".as_ptr()) { return ast.ty_u64() }
+  if tok.str_eq_cstr(a.pool, name_sid, "f16".as_ptr()) { return ast.ty_f16() }
+  if tok.str_eq_cstr(a.pool, name_sid, "f32".as_ptr()) { return ast.ty_f32() }
+  if tok.str_eq_cstr(a.pool, name_sid, "f64".as_ptr()) { return ast.ty_f64() }
+  if tok.str_eq_cstr(a.pool, name_sid, "str".as_ptr()) { return ast.ty_str() }
+  if p_has_tparam(p, name_sid) { return ast.ast_intern_tparam(mut a, name_sid) }
+  if tok.str_eq_cstr(a.pool, name_sid, "Ptr".as_ptr()) {
+    let _ = p_expect(mut p, mut a, tok.tok_lt(), "expected '<' after Ptr".as_ptr())
+    let inner = parse_type(mut p, mut a)
+    let _ = p_expect_gt(mut p, mut a, "expected '>' after Ptr<T>".as_ptr())
+    return ast.ast_intern_ptr(mut a, inner, false)
+  }
+  if tok.str_eq_cstr(a.pool, name_sid, "MutPtr".as_ptr()) {
+    let _ = p_expect(mut p, mut a, tok.tok_lt(), "expected '<' after MutPtr".as_ptr())
+    let inner = parse_type(mut p, mut a)
+    let _ = p_expect_gt(mut p, mut a, "expected '>' after MutPtr<T>".as_ptr())
+    return ast.ast_intern_ptr(mut a, inner, true)
+  }
+  if tok.str_eq_cstr(a.pool, name_sid, "Vec".as_ptr()) {
+    let _ = p_expect(mut p, mut a, tok.tok_lt(), "expected '<' after Vec".as_ptr())
+    let inner = parse_type(mut p, mut a)
+    let _ = p_expect_gt(mut p, mut a, "expected '>' after Vec<T>".as_ptr())
+    return ast.ast_intern_vec(mut a, inner)
+  }
+  if tok.str_eq_cstr(a.pool, name_sid, "Slice".as_ptr()) {
+    let _ = p_expect(mut p, mut a, tok.tok_lt(), "expected '<' after Slice".as_ptr())
+    let inner = parse_type(mut p, mut a)
+    let _ = p_expect_gt(mut p, mut a, "expected '>' after Slice<T>".as_ptr())
+    return ast.ast_intern_slice(mut a, inner)
+  }
+  if tok.str_eq_cstr(a.pool, name_sid, "Map".as_ptr()) {
+    let _ = p_expect(mut p, mut a, tok.tok_lt(), "expected '<' after Map".as_ptr())
+    let k_ty = parse_type(mut p, mut a)
+    let _ = p_expect(mut p, mut a, tok.tok_comma(), "expected ',' in Map<K, V>".as_ptr())
+    let v_ty = parse_type(mut p, mut a)
+    let _ = p_expect_gt(mut p, mut a, "expected '>' after Map<K, V>".as_ptr())
+    return ast.ast_intern_map(mut a, k_ty, v_ty)
+  }
+  if p_kind(p) == tok.tok_lt() {
+    var targs = rt.ibuf_new(4)
+    parse_type_arg_list(mut p, mut a, mut targs)
+    let is_enum = ast.ast_find_enum(a, name_sid) >= 0
+      || tok.str_eq_cstr(a.pool, name_sid, "Option".as_ptr())
+      || tok.str_eq_cstr(a.pool, name_sid, "Result".as_ptr())
+    let tid = ast.ast_record_generic_ty_ref(mut a, name_sid, targs, is_enum)
+    rt.ibuf_free(mut targs)
+    return tid
+  }
+  ast.ast_intern_struct_ty(mut a, name_sid)
 }
-fn is_stmt_end_or_rbrace(k: i64) -> bool {
-    k == tok.tok_rbrace() || k == tok.tok_eof()
-}
+fn is_stmt_end_or_rbrace(k: i64) -> bool { k == tok.tok_rbrace() || k == tok.tok_eof() }
 fn parse_call_args(mut p: Parser, mut a: ast.Ast) -> i64 with ffi {
-    var tmp = rt.ibuf_new(8)
-    let _ = p_eat(mut p, tok.tok_lparen())
-    while p_kind(p) != tok.tok_rparen() && p_kind(p) != tok.tok_eof() {
-        var is_mut: i64 = 0
-        if p_eat(mut p, tok.tok_kw_mut()) {
-            is_mut = 1
-        } else if p_eat(mut p, tok.tok_kw_take()) {
-            is_mut = 0
-        } else if p_eat(mut p, tok.tok_kw_ref()) {
-            is_mut = 0
-        }
-        let arg = parse_expr(mut p, mut a, true)
-        rt.ibuf_push(mut tmp, is_mut)
-        rt.ibuf_push(mut tmp, arg)
-        if !p_eat(mut p, tok.tok_comma()) {
-            break
-        }
+  var tmp = rt.ibuf_new(8)
+  let _ = p_eat(mut p, tok.tok_lparen())
+  while p_kind(p) != tok.tok_rparen() && p_kind(p) != tok.tok_eof() {
+    var is_mut: i64 = 0
+    if p_eat(mut p, tok.tok_kw_mut()) {
+      is_mut = 1
+    } else if p_eat(mut p, tok.tok_kw_take()) {
+      is_mut = 0
+    } else if p_eat(mut p, tok.tok_kw_ref()) {
+      is_mut = 0
     }
-    let _ = p_expect(mut p, mut a, tok.tok_rparen(), "expected ')' after arguments".as_ptr())
-    let start = ast.ast_push_list(mut a, tmp)
-    rt.ibuf_free(mut tmp)
-    start
+    let arg = parse_expr(mut p, mut a, true)
+    rt.ibuf_push(mut tmp, is_mut)
+    rt.ibuf_push(mut tmp, arg)
+    if !p_eat(mut p, tok.tok_comma()) { break }
+  }
+  let _ = p_expect(mut p, mut a, tok.tok_rparen(), "expected ')' after arguments".as_ptr())
+  let start = ast.ast_push_list(mut a, tmp)
+  rt.ibuf_free(mut tmp)
+  start
 }
-fn parse_call_args_count(a: ast.Ast, start: i64) -> i64 with ffi {
-    (a.list_items.len - start) / 2
-}
+fn parse_call_args_count(a: ast.Ast, start: i64) -> i64 with ffi { (a.list_items.len - start) / 2 }
 fn parse_struct_lit(mut p: Parser, mut a: ast.Ast, name_sid: i64, line: i64) -> i64 with ffi {
-    let _ = p_expect(mut p, mut a, tok.tok_lbrace(), "expected '{'".as_ptr())
-    var tmp = rt.ibuf_new(16)
-    while p_kind(p) != tok.tok_rbrace() && p_kind(p) != tok.tok_eof() {
-        let fname_sid = p_intern_cur(mut p, mut a)
-        let _ = p_expect(mut p, mut a, tok.tok_colon(), "expected ':' in struct literal".as_ptr())
-        let fval = parse_expr(mut p, mut a, true)
-        rt.ibuf_push(mut tmp, fname_sid)
-        rt.ibuf_push(mut tmp, fval)
-        if !p_eat(mut p, tok.tok_comma()) {
-            break
-        }
-    }
-    let _ = p_expect(mut p, mut a, tok.tok_rbrace(), "expected '}' after struct literal".as_ptr())
-    let start = ast.ast_push_list(mut a, tmp)
-    let flen = tmp.len / 2
-    rt.ibuf_free(mut tmp)
-    ast.ast_add_node(mut a, ast.nk_struct_lit(), name_sid, start, flen, -1, line)
+  let _ = p_expect(mut p, mut a, tok.tok_lbrace(), "expected '{'".as_ptr())
+  var tmp = rt.ibuf_new(16)
+  while p_kind(p) != tok.tok_rbrace() && p_kind(p) != tok.tok_eof() {
+    let fname_sid = p_intern_cur(mut p, mut a)
+    let _ = p_expect(mut p, mut a, tok.tok_colon(), "expected ':' in struct literal".as_ptr())
+    let fval = parse_expr(mut p, mut a, true)
+    rt.ibuf_push(mut tmp, fname_sid)
+    rt.ibuf_push(mut tmp, fval)
+    if !p_eat(mut p, tok.tok_comma()) { break }
+  }
+  let _ = p_expect(mut p, mut a, tok.tok_rbrace(), "expected '}' after struct literal".as_ptr())
+  let start = ast.ast_push_list(mut a, tmp)
+  let flen = tmp.len / 2
+  rt.ibuf_free(mut tmp)
+  ast.ast_add_node(mut a, ast.nk_struct_lit(), name_sid, start, flen, -1, line)
 }
 fn parse_if_expr(mut p: Parser, mut a: ast.Ast) -> i64 with ffi {
-    let line = p_line(p)
-    let _ = p_expect(mut p, mut a, tok.tok_kw_if(), "expected 'if'".as_ptr())
-    let cond = parse_expr(mut p, mut a, false)
-    let then_blk = parse_block(mut p, mut a)
-    var else_node: i64 = -1
-    if p_eat(mut p, tok.tok_kw_else()) {
-        if p_kind(p) == tok.tok_kw_if() {
-            else_node = parse_if_expr(mut p, mut a)
-        } else {
-            else_node = parse_block(mut p, mut a)
-        }
+  let line = p_line(p)
+  let _ = p_expect(mut p, mut a, tok.tok_kw_if(), "expected 'if'".as_ptr())
+  let cond = parse_expr(mut p, mut a, false)
+  let then_blk = parse_block(mut p, mut a)
+  var else_node: i64 = -1
+  if p_eat(mut p, tok.tok_kw_else()) {
+    if p_kind(p) == tok.tok_kw_if() {
+      else_node = parse_if_expr(mut p, mut a)
+    } else {
+      else_node = parse_block(mut p, mut a)
     }
-    ast.ast_add_node(mut a, ast.nk_if(), cond, then_blk, else_node, 0, line)
+  }
+  ast.ast_add_node(mut a, ast.nk_if(), cond, then_blk, else_node, 0, line)
 }
 fn parse_ptr_static_after_type(mut p: Parser, mut a: ast.Ast, ptr_ty: i64, line: i64) -> i64 with ffi {
-    let _ = p_expect(mut p, mut a, tok.tok_colon_colon(), "expected '::'".as_ptr())
-    let op_sid = p_intern_cur(mut p, mut a)
-    var op: i64 = 0
-    if tok.str_eq_cstr(a.pool, op_sid, "null".as_ptr()) { op = ast.pso_null() }
-    else if tok.str_eq_cstr(a.pool, op_sid, "from_addr".as_ptr()) { op = ast.pso_from_addr() }
-    else if tok.str_eq_cstr(a.pool, op_sid, "cast".as_ptr()) { op = ast.pso_cast() }
-    else if tok.str_eq_cstr(a.pool, op_sid, "size".as_ptr()) { op = ast.pso_size() }
-    else if tok.str_eq_cstr(a.pool, op_sid, "align".as_ptr()) { op = ast.pso_align() }
-    else {
-        ast.ast_err(mut a, line, "E0102".as_ptr(), "unknown Ptr static method".as_ptr())
-    }
-    let _ = p_expect(mut p, mut a, tok.tok_lparen(), "expected '('".as_ptr())
-    var arg: i64 = -1
-    if p_kind(p) != tok.tok_rparen() && p_kind(p) != tok.tok_eof() {
-        arg = parse_expr(mut p, mut a, true)
-    }
-    let _ = p_expect(mut p, mut a, tok.tok_rparen(), "expected ')'".as_ptr())
-    ast.ast_add_node(mut a, ast.nk_ptr_static(), ptr_ty, op, arg, 0, line)
+  let _ = p_expect(mut p, mut a, tok.tok_colon_colon(), "expected '::'".as_ptr())
+  let op_sid = p_intern_cur(mut p, mut a)
+  var op: i64 = 0
+  if tok.str_eq_cstr(a.pool, op_sid, "null".as_ptr()) { op = ast.pso_null() }
+  else if tok.str_eq_cstr(a.pool, op_sid, "from_addr".as_ptr()) { op = ast.pso_from_addr() }
+  else if tok.str_eq_cstr(a.pool, op_sid, "cast".as_ptr()) { op = ast.pso_cast() }
+  else if tok.str_eq_cstr(a.pool, op_sid, "size".as_ptr()) { op = ast.pso_size() }
+  else if tok.str_eq_cstr(a.pool, op_sid, "align".as_ptr()) { op = ast.pso_align() }
+  else { ast.ast_err(mut a, line, "E0102".as_ptr(), "unknown Ptr static method".as_ptr()) }
+  let _ = p_expect(mut p, mut a, tok.tok_lparen(), "expected '('".as_ptr())
+  var arg: i64 = -1
+  if p_kind(p) != tok.tok_rparen() && p_kind(p) != tok.tok_eof() { arg = parse_expr(mut p, mut a, true) }
+  let _ = p_expect(mut p, mut a, tok.tok_rparen(), "expected ')'".as_ptr())
+  ast.ast_add_node(mut a, ast.nk_ptr_static(), ptr_ty, op, arg, 0, line)
 }
 fn parse_container_static(mut p: Parser, mut a: ast.Ast, cty: i64, is_map: bool, line: i64) -> i64 with ffi {
-    let _ = p_expect(mut p, mut a, tok.tok_colon_colon(), "expected '::'".as_ptr())
-    let op_sid = p_intern_cur(mut p, mut a)
-    var op: i64 = 0
-    if is_map {
-        if tok.str_eq_cstr(a.pool, op_sid, "new".as_ptr()) { op = ast.pso_map_new() }
-        else if tok.str_eq_cstr(a.pool, op_sid, "with_capacity".as_ptr()) { op = ast.pso_map_with_cap() }
-        else { ast.ast_err(mut a, line, "E0102".as_ptr(), "unknown Map static method".as_ptr()) }
-    } else {
-        if tok.str_eq_cstr(a.pool, op_sid, "new".as_ptr()) { op = ast.pso_vec_new() }
-        else if tok.str_eq_cstr(a.pool, op_sid, "with_capacity".as_ptr()) { op = ast.pso_vec_with_cap() }
-        else if tok.str_eq_cstr(a.pool, op_sid, "zeroed".as_ptr()) { op = ast.pso_vec_zeroed() }
-        else { ast.ast_err(mut a, line, "E0102".as_ptr(), "unknown Vec static method".as_ptr()) }
-    }
-    let _ = p_expect(mut p, mut a, tok.tok_lparen(), "expected '('".as_ptr())
-    var arg: i64 = -1
-    if p_kind(p) != tok.tok_rparen() && p_kind(p) != tok.tok_eof() {
-        arg = parse_expr(mut p, mut a, true)
-    }
-    let _ = p_expect(mut p, mut a, tok.tok_rparen(), "expected ')'".as_ptr())
-    ast.ast_add_node(mut a, ast.nk_ptr_static(), cty, op, arg, 0, line)
+  let _ = p_expect(mut p, mut a, tok.tok_colon_colon(), "expected '::'".as_ptr())
+  let op_sid = p_intern_cur(mut p, mut a)
+  var op: i64 = 0
+  if is_map {
+    if tok.str_eq_cstr(a.pool, op_sid, "new".as_ptr()) { op = ast.pso_map_new() }
+    else if tok.str_eq_cstr(a.pool, op_sid, "with_capacity".as_ptr()) { op = ast.pso_map_with_cap() }
+    else { ast.ast_err(mut a, line, "E0102".as_ptr(), "unknown Map static method".as_ptr()) }
+  } else {
+    if tok.str_eq_cstr(a.pool, op_sid, "new".as_ptr()) { op = ast.pso_vec_new() }
+    else if tok.str_eq_cstr(a.pool, op_sid, "with_capacity".as_ptr()) { op = ast.pso_vec_with_cap() }
+    else if tok.str_eq_cstr(a.pool, op_sid, "zeroed".as_ptr()) { op = ast.pso_vec_zeroed() }
+    else { ast.ast_err(mut a, line, "E0102".as_ptr(), "unknown Vec static method".as_ptr()) }
+  }
+  let _ = p_expect(mut p, mut a, tok.tok_lparen(), "expected '('".as_ptr())
+  var arg: i64 = -1
+  if p_kind(p) != tok.tok_rparen() && p_kind(p) != tok.tok_eof() { arg = parse_expr(mut p, mut a, true) }
+  let _ = p_expect(mut p, mut a, tok.tok_rparen(), "expected ')'".as_ptr())
+  ast.ast_add_node(mut a, ast.nk_ptr_static(), cty, op, arg, 0, line)
 }
 fn parse_fstr_expr(mut p: Parser, mut a: ast.Ast, line: i64) -> i64 with ffi {
-    let st = p_start(p)
-    let ln = p_len(p)
-    p.pos = p.pos + 1
-    let inner_start = st + 2
-    let inner_end = st + ln - 1
-    var parts = rt.ibuf_new(16)
-    var lit = rt.buf_new(64)
-    var i = inner_start
-    while i < inner_end {
-        let c = (rt.buf_get_u8(p.src, i) as i64) & 255
-        if c == 92 && i + 1 < inner_end {
-            let esc = (rt.buf_get_u8(p.src, i + 1) as i64) & 255
-            if esc == 110 { rt.buf_push_u8(mut lit, 10 as u8) }
-            else if esc == 114 { rt.buf_push_u8(mut lit, 13 as u8) }
-            else if esc == 116 { rt.buf_push_u8(mut lit, 9 as u8) }
-            else { rt.buf_push_u8(mut lit, esc as u8) }
-            i = i + 2
-            continue
-        }
-        if c == 123 {
-            if i + 1 < inner_end && ((rt.buf_get_u8(p.src, i + 1) as i64) & 255) == 123 {
-                rt.buf_push_u8(mut lit, 123 as u8)
-                i = i + 2
-                continue
-            }
-            if lit.len > 0 {
-                let lsid = tok.str_intern_buf(mut a.pool, lit)
-                rt.ibuf_push(mut parts, 0)
-                rt.ibuf_push(mut parts, lsid)
-                rt.buf_clear(mut lit)
-            }
-            i = i + 1
-            let e_start = i
-            var depth: i64 = 1
-            while i < inner_end && depth > 0 {
-                let ec = (rt.buf_get_u8(p.src, i) as i64) & 255
-                if ec == 123 { depth = depth + 1 }
-                else if ec == 125 { depth = depth - 1 }
-                if depth > 0 { i = i + 1 }
-            }
-            let e_len = i - e_start
-            if i < inner_end { i = i + 1 }
-            var esrc = rt.buf_new(e_len + 2)
-            var j: i64 = 0
-            while j < e_len {
-                let ch = (rt.buf_get_u8(p.src, e_start + j) as i64) & 255
-                if ch == 92 && j + 1 < e_len {
-                    let nc = (rt.buf_get_u8(p.src, e_start + j + 1) as i64) & 255
-                    if nc == 34 || nc == 92 {
-                        rt.buf_push_u8(mut esrc, nc as u8)
-                        j = j + 2
-                        continue
-                    }
-                }
-                rt.buf_push_u8(mut esrc, ch as u8)
-                j = j + 1
-            }
-            var ek = rt.ibuf_new(32)
-            var es = rt.ibuf_new(32)
-            var el = rt.ibuf_new(32)
-            var eln = rt.ibuf_new(32)
-            let _ = tok.lex_all(esrc, mut ek, mut es, mut el, mut eln)
-            var subp = Parser {
-                src: esrc,
-                kinds: ek,
-                starts: es,
-                lens: el,
-                lines: eln,
-                pos: 0,
-                ntok: ek.len,
-                pending_gt: 0,
-                mod_idx: p.mod_idx,
-                mod_prefix: p.mod_prefix,
-                cur_dir: p.cur_dir,
-                entry_dir: p.entry_dir,
-                tparams: rt.ibuf_new(4),
-            }
-            let expr_nid = parse_expr(mut subp, mut a, true)
-            rt.ibuf_free(mut subp.tparams)
-            rt.ibuf_free(mut eln)
-            rt.ibuf_free(mut el)
-            rt.ibuf_free(mut es)
-            rt.ibuf_free(mut ek)
-            rt.buf_free(mut esrc)
-            rt.ibuf_push(mut parts, 1)
-            rt.ibuf_push(mut parts, expr_nid)
-            continue
-        }
-        if c == 125 && i + 1 < inner_end && ((rt.buf_get_u8(p.src, i + 1) as i64) & 255) == 125 {
-            rt.buf_push_u8(mut lit, 125 as u8)
-            i = i + 2
-            continue
-        }
-        rt.buf_push_u8(mut lit, c as u8)
-        i = i + 1
+  let st = p_start(p)
+  let ln = p_len(p)
+  p.pos = p.pos + 1
+  let inner_start = st + 2
+  let inner_end = st + ln - 1
+  var parts = rt.ibuf_new(16)
+  var lit = rt.buf_new(64)
+  var i = inner_start
+  while i < inner_end {
+    let c = (rt.buf_get_u8(p.src, i) as i64) & 255
+    if c == 92 && i + 1 < inner_end {
+      let esc = (rt.buf_get_u8(p.src, i + 1) as i64) & 255
+      if esc == 110 { rt.buf_push_u8(mut lit, 10 as u8) }
+      else if esc == 114 { rt.buf_push_u8(mut lit, 13 as u8) }
+      else if esc == 116 { rt.buf_push_u8(mut lit, 9 as u8) }
+      else { rt.buf_push_u8(mut lit, esc as u8) }
+      i = i + 2
+      continue
     }
-    if lit.len > 0 {
+    if c == 123 {
+      if i + 1 < inner_end && ((rt.buf_get_u8(p.src, i + 1) as i64) & 255) == 123 {
+        rt.buf_push_u8(mut lit, 123 as u8)
+        i = i + 2
+        continue
+      }
+      if lit.len > 0 {
         let lsid = tok.str_intern_buf(mut a.pool, lit)
         rt.ibuf_push(mut parts, 0)
         rt.ibuf_push(mut parts, lsid)
+        rt.buf_clear(mut lit)
+      }
+      i = i + 1
+      let e_start = i
+      var depth: i64 = 1
+      while i < inner_end && depth > 0 {
+        let ec = (rt.buf_get_u8(p.src, i) as i64) & 255
+        if ec == 123 { depth = depth + 1 }
+        else if ec == 125 { depth = depth - 1 }
+        if depth > 0 { i = i + 1 }
+      }
+      let e_len = i - e_start
+      if i < inner_end { i = i + 1 }
+      var esrc = rt.buf_new(e_len + 2)
+      var j: i64 = 0
+      while j < e_len {
+        let ch = (rt.buf_get_u8(p.src, e_start + j) as i64) & 255
+        if ch == 92 && j + 1 < e_len {
+          let nc = (rt.buf_get_u8(p.src, e_start + j + 1) as i64) & 255
+          if nc == 34 || nc == 92 {
+            rt.buf_push_u8(mut esrc, nc as u8)
+            j = j + 2
+            continue
+          }
+        }
+        rt.buf_push_u8(mut esrc, ch as u8)
+        j = j + 1
+      }
+      var ek = rt.ibuf_new(32)
+      var es = rt.ibuf_new(32)
+      var el = rt.ibuf_new(32)
+      var eln = rt.ibuf_new(32)
+      let _ = tok.lex_all(esrc, mut ek, mut es, mut el, mut eln)
+      var subp = Parser {
+        src: esrc,
+        kinds: ek,
+        starts: es,
+        lens: el,
+        lines: eln,
+        pos: 0,
+        ntok: ek.len,
+        pending_gt: 0,
+        mod_idx: p.mod_idx,
+        mod_prefix: p.mod_prefix,
+        cur_dir: p.cur_dir,
+        entry_dir: p.entry_dir,
+        tparams: rt.ibuf_new(4),
+      }
+      let expr_nid = parse_expr(mut subp, mut a, true)
+      rt.ibuf_free(mut subp.tparams)
+      rt.ibuf_free(mut eln)
+      rt.ibuf_free(mut el)
+      rt.ibuf_free(mut es)
+      rt.ibuf_free(mut ek)
+      rt.buf_free(mut esrc)
+      rt.ibuf_push(mut parts, 1)
+      rt.ibuf_push(mut parts, expr_nid)
+      continue
     }
-    rt.buf_free(mut lit)
-    let pstart = ast.ast_push_list(mut a, parts)
-    let plen = parts.len / 2
-    rt.ibuf_free(mut parts)
-    ast.ast_add_node(mut a, ast.nk_fstr(), pstart, plen, 0, 0, line)
+    if c == 125 && i + 1 < inner_end && ((rt.buf_get_u8(p.src, i + 1) as i64) & 255) == 125 {
+      rt.buf_push_u8(mut lit, 125 as u8)
+      i = i + 2
+      continue
+    }
+    rt.buf_push_u8(mut lit, c as u8)
+    i = i + 1
+  }
+  if lit.len > 0 {
+    let lsid = tok.str_intern_buf(mut a.pool, lit)
+    rt.ibuf_push(mut parts, 0)
+    rt.ibuf_push(mut parts, lsid)
+  }
+  rt.buf_free(mut lit)
+  let pstart = ast.ast_push_list(mut a, parts)
+  let plen = parts.len / 2
+  rt.ibuf_free(mut parts)
+  ast.ast_add_node(mut a, ast.nk_fstr(), pstart, plen, 0, 0, line)
 }
 fn p_has_prefix_cstr(p: ast.StrPool, sid: i64, pfx: Ptr<u8>) -> bool with ffi {
-    let n = tok.str_len(p, sid)
-    let pn = rt.cstr_len(pfx)
-    if n < pn { return false }
-    let sp = tok.str_ptr(p, sid)
-    var i: i64 = 0
-    while i < pn {
-        if sp.read(i) != pfx.read(i) { return false }
-        i = i + 1
-    }
-    true
+  let n = tok.str_len(p, sid)
+  let pn = rt.cstr_len(pfx)
+  if n < pn { return false }
+  let sp = tok.str_ptr(p, sid)
+  var i: i64 = 0
+  while i < pn {
+    if sp.read(i) != pfx.read(i) { return false }
+    i = i + 1
+  }
+  true
 }
 fn p_make_tup_struct_sid(mut a: ast.Ast, enum_sid: i64, var_sid: i64) -> i64 with ffi {
-    var b = rt.buf_new(64)
-    rt.buf_push_str(mut b, "__ZlTup_")
-    tok.buf_push_sid(mut b, a.pool, enum_sid)
-    rt.buf_push_str(mut b, "_")
-    tok.buf_push_sid(mut b, a.pool, var_sid)
-    let sid = tok.str_intern_buf(mut a.pool, b)
-    rt.buf_free(mut b)
-    sid
+  var b = rt.buf_new(64)
+  rt.buf_push_str(mut b, "__ZlTup_")
+  tok.buf_push_sid(mut b, a.pool, enum_sid)
+  rt.buf_push_str(mut b, "_")
+  tok.buf_push_sid(mut b, a.pool, var_sid)
+  let sid = tok.str_intern_buf(mut a.pool, b)
+  rt.buf_free(mut b)
+  sid
 }
 fn p_make_field_sid(mut a: ast.Ast, idx: i64) -> i64 with ffi {
-    var b = rt.buf_new(16)
-    rt.buf_push_str(mut b, "f")
-    rt.buf_push_i64_dec(mut b, idx)
-    let sid = tok.str_intern_buf(mut a.pool, b)
-    rt.buf_free(mut b)
-    sid
+  var b = rt.buf_new(16)
+  rt.buf_push_str(mut b, "f")
+  rt.buf_push_i64_dec(mut b, idx)
+  let sid = tok.str_intern_buf(mut a.pool, b)
+  rt.buf_free(mut b)
+  sid
 }
 fn p_make_static_fn_sid(mut a: ast.Ast, type_sid: i64, meth_sid: i64) -> i64 with ffi {
-    var b = rt.buf_new(64)
-    tok.buf_push_sid(mut b, a.pool, type_sid)
-    rt.buf_push_str(mut b, "__")
-    tok.buf_push_sid(mut b, a.pool, meth_sid)
-    let sid = tok.str_intern_buf(mut a.pool, b)
-    rt.buf_free(mut b)
-    sid
+  var b = rt.buf_new(64)
+  tok.buf_push_sid(mut b, a.pool, type_sid)
+  rt.buf_push_str(mut b, "__")
+  tok.buf_push_sid(mut b, a.pool, meth_sid)
+  let sid = tok.str_intern_buf(mut a.pool, b)
+  rt.buf_free(mut b)
+  sid
 }
 fn p_make_eff_fn_sid(mut a: ast.Ast, eff_sid: i64, op_sid: i64) -> i64 with ffi {
-    var b = rt.buf_new(64)
-    rt.buf_push_str(mut b, "__eff__")
-    tok.buf_push_sid(mut b, a.pool, eff_sid)
-    rt.buf_push_str(mut b, "__")
-    tok.buf_push_sid(mut b, a.pool, op_sid)
-    let sid = tok.str_intern_buf(mut a.pool, b)
-    rt.buf_free(mut b)
-    sid
+  var b = rt.buf_new(64)
+  rt.buf_push_str(mut b, "__eff__")
+  tok.buf_push_sid(mut b, a.pool, eff_sid)
+  rt.buf_push_str(mut b, "__")
+  tok.buf_push_sid(mut b, a.pool, op_sid)
+  let sid = tok.str_intern_buf(mut a.pool, b)
+  rt.buf_free(mut b)
+  sid
 }
 fn build_stream_stage_blk(
-    mut a: ast.Ast,
-    mod_idx: i64,
-    st_kind: RtI64Buf,
-    st_v1: RtI64Buf,
-    st_v2: RtI64Buf,
-    st_body: RtI64Buf,
-    idx: i64,
-    cur_var: i64,
-    acc_name: i64,
-    line: i64,
+  mut a: ast.Ast,
+  mod_idx: i64,
+  st_kind: RtI64Buf,
+  st_v1: RtI64Buf,
+  st_v2: RtI64Buf,
+  st_body: RtI64Buf,
+  idx: i64,
+  cur_var: i64,
+  acc_name: i64,
+  line: i64,
 ) -> i64 with ffi {
-    let kind = rt.ibuf_get(st_kind, idx)
-    let v1 = rt.ibuf_get(st_v1, idx)
-    let v2 = rt.ibuf_get(st_v2, idx)
-    let body = rt.ibuf_get(st_body, idx)
-    let cur_ref = ast.ast_add_node(mut a, ast.nk_var(), cur_var, 0, mod_idx, 0, line)
-    if kind == 1 {
-        let bind_v = ast.ast_add_node(mut a, ast.nk_let(), v1, ast.ty_unknown(), cur_ref, 0, line)
-        var nb = rt.buf_new(32)
-        rt.buf_push_str(mut nb, "__zl_sm_")
-        rt.buf_push_i64_dec(mut nb, idx)
-        let next_var = tok.str_intern_buf(mut a.pool, nb)
-        rt.buf_free(mut nb)
-        let bind_next = ast.ast_add_node(mut a, ast.nk_let(), next_var, ast.ty_unknown(), body, 0, line)
-        let rest = build_stream_stage_blk(mut a, mod_idx, st_kind, st_v1, st_v2, st_body, idx + 1, next_var, acc_name, line)
-        var stmts = rt.ibuf_new(3)
-        rt.ibuf_push(mut stmts, bind_v)
-        rt.ibuf_push(mut stmts, bind_next)
-        rt.ibuf_push(mut stmts, rest)
-        let sstart = ast.ast_push_list(mut a, stmts)
-        rt.ibuf_free(mut stmts)
-        return ast.ast_add_node(mut a, ast.nk_block(), sstart, 3, -1, 0, line)
-    }
-    if kind == 2 {
-        let bind_v = ast.ast_add_node(mut a, ast.nk_let(), v1, ast.ty_unknown(), cur_ref, 0, line)
-        let rest = build_stream_stage_blk(mut a, mod_idx, st_kind, st_v1, st_v2, st_body, idx + 1, cur_var, acc_name, line)
-        let if_n = ast.ast_add_node(mut a, ast.nk_if(), body, rest, -1, 0, line)
-        var stmts = rt.ibuf_new(2)
-        rt.ibuf_push(mut stmts, bind_v)
-        rt.ibuf_push(mut stmts, if_n)
-        let sstart = ast.ast_push_list(mut a, stmts)
-        rt.ibuf_free(mut stmts)
-        return ast.ast_add_node(mut a, ast.nk_block(), sstart, 2, -1, 0, line)
-    }
-    let acc_ref = ast.ast_add_node(mut a, ast.nk_var(), acc_name, 0, mod_idx, 0, line)
-    let bind_acc = ast.ast_add_node(mut a, ast.nk_let(), v1, ast.ty_unknown(), acc_ref, 0, line)
-    let bind_val = ast.ast_add_node(mut a, ast.nk_let(), v2, ast.ty_unknown(), cur_ref, 0, line)
-    let lhs = ast.ast_add_node(mut a, ast.nk_var(), acc_name, 0, mod_idx, 0, line)
-    let asg = ast.ast_add_node(mut a, ast.nk_assign(), lhs, body, 0, ast.aop_eq(), line)
+  let kind = rt.ibuf_get(st_kind, idx)
+  let v1 = rt.ibuf_get(st_v1, idx)
+  let v2 = rt.ibuf_get(st_v2, idx)
+  let body = rt.ibuf_get(st_body, idx)
+  let cur_ref = ast.ast_add_node(mut a, ast.nk_var(), cur_var, 0, mod_idx, 0, line)
+  if kind == 1 {
+    let bind_v = ast.ast_add_node(mut a, ast.nk_let(), v1, ast.ty_unknown(), cur_ref, 0, line)
+    var nb = rt.buf_new(32)
+    rt.buf_push_str(mut nb, "__zl_sm_")
+    rt.buf_push_i64_dec(mut nb, idx)
+    let next_var = tok.str_intern_buf(mut a.pool, nb)
+    rt.buf_free(mut nb)
+    let bind_next = ast.ast_add_node(mut a, ast.nk_let(), next_var, ast.ty_unknown(), body, 0, line)
+    let rest = build_stream_stage_blk(mut a, mod_idx, st_kind, st_v1, st_v2, st_body, idx + 1, next_var, acc_name, line)
     var stmts = rt.ibuf_new(3)
-    rt.ibuf_push(mut stmts, bind_acc)
-    rt.ibuf_push(mut stmts, bind_val)
-    rt.ibuf_push(mut stmts, asg)
+    rt.ibuf_push(mut stmts, bind_v)
+    rt.ibuf_push(mut stmts, bind_next)
+    rt.ibuf_push(mut stmts, rest)
     let sstart = ast.ast_push_list(mut a, stmts)
     rt.ibuf_free(mut stmts)
-    ast.ast_add_node(mut a, ast.nk_block(), sstart, 3, -1, 0, line)
+    return ast.ast_add_node(mut a, ast.nk_block(), sstart, 3, -1, 0, line)
+  }
+  if kind == 2 {
+    let bind_v = ast.ast_add_node(mut a, ast.nk_let(), v1, ast.ty_unknown(), cur_ref, 0, line)
+    let rest = build_stream_stage_blk(mut a, mod_idx, st_kind, st_v1, st_v2, st_body, idx + 1, cur_var, acc_name, line)
+    let if_n = ast.ast_add_node(mut a, ast.nk_if(), body, rest, -1, 0, line)
+    var stmts = rt.ibuf_new(2)
+    rt.ibuf_push(mut stmts, bind_v)
+    rt.ibuf_push(mut stmts, if_n)
+    let sstart = ast.ast_push_list(mut a, stmts)
+    rt.ibuf_free(mut stmts)
+    return ast.ast_add_node(mut a, ast.nk_block(), sstart, 2, -1, 0, line)
+  }
+  let acc_ref = ast.ast_add_node(mut a, ast.nk_var(), acc_name, 0, mod_idx, 0, line)
+  let bind_acc = ast.ast_add_node(mut a, ast.nk_let(), v1, ast.ty_unknown(), acc_ref, 0, line)
+  let bind_val = ast.ast_add_node(mut a, ast.nk_let(), v2, ast.ty_unknown(), cur_ref, 0, line)
+  let lhs = ast.ast_add_node(mut a, ast.nk_var(), acc_name, 0, mod_idx, 0, line)
+  let asg = ast.ast_add_node(mut a, ast.nk_assign(), lhs, body, 0, ast.aop_eq(), line)
+  var stmts = rt.ibuf_new(3)
+  rt.ibuf_push(mut stmts, bind_acc)
+  rt.ibuf_push(mut stmts, bind_val)
+  rt.ibuf_push(mut stmts, asg)
+  let sstart = ast.ast_push_list(mut a, stmts)
+  rt.ibuf_free(mut stmts)
+  ast.ast_add_node(mut a, ast.nk_block(), sstart, 3, -1, 0, line)
 }
 fn parse_match_expr(mut p: Parser, mut a: ast.Ast) -> i64 with ffi {
-    let line = p_line(p)
-    let _ = p_expect(mut p, mut a, tok.tok_kw_match(), "expected 'match'".as_ptr())
-    let scrut = parse_expr(mut p, mut a, false)
-    let _ = p_expect(mut p, mut a, tok.tok_lbrace(), "expected '{' in match".as_ptr())
-    var tmp = rt.ibuf_new(32)
-    var arm_count: i64 = 0
-    while p_kind(p) != tok.tok_rbrace() && p_kind(p) != tok.tok_eof() {
-        var pat_kind = ast.pat_wild()
-        var pat_sid: i64 = 0
-        var pat_aux: i64 = -1
-        var pat_var_sid: i64 = 0
-        var binds = rt.ibuf_new(4)
-        let pk = p_kind(p)
-        if pk == tok.tok_ident() && tok.span_eq_cstr(p.src, p_start(p), p_len(p), "_".as_ptr()) {
+  let line = p_line(p)
+  let _ = p_expect(mut p, mut a, tok.tok_kw_match(), "expected 'match'".as_ptr())
+  let scrut = parse_expr(mut p, mut a, false)
+  let _ = p_expect(mut p, mut a, tok.tok_lbrace(), "expected '{' in match".as_ptr())
+  var tmp = rt.ibuf_new(32)
+  var arm_count: i64 = 0
+  while p_kind(p) != tok.tok_rbrace() && p_kind(p) != tok.tok_eof() {
+    var pat_kind = ast.pat_wild()
+    var pat_sid: i64 = 0
+    var pat_aux: i64 = -1
+    var pat_var_sid: i64 = 0
+    var binds = rt.ibuf_new(4)
+    let pk = p_kind(p)
+    if pk == tok.tok_ident() && tok.span_eq_cstr(p.src, p_start(p), p_len(p), "_".as_ptr()) {
+      p.pos = p.pos + 1
+      pat_kind = ast.pat_wild()
+    } else if pk == tok.tok_minus() && p_peek_kind(p, 1) == tok.tok_int() {
+      p.pos = p.pos + 1
+      let iv = tok.parse_int_span(p.src, p_start(p), p_len(p))
+      p.pos = p.pos + 1
+      pat_kind = ast.pat_int()
+      pat_aux = 0 - iv
+    } else if pk == tok.tok_int() {
+      let iv = tok.parse_int_span(p.src, p_start(p), p_len(p))
+      p.pos = p.pos + 1
+      pat_kind = ast.pat_int()
+      pat_aux = iv
+    } else if pk == tok.tok_kw_true() {
+      p.pos = p.pos + 1
+      pat_kind = ast.pat_bool()
+      pat_aux = 1
+    } else if pk == tok.tok_kw_false() {
+      p.pos = p.pos + 1
+      pat_kind = ast.pat_bool()
+      pat_aux = 0
+    } else if pk == tok.tok_ident() {
+      let first_sid = p_intern_cur(mut p, mut a)
+      if p_eat(mut p, tok.tok_colon_colon()) {
+        let v_sid = p_intern_cur(mut p, mut a)
+        pat_kind = ast.pat_enum()
+        pat_sid = first_sid
+        pat_var_sid = v_sid
+      } else {
+        pat_kind = ast.pat_enum()
+        pat_sid = 0
+        pat_var_sid = first_sid
+      }
+      if p_eat(mut p, tok.tok_lparen()) {
+        while p_kind(p) != tok.tok_rparen() && p_kind(p) != tok.tok_eof() {
+          if p_kind(p) == tok.tok_ident() {
+            rt.ibuf_push(mut binds, p_intern_cur(mut p, mut a))
+          } else {
             p.pos = p.pos + 1
-            pat_kind = ast.pat_wild()
-        } else if pk == tok.tok_minus() && p_peek_kind(p, 1) == tok.tok_int() {
-            p.pos = p.pos + 1
-            let iv = tok.parse_int_span(p.src, p_start(p), p_len(p))
-            p.pos = p.pos + 1
-            pat_kind = ast.pat_int()
-            pat_aux = 0 - iv
-        } else if pk == tok.tok_int() {
-            let iv = tok.parse_int_span(p.src, p_start(p), p_len(p))
-            p.pos = p.pos + 1
-            pat_kind = ast.pat_int()
-            pat_aux = iv
-        } else if pk == tok.tok_kw_true() {
-            p.pos = p.pos + 1
-            pat_kind = ast.pat_bool()
-            pat_aux = 1
-        } else if pk == tok.tok_kw_false() {
-            p.pos = p.pos + 1
-            pat_kind = ast.pat_bool()
-            pat_aux = 0
-        } else if pk == tok.tok_ident() {
-            let first_sid = p_intern_cur(mut p, mut a)
-            if p_eat(mut p, tok.tok_colon_colon()) {
-                let v_sid = p_intern_cur(mut p, mut a)
-                pat_kind = ast.pat_enum()
-                pat_sid = first_sid
-                pat_var_sid = v_sid
-            } else {
-                pat_kind = ast.pat_enum()
-                pat_sid = 0
-                pat_var_sid = first_sid
-            }
-            if p_eat(mut p, tok.tok_lparen()) {
-                while p_kind(p) != tok.tok_rparen() && p_kind(p) != tok.tok_eof() {
-                    if p_kind(p) == tok.tok_ident() {
-                        rt.ibuf_push(mut binds, p_intern_cur(mut p, mut a))
-                    } else {
-                        p.pos = p.pos + 1
-                    }
-                    if !p_eat(mut p, tok.tok_comma()) { break }
-                }
-                let _ = p_expect(mut p, mut a, tok.tok_rparen(), "expected ')' in match pattern".as_ptr())
-                if binds.len == 1 {
-                    pat_aux = rt.ibuf_get(binds, 0)
-                } else if binds.len >= 2 {
-                    pat_aux = tok.str_intern_cstr(mut a.pool, "__zltup".as_ptr())
-                }
-            }
-        } else {
-            ast.ast_err(mut a, p_line(p), "E0105".as_ptr(), "invalid match pattern".as_ptr())
-            p.pos = p.pos + 1
+          }
+          if !p_eat(mut p, tok.tok_comma()) { break }
         }
-        let _ = p_expect(mut p, mut a, tok.tok_fat_arrow(), "expected '=>' in match arm".as_ptr())
-        var arm_body: i64 = -1
-        if p_kind(p) == tok.tok_lbrace() {
-            arm_body = parse_block(mut p, mut a)
-        } else {
-            arm_body = parse_expr(mut p, mut a, true)
+        let _ = p_expect(mut p, mut a, tok.tok_rparen(), "expected ')' in match pattern".as_ptr())
+        if binds.len == 1 {
+          pat_aux = rt.ibuf_get(binds, 0)
+        } else if binds.len >= 2 {
+          pat_aux = tok.str_intern_cstr(mut a.pool, "__zltup".as_ptr())
         }
-        if binds.len >= 2 {
-            let tup_sid = pat_aux
-            var stmts = rt.ibuf_new(binds.len + 1)
-            var bi: i64 = 0
-            while bi < binds.len {
-                let bsid = rt.ibuf_get(binds, bi)
-                let fsid = p_make_field_sid(mut a, bi)
-                let tv = ast.ast_add_node(mut a, ast.nk_var(), tup_sid, 0, p.mod_idx, 0, line)
-                let fe = ast.ast_add_node(mut a, ast.nk_field(), tv, fsid, -1, 0, line)
-                let ls = ast.ast_add_node(mut a, ast.nk_let(), bsid, ast.ty_unknown(), fe, 0, line)
-                rt.ibuf_push(mut stmts, ls)
-                bi = bi + 1
-            }
-            let sstart = ast.ast_push_list(mut a, stmts)
-            let slen = stmts.len
-            rt.ibuf_free(mut stmts)
-            arm_body = ast.ast_add_node(mut a, ast.nk_block(), sstart, slen, arm_body, 0, line)
-        }
-        rt.ibuf_free(mut binds)
-        let _ = p_eat(mut p, tok.tok_comma())
-        rt.ibuf_push(mut tmp, pat_kind)
-        rt.ibuf_push(mut tmp, pat_sid)
-        rt.ibuf_push(mut tmp, pat_var_sid)
-        rt.ibuf_push(mut tmp, pat_aux)
-        rt.ibuf_push(mut tmp, arm_body)
-        arm_count = arm_count + 1
+      }
+    } else {
+      ast.ast_err(mut a, p_line(p), "E0105".as_ptr(), "invalid match pattern".as_ptr())
+      p.pos = p.pos + 1
     }
-    let _ = p_expect(mut p, mut a, tok.tok_rbrace(), "expected '}' after match".as_ptr())
-    let astart = ast.ast_push_list(mut a, tmp)
-    rt.ibuf_free(mut tmp)
-    ast.ast_add_node(mut a, ast.nk_match(), scrut, astart, arm_count, 0, line)
+    let _ = p_expect(mut p, mut a, tok.tok_fat_arrow(), "expected '=>' in match arm".as_ptr())
+    var arm_body: i64 = -1
+    if p_kind(p) == tok.tok_lbrace() {
+      arm_body = parse_block(mut p, mut a)
+    } else {
+      arm_body = parse_expr(mut p, mut a, true)
+    }
+    if binds.len >= 2 {
+      let tup_sid = pat_aux
+      var stmts = rt.ibuf_new(binds.len + 1)
+      var bi: i64 = 0
+      while bi < binds.len {
+        let bsid = rt.ibuf_get(binds, bi)
+        let fsid = p_make_field_sid(mut a, bi)
+        let tv = ast.ast_add_node(mut a, ast.nk_var(), tup_sid, 0, p.mod_idx, 0, line)
+        let fe = ast.ast_add_node(mut a, ast.nk_field(), tv, fsid, -1, 0, line)
+        let ls = ast.ast_add_node(mut a, ast.nk_let(), bsid, ast.ty_unknown(), fe, 0, line)
+        rt.ibuf_push(mut stmts, ls)
+        bi = bi + 1
+      }
+      let sstart = ast.ast_push_list(mut a, stmts)
+      let slen = stmts.len
+      rt.ibuf_free(mut stmts)
+      arm_body = ast.ast_add_node(mut a, ast.nk_block(), sstart, slen, arm_body, 0, line)
+    }
+    rt.ibuf_free(mut binds)
+    let _ = p_eat(mut p, tok.tok_comma())
+    rt.ibuf_push(mut tmp, pat_kind)
+    rt.ibuf_push(mut tmp, pat_sid)
+    rt.ibuf_push(mut tmp, pat_var_sid)
+    rt.ibuf_push(mut tmp, pat_aux)
+    rt.ibuf_push(mut tmp, arm_body)
+    arm_count = arm_count + 1
+  }
+  let _ = p_expect(mut p, mut a, tok.tok_rbrace(), "expected '}' after match".as_ptr())
+  let astart = ast.ast_push_list(mut a, tmp)
+  rt.ibuf_free(mut tmp)
+  ast.ast_add_node(mut a, ast.nk_match(), scrut, astart, arm_count, 0, line)
 }
 fn parse_primary(mut p: Parser, mut a: ast.Ast, allow_struct_lit: bool) -> i64 with ffi {
-    let k = p_kind(p)
-    let line = p_line(p)
-    if k == tok.tok_int() {
-        let val = tok.parse_int_span(p.src, p_start(p), p_len(p))
-        p.pos = p.pos + 1
-        return ast.ast_add_node(mut a, ast.nk_int(), val, 0, 0, 0, line)
+  let k = p_kind(p)
+  let line = p_line(p)
+  if k == tok.tok_int() {
+    let val = tok.parse_int_span(p.src, p_start(p), p_len(p))
+    p.pos = p.pos + 1
+    return ast.ast_add_node(mut a, ast.nk_int(), val, 0, 0, 0, line)
+  }
+  if k == tok.tok_float() {
+    let fsid = p_intern_cur(mut p, mut a)
+    return ast.ast_add_node(mut a, ast.nk_float(), fsid, 0, 0, 0, line)
+  }
+  if k == tok.tok_kw_true() { p.pos = p.pos + 1; return ast.ast_add_node(mut a, ast.nk_bool(), 1, 0, 0, 0, line) }
+  if k == tok.tok_kw_false() {
+    p.pos = p.pos + 1
+    return ast.ast_add_node(mut a, ast.nk_bool(), 0, 0, 0, 0, line)
+  }
+  if k == tok.tok_str() {
+    let st = p_start(p)
+    let ln = p_len(p)
+    p.pos = p.pos + 1
+    let ssid = tok.str_intern_escaped_lit(mut a.pool, p.src, st, ln)
+    return ast.ast_add_node(mut a, ast.nk_str(), ssid, 0, 0, 0, line)
+  }
+  if k == tok.tok_kw_par() || k == tok.tok_kw_gpu() {
+    if p_peek_kind(p, 1) == tok.tok_kw_reduce() {
+      let is_gpu = k == tok.tok_kw_gpu()
+      if is_gpu {
+        a.needs_metal = 1
+        a.needs_std_runtime = 1
+      }
+      p.pos = p.pos + 2
+      let _ = p_expect(mut p, mut a, tok.tok_lparen(), "expected '(' after reduce".as_ptr())
+      let ok = p_kind(p)
+      var red_bop = ast.bop_add()
+      if ok == tok.tok_star() { red_bop = ast.bop_mul() }
+      else if ok == tok.tok_caret() { red_bop = ast.bop_bitxor() }
+      p.pos = p.pos + 1
+      let _ = p_expect(mut p, mut a, tok.tok_comma(), "expected ',' in reduce".as_ptr())
+      let init_e = parse_expr(mut p, mut a, true)
+      let _ = p_expect(mut p, mut a, tok.tok_rparen(), "expected ')' in reduce".as_ptr())
+      let ivar_sid = p_intern_cur(mut p, mut a)
+      let _ = p_expect(mut p, mut a, tok.tok_kw_in(), "expected 'in' in reduce".as_ptr())
+      let lo_e = parse_expr(mut p, mut a, false)
+      var is_incl = false
+      if p_eat(mut p, tok.tok_dot_dot_eq()) { is_incl = true }
+      else { let _ = p_expect(mut p, mut a, tok.tok_dot_dot(), "expected '..' in reduce".as_ptr()) }
+      var hi_e = parse_expr(mut p, mut a, false)
+      if is_incl {
+        let one_n = ast.ast_add_node(mut a, ast.nk_int(), 1, 0, 0, 0, line)
+        hi_e = ast.ast_add_node(mut a, ast.nk_binary(), ast.bop_add(), hi_e, one_n, 0, line)
+      }
+      let body_e = parse_block(mut p, mut a)
+      let acc_sid = tok.str_intern_cstr(mut a.pool, "__zl_red_acc".as_ptr())
+      let acc_let = ast.ast_add_node(mut a, ast.nk_let(), acc_sid, ast.ty_unknown(), init_e, 1, line)
+      let acc_v1 = ast.ast_add_node(mut a, ast.nk_var(), acc_sid, 0, p.mod_idx, 0, line)
+      let acc_v2 = ast.ast_add_node(mut a, ast.nk_var(), acc_sid, 0, p.mod_idx, 0, line)
+      let comb = ast.ast_add_node(mut a, ast.nk_binary(), red_bop, acc_v2, body_e, 0, line)
+      let upd = ast.ast_add_node(mut a, ast.nk_assign(), acc_v1, comb, ast.aop_eq(), 0, line)
+      var llist = rt.ibuf_new(2)
+      rt.ibuf_push(mut llist, upd)
+      let lstart = ast.ast_push_list(mut a, llist)
+      rt.ibuf_free(mut llist)
+      let lblk = ast.ast_add_node(mut a, ast.nk_block(), lstart, 1, -1, 0, line)
+      let loop_n = ast.ast_add_node(mut a, ast.nk_for(), ivar_sid, lo_e, hi_e, lblk, line)
+      var stmts = rt.ibuf_new(4)
+      if is_gpu {
+        let gs_sid = tok.str_intern_cstr(mut a.pool, "gpu_sync".as_ptr())
+        let gsc = ast.ast_add_node(mut a, ast.nk_call(), gs_sid, a.list_items.len, 0, ast.ck_unresolved(), line)
+        let gss = ast.ast_add_node(mut a, ast.nk_expr_stmt(), gsc, 0, 0, 0, line)
+        rt.ibuf_push(mut stmts, gss)
+      }
+      rt.ibuf_push(mut stmts, acc_let)
+      rt.ibuf_push(mut stmts, loop_n)
+      let sstart = ast.ast_push_list(mut a, stmts)
+      let slen = stmts.len
+      rt.ibuf_free(mut stmts)
+      let tail_v = ast.ast_add_node(mut a, ast.nk_var(), acc_sid, 0, p.mod_idx, 0, line)
+      return ast.ast_add_node(mut a, ast.nk_block(), sstart, slen, tail_v, 0, line)
     }
-    if k == tok.tok_float() {
-        let fsid = p_intern_cur(mut p, mut a)
-        return ast.ast_add_node(mut a, ast.nk_float(), fsid, 0, 0, 0, line)
-    }
-    if k == tok.tok_kw_true() {
-        p.pos = p.pos + 1
-        return ast.ast_add_node(mut a, ast.nk_bool(), 1, 0, 0, 0, line)
-    }
-    if k == tok.tok_kw_false() {
-        p.pos = p.pos + 1
-        return ast.ast_add_node(mut a, ast.nk_bool(), 0, 0, 0, 0, line)
-    }
-    if k == tok.tok_str() {
-        let st = p_start(p)
-        let ln = p_len(p)
-        p.pos = p.pos + 1
-        let ssid = tok.str_intern_escaped_lit(mut a.pool, p.src, st, ln)
-        return ast.ast_add_node(mut a, ast.nk_str(), ssid, 0, 0, 0, line)
-    }
-    if k == tok.tok_kw_par() || k == tok.tok_kw_gpu() {
-        if p_peek_kind(p, 1) == tok.tok_kw_reduce() {
-            let is_gpu = k == tok.tok_kw_gpu()
-            if is_gpu {
-                a.needs_metal = 1
-                a.needs_std_runtime = 1
-            }
-            p.pos = p.pos + 2
-            let _ = p_expect(mut p, mut a, tok.tok_lparen(), "expected '(' after reduce".as_ptr())
-            let ok = p_kind(p)
-            var red_bop = ast.bop_add()
-            if ok == tok.tok_star() { red_bop = ast.bop_mul() }
-            else if ok == tok.tok_caret() { red_bop = ast.bop_bitxor() }
-            p.pos = p.pos + 1
-            let _ = p_expect(mut p, mut a, tok.tok_comma(), "expected ',' in reduce".as_ptr())
-            let init_e = parse_expr(mut p, mut a, true)
-            let _ = p_expect(mut p, mut a, tok.tok_rparen(), "expected ')' in reduce".as_ptr())
-            let ivar_sid = p_intern_cur(mut p, mut a)
-            let _ = p_expect(mut p, mut a, tok.tok_kw_in(), "expected 'in' in reduce".as_ptr())
-            let lo_e = parse_expr(mut p, mut a, false)
-            var is_incl = false
-            if p_eat(mut p, tok.tok_dot_dot_eq()) { is_incl = true }
-            else { let _ = p_expect(mut p, mut a, tok.tok_dot_dot(), "expected '..' in reduce".as_ptr()) }
-            var hi_e = parse_expr(mut p, mut a, false)
-            if is_incl {
-                let one_n = ast.ast_add_node(mut a, ast.nk_int(), 1, 0, 0, 0, line)
-                hi_e = ast.ast_add_node(mut a, ast.nk_binary(), ast.bop_add(), hi_e, one_n, 0, line)
-            }
-            let body_e = parse_block(mut p, mut a)
-            let acc_sid = tok.str_intern_cstr(mut a.pool, "__zl_red_acc".as_ptr())
-            let acc_let = ast.ast_add_node(mut a, ast.nk_let(), acc_sid, ast.ty_unknown(), init_e, 1, line)
-            let acc_v1 = ast.ast_add_node(mut a, ast.nk_var(), acc_sid, 0, p.mod_idx, 0, line)
-            let acc_v2 = ast.ast_add_node(mut a, ast.nk_var(), acc_sid, 0, p.mod_idx, 0, line)
-            let comb = ast.ast_add_node(mut a, ast.nk_binary(), red_bop, acc_v2, body_e, 0, line)
-            let upd = ast.ast_add_node(mut a, ast.nk_assign(), acc_v1, comb, ast.aop_eq(), 0, line)
-            var llist = rt.ibuf_new(2)
-            rt.ibuf_push(mut llist, upd)
-            let lstart = ast.ast_push_list(mut a, llist)
-            rt.ibuf_free(mut llist)
-            let lblk = ast.ast_add_node(mut a, ast.nk_block(), lstart, 1, -1, 0, line)
-            let loop_n = ast.ast_add_node(mut a, ast.nk_for(), ivar_sid, lo_e, hi_e, lblk, line)
-            var stmts = rt.ibuf_new(4)
-            if is_gpu {
-                let gs_sid = tok.str_intern_cstr(mut a.pool, "gpu_sync".as_ptr())
-                let gsc = ast.ast_add_node(mut a, ast.nk_call(), gs_sid, a.list_items.len, 0, ast.ck_unresolved(), line)
-                let gss = ast.ast_add_node(mut a, ast.nk_expr_stmt(), gsc, 0, 0, 0, line)
-                rt.ibuf_push(mut stmts, gss)
-            }
-            rt.ibuf_push(mut stmts, acc_let)
-            rt.ibuf_push(mut stmts, loop_n)
-            let sstart = ast.ast_push_list(mut a, stmts)
-            let slen = stmts.len
-            rt.ibuf_free(mut stmts)
-            let tail_v = ast.ast_add_node(mut a, ast.nk_var(), acc_sid, 0, p.mod_idx, 0, line)
-            return ast.ast_add_node(mut a, ast.nk_block(), sstart, slen, tail_v, 0, line)
-        }
-    }
-    if k == tok.tok_fstr() {
-        return parse_fstr_expr(mut p, mut a, line)
-    }
-    if k == tok.tok_kw_perform() {
-        p.pos = p.pos + 1
-        let eff_sid = p_intern_cur(mut p, mut a)
-        let _ = p_expect(mut p, mut a, tok.tok_colon_colon(), "expected '::' after effect name".as_ptr())
+  }
+  if k == tok.tok_fstr() { return parse_fstr_expr(mut p, mut a, line) }
+  if k == tok.tok_kw_perform() {
+    p.pos = p.pos + 1
+    let eff_sid = p_intern_cur(mut p, mut a)
+    let _ = p_expect(mut p, mut a, tok.tok_colon_colon(), "expected '::' after effect name".as_ptr())
+    let op_sid = p_intern_cur(mut p, mut a)
+    let fn_sid = p_make_eff_fn_sid(mut a, eff_sid, op_sid)
+    let astart = parse_call_args(mut p, mut a)
+    let alen = parse_call_args_count(a, astart)
+    return ast.ast_add_node(mut a, ast.nk_call(), fn_sid, astart, alen, ast.ck_unresolved(), line)
+  }
+  if k == tok.tok_kw_handle() {
+    p.pos = p.pos + 1
+    let hblk = parse_block(mut p, mut a)
+    var arms = rt.ibuf_new(12)
+    while p_eat(mut p, tok.tok_kw_with()) {
+      let eff_sid = p_intern_cur(mut p, mut a)
+      let _ = p_expect(mut p, mut a, tok.tok_lbrace(), "expected '{' after handle with effect".as_ptr())
+      while p_kind(p) != tok.tok_rbrace() && p_kind(p) != tok.tok_eof() {
         let op_sid = p_intern_cur(mut p, mut a)
         let fn_sid = p_make_eff_fn_sid(mut a, eff_sid, op_sid)
-        let astart = parse_call_args(mut p, mut a)
-        let alen = parse_call_args_count(a, astart)
-        return ast.ast_add_node(mut a, ast.nk_call(), fn_sid, astart, alen, ast.ck_unresolved(), line)
+        var psid: i64 = 0
+        let _ = p_expect(mut p, mut a, tok.tok_lparen(), "expected '(' in effect handler arm".as_ptr())
+        if p_kind(p) != tok.tok_rparen() && p_kind(p) != tok.tok_eof() {
+          psid = p_intern_cur(mut p, mut a)
+          while p_eat(mut p, tok.tok_comma()) && p_kind(p) != tok.tok_rparen() { p.pos = p.pos + 1 }
+        }
+        let _ = p_expect(mut p, mut a, tok.tok_rparen(), "expected ')' in effect handler arm".as_ptr())
+        let _ = p_expect(mut p, mut a, tok.tok_fat_arrow(), "expected '=>' in effect handler arm".as_ptr())
+        let hbody = parse_expr(mut p, mut a, true)
+        rt.ibuf_push(mut arms, fn_sid)
+        rt.ibuf_push(mut arms, psid)
+        rt.ibuf_push(mut arms, hbody)
+        let _ = p_eat(mut p, tok.tok_comma())
+      }
+      let _ = p_expect(mut p, mut a, tok.tok_rbrace(), "expected '}' after effect handler arms".as_ptr())
     }
-    if k == tok.tok_kw_handle() {
-        p.pos = p.pos + 1
-        let hblk = parse_block(mut p, mut a)
-        var arms = rt.ibuf_new(12)
-        while p_eat(mut p, tok.tok_kw_with()) {
-            let eff_sid = p_intern_cur(mut p, mut a)
-            let _ = p_expect(mut p, mut a, tok.tok_lbrace(), "expected '{' after handle with effect".as_ptr())
-            while p_kind(p) != tok.tok_rbrace() && p_kind(p) != tok.tok_eof() {
-                let op_sid = p_intern_cur(mut p, mut a)
-                let fn_sid = p_make_eff_fn_sid(mut a, eff_sid, op_sid)
-                var psid: i64 = 0
-                let _ = p_expect(mut p, mut a, tok.tok_lparen(), "expected '(' in effect handler arm".as_ptr())
-                if p_kind(p) != tok.tok_rparen() && p_kind(p) != tok.tok_eof() {
-                    psid = p_intern_cur(mut p, mut a)
-                    while p_eat(mut p, tok.tok_comma()) && p_kind(p) != tok.tok_rparen() {
-                        p.pos = p.pos + 1
-                    }
-                }
-                let _ = p_expect(mut p, mut a, tok.tok_rparen(), "expected ')' in effect handler arm".as_ptr())
-                let _ = p_expect(mut p, mut a, tok.tok_fat_arrow(), "expected '=>' in effect handler arm".as_ptr())
-                let hbody = parse_expr(mut p, mut a, true)
-                rt.ibuf_push(mut arms, fn_sid)
-                rt.ibuf_push(mut arms, psid)
-                rt.ibuf_push(mut arms, hbody)
-                let _ = p_eat(mut p, tok.tok_comma())
-            }
-            let _ = p_expect(mut p, mut a, tok.tok_rbrace(), "expected '}' after effect handler arms".as_ptr())
-        }
-        let arms_start = ast.ast_push_list(mut a, arms)
-        let arms_count = arms.len / 3
-        rt.ibuf_free(mut arms)
-        return ast.ast_add_node(mut a, ast.nk_handle(), hblk, arms_start, arms_count, 0, line)
-    }
-    if k == tok.tok_lparen() {
-        p.pos = p.pos + 1
-        let inner = parse_expr(mut p, mut a, true)
-        var is_range = false
-        var hi: i64 = -1
-        if p_eat(mut p, tok.tok_dot_dot()) {
-            is_range = true
-            hi = parse_expr(mut p, mut a, true)
-        } else if p_eat(mut p, tok.tok_dot_dot_eq()) {
-            is_range = true
-            let raw_hi = parse_expr(mut p, mut a, true)
-            let one = ast.ast_add_node(mut a, ast.nk_int(), 1, 0, 0, 0, line)
-            hi = ast.ast_add_node(mut a, ast.nk_binary(), ast.bop_add(), raw_hi, one, 0, line)
-        }
-        let _ = p_expect(mut p, mut a, tok.tok_rparen(), "expected ')'".as_ptr())
-        if is_range {
-            var st_kind = rt.ibuf_new(8)
-            var st_v1 = rt.ibuf_new(8)
-            var st_v2 = rt.ibuf_new(8)
-            var st_body = rt.ibuf_new(8)
-            var fold_init: i64 = -1
-            var has_fold = false
-            while p_kind(p) == tok.tok_dot() {
-                let mst = p_start_at(p, p.pos + 1)
-                let mln = p_len_at(p, p.pos + 1)
-                let is_map = tok.span_eq_cstr(p.src, mst, mln, "map".as_ptr())
-                let is_filter = tok.span_eq_cstr(p.src, mst, mln, "filter".as_ptr())
-                let is_fold = tok.span_eq_cstr(p.src, mst, mln, "fold".as_ptr())
-                if !is_map && !is_filter && !is_fold {
-                    break
-                }
-                p.pos = p.pos + 2
-                let _ = p_expect(mut p, mut a, tok.tok_lparen(), "expected '(' after stream op".as_ptr())
-                if is_map || is_filter {
-                    let _ = p_expect(mut p, mut a, tok.tok_pipe(), "expected '|' in closure".as_ptr())
-                    let vsid = p_intern_cur(mut p, mut a)
-                    let _ = p_expect(mut p, mut a, tok.tok_pipe(), "expected '|' after closure param".as_ptr())
-                    let b = parse_expr(mut p, mut a, true)
-                    let _ = p_expect(mut p, mut a, tok.tok_rparen(), "expected ')' after stream op".as_ptr())
-                    rt.ibuf_push(mut st_kind, if is_map { 1 } else { 2 })
-                    rt.ibuf_push(mut st_v1, vsid)
-                    rt.ibuf_push(mut st_v2, 0)
-                    rt.ibuf_push(mut st_body, b)
-                } else {
-                    fold_init = parse_expr(mut p, mut a, true)
-                    let _ = p_expect(mut p, mut a, tok.tok_comma(), "expected ',' in fold".as_ptr())
-                    let _ = p_expect(mut p, mut a, tok.tok_pipe(), "expected '|' in fold closure".as_ptr())
-                    let acc_sid = p_intern_cur(mut p, mut a)
-                    let _ = p_expect(mut p, mut a, tok.tok_comma(), "expected ',' in fold params".as_ptr())
-                    let val_sid = p_intern_cur(mut p, mut a)
-                    let _ = p_expect(mut p, mut a, tok.tok_pipe(), "expected '|' after fold params".as_ptr())
-                    let b = parse_expr(mut p, mut a, true)
-                    let _ = p_expect(mut p, mut a, tok.tok_rparen(), "expected ')' after fold".as_ptr())
-                    rt.ibuf_push(mut st_kind, 3)
-                    rt.ibuf_push(mut st_v1, acc_sid)
-                    rt.ibuf_push(mut st_v2, val_sid)
-                    rt.ibuf_push(mut st_body, b)
-                    has_fold = true
-                    break
-                }
-            }
-            if has_fold {
-                let acc_name = tok.str_intern_cstr(mut a.pool, "__zl_facc".as_ptr())
-                let idx_name = tok.str_intern_cstr(mut a.pool, "__zl_fi".as_ptr())
-                let acc_let = ast.ast_add_node(mut a, ast.nk_let(), acc_name, ast.ty_i64(), fold_init, 1, line)
-                let body_blk = build_stream_stage_blk(mut a, p.mod_idx, st_kind, st_v1, st_v2, st_body, 0, idx_name, acc_name, line)
-                let loop_n = ast.ast_add_node(mut a, ast.nk_for(), idx_name, inner, hi, body_blk, line)
-                var top_stmts = rt.ibuf_new(2)
-                rt.ibuf_push(mut top_stmts, acc_let)
-                rt.ibuf_push(mut top_stmts, loop_n)
-                let tstart = ast.ast_push_list(mut a, top_stmts)
-                rt.ibuf_free(mut top_stmts)
-                rt.ibuf_free(mut st_kind)
-                rt.ibuf_free(mut st_v1)
-                rt.ibuf_free(mut st_v2)
-                rt.ibuf_free(mut st_body)
-                let tail_v = ast.ast_add_node(mut a, ast.nk_var(), acc_name, 0, p.mod_idx, 0, line)
-                return ast.ast_add_node(mut a, ast.nk_block(), tstart, 2, tail_v, 0, line)
-            }
-            rt.ibuf_free(mut st_kind)
-            rt.ibuf_free(mut st_v1)
-            rt.ibuf_free(mut st_v2)
-            rt.ibuf_free(mut st_body)
-        }
-        return inner
-    }
-    if k == tok.tok_lbrace() {
-        return parse_block(mut p, mut a)
-    }
-    if k == tok.tok_kw_if() {
-        return parse_if_expr(mut p, mut a)
-    }
-    if k == tok.tok_kw_match() {
-        return parse_match_expr(mut p, mut a)
-    }
-    if k == tok.tok_ident() {
-        let st = p_start(p)
-        let ln = p_len(p)
-        let is_ptr = tok.span_eq_cstr(p.src, st, ln, "Ptr".as_ptr())
-        let is_mptr = tok.span_eq_cstr(p.src, st, ln, "MutPtr".as_ptr())
-        if (is_ptr || is_mptr) && p_peek_kind(p, 1) == tok.tok_lt() {
-            p.pos = p.pos + 2
-            let inner = parse_type(mut p, mut a)
-            let _ = p_expect_gt(mut p, mut a, "expected '>' in Ptr<T>".as_ptr())
-            let ptr_ty = ast.ast_intern_ptr(mut a, inner, is_mptr)
-            return parse_ptr_static_after_type(mut p, mut a, ptr_ty, line)
-        }
-        let is_vec = tok.span_eq_cstr(p.src, st, ln, "Vec".as_ptr())
-        if is_vec && p_peek_kind(p, 1) == tok.tok_lt() {
-            p.pos = p.pos + 2
-            let inner = parse_type(mut p, mut a)
-            let _ = p_expect_gt(mut p, mut a, "expected '>' in Vec<T>".as_ptr())
-            let vty = ast.ast_intern_vec(mut a, inner)
-            return parse_container_static(mut p, mut a, vty, false, line)
-        }
-        let is_map = tok.span_eq_cstr(p.src, st, ln, "Map".as_ptr())
-        if is_map && p_peek_kind(p, 1) == tok.tok_lt() {
-            p.pos = p.pos + 2
-            let kty = parse_type(mut p, mut a)
-            let _ = p_expect(mut p, mut a, tok.tok_comma(), "expected ',' in Map<K, V>".as_ptr())
-            let vty = parse_type(mut p, mut a)
-            let _ = p_expect_gt(mut p, mut a, "expected '>' in Map<K, V>".as_ptr())
-            let mty = ast.ast_intern_map(mut a, kty, vty)
-            return parse_container_static(mut p, mut a, mty, true, line)
-        }
-        let name_sid = p_intern_cur(mut p, mut a)
-        if tok.str_eq_cstr(a.pool, name_sid, "None".as_ptr()) && p_kind(p) != tok.tok_lparen() {
-            let opt_sid = tok.str_intern_cstr(mut a.pool, "Option".as_ptr())
-            return ast.ast_add_node(mut a, ast.nk_enum_val(), opt_sid, name_sid, -1, -1, line)
-        }
-        if tok.str_eq_cstr(a.pool, name_sid, "Some".as_ptr()) && p_kind(p) == tok.tok_lparen() {
-            let _ = p_eat(mut p, tok.tok_lparen())
-            let pay = parse_expr(mut p, mut a, true)
-            let _ = p_expect(mut p, mut a, tok.tok_rparen(), "expected ')' after Some(...)".as_ptr())
-            let opt_sid = tok.str_intern_cstr(mut a.pool, "Option".as_ptr())
-            return ast.ast_add_node(mut a, ast.nk_enum_val(), opt_sid, name_sid, pay, -1, line)
-        }
-        if (tok.str_eq_cstr(a.pool, name_sid, "Ok".as_ptr()) || tok.str_eq_cstr(a.pool, name_sid, "Err".as_ptr())) && p_kind(p) == tok.tok_lparen() {
-            let _ = p_eat(mut p, tok.tok_lparen())
-            let pay = parse_expr(mut p, mut a, true)
-            let _ = p_expect(mut p, mut a, tok.tok_rparen(), "expected ')' after Ok/Err(...)".as_ptr())
-            let res_sid = tok.str_intern_cstr(mut a.pool, "Result".as_ptr())
-            return ast.ast_add_node(mut a, ast.nk_enum_val(), res_sid, name_sid, pay, -1, line)
-        }
-        if p_eat(mut p, tok.tok_colon_colon()) {
-            let var_sid = p_intern_cur(mut p, mut a)
-            if tok.str_eq_cstr(a.pool, name_sid, "Ord".as_ptr()) && tok.str_eq_cstr(a.pool, var_sid, "cmp".as_ptr()) {
-                let astart = parse_call_args(mut p, mut a)
-                let alen = parse_call_args_count(a, astart)
-                let nid = ast.ast_add_node(mut a, ast.nk_call(), var_sid, astart, alen, ast.ck_ord_cmp(), line)
-                return nid
-            }
-            if ast.ast_find_struct(a, name_sid) >= 0 && ast.ast_find_enum(a, name_sid) < 0 {
-                let astart = parse_call_args(mut p, mut a)
-                let alen = parse_call_args_count(a, astart)
-                let fn_sid = p_make_static_fn_sid(mut a, name_sid, var_sid)
-                return ast.ast_add_node(mut a, ast.nk_call(), fn_sid, astart, alen, ast.ck_unresolved(), line)
-            }
-            var payload: i64 = -1
-            if p_kind(p) == tok.tok_lparen() {
-                let astart = parse_call_args(mut p, mut a)
-                let alen = parse_call_args_count(a, astart)
-                if alen == 1 {
-                    payload = rt.ibuf_get(a.list_items, astart + 1)
-                } else if alen >= 2 {
-                    let tup_sid = p_make_tup_struct_sid(mut a, name_sid, var_sid)
-                    var fl = rt.ibuf_new(alen * 2)
-                    var ai: i64 = 0
-                    while ai < alen {
-                        let fsid = p_make_field_sid(mut a, ai)
-                        rt.ibuf_push(mut fl, fsid)
-                        rt.ibuf_push(mut fl, rt.ibuf_get(a.list_items, astart + ai * 2 + 1))
-                        ai = ai + 1
-                    }
-                    let fstart = ast.ast_push_list(mut a, fl)
-                    rt.ibuf_free(mut fl)
-                    payload = ast.ast_add_node(mut a, ast.nk_struct_lit(), tup_sid, fstart, alen, 0, line)
-                }
-            }
-            return ast.ast_add_node(mut a, ast.nk_enum_val(), name_sid, var_sid, payload, -1, line)
-        }
-        if looks_like_turbofish(p) {
-            var targs = rt.ibuf_new(4)
-            parse_type_arg_list(mut p, mut a, mut targs)
-            if allow_struct_lit && p_kind(p) == tok.tok_lbrace() {
-                let nid = parse_struct_lit(mut p, mut a, name_sid, line)
-                let _ = ast.ast_record_generic_ty_ref(mut a, name_sid, targs, false)
-                ast.ast_set_node_targs(mut a, nid, targs)
-                rt.ibuf_free(mut targs)
-                return nid
-            }
-            if p_kind(p) == tok.tok_lparen() {
-                let astart = parse_call_args(mut p, mut a)
-                let alen = parse_call_args_count(a, astart)
-                let nid = ast.ast_add_node(mut a, ast.nk_call(), name_sid, astart, alen, ast.ck_unresolved(), line)
-                ast.ast_set_node_targs(mut a, nid, targs)
-                rt.ibuf_free(mut targs)
-                return nid
-            }
-            if p_eat(mut p, tok.tok_colon_colon()) {
-                let var_sid = p_intern_cur(mut p, mut a)
-                var payload: i64 = -1
-                if p_eat(mut p, tok.tok_lparen()) {
-                    if p_kind(p) != tok.tok_rparen() && p_kind(p) != tok.tok_eof() {
-                        payload = parse_expr(mut p, mut a, true)
-                    }
-                    let _ = p_expect(mut p, mut a, tok.tok_rparen(), "expected ')'".as_ptr())
-                }
-                let _ = ast.ast_record_generic_ty_ref(mut a, name_sid, targs, true)
-                let nid = ast.ast_add_node(mut a, ast.nk_enum_val(), name_sid, var_sid, payload, -1, line)
-                ast.ast_set_node_targs(mut a, nid, targs)
-                rt.ibuf_free(mut targs)
-                return nid
-            }
-            rt.ibuf_free(mut targs)
-        }
-        if allow_struct_lit && p_kind(p) == tok.tok_lbrace() {
-            return parse_struct_lit(mut p, mut a, name_sid, line)
-        }
-        if p_kind(p) == tok.tok_lparen() {
-            let astart = parse_call_args(mut p, mut a)
-            let alen = parse_call_args_count(a, astart)
-            return ast.ast_add_node(mut a, ast.nk_call(), name_sid, astart, alen, ast.ck_unresolved(), line)
-        }
-        return ast.ast_add_node(mut a, ast.nk_var(), name_sid, 0, p.mod_idx, 0, line)
-    }
-    ast.ast_err(mut a, line, "E0103".as_ptr(), "unexpected token in expression".as_ptr())
+    let arms_start = ast.ast_push_list(mut a, arms)
+    let arms_count = arms.len / 3
+    rt.ibuf_free(mut arms)
+    return ast.ast_add_node(mut a, ast.nk_handle(), hblk, arms_start, arms_count, 0, line)
+  }
+  if k == tok.tok_lparen() {
     p.pos = p.pos + 1
-    ast.ast_add_node(mut a, ast.nk_int(), 0, 0, 0, 0, line)
-}
-fn parse_postfix(mut p: Parser, mut a: ast.Ast, allow_struct_lit: bool) -> i64 with ffi {
-    var expr = parse_primary(mut p, mut a, allow_struct_lit)
-    while true {
-        let line = p_line(p)
-        if p_eat(mut p, tok.tok_dot()) {
-            let field_sid = p_intern_cur(mut p, mut a)
-            if looks_like_turbofish(p) {
-                var targs = rt.ibuf_new(4)
-                parse_type_arg_list(mut p, mut a, mut targs)
-                if p_kind(p) == tok.tok_lparen() {
-                    let astart = parse_call_args(mut p, mut a)
-                    let alen = parse_call_args_count(a, astart)
-                    expr = ast.ast_add_node(mut a, ast.nk_method_call(), expr, field_sid, astart, alen, line)
-                    ast.ast_set_node_targs(mut a, expr, targs)
-                }
-                rt.ibuf_free(mut targs)
-                continue
-            }
-            if p_kind(p) == tok.tok_lparen() {
-                let astart = parse_call_args(mut p, mut a)
-                let alen = parse_call_args_count(a, astart)
-                expr = ast.ast_add_node(mut a, ast.nk_method_call(), expr, field_sid, astart, alen, line)
-            } else {
-                expr = ast.ast_add_node(mut a, ast.nk_field(), expr, field_sid, -1, 0, line)
-            }
-            continue
-        }
-        if p_eat(mut p, tok.tok_lbracket()) {
-            let idx_or_lo = parse_expr(mut p, mut a, true)
-            if p_eat(mut p, tok.tok_dot_dot()) {
-                let hi = parse_expr(mut p, mut a, true)
-                let _ = p_expect(mut p, mut a, tok.tok_rbracket(), "expected ']' after slice".as_ptr())
-                expr = ast.ast_add_node(mut a, ast.nk_slice(), expr, idx_or_lo, hi, 0, line)
-            } else if p_eat(mut p, tok.tok_comma()) {
-                let idx1 = parse_expr(mut p, mut a, true)
-                let _ = p_expect(mut p, mut a, tok.tok_rbracket(), "expected ']' after 2D index".as_ptr())
-                expr = ast.ast_add_node(mut a, ast.nk_index(), expr, idx_or_lo, idx1, 1, line)
-            } else {
-                let _ = p_expect(mut p, mut a, tok.tok_rbracket(), "expected ']' after index".as_ptr())
-                expr = ast.ast_add_node(mut a, ast.nk_index(), expr, idx_or_lo, 0, 0, line)
-            }
-            continue
-        }
-        if p_eat(mut p, tok.tok_kw_as()) {
-            let ty = parse_type(mut p, mut a)
-            expr = ast.ast_add_node(mut a, ast.nk_cast(), expr, ty, 0, 0, line)
-            continue
-        }
-        if p_eat(mut p, tok.tok_question()) {
-            expr = ast.ast_add_node(mut a, ast.nk_try(), expr, 0, 0, 0, line)
-            continue
-        }
-        break
-    }
-    expr
-}
-fn parse_unary(mut p: Parser, mut a: ast.Ast, allow_struct_lit: bool) -> i64 with ffi {
-    let k = p_kind(p)
-    let line = p_line(p)
-    if k == tok.tok_minus() {
-        p.pos = p.pos + 1
-        let op = parse_unary(mut p, mut a, allow_struct_lit)
-        return ast.ast_add_node(mut a, ast.nk_unary(), ast.uop_neg(), op, 0, 0, line)
-    }
-    if k == tok.tok_bang() {
-        p.pos = p.pos + 1
-        let op = parse_unary(mut p, mut a, allow_struct_lit)
-        return ast.ast_add_node(mut a, ast.nk_unary(), ast.uop_not(), op, 0, 0, line)
-    }
-    if k == tok.tok_tilde() {
-        p.pos = p.pos + 1
-        let op = parse_unary(mut p, mut a, allow_struct_lit)
-        return ast.ast_add_node(mut a, ast.nk_unary(), ast.uop_bitnot(), op, 0, 0, line)
-    }
-    parse_postfix(mut p, mut a, allow_struct_lit)
-}
-fn bin_prec(k: i64) -> i64 {
-    if k == tok.tok_pipe_pipe() { return 1 }
-    if k == tok.tok_amp_amp() { return 2 }
-    if k == tok.tok_pipe() { return 3 }
-    if k == tok.tok_caret() { return 4 }
-    if k == tok.tok_amp() { return 5 }
-    if k == tok.tok_eq_eq() || k == tok.tok_bang_eq() { return 6 }
-    if k == tok.tok_lt() || k == tok.tok_le() || k == tok.tok_gt() || k == tok.tok_ge() { return 7 }
-    if k == tok.tok_shl() || k == tok.tok_shr() { return 8 }
-    if k == tok.tok_plus() || k == tok.tok_minus() { return 9 }
-    if k == tok.tok_star() || k == tok.tok_slash() || k == tok.tok_percent() { return 10 }
-    -1
-}
-fn bin_op_code(k: i64) -> i64 {
-    if k == tok.tok_plus() { return ast.bop_add() }
-    if k == tok.tok_minus() { return ast.bop_sub() }
-    if k == tok.tok_star() { return ast.bop_mul() }
-    if k == tok.tok_slash() { return ast.bop_div() }
-    if k == tok.tok_percent() { return ast.bop_mod() }
-    if k == tok.tok_eq_eq() { return ast.bop_eq() }
-    if k == tok.tok_bang_eq() { return ast.bop_ne() }
-    if k == tok.tok_lt() { return ast.bop_lt() }
-    if k == tok.tok_le() { return ast.bop_le() }
-    if k == tok.tok_gt() { return ast.bop_gt() }
-    if k == tok.tok_ge() { return ast.bop_ge() }
-    if k == tok.tok_amp_amp() { return ast.bop_and() }
-    if k == tok.tok_pipe_pipe() { return ast.bop_or() }
-    if k == tok.tok_amp() { return ast.bop_bitand() }
-    if k == tok.tok_pipe() { return ast.bop_bitor() }
-    if k == tok.tok_caret() { return ast.bop_bitxor() }
-    if k == tok.tok_shl() { return ast.bop_shl() }
-    if k == tok.tok_shr() { return ast.bop_shr() }
-    0
-}
-fn parse_bin_rhs(mut p: Parser, mut a: ast.Ast, min_prec: i64, lhs_in: i64, allow_struct_lit: bool) -> i64 with ffi {
-    var lhs = lhs_in
-    while true {
-        let k = p_kind(p)
-        let prec = bin_prec(k)
-        if prec < min_prec {
-            return lhs
-        }
-        let line = p_line(p)
-        p.pos = p.pos + 1
-        var rhs = parse_unary(mut p, mut a, allow_struct_lit)
-        let next_prec = bin_prec(p_kind(p))
-        if next_prec > prec {
-            rhs = parse_bin_rhs(mut p, mut a, prec + 1, rhs, allow_struct_lit)
-        }
-        lhs = ast.ast_add_node(mut a, ast.nk_binary(), bin_op_code(k), lhs, rhs, 0, line)
-    }
-    lhs
-}
-fn parse_expr(mut p: Parser, mut a: ast.Ast, allow_struct_lit: bool) -> i64 with ffi {
-    let lhs = parse_unary(mut p, mut a, allow_struct_lit)
-    parse_bin_rhs(mut p, mut a, 1, lhs, allow_struct_lit)
-}
-fn parse_block(mut p: Parser, mut a: ast.Ast) -> i64 with ffi {
-    let line = p_line(p)
-    let _ = p_expect(mut p, mut a, tok.tok_lbrace(), "expected '{'".as_ptr())
-    var stmts = rt.ibuf_new(16)
-    var tail: i64 = -1
-    while !is_stmt_end_or_rbrace(p_kind(p)) {
-        while p_eat(mut p, tok.tok_semi()) {}
-        if is_stmt_end_or_rbrace(p_kind(p)) { break }
-        let sline = p_line(p)
-        let k = p_kind(p)
-        if k == tok.tok_kw_let() || k == tok.tok_kw_var() {
-            let is_var: i64 = if k == tok.tok_kw_var() { 1 } else { 0 }
-            p.pos = p.pos + 1
-            let name_sid = p_intern_cur(mut p, mut a)
-            var ty = ast.ty_unknown()
-            if p_eat(mut p, tok.tok_colon()) {
-                ty = parse_type(mut p, mut a)
-            }
-            let _ = p_expect(mut p, mut a, tok.tok_eq(), "expected '=' in let/var".as_ptr())
-            let init = parse_expr(mut p, mut a, true)
-            let _ = p_eat(mut p, tok.tok_semi())
-            let nid = ast.ast_add_node(mut a, ast.nk_let(), name_sid, ty, init, is_var, sline)
-            rt.ibuf_push(mut stmts, nid)
-            continue
-        }
-        if k == tok.tok_kw_assert() {
-            p.pos = p.pos + 1
-            let cond = parse_expr(mut p, mut a, true)
-            let _ = p_eat(mut p, tok.tok_semi())
-            let nid = ast.ast_add_node(mut a, ast.nk_assert(), cond, 0, 0, 0, sline)
-            rt.ibuf_push(mut stmts, nid)
-            continue
-        }
-        if k == tok.tok_kw_gpu() && p_peek_kind(p, 1) == tok.tok_kw_for() {
-            p.pos = p.pos + 2
-            a.needs_metal = 1
-            a.needs_std_runtime = 1
-            if p_eat(mut p, tok.tok_lparen()) {
-                let r_sid = p_intern_cur(mut p, mut a)
-                let _ = p_expect(mut p, mut a, tok.tok_comma(), "expected ',' in gpu for (r, c)".as_ptr())
-                let c_sid = p_intern_cur(mut p, mut a)
-                let _ = p_expect(mut p, mut a, tok.tok_rparen(), "expected ')' in gpu for (r, c)".as_ptr())
-                let _ = p_expect(mut p, mut a, tok.tok_kw_in(), "expected 'in' in gpu for".as_ptr())
-                let r0 = parse_expr(mut p, mut a, false)
-                let _ = p_expect(mut p, mut a, tok.tok_dot_dot(), "expected '..' in gpu for".as_ptr())
-                let r1 = parse_expr(mut p, mut a, false)
-                let _ = p_expect(mut p, mut a, tok.tok_comma(), "expected ',' between ranges in gpu for".as_ptr())
-                let c0 = parse_expr(mut p, mut a, false)
-                let _ = p_expect(mut p, mut a, tok.tok_dot_dot(), "expected '..' in gpu for".as_ptr())
-                let c1 = parse_expr(mut p, mut a, false)
-                let body = parse_block(mut p, mut a)
-                var meta = rt.ibuf_new(6)
-                rt.ibuf_push(mut meta, r_sid)
-                rt.ibuf_push(mut meta, c_sid)
-                rt.ibuf_push(mut meta, r0)
-                rt.ibuf_push(mut meta, r1)
-                rt.ibuf_push(mut meta, c0)
-                rt.ibuf_push(mut meta, c1)
-                let mstart = ast.ast_push_list(mut a, meta)
-                rt.ibuf_free(mut meta)
-                let nid = ast.ast_add_node(mut a, ast.nk_gpu_for(), 1, mstart, body, 0, sline)
-                rt.ibuf_push(mut stmts, nid)
-            } else {
-                let var_sid = p_intern_cur(mut p, mut a)
-                let _ = p_expect(mut p, mut a, tok.tok_kw_in(), "expected 'in' in gpu for".as_ptr())
-                let lo = parse_expr(mut p, mut a, false)
-                let _ = p_expect(mut p, mut a, tok.tok_dot_dot(), "expected '..' in gpu for".as_ptr())
-                let hi = parse_expr(mut p, mut a, false)
-                let body = parse_block(mut p, mut a)
-                var meta = rt.ibuf_new(4)
-                rt.ibuf_push(mut meta, var_sid)
-                rt.ibuf_push(mut meta, lo)
-                rt.ibuf_push(mut meta, hi)
-                let mstart = ast.ast_push_list(mut a, meta)
-                rt.ibuf_free(mut meta)
-                let nid = ast.ast_add_node(mut a, ast.nk_gpu_for(), 0, mstart, body, 0, sline)
-                rt.ibuf_push(mut stmts, nid)
-            }
-            continue
-        }
-        if k == tok.tok_kw_return() {
-            p.pos = p.pos + 1
-            var val: i64 = -1
-            let nk = p_kind(p)
-            if nk != tok.tok_semi() && nk != tok.tok_rbrace() && nk != tok.tok_eof() {
-                if p_line(p) == sline {
-                    val = parse_expr(mut p, mut a, true)
-                }
-            }
-            let _ = p_eat(mut p, tok.tok_semi())
-            let nid = ast.ast_add_node(mut a, ast.nk_return(), val, 0, 0, 0, sline)
-            rt.ibuf_push(mut stmts, nid)
-            continue
-        }
-        if k == tok.tok_kw_become() {
-            p.pos = p.pos + 1
-            let callee_sid = p_intern_cur(mut p, mut a)
-            let astart = parse_call_args(mut p, mut a)
-            let alen = parse_call_args_count(a, astart)
-            let _ = p_eat(mut p, tok.tok_semi())
-            let nid = ast.ast_add_node(mut a, ast.nk_become(), callee_sid, astart, alen, p.mod_idx, sline)
-            rt.ibuf_push(mut stmts, nid)
-            continue
-        }
-        if k == tok.tok_kw_break() {
-            p.pos = p.pos + 1
-            let _ = p_eat(mut p, tok.tok_semi())
-            let nid = ast.ast_add_node(mut a, ast.nk_break(), 0, 0, 0, 0, sline)
-            rt.ibuf_push(mut stmts, nid)
-            continue
-        }
-        if k == tok.tok_kw_continue() {
-            p.pos = p.pos + 1
-            let _ = p_eat(mut p, tok.tok_semi())
-            let nid = ast.ast_add_node(mut a, ast.nk_continue(), 0, 0, 0, 0, sline)
-            rt.ibuf_push(mut stmts, nid)
-            continue
-        }
-        if k == tok.tok_kw_while() {
-            p.pos = p.pos + 1
-            let cond = parse_expr(mut p, mut a, false)
-            let body = parse_block(mut p, mut a)
-            let nid = ast.ast_add_node(mut a, ast.nk_while(), cond, body, 0, 0, sline)
-            rt.ibuf_push(mut stmts, nid)
-            continue
-        }
-        if k == tok.tok_kw_shared() {
-            p.pos = p.pos + 1
-            let sname = p_intern_cur(mut p, mut a)
-            let _ = p_expect(mut p, mut a, tok.tok_colon(), "expected ':' in shared decl".as_ptr())
-            let _ = p_expect(mut p, mut a, tok.tok_lbracket(), "expected '[' in shared decl".as_ptr())
-            let elem_ty = parse_type(mut p, mut a)
-            let _ = p_expect(mut p, mut a, tok.tok_semi(), "expected ';' in shared decl".as_ptr())
-            let dim0 = parse_expr(mut p, mut a, false)
-            var dim1: i64 = -1
-            if p_eat(mut p, tok.tok_comma()) {
-                dim1 = parse_expr(mut p, mut a, false)
-            }
-            let _ = p_expect(mut p, mut a, tok.tok_rbracket(), "expected ']' in shared decl".as_ptr())
-            let _ = p_eat(mut p, tok.tok_semi())
-            let nid = ast.ast_add_node(mut a, ast.nk_shared(), sname, elem_ty, dim0, dim1, sline)
-            rt.ibuf_push(mut stmts, nid)
-            continue
-        }
-        if k == tok.tok_kw_for() || (k == tok.tok_kw_par() && p_peek_kind(p, 1) == tok.tok_kw_for()) {
-            let is_par = k == tok.tok_kw_par()
-            if is_par { p.pos = p.pos + 1 }
-            p.pos = p.pos + 1
-            let var_sid = p_intern_cur(mut p, mut a)
-            let _ = p_expect(mut p, mut a, tok.tok_kw_in(), "expected 'in' in for loop".as_ptr())
-            let start_e = parse_expr(mut p, mut a, false)
-            var is_incl = false
-            if p_eat(mut p, tok.tok_dot_dot_eq()) { is_incl = true }
-            else { let _ = p_expect(mut p, mut a, tok.tok_dot_dot(), "expected '..' in for range".as_ptr()) }
-            var end_e = parse_expr(mut p, mut a, false)
-            if is_incl {
-                let one_n = ast.ast_add_node(mut a, ast.nk_int(), 1, 0, 0, 0, sline)
-                end_e = ast.ast_add_node(mut a, ast.nk_binary(), ast.bop_add(), end_e, one_n, 0, sline)
-            }
-            let body = parse_block(mut p, mut a)
-            let fkind = if is_par { ast.nk_par_for() } else { ast.nk_for() }
-            let nid = ast.ast_add_node(mut a, fkind, var_sid, start_e, end_e, body, sline)
-            rt.ibuf_push(mut stmts, nid)
-            continue
-        }
-        if k == tok.tok_kw_if() {
-            let expr = parse_if_expr(mut p, mut a)
-            let had_semi = p_eat(mut p, tok.tok_semi())
-            if !had_semi && is_stmt_end_or_rbrace(p_kind(p)) {
-                tail = expr
-                break
-            }
-            let nid = ast.ast_add_node(mut a, ast.nk_expr_stmt(), expr, 0, 0, 0, sline)
-            rt.ibuf_push(mut stmts, nid)
-            continue
-        }
-        if k == tok.tok_kw_match() {
-            let expr = parse_match_expr(mut p, mut a)
-            let had_semi = p_eat(mut p, tok.tok_semi())
-            if !had_semi && is_stmt_end_or_rbrace(p_kind(p)) {
-                tail = expr
-                break
-            }
-            let nid = ast.ast_add_node(mut a, ast.nk_expr_stmt(), expr, 0, 0, 0, sline)
-            rt.ibuf_push(mut stmts, nid)
-            continue
-        }
-        let expr = parse_expr(mut p, mut a, true)
-        let ak = p_kind(p)
-        if ak == tok.tok_eq() || ak == tok.tok_plus_eq() || ak == tok.tok_minus_eq()
-            || ak == tok.tok_star_eq() || ak == tok.tok_slash_eq() {
-            let op = if ak == tok.tok_eq() { ast.aop_eq() }
-                else if ak == tok.tok_plus_eq() { ast.aop_add_eq() }
-                else if ak == tok.tok_minus_eq() { ast.aop_sub_eq() }
-                else if ak == tok.tok_star_eq() { ast.aop_mul_eq() }
-                else { ast.aop_div_eq() }
-            p.pos = p.pos + 1
-            let rhs = parse_expr(mut p, mut a, true)
-            let _ = p_eat(mut p, tok.tok_semi())
-            let nid = ast.ast_add_node(mut a, ast.nk_assign(), expr, rhs, op, 0, sline)
-            rt.ibuf_push(mut stmts, nid)
-            continue
-        }
-        let had_semi = p_eat(mut p, tok.tok_semi())
-        if !had_semi && is_stmt_end_or_rbrace(p_kind(p)) {
-            tail = expr
-            break
-        }
-        let nid = ast.ast_add_node(mut a, ast.nk_expr_stmt(), expr, 0, 0, 0, sline)
-        rt.ibuf_push(mut stmts, nid)
-    }
-    let _ = p_expect(mut p, mut a, tok.tok_rbrace(), "expected '}'".as_ptr())
-    let start = ast.ast_push_list(mut a, stmts)
-    let slen = stmts.len
-    rt.ibuf_free(mut stmts)
-    ast.ast_add_node(mut a, ast.nk_block(), start, slen, tail, 0, line)
-}
-fn parse_params_with_self(mut p: Parser, mut a: ast.Ast, self_ty: i64) -> i64 with ffi {
-    let start = a.param_items.len
-    let _ = p_expect(mut p, mut a, tok.tok_lparen(), "expected '('".as_ptr())
-    while p_kind(p) != tok.tok_rparen() && p_kind(p) != tok.tok_eof() {
-        var is_mut: i64 = 0
-        if p_eat(mut p, tok.tok_kw_mut()) {
-            is_mut = 1
-        } else if p_eat(mut p, tok.tok_kw_take()) {
-            is_mut = 0
-        } else if p_eat(mut p, tok.tok_kw_ref()) {
-            is_mut = 0
-        }
-        let pname = p_intern_cur(mut p, mut a)
-        if self_ty >= 0 && tok.str_eq_cstr(a.pool, pname, "self".as_ptr()) && p_kind(p) != tok.tok_colon() {
-            rt.ibuf_push(mut a.param_items, pname)
-            rt.ibuf_push(mut a.param_items, self_ty)
-            rt.ibuf_push(mut a.param_items, is_mut)
-            if !p_eat(mut p, tok.tok_comma()) { break }
-            continue
-        }
-        let _ = p_expect(mut p, mut a, tok.tok_colon(), "expected ':' in param".as_ptr())
-        let pty = parse_type(mut p, mut a)
-        rt.ibuf_push(mut a.param_items, pname)
-        rt.ibuf_push(mut a.param_items, pty)
-        rt.ibuf_push(mut a.param_items, is_mut)
-        if !p_eat(mut p, tok.tok_comma()) {
-            break
-        }
+    let inner = parse_expr(mut p, mut a, true)
+    var is_range = false
+    var hi: i64 = -1
+    if p_eat(mut p, tok.tok_dot_dot()) {
+      is_range = true
+      hi = parse_expr(mut p, mut a, true)
+    } else if p_eat(mut p, tok.tok_dot_dot_eq()) {
+      is_range = true
+      let raw_hi = parse_expr(mut p, mut a, true)
+      let one = ast.ast_add_node(mut a, ast.nk_int(), 1, 0, 0, 0, line)
+      hi = ast.ast_add_node(mut a, ast.nk_binary(), ast.bop_add(), raw_hi, one, 0, line)
     }
     let _ = p_expect(mut p, mut a, tok.tok_rparen(), "expected ')'".as_ptr())
-    start
+    if is_range {
+      var st_kind = rt.ibuf_new(8)
+      var st_v1 = rt.ibuf_new(8)
+      var st_v2 = rt.ibuf_new(8)
+      var st_body = rt.ibuf_new(8)
+      var fold_init: i64 = -1
+      var has_fold = false
+      while p_kind(p) == tok.tok_dot() {
+        let mst = p_start_at(p, p.pos + 1)
+        let mln = p_len_at(p, p.pos + 1)
+        let is_map = tok.span_eq_cstr(p.src, mst, mln, "map".as_ptr())
+        let is_filter = tok.span_eq_cstr(p.src, mst, mln, "filter".as_ptr())
+        let is_fold = tok.span_eq_cstr(p.src, mst, mln, "fold".as_ptr())
+        if !is_map && !is_filter && !is_fold { break }
+        p.pos = p.pos + 2
+        let _ = p_expect(mut p, mut a, tok.tok_lparen(), "expected '(' after stream op".as_ptr())
+        if is_map || is_filter {
+          let _ = p_expect(mut p, mut a, tok.tok_pipe(), "expected '|' in closure".as_ptr())
+          let vsid = p_intern_cur(mut p, mut a)
+          let _ = p_expect(mut p, mut a, tok.tok_pipe(), "expected '|' after closure param".as_ptr())
+          let b = parse_expr(mut p, mut a, true)
+          let _ = p_expect(mut p, mut a, tok.tok_rparen(), "expected ')' after stream op".as_ptr())
+          rt.ibuf_push(mut st_kind, if is_map { 1 } else { 2 })
+          rt.ibuf_push(mut st_v1, vsid)
+          rt.ibuf_push(mut st_v2, 0)
+          rt.ibuf_push(mut st_body, b)
+        } else {
+          fold_init = parse_expr(mut p, mut a, true)
+          let _ = p_expect(mut p, mut a, tok.tok_comma(), "expected ',' in fold".as_ptr())
+          let _ = p_expect(mut p, mut a, tok.tok_pipe(), "expected '|' in fold closure".as_ptr())
+          let acc_sid = p_intern_cur(mut p, mut a)
+          let _ = p_expect(mut p, mut a, tok.tok_comma(), "expected ',' in fold params".as_ptr())
+          let val_sid = p_intern_cur(mut p, mut a)
+          let _ = p_expect(mut p, mut a, tok.tok_pipe(), "expected '|' after fold params".as_ptr())
+          let b = parse_expr(mut p, mut a, true)
+          let _ = p_expect(mut p, mut a, tok.tok_rparen(), "expected ')' after fold".as_ptr())
+          rt.ibuf_push(mut st_kind, 3)
+          rt.ibuf_push(mut st_v1, acc_sid)
+          rt.ibuf_push(mut st_v2, val_sid)
+          rt.ibuf_push(mut st_body, b)
+          has_fold = true
+          break
+        }
+      }
+      if has_fold {
+        let acc_name = tok.str_intern_cstr(mut a.pool, "__zl_facc".as_ptr())
+        let idx_name = tok.str_intern_cstr(mut a.pool, "__zl_fi".as_ptr())
+        let acc_let = ast.ast_add_node(mut a, ast.nk_let(), acc_name, ast.ty_i64(), fold_init, 1, line)
+        let body_blk = build_stream_stage_blk(mut a, p.mod_idx, st_kind, st_v1, st_v2, st_body, 0, idx_name, acc_name, line)
+        let loop_n = ast.ast_add_node(mut a, ast.nk_for(), idx_name, inner, hi, body_blk, line)
+        var top_stmts = rt.ibuf_new(2)
+        rt.ibuf_push(mut top_stmts, acc_let)
+        rt.ibuf_push(mut top_stmts, loop_n)
+        let tstart = ast.ast_push_list(mut a, top_stmts)
+        rt.ibuf_free(mut top_stmts)
+        rt.ibuf_free(mut st_kind)
+        rt.ibuf_free(mut st_v1)
+        rt.ibuf_free(mut st_v2)
+        rt.ibuf_free(mut st_body)
+        let tail_v = ast.ast_add_node(mut a, ast.nk_var(), acc_name, 0, p.mod_idx, 0, line)
+        return ast.ast_add_node(mut a, ast.nk_block(), tstart, 2, tail_v, 0, line)
+      }
+      rt.ibuf_free(mut st_kind)
+      rt.ibuf_free(mut st_v1)
+      rt.ibuf_free(mut st_v2)
+      rt.ibuf_free(mut st_body)
+    }
+    return inner
+  }
+  if k == tok.tok_lbrace() { return parse_block(mut p, mut a) }
+  if k == tok.tok_kw_if() { return parse_if_expr(mut p, mut a) }
+  if k == tok.tok_kw_match() { return parse_match_expr(mut p, mut a) }
+  if k == tok.tok_ident() {
+    let st = p_start(p)
+    let ln = p_len(p)
+    let is_ptr = tok.span_eq_cstr(p.src, st, ln, "Ptr".as_ptr())
+    let is_mptr = tok.span_eq_cstr(p.src, st, ln, "MutPtr".as_ptr())
+    if (is_ptr || is_mptr) && p_peek_kind(p, 1) == tok.tok_lt() {
+      p.pos = p.pos + 2
+      let inner = parse_type(mut p, mut a)
+      let _ = p_expect_gt(mut p, mut a, "expected '>' in Ptr<T>".as_ptr())
+      let ptr_ty = ast.ast_intern_ptr(mut a, inner, is_mptr)
+      return parse_ptr_static_after_type(mut p, mut a, ptr_ty, line)
+    }
+    let is_vec = tok.span_eq_cstr(p.src, st, ln, "Vec".as_ptr())
+    if is_vec && p_peek_kind(p, 1) == tok.tok_lt() {
+      p.pos = p.pos + 2
+      let inner = parse_type(mut p, mut a)
+      let _ = p_expect_gt(mut p, mut a, "expected '>' in Vec<T>".as_ptr())
+      let vty = ast.ast_intern_vec(mut a, inner)
+      return parse_container_static(mut p, mut a, vty, false, line)
+    }
+    let is_map = tok.span_eq_cstr(p.src, st, ln, "Map".as_ptr())
+    if is_map && p_peek_kind(p, 1) == tok.tok_lt() {
+      p.pos = p.pos + 2
+      let kty = parse_type(mut p, mut a)
+      let _ = p_expect(mut p, mut a, tok.tok_comma(), "expected ',' in Map<K, V>".as_ptr())
+      let vty = parse_type(mut p, mut a)
+      let _ = p_expect_gt(mut p, mut a, "expected '>' in Map<K, V>".as_ptr())
+      let mty = ast.ast_intern_map(mut a, kty, vty)
+      return parse_container_static(mut p, mut a, mty, true, line)
+    }
+    let name_sid = p_intern_cur(mut p, mut a)
+    if tok.str_eq_cstr(a.pool, name_sid, "None".as_ptr()) && p_kind(p) != tok.tok_lparen() {
+      let opt_sid = tok.str_intern_cstr(mut a.pool, "Option".as_ptr())
+      return ast.ast_add_node(mut a, ast.nk_enum_val(), opt_sid, name_sid, -1, -1, line)
+    }
+    if tok.str_eq_cstr(a.pool, name_sid, "Some".as_ptr()) && p_kind(p) == tok.tok_lparen() {
+      let _ = p_eat(mut p, tok.tok_lparen())
+      let pay = parse_expr(mut p, mut a, true)
+      let _ = p_expect(mut p, mut a, tok.tok_rparen(), "expected ')' after Some(...)".as_ptr())
+      let opt_sid = tok.str_intern_cstr(mut a.pool, "Option".as_ptr())
+      return ast.ast_add_node(mut a, ast.nk_enum_val(), opt_sid, name_sid, pay, -1, line)
+    }
+    if (tok.str_eq_cstr(a.pool, name_sid, "Ok".as_ptr()) || tok.str_eq_cstr(a.pool, name_sid, "Err".as_ptr())) && p_kind(p) == tok.tok_lparen() {
+      let _ = p_eat(mut p, tok.tok_lparen())
+      let pay = parse_expr(mut p, mut a, true)
+      let _ = p_expect(mut p, mut a, tok.tok_rparen(), "expected ')' after Ok/Err(...)".as_ptr())
+      let res_sid = tok.str_intern_cstr(mut a.pool, "Result".as_ptr())
+      return ast.ast_add_node(mut a, ast.nk_enum_val(), res_sid, name_sid, pay, -1, line)
+    }
+    if p_eat(mut p, tok.tok_colon_colon()) {
+      let var_sid = p_intern_cur(mut p, mut a)
+      if tok.str_eq_cstr(a.pool, name_sid, "Ord".as_ptr()) && tok.str_eq_cstr(a.pool, var_sid, "cmp".as_ptr()) {
+        let astart = parse_call_args(mut p, mut a)
+        let alen = parse_call_args_count(a, astart)
+        let nid = ast.ast_add_node(mut a, ast.nk_call(), var_sid, astart, alen, ast.ck_ord_cmp(), line)
+        return nid
+      }
+      if ast.ast_find_struct(a, name_sid) >= 0 && ast.ast_find_enum(a, name_sid) < 0 {
+        let astart = parse_call_args(mut p, mut a)
+        let alen = parse_call_args_count(a, astart)
+        let fn_sid = p_make_static_fn_sid(mut a, name_sid, var_sid)
+        return ast.ast_add_node(mut a, ast.nk_call(), fn_sid, astart, alen, ast.ck_unresolved(), line)
+      }
+      var payload: i64 = -1
+      if p_kind(p) == tok.tok_lparen() {
+        let astart = parse_call_args(mut p, mut a)
+        let alen = parse_call_args_count(a, astart)
+        if alen == 1 {
+          payload = rt.ibuf_get(a.list_items, astart + 1)
+        } else if alen >= 2 {
+          let tup_sid = p_make_tup_struct_sid(mut a, name_sid, var_sid)
+          var fl = rt.ibuf_new(alen * 2)
+          var ai: i64 = 0
+          while ai < alen {
+            let fsid = p_make_field_sid(mut a, ai)
+            rt.ibuf_push(mut fl, fsid)
+            rt.ibuf_push(mut fl, rt.ibuf_get(a.list_items, astart + ai * 2 + 1))
+            ai = ai + 1
+          }
+          let fstart = ast.ast_push_list(mut a, fl)
+          rt.ibuf_free(mut fl)
+          payload = ast.ast_add_node(mut a, ast.nk_struct_lit(), tup_sid, fstart, alen, 0, line)
+        }
+      }
+      return ast.ast_add_node(mut a, ast.nk_enum_val(), name_sid, var_sid, payload, -1, line)
+    }
+    if looks_like_turbofish(p) {
+      var targs = rt.ibuf_new(4)
+      parse_type_arg_list(mut p, mut a, mut targs)
+      if allow_struct_lit && p_kind(p) == tok.tok_lbrace() {
+        let nid = parse_struct_lit(mut p, mut a, name_sid, line)
+        let _ = ast.ast_record_generic_ty_ref(mut a, name_sid, targs, false)
+        ast.ast_set_node_targs(mut a, nid, targs)
+        rt.ibuf_free(mut targs)
+        return nid
+      }
+      if p_kind(p) == tok.tok_lparen() {
+        let astart = parse_call_args(mut p, mut a)
+        let alen = parse_call_args_count(a, astart)
+        let nid = ast.ast_add_node(mut a, ast.nk_call(), name_sid, astart, alen, ast.ck_unresolved(), line)
+        ast.ast_set_node_targs(mut a, nid, targs)
+        rt.ibuf_free(mut targs)
+        return nid
+      }
+      if p_eat(mut p, tok.tok_colon_colon()) {
+        let var_sid = p_intern_cur(mut p, mut a)
+        var payload: i64 = -1
+        if p_eat(mut p, tok.tok_lparen()) {
+          if p_kind(p) != tok.tok_rparen() && p_kind(p) != tok.tok_eof() { payload = parse_expr(mut p, mut a, true) }
+          let _ = p_expect(mut p, mut a, tok.tok_rparen(), "expected ')'".as_ptr())
+        }
+        let _ = ast.ast_record_generic_ty_ref(mut a, name_sid, targs, true)
+        let nid = ast.ast_add_node(mut a, ast.nk_enum_val(), name_sid, var_sid, payload, -1, line)
+        ast.ast_set_node_targs(mut a, nid, targs)
+        rt.ibuf_free(mut targs)
+        return nid
+      }
+      rt.ibuf_free(mut targs)
+    }
+    if allow_struct_lit && p_kind(p) == tok.tok_lbrace() { return parse_struct_lit(mut p, mut a, name_sid, line) }
+    if p_kind(p) == tok.tok_lparen() {
+      let astart = parse_call_args(mut p, mut a)
+      let alen = parse_call_args_count(a, astart)
+      return ast.ast_add_node(mut a, ast.nk_call(), name_sid, astart, alen, ast.ck_unresolved(), line)
+    }
+    return ast.ast_add_node(mut a, ast.nk_var(), name_sid, 0, p.mod_idx, 0, line)
+  }
+  ast.ast_err(mut a, line, "E0103".as_ptr(), "unexpected token in expression".as_ptr())
+  p.pos = p.pos + 1
+  ast.ast_add_node(mut a, ast.nk_int(), 0, 0, 0, 0, line)
+}
+fn parse_postfix(mut p: Parser, mut a: ast.Ast, allow_struct_lit: bool) -> i64 with ffi {
+  var expr = parse_primary(mut p, mut a, allow_struct_lit)
+  while true {
+    let line = p_line(p)
+    if p_eat(mut p, tok.tok_dot()) {
+      let field_sid = p_intern_cur(mut p, mut a)
+      if looks_like_turbofish(p) {
+        var targs = rt.ibuf_new(4)
+        parse_type_arg_list(mut p, mut a, mut targs)
+        if p_kind(p) == tok.tok_lparen() {
+          let astart = parse_call_args(mut p, mut a)
+          let alen = parse_call_args_count(a, astart)
+          expr = ast.ast_add_node(mut a, ast.nk_method_call(), expr, field_sid, astart, alen, line)
+          ast.ast_set_node_targs(mut a, expr, targs)
+        }
+        rt.ibuf_free(mut targs)
+        continue
+      }
+      if p_kind(p) == tok.tok_lparen() {
+        let astart = parse_call_args(mut p, mut a)
+        let alen = parse_call_args_count(a, astart)
+        expr = ast.ast_add_node(mut a, ast.nk_method_call(), expr, field_sid, astart, alen, line)
+      } else {
+        expr = ast.ast_add_node(mut a, ast.nk_field(), expr, field_sid, -1, 0, line)
+      }
+      continue
+    }
+    if p_eat(mut p, tok.tok_lbracket()) {
+      let idx_or_lo = parse_expr(mut p, mut a, true)
+      if p_eat(mut p, tok.tok_dot_dot()) {
+        let hi = parse_expr(mut p, mut a, true)
+        let _ = p_expect(mut p, mut a, tok.tok_rbracket(), "expected ']' after slice".as_ptr())
+        expr = ast.ast_add_node(mut a, ast.nk_slice(), expr, idx_or_lo, hi, 0, line)
+      } else if p_eat(mut p, tok.tok_comma()) {
+        let idx1 = parse_expr(mut p, mut a, true)
+        let _ = p_expect(mut p, mut a, tok.tok_rbracket(), "expected ']' after 2D index".as_ptr())
+        expr = ast.ast_add_node(mut a, ast.nk_index(), expr, idx_or_lo, idx1, 1, line)
+      } else {
+        let _ = p_expect(mut p, mut a, tok.tok_rbracket(), "expected ']' after index".as_ptr())
+        expr = ast.ast_add_node(mut a, ast.nk_index(), expr, idx_or_lo, 0, 0, line)
+      }
+      continue
+    }
+    if p_eat(mut p, tok.tok_kw_as()) {
+      let ty = parse_type(mut p, mut a)
+      expr = ast.ast_add_node(mut a, ast.nk_cast(), expr, ty, 0, 0, line)
+      continue
+    }
+    if p_eat(mut p, tok.tok_question()) {
+      expr = ast.ast_add_node(mut a, ast.nk_try(), expr, 0, 0, 0, line)
+      continue
+    }
+    break
+  }
+  expr
+}
+fn parse_unary(mut p: Parser, mut a: ast.Ast, allow_struct_lit: bool) -> i64 with ffi {
+  let k = p_kind(p)
+  let line = p_line(p)
+  if k == tok.tok_minus() {
+    p.pos = p.pos + 1
+    let op = parse_unary(mut p, mut a, allow_struct_lit)
+    return ast.ast_add_node(mut a, ast.nk_unary(), ast.uop_neg(), op, 0, 0, line)
+  }
+  if k == tok.tok_bang() {
+    p.pos = p.pos + 1
+    let op = parse_unary(mut p, mut a, allow_struct_lit)
+    return ast.ast_add_node(mut a, ast.nk_unary(), ast.uop_not(), op, 0, 0, line)
+  }
+  if k == tok.tok_tilde() {
+    p.pos = p.pos + 1
+    let op = parse_unary(mut p, mut a, allow_struct_lit)
+    return ast.ast_add_node(mut a, ast.nk_unary(), ast.uop_bitnot(), op, 0, 0, line)
+  }
+  parse_postfix(mut p, mut a, allow_struct_lit)
+}
+fn bin_prec(k: i64) -> i64 {
+  if k == tok.tok_pipe_pipe() { return 1 }
+  if k == tok.tok_amp_amp() { return 2 }
+  if k == tok.tok_pipe() { return 3 }
+  if k == tok.tok_caret() { return 4 }
+  if k == tok.tok_amp() { return 5 }
+  if k == tok.tok_eq_eq() || k == tok.tok_bang_eq() { return 6 }
+  if k == tok.tok_lt() || k == tok.tok_le() || k == tok.tok_gt() || k == tok.tok_ge() { return 7 }
+  if k == tok.tok_shl() || k == tok.tok_shr() { return 8 }
+  if k == tok.tok_plus() || k == tok.tok_minus() { return 9 }
+  if k == tok.tok_star() || k == tok.tok_slash() || k == tok.tok_percent() { return 10 }
+  -1
+}
+fn bin_op_code(k: i64) -> i64 {
+  if k == tok.tok_plus() { return ast.bop_add() }
+  if k == tok.tok_minus() { return ast.bop_sub() }
+  if k == tok.tok_star() { return ast.bop_mul() }
+  if k == tok.tok_slash() { return ast.bop_div() }
+  if k == tok.tok_percent() { return ast.bop_mod() }
+  if k == tok.tok_eq_eq() { return ast.bop_eq() }
+  if k == tok.tok_bang_eq() { return ast.bop_ne() }
+  if k == tok.tok_lt() { return ast.bop_lt() }
+  if k == tok.tok_le() { return ast.bop_le() }
+  if k == tok.tok_gt() { return ast.bop_gt() }
+  if k == tok.tok_ge() { return ast.bop_ge() }
+  if k == tok.tok_amp_amp() { return ast.bop_and() }
+  if k == tok.tok_pipe_pipe() { return ast.bop_or() }
+  if k == tok.tok_amp() { return ast.bop_bitand() }
+  if k == tok.tok_pipe() { return ast.bop_bitor() }
+  if k == tok.tok_caret() { return ast.bop_bitxor() }
+  if k == tok.tok_shl() { return ast.bop_shl() }
+  if k == tok.tok_shr() { return ast.bop_shr() }
+  0
+}
+fn parse_bin_rhs(mut p: Parser, mut a: ast.Ast, min_prec: i64, lhs_in: i64, allow_struct_lit: bool) -> i64 with ffi {
+  var lhs = lhs_in
+  while true {
+    let k = p_kind(p)
+    let prec = bin_prec(k)
+    if prec < min_prec { return lhs }
+    let line = p_line(p)
+    p.pos = p.pos + 1
+    var rhs = parse_unary(mut p, mut a, allow_struct_lit)
+    let next_prec = bin_prec(p_kind(p))
+    if next_prec > prec { rhs = parse_bin_rhs(mut p, mut a, prec + 1, rhs, allow_struct_lit) }
+    lhs = ast.ast_add_node(mut a, ast.nk_binary(), bin_op_code(k), lhs, rhs, 0, line)
+  }
+  lhs
+}
+fn parse_expr(mut p: Parser, mut a: ast.Ast, allow_struct_lit: bool) -> i64 with ffi {
+  let lhs = parse_unary(mut p, mut a, allow_struct_lit)
+  parse_bin_rhs(mut p, mut a, 1, lhs, allow_struct_lit)
+}
+fn parse_block(mut p: Parser, mut a: ast.Ast) -> i64 with ffi {
+  let line = p_line(p)
+  let _ = p_expect(mut p, mut a, tok.tok_lbrace(), "expected '{'".as_ptr())
+  var stmts = rt.ibuf_new(16)
+  var tail: i64 = -1
+  while !is_stmt_end_or_rbrace(p_kind(p)) {
+    while p_eat(mut p, tok.tok_semi()) {}
+    if is_stmt_end_or_rbrace(p_kind(p)) { break }
+    let sline = p_line(p)
+    let k = p_kind(p)
+    if k == tok.tok_kw_let() || k == tok.tok_kw_var() {
+      let is_var: i64 = if k == tok.tok_kw_var() { 1 } else { 0 }
+      p.pos = p.pos + 1
+      let name_sid = p_intern_cur(mut p, mut a)
+      var ty = ast.ty_unknown()
+      if p_eat(mut p, tok.tok_colon()) { ty = parse_type(mut p, mut a) }
+      let _ = p_expect(mut p, mut a, tok.tok_eq(), "expected '=' in let/var".as_ptr())
+      let init = parse_expr(mut p, mut a, true)
+      let _ = p_eat(mut p, tok.tok_semi())
+      let nid = ast.ast_add_node(mut a, ast.nk_let(), name_sid, ty, init, is_var, sline)
+      rt.ibuf_push(mut stmts, nid)
+      continue
+    }
+    if k == tok.tok_kw_assert() {
+      p.pos = p.pos + 1
+      let cond = parse_expr(mut p, mut a, true)
+      let _ = p_eat(mut p, tok.tok_semi())
+      let nid = ast.ast_add_node(mut a, ast.nk_assert(), cond, 0, 0, 0, sline)
+      rt.ibuf_push(mut stmts, nid)
+      continue
+    }
+    if k == tok.tok_kw_gpu() && p_peek_kind(p, 1) == tok.tok_kw_for() {
+      p.pos = p.pos + 2
+      a.needs_metal = 1
+      a.needs_std_runtime = 1
+      if p_eat(mut p, tok.tok_lparen()) {
+        let r_sid = p_intern_cur(mut p, mut a)
+        let _ = p_expect(mut p, mut a, tok.tok_comma(), "expected ',' in gpu for (r, c)".as_ptr())
+        let c_sid = p_intern_cur(mut p, mut a)
+        let _ = p_expect(mut p, mut a, tok.tok_rparen(), "expected ')' in gpu for (r, c)".as_ptr())
+        let _ = p_expect(mut p, mut a, tok.tok_kw_in(), "expected 'in' in gpu for".as_ptr())
+        let r0 = parse_expr(mut p, mut a, false)
+        let _ = p_expect(mut p, mut a, tok.tok_dot_dot(), "expected '..' in gpu for".as_ptr())
+        let r1 = parse_expr(mut p, mut a, false)
+        let _ = p_expect(mut p, mut a, tok.tok_comma(), "expected ',' between ranges in gpu for".as_ptr())
+        let c0 = parse_expr(mut p, mut a, false)
+        let _ = p_expect(mut p, mut a, tok.tok_dot_dot(), "expected '..' in gpu for".as_ptr())
+        let c1 = parse_expr(mut p, mut a, false)
+        let body = parse_block(mut p, mut a)
+        var meta = rt.ibuf_new(6)
+        rt.ibuf_push(mut meta, r_sid)
+        rt.ibuf_push(mut meta, c_sid)
+        rt.ibuf_push(mut meta, r0)
+        rt.ibuf_push(mut meta, r1)
+        rt.ibuf_push(mut meta, c0)
+        rt.ibuf_push(mut meta, c1)
+        let mstart = ast.ast_push_list(mut a, meta)
+        rt.ibuf_free(mut meta)
+        let nid = ast.ast_add_node(mut a, ast.nk_gpu_for(), 1, mstart, body, 0, sline)
+        rt.ibuf_push(mut stmts, nid)
+      } else {
+        let var_sid = p_intern_cur(mut p, mut a)
+        let _ = p_expect(mut p, mut a, tok.tok_kw_in(), "expected 'in' in gpu for".as_ptr())
+        let lo = parse_expr(mut p, mut a, false)
+        let _ = p_expect(mut p, mut a, tok.tok_dot_dot(), "expected '..' in gpu for".as_ptr())
+        let hi = parse_expr(mut p, mut a, false)
+        let body = parse_block(mut p, mut a)
+        var meta = rt.ibuf_new(4)
+        rt.ibuf_push(mut meta, var_sid)
+        rt.ibuf_push(mut meta, lo)
+        rt.ibuf_push(mut meta, hi)
+        let mstart = ast.ast_push_list(mut a, meta)
+        rt.ibuf_free(mut meta)
+        let nid = ast.ast_add_node(mut a, ast.nk_gpu_for(), 0, mstart, body, 0, sline)
+        rt.ibuf_push(mut stmts, nid)
+      }
+      continue
+    }
+    if k == tok.tok_kw_return() {
+      p.pos = p.pos + 1
+      var val: i64 = -1
+      let nk = p_kind(p)
+      if nk != tok.tok_semi() && nk != tok.tok_rbrace() && nk != tok.tok_eof() {
+        if p_line(p) == sline { val = parse_expr(mut p, mut a, true) }
+      }
+      let _ = p_eat(mut p, tok.tok_semi())
+      let nid = ast.ast_add_node(mut a, ast.nk_return(), val, 0, 0, 0, sline)
+      rt.ibuf_push(mut stmts, nid)
+      continue
+    }
+    if k == tok.tok_kw_become() {
+      p.pos = p.pos + 1
+      let callee_sid = p_intern_cur(mut p, mut a)
+      let astart = parse_call_args(mut p, mut a)
+      let alen = parse_call_args_count(a, astart)
+      let _ = p_eat(mut p, tok.tok_semi())
+      let nid = ast.ast_add_node(mut a, ast.nk_become(), callee_sid, astart, alen, p.mod_idx, sline)
+      rt.ibuf_push(mut stmts, nid)
+      continue
+    }
+    if k == tok.tok_kw_break() {
+      p.pos = p.pos + 1
+      let _ = p_eat(mut p, tok.tok_semi())
+      let nid = ast.ast_add_node(mut a, ast.nk_break(), 0, 0, 0, 0, sline)
+      rt.ibuf_push(mut stmts, nid)
+      continue
+    }
+    if k == tok.tok_kw_continue() {
+      p.pos = p.pos + 1
+      let _ = p_eat(mut p, tok.tok_semi())
+      let nid = ast.ast_add_node(mut a, ast.nk_continue(), 0, 0, 0, 0, sline)
+      rt.ibuf_push(mut stmts, nid)
+      continue
+    }
+    if k == tok.tok_kw_while() {
+      p.pos = p.pos + 1
+      let cond = parse_expr(mut p, mut a, false)
+      let body = parse_block(mut p, mut a)
+      let nid = ast.ast_add_node(mut a, ast.nk_while(), cond, body, 0, 0, sline)
+      rt.ibuf_push(mut stmts, nid)
+      continue
+    }
+    if k == tok.tok_kw_shared() {
+      p.pos = p.pos + 1
+      let sname = p_intern_cur(mut p, mut a)
+      let _ = p_expect(mut p, mut a, tok.tok_colon(), "expected ':' in shared decl".as_ptr())
+      let _ = p_expect(mut p, mut a, tok.tok_lbracket(), "expected '[' in shared decl".as_ptr())
+      let elem_ty = parse_type(mut p, mut a)
+      let _ = p_expect(mut p, mut a, tok.tok_semi(), "expected ';' in shared decl".as_ptr())
+      let dim0 = parse_expr(mut p, mut a, false)
+      var dim1: i64 = -1
+      if p_eat(mut p, tok.tok_comma()) { dim1 = parse_expr(mut p, mut a, false) }
+      let _ = p_expect(mut p, mut a, tok.tok_rbracket(), "expected ']' in shared decl".as_ptr())
+      let _ = p_eat(mut p, tok.tok_semi())
+      let nid = ast.ast_add_node(mut a, ast.nk_shared(), sname, elem_ty, dim0, dim1, sline)
+      rt.ibuf_push(mut stmts, nid)
+      continue
+    }
+    if k == tok.tok_kw_for() || (k == tok.tok_kw_par() && p_peek_kind(p, 1) == tok.tok_kw_for()) {
+      let is_par = k == tok.tok_kw_par()
+      if is_par { p.pos = p.pos + 1 }
+      p.pos = p.pos + 1
+      let var_sid = p_intern_cur(mut p, mut a)
+      let _ = p_expect(mut p, mut a, tok.tok_kw_in(), "expected 'in' in for loop".as_ptr())
+      let start_e = parse_expr(mut p, mut a, false)
+      var is_incl = false
+      if p_eat(mut p, tok.tok_dot_dot_eq()) { is_incl = true }
+      else { let _ = p_expect(mut p, mut a, tok.tok_dot_dot(), "expected '..' in for range".as_ptr()) }
+      var end_e = parse_expr(mut p, mut a, false)
+      if is_incl {
+        let one_n = ast.ast_add_node(mut a, ast.nk_int(), 1, 0, 0, 0, sline)
+        end_e = ast.ast_add_node(mut a, ast.nk_binary(), ast.bop_add(), end_e, one_n, 0, sline)
+      }
+      let body = parse_block(mut p, mut a)
+      let fkind = if is_par { ast.nk_par_for() } else { ast.nk_for() }
+      let nid = ast.ast_add_node(mut a, fkind, var_sid, start_e, end_e, body, sline)
+      rt.ibuf_push(mut stmts, nid)
+      continue
+    }
+    if k == tok.tok_kw_if() {
+      let expr = parse_if_expr(mut p, mut a)
+      let had_semi = p_eat(mut p, tok.tok_semi())
+      if !had_semi && is_stmt_end_or_rbrace(p_kind(p)) {
+        tail = expr
+        break
+      }
+      let nid = ast.ast_add_node(mut a, ast.nk_expr_stmt(), expr, 0, 0, 0, sline)
+      rt.ibuf_push(mut stmts, nid)
+      continue
+    }
+    if k == tok.tok_kw_match() {
+      let expr = parse_match_expr(mut p, mut a)
+      let had_semi = p_eat(mut p, tok.tok_semi())
+      if !had_semi && is_stmt_end_or_rbrace(p_kind(p)) {
+        tail = expr
+        break
+      }
+      let nid = ast.ast_add_node(mut a, ast.nk_expr_stmt(), expr, 0, 0, 0, sline)
+      rt.ibuf_push(mut stmts, nid)
+      continue
+    }
+    let expr = parse_expr(mut p, mut a, true)
+    let ak = p_kind(p)
+    if ak == tok.tok_eq() || ak == tok.tok_plus_eq() || ak == tok.tok_minus_eq()
+      || ak == tok.tok_star_eq() || ak == tok.tok_slash_eq() {
+      let op = if ak == tok.tok_eq() { ast.aop_eq() }
+        else if ak == tok.tok_plus_eq() { ast.aop_add_eq() }
+        else if ak == tok.tok_minus_eq() { ast.aop_sub_eq() }
+        else if ak == tok.tok_star_eq() { ast.aop_mul_eq() }
+        else { ast.aop_div_eq() }
+      p.pos = p.pos + 1
+      let rhs = parse_expr(mut p, mut a, true)
+      let _ = p_eat(mut p, tok.tok_semi())
+      let nid = ast.ast_add_node(mut a, ast.nk_assign(), expr, rhs, op, 0, sline)
+      rt.ibuf_push(mut stmts, nid)
+      continue
+    }
+    let had_semi = p_eat(mut p, tok.tok_semi())
+    if !had_semi && is_stmt_end_or_rbrace(p_kind(p)) {
+      tail = expr
+      break
+    }
+    let nid = ast.ast_add_node(mut a, ast.nk_expr_stmt(), expr, 0, 0, 0, sline)
+    rt.ibuf_push(mut stmts, nid)
+  }
+  let _ = p_expect(mut p, mut a, tok.tok_rbrace(), "expected '}'".as_ptr())
+  let start = ast.ast_push_list(mut a, stmts)
+  let slen = stmts.len
+  rt.ibuf_free(mut stmts)
+  ast.ast_add_node(mut a, ast.nk_block(), start, slen, tail, 0, line)
+}
+fn parse_params_with_self(mut p: Parser, mut a: ast.Ast, self_ty: i64) -> i64 with ffi {
+  let start = a.param_items.len
+  let _ = p_expect(mut p, mut a, tok.tok_lparen(), "expected '('".as_ptr())
+  while p_kind(p) != tok.tok_rparen() && p_kind(p) != tok.tok_eof() {
+    var is_mut: i64 = 0
+    if p_eat(mut p, tok.tok_kw_mut()) {
+      is_mut = 1
+    } else if p_eat(mut p, tok.tok_kw_take()) {
+      is_mut = 0
+    } else if p_eat(mut p, tok.tok_kw_ref()) {
+      is_mut = 0
+    }
+    let pname = p_intern_cur(mut p, mut a)
+    if self_ty >= 0 && tok.str_eq_cstr(a.pool, pname, "self".as_ptr()) && p_kind(p) != tok.tok_colon() {
+      rt.ibuf_push(mut a.param_items, pname)
+      rt.ibuf_push(mut a.param_items, self_ty)
+      rt.ibuf_push(mut a.param_items, is_mut)
+      if !p_eat(mut p, tok.tok_comma()) { break }
+      continue
+    }
+    let _ = p_expect(mut p, mut a, tok.tok_colon(), "expected ':' in param".as_ptr())
+    let pty = parse_type(mut p, mut a)
+    rt.ibuf_push(mut a.param_items, pname)
+    rt.ibuf_push(mut a.param_items, pty)
+    rt.ibuf_push(mut a.param_items, is_mut)
+    if !p_eat(mut p, tok.tok_comma()) { break }
+  }
+  let _ = p_expect(mut p, mut a, tok.tok_rparen(), "expected ')'".as_ptr())
+  start
 }
 fn parse_params(mut p: Parser, mut a: ast.Ast) -> i64 with ffi {
-    parse_params_with_self(mut p, mut a, -1)
+  parse_params_with_self(mut p, mut a, -1)
 }
 fn parse_use_decl(mut p: Parser, mut a: ast.Ast) with ffi {
-    let _ = p_expect(mut p, mut a, tok.tok_kw_use(), "expected 'use'".as_ptr())
-    let line = p_line(p)
-    if p_kind(p) == tok.tok_ident() && tok.span_eq_cstr(p.src, p_start(p), p_len(p), "std".as_ptr()) {
-        p.pos = p.pos + 1
-        let _ = p_expect(mut p, mut a, tok.tok_dot(), "expected '.' after std".as_ptr())
-        let sub_sid = p_intern_cur(mut p, mut a)
-        var alias_sid = sub_sid
-        if p_eat(mut p, tok.tok_kw_as()) {
-            alias_sid = p_intern_cur(mut p, mut a)
-        }
-        let _ = p_eat(mut p, tok.tok_semi())
-        var pb = rt.buf_new(32)
-        rt.buf_push_str(mut pb, "std_")
-        tok.buf_push_sid(mut pb, a.pool, sub_sid)
-        rt.buf_push_str(mut pb, "__")
-        let prefix_sid = tok.str_intern_buf(mut a.pool, pb)
-        rt.buf_free(mut pb)
-        if ast.ast_lookup_alias(a, p.mod_idx, alias_sid) < 0 {
-            ast.ast_add_alias(mut a, p.mod_idx, alias_sid, prefix_sid)
-        }
-        if tok.str_eq_cstr(a.pool, sub_sid, "rt".as_ptr()) {
-            a.uses_std_rt = 1
-        } else {
-            a.needs_std_runtime = 1
-        }
-        if tok.str_eq_cstr(a.pool, sub_sid, "metal".as_ptr()) {
-            a.needs_metal = 1
-        }
-        let found_sid = locate_std_file(mut a, p.entry_dir, sub_sid)
-        if found_sid < 0 {
-            ast.ast_err(mut a, line, "E0110".as_ptr(), "cannot locate std module".as_ptr())
-            return
-        }
-        parse_file_recursive(mut a, found_sid, p.entry_dir, 0)
-        return
+  let _ = p_expect(mut p, mut a, tok.tok_kw_use(), "expected 'use'".as_ptr())
+  let line = p_line(p)
+  if p_kind(p) == tok.tok_ident() && tok.span_eq_cstr(p.src, p_start(p), p_len(p), "std".as_ptr()) {
+    p.pos = p.pos + 1
+    let _ = p_expect(mut p, mut a, tok.tok_dot(), "expected '.' after std".as_ptr())
+    let sub_sid = p_intern_cur(mut p, mut a)
+    var alias_sid = sub_sid
+    if p_eat(mut p, tok.tok_kw_as()) { alias_sid = p_intern_cur(mut p, mut a) }
+    let _ = p_eat(mut p, tok.tok_semi())
+    var pb = rt.buf_new(32)
+    rt.buf_push_str(mut pb, "std_")
+    tok.buf_push_sid(mut pb, a.pool, sub_sid)
+    rt.buf_push_str(mut pb, "__")
+    let prefix_sid = tok.str_intern_buf(mut a.pool, pb)
+    rt.buf_free(mut pb)
+    if ast.ast_lookup_alias(a, p.mod_idx, alias_sid) < 0 { ast.ast_add_alias(mut a, p.mod_idx, alias_sid, prefix_sid) }
+    if tok.str_eq_cstr(a.pool, sub_sid, "rt".as_ptr()) {
+      a.uses_std_rt = 1
+    } else {
+      a.needs_std_runtime = 1
     }
-    if p_eat(mut p, tok.tok_dot()) {
-        let _ = p_expect(mut p, mut a, tok.tok_slash(), "expected '/' after '.'".as_ptr())
-        let stem_sid = p_intern_cur(mut p, mut a)
-        var alias_sid = stem_sid
-        if p_eat(mut p, tok.tok_kw_as()) {
-            alias_sid = p_intern_cur(mut p, mut a)
-        }
-        let _ = p_eat(mut p, tok.tok_semi())
-        var pb = rt.buf_new(32)
-        rt.buf_push_str(mut pb, "mod_")
-        tok.buf_push_sid(mut pb, a.pool, stem_sid)
-        rt.buf_push_str(mut pb, "__")
-        let prefix_sid = tok.str_intern_buf(mut a.pool, pb)
-        rt.buf_free(mut pb)
-        if ast.ast_lookup_alias(a, p.mod_idx, alias_sid) < 0 {
-            ast.ast_add_alias(mut a, p.mod_idx, alias_sid, prefix_sid)
-        }
-        let mod_path = join_path_sid(mut a, p.cur_dir, tok.str_ptr(a.pool, stem_sid), tok.str_len(a.pool, stem_sid), ".zl".as_ptr())
-        if !rt.file_exists(tok.str_ptr(a.pool, mod_path)) {
-            ast.ast_err(mut a, line, "E0112".as_ptr(), "imported module file not found".as_ptr())
-            return
-        }
-        parse_file_recursive(mut a, mod_path, p.entry_dir, prefix_sid)
-        return
+    if tok.str_eq_cstr(a.pool, sub_sid, "metal".as_ptr()) { a.needs_metal = 1 }
+    let found_sid = locate_std_file(mut a, p.entry_dir, sub_sid)
+    if found_sid < 0 {
+      ast.ast_err(mut a, line, "E0110".as_ptr(), "cannot locate std module".as_ptr())
+      return
     }
-    ast.ast_err(mut a, line, "E0113".as_ptr(), "unsupported use declaration".as_ptr())
+    parse_file_recursive(mut a, found_sid, p.entry_dir, 0)
+    return
+  }
+  if p_eat(mut p, tok.tok_dot()) {
+    let _ = p_expect(mut p, mut a, tok.tok_slash(), "expected '/' after '.'".as_ptr())
+    let stem_sid = p_intern_cur(mut p, mut a)
+    var alias_sid = stem_sid
+    if p_eat(mut p, tok.tok_kw_as()) { alias_sid = p_intern_cur(mut p, mut a) }
+    let _ = p_eat(mut p, tok.tok_semi())
+    var pb = rt.buf_new(32)
+    rt.buf_push_str(mut pb, "mod_")
+    tok.buf_push_sid(mut pb, a.pool, stem_sid)
+    rt.buf_push_str(mut pb, "__")
+    let prefix_sid = tok.str_intern_buf(mut a.pool, pb)
+    rt.buf_free(mut pb)
+    if ast.ast_lookup_alias(a, p.mod_idx, alias_sid) < 0 { ast.ast_add_alias(mut a, p.mod_idx, alias_sid, prefix_sid) }
+    let mod_path = join_path_sid(mut a, p.cur_dir, tok.str_ptr(a.pool, stem_sid), tok.str_len(a.pool, stem_sid), ".zl".as_ptr())
+    if !rt.file_exists(tok.str_ptr(a.pool, mod_path)) {
+      ast.ast_err(mut a, line, "E0112".as_ptr(), "imported module file not found".as_ptr())
+      return
+    }
+    parse_file_recursive(mut a, mod_path, p.entry_dir, prefix_sid)
+    return
+  }
+  ast.ast_err(mut a, line, "E0113".as_ptr(), "unsupported use declaration".as_ptr())
 }
 fn parse_fn_decl(mut p: Parser, mut a: ast.Ast, trusted_rt: i64, is_pub: i64, impl_type_sid: i64, impl_self_ty: i64, impl_tp_start: i64, impl_tp_len: i64) with ffi {
-    let _ = p_expect(mut p, mut a, tok.tok_kw_fn(), "expected 'fn'".as_ptr())
-    let orig_sid = p_intern_cur(mut p, mut a)
-    let saved_tp = p.tparams.len
-    let tp_start = if impl_tp_len > 0 { impl_tp_start } else { a.tparam_sids.len }
-    let fn_tp_len = parse_tparam_decl_list(mut p, mut a)
-    let total_tp_len = impl_tp_len + fn_tp_len
-    let full_sid = if impl_type_sid > 0 {
-        p_concat_method(mut a, impl_type_sid, orig_sid)
-    } else {
-        p_concat_prefix(mut a, p.mod_prefix, orig_sid)
-    }
-    let pstart = parse_params_with_self(mut p, mut a, impl_self_ty)
-    let plen = (a.param_items.len - pstart) / 3
-    var ret = ast.ty_void()
-    if p_eat(mut p, tok.tok_arrow()) {
-        ret = parse_type(mut p, mut a)
-    }
-    var has_ffi: i64 = 0
-    var cap_mask: i64 = 0
-    let req_start = a.req_exprs.len
-    var req_len: i64 = 0
-    let ens_start = a.ens_exprs.len
-    var ens_len: i64 = 0
-    while true {
-        if p_eat(mut p, tok.tok_kw_with()) {
-            while p_kind(p) == tok.tok_ident() {
-                let eff_sid = p_intern_cur(mut p, mut a)
-                if p_eat(mut p, tok.tok_dot()) && p_kind(p) == tok.tok_ident() {
-                    p.pos = p.pos + 1
-                }
-                if tok.str_eq_cstr(a.pool, eff_sid, "ffi".as_ptr()) {
-                    has_ffi = 1
-                    cap_mask = cap_mask | ast.cap_ffi()
-                } else if tok.str_eq_cstr(a.pool, eff_sid, "io".as_ptr()) {
-                    cap_mask = cap_mask | ast.cap_io()
-                } else if tok.str_eq_cstr(a.pool, eff_sid, "fs".as_ptr()) {
-                    cap_mask = cap_mask | ast.cap_fs()
-                } else if tok.str_eq_cstr(a.pool, eff_sid, "net".as_ptr()) {
-                    cap_mask = cap_mask | ast.cap_net()
-                }
-                if !p_eat(mut p, tok.tok_comma()) {
-                    break
-                }
-            }
-            continue
+  let _ = p_expect(mut p, mut a, tok.tok_kw_fn(), "expected 'fn'".as_ptr())
+  let orig_sid = p_intern_cur(mut p, mut a)
+  let saved_tp = p.tparams.len
+  let tp_start = if impl_tp_len > 0 { impl_tp_start } else { a.tparam_sids.len }
+  let fn_tp_len = parse_tparam_decl_list(mut p, mut a)
+  let total_tp_len = impl_tp_len + fn_tp_len
+  let full_sid = if impl_type_sid > 0 {
+    p_concat_method(mut a, impl_type_sid, orig_sid)
+  } else {
+    p_concat_prefix(mut a, p.mod_prefix, orig_sid)
+  }
+  let pstart = parse_params_with_self(mut p, mut a, impl_self_ty)
+  let plen = (a.param_items.len - pstart) / 3
+  var ret = ast.ty_void()
+  if p_eat(mut p, tok.tok_arrow()) { ret = parse_type(mut p, mut a) }
+  var has_ffi: i64 = 0
+  var cap_mask: i64 = 0
+  let req_start = a.req_exprs.len
+  var req_len: i64 = 0
+  let ens_start = a.ens_exprs.len
+  var ens_len: i64 = 0
+  while true {
+    if p_eat(mut p, tok.tok_kw_with()) {
+      while p_kind(p) == tok.tok_ident() {
+        let eff_sid = p_intern_cur(mut p, mut a)
+        if p_eat(mut p, tok.tok_dot()) && p_kind(p) == tok.tok_ident() { p.pos = p.pos + 1 }
+        if tok.str_eq_cstr(a.pool, eff_sid, "ffi".as_ptr()) {
+          has_ffi = 1
+          cap_mask = cap_mask | ast.cap_ffi()
+        } else if tok.str_eq_cstr(a.pool, eff_sid, "io".as_ptr()) {
+          cap_mask = cap_mask | ast.cap_io()
+        } else if tok.str_eq_cstr(a.pool, eff_sid, "fs".as_ptr()) {
+          cap_mask = cap_mask | ast.cap_fs()
+        } else if tok.str_eq_cstr(a.pool, eff_sid, "net".as_ptr()) {
+          cap_mask = cap_mask | ast.cap_net()
         }
-        if p_eat(mut p, tok.tok_kw_requires()) {
-            let re = parse_expr(mut p, mut a, false)
-            rt.ibuf_push(mut a.req_exprs, re)
-            req_len = req_len + 1
-            continue
-        }
-        if p_eat(mut p, tok.tok_kw_ensures()) {
-            let ee = parse_expr(mut p, mut a, false)
-            rt.ibuf_push(mut a.ens_exprs, ee)
-            ens_len = ens_len + 1
-            continue
-        }
-        break
+        if !p_eat(mut p, tok.tok_comma()) { break }
+      }
+      continue
     }
-    let body = parse_block(mut p, mut a)
-    p.tparams.len = saved_tp
-    rt.ibuf_push(mut a.fn_name, full_sid)
-    rt.ibuf_push(mut a.fn_orig, orig_sid)
-    rt.ibuf_push(mut a.fn_mod, p.mod_idx)
-    rt.ibuf_push(mut a.fn_pstart, pstart)
-    rt.ibuf_push(mut a.fn_plen, plen)
-    rt.ibuf_push(mut a.fn_tparam_start, tp_start)
-    rt.ibuf_push(mut a.fn_tparam_len, total_tp_len)
-    rt.ibuf_push(mut a.fn_ret, ret)
-    rt.ibuf_push(mut a.fn_ffi, has_ffi)
-    rt.ibuf_push(mut a.fn_trusted_rt, trusted_rt)
-    rt.ibuf_push(mut a.fn_pub, if impl_type_sid == 0 { is_pub } else { 0 })
-    rt.ibuf_push(mut a.fn_caps, cap_mask)
-    rt.ibuf_push(mut a.fn_body, body)
-    rt.ibuf_push(mut a.fn_req_start, req_start)
-    rt.ibuf_push(mut a.fn_req_len, req_len)
-    rt.ibuf_push(mut a.fn_ens_start, ens_start)
-    rt.ibuf_push(mut a.fn_ens_len, ens_len)
+    if p_eat(mut p, tok.tok_kw_requires()) {
+      let re = parse_expr(mut p, mut a, false)
+      rt.ibuf_push(mut a.req_exprs, re)
+      req_len = req_len + 1
+      continue
+    }
+    if p_eat(mut p, tok.tok_kw_ensures()) {
+      let ee = parse_expr(mut p, mut a, false)
+      rt.ibuf_push(mut a.ens_exprs, ee)
+      ens_len = ens_len + 1
+      continue
+    }
+    break
+  }
+  let body = parse_block(mut p, mut a)
+  p.tparams.len = saved_tp
+  rt.ibuf_push(mut a.fn_name, full_sid)
+  rt.ibuf_push(mut a.fn_orig, orig_sid)
+  rt.ibuf_push(mut a.fn_mod, p.mod_idx)
+  rt.ibuf_push(mut a.fn_pstart, pstart)
+  rt.ibuf_push(mut a.fn_plen, plen)
+  rt.ibuf_push(mut a.fn_tparam_start, tp_start)
+  rt.ibuf_push(mut a.fn_tparam_len, total_tp_len)
+  rt.ibuf_push(mut a.fn_ret, ret)
+  rt.ibuf_push(mut a.fn_ffi, has_ffi)
+  rt.ibuf_push(mut a.fn_trusted_rt, trusted_rt)
+  rt.ibuf_push(mut a.fn_pub, if impl_type_sid == 0 { is_pub } else { 0 })
+  rt.ibuf_push(mut a.fn_caps, cap_mask)
+  rt.ibuf_push(mut a.fn_body, body)
+  rt.ibuf_push(mut a.fn_req_start, req_start)
+  rt.ibuf_push(mut a.fn_req_len, req_len)
+  rt.ibuf_push(mut a.fn_ens_start, ens_start)
+  rt.ibuf_push(mut a.fn_ens_len, ens_len)
 }
 fn parse_top_items(mut p: Parser, mut a: ast.Ast) with ffi {
-    while p_kind(p) != tok.tok_eof() {
-        var link_lib: i64 = 0
-        var link_name: i64 = 0
-        var trusted_rt: i64 = 0
-        while p_eat(mut p, tok.tok_at()) {
-            let attr_sid = p_intern_cur(mut p, mut a)
-            var val_sid: i64 = 0
-            if p_eat(mut p, tok.tok_lparen()) {
-                let st = p_start(p)
-                let ln = p_len(p)
-                if p_kind(p) == tok.tok_str() {
-                    p.pos = p.pos + 1
-                    val_sid = tok.str_intern_escaped_lit(mut a.pool, p.src, st, ln)
-                }
-                let _ = p_expect(mut p, mut a, tok.tok_rparen(), "expected ')' after attribute".as_ptr())
-            }
-            if tok.str_eq_cstr(a.pool, attr_sid, "link".as_ptr()) {
-                link_lib = val_sid
-                ast.ast_add_link_lib(mut a, val_sid)
-            } else if tok.str_eq_cstr(a.pool, attr_sid, "link_name".as_ptr()) {
-                link_name = val_sid
-            } else if tok.str_eq_cstr(a.pool, attr_sid, "trusted_rt".as_ptr()) {
-                trusted_rt = 1
-            }
+  while p_kind(p) != tok.tok_eof() {
+    var link_lib: i64 = 0
+    var link_name: i64 = 0
+    var trusted_rt: i64 = 0
+    while p_eat(mut p, tok.tok_at()) {
+      let attr_sid = p_intern_cur(mut p, mut a)
+      var val_sid: i64 = 0
+      if p_eat(mut p, tok.tok_lparen()) {
+        let st = p_start(p)
+        let ln = p_len(p)
+        if p_kind(p) == tok.tok_str() {
+          p.pos = p.pos + 1
+          val_sid = tok.str_intern_escaped_lit(mut a.pool, p.src, st, ln)
         }
-        let is_pub: i64 = if p_eat(mut p, tok.tok_kw_pub()) { 1 } else { 0 }
-        let k = p_kind(p)
-        if k == tok.tok_kw_effect() {
-            let eff_line = p_line(p)
-            p.pos = p.pos + 1
-            let eff_sid = p_intern_cur(mut p, mut a)
-            let _ = p_expect(mut p, mut a, tok.tok_lbrace(), "expected '{' after effect name".as_ptr())
-            while p_kind(p) != tok.tok_rbrace() && p_kind(p) != tok.tok_eof() {
-                if p_eat(mut p, tok.tok_kw_fn()) {
-                    let op_line = p_line(p)
-                    let op_sid = p_intern_cur(mut p, mut a)
-                    let fn_sid = p_make_eff_fn_sid(mut a, eff_sid, op_sid)
-                    let pstart = parse_params(mut p, mut a)
-                    let plen = (a.param_items.len - pstart) / 3
-                    var ret = ast.ty_void()
-                    if p_eat(mut p, tok.tok_arrow()) {
-                        ret = parse_type(mut p, mut a)
-                    }
-                    let _ = p_eat(mut p, tok.tok_semi())
-                    if ast.ast_find_fn(a, fn_sid) < 0 {
-                        var tail: i64 = -1
-                        if ret == ast.ty_bool() {
-                            tail = ast.ast_add_node(mut a, ast.nk_bool(), 0, 0, 0, 0, op_line)
-                        } else if ast.ty_is_float(ret) {
-                            let z = ast.ast_add_node(mut a, ast.nk_int(), 0, 0, 0, 0, op_line)
-                            tail = ast.ast_add_node(mut a, ast.nk_cast(), z, ret, 0, 0, op_line)
-                        } else if ret == ast.ty_str() {
-                            let esid = tok.str_intern_cstr(mut a.pool, "".as_ptr())
-                            tail = ast.ast_add_node(mut a, ast.nk_str(), esid, 0, 0, 0, op_line)
-                        } else if ret != ast.ty_void() {
-                            tail = ast.ast_add_node(mut a, ast.nk_int(), 0, 0, 0, 0, op_line)
-                        }
-                        let body = ast.ast_add_node(mut a, ast.nk_block(), 0, 0, tail, 0, op_line)
-                        rt.ibuf_push(mut a.fn_name, fn_sid)
-                        rt.ibuf_push(mut a.fn_orig, fn_sid)
-                        rt.ibuf_push(mut a.fn_mod, p.mod_idx)
-                        rt.ibuf_push(mut a.fn_pstart, pstart)
-                        rt.ibuf_push(mut a.fn_plen, plen)
-                        rt.ibuf_push(mut a.fn_tparam_start, 0)
-                        rt.ibuf_push(mut a.fn_tparam_len, 0)
-                        rt.ibuf_push(mut a.fn_ret, ret)
-                        rt.ibuf_push(mut a.fn_ffi, 0)
-                        rt.ibuf_push(mut a.fn_trusted_rt, 0)
-                        rt.ibuf_push(mut a.fn_pub, 0)
-                        rt.ibuf_push(mut a.fn_caps, 0)
-                        rt.ibuf_push(mut a.fn_body, body)
-                        rt.ibuf_push(mut a.fn_req_start, 0)
-                        rt.ibuf_push(mut a.fn_req_len, 0)
-                        rt.ibuf_push(mut a.fn_ens_start, 0)
-                        rt.ibuf_push(mut a.fn_ens_len, 0)
-                    }
-                } else {
-                    p.pos = p.pos + 1
-                }
-            }
-            let _ = p_expect(mut p, mut a, tok.tok_rbrace(), "expected '}' after effect decl".as_ptr())
-            let _ = eff_line
-            continue
-        }
-        if k == tok.tok_kw_use() {
-            parse_use_decl(mut p, mut a)
-            continue
-        }
-        if k == tok.tok_kw_extern() {
-            p.pos = p.pos + 1
-            if p_kind(p) == tok.tok_str() { p.pos = p.pos + 1 }
-            let _ = p_expect(mut p, mut a, tok.tok_kw_fn(), "expected 'fn' after extern".as_ptr())
-            let orig_sid = p_intern_cur(mut p, mut a)
-            let full_sid = p_concat_prefix(mut a, p.mod_prefix, orig_sid)
-            let csym_sid = if link_name > 0 { link_name } else { orig_sid }
-            let pstart = parse_params(mut p, mut a)
-            let plen = (a.param_items.len - pstart) / 3
-            var ret = ast.ty_void()
-            if p_eat(mut p, tok.tok_arrow()) {
-                ret = parse_type(mut p, mut a)
-            }
-            let _ = p_eat(mut p, tok.tok_semi())
-            if ast.ast_find_extern(a, full_sid) < 0 {
-                rt.ibuf_push(mut a.ex_name, full_sid)
-                rt.ibuf_push(mut a.ex_csym, csym_sid)
-                rt.ibuf_push(mut a.ex_link, link_lib)
-                rt.ibuf_push(mut a.ex_pstart, pstart)
-                rt.ibuf_push(mut a.ex_plen, plen)
-                rt.ibuf_push(mut a.ex_ret, ret)
-            }
-            continue
-        }
-        if k == tok.tok_kw_struct() {
-            p.pos = p.pos + 1
-            let name_sid = p_intern_cur(mut p, mut a)
-            let saved_tp = p.tparams.len
-            let tp_start = a.tparam_sids.len
-            let tp_len = parse_tparam_decl_list(mut p, mut a)
-            let _ = p_expect(mut p, mut a, tok.tok_lbrace(), "expected '{' in struct".as_ptr())
-            let fstart = a.st_field_items.len
-            var flen: i64 = 0
-            while p_kind(p) != tok.tok_rbrace() && p_kind(p) != tok.tok_eof() {
-                let fname = p_intern_cur(mut p, mut a)
-                let _ = p_expect(mut p, mut a, tok.tok_colon(), "expected ':' in struct field".as_ptr())
-                let fty = parse_type(mut p, mut a)
-                rt.ibuf_push(mut a.st_field_items, fname)
-                rt.ibuf_push(mut a.st_field_items, fty)
-                flen = flen + 1
-                let _ = p_eat(mut p, tok.tok_comma())
-            }
-            let _ = p_expect(mut p, mut a, tok.tok_rbrace(), "expected '}' after struct".as_ptr())
-            p.tparams.len = saved_tp
-            if ast.ast_find_struct(a, name_sid) < 0 {
-                rt.ibuf_push(mut a.st_name, name_sid)
-                rt.ibuf_push(mut a.st_fstart, fstart)
-                rt.ibuf_push(mut a.st_flen, flen)
-                rt.ibuf_push(mut a.st_tparam_start, tp_start)
-                rt.ibuf_push(mut a.st_tparam_len, tp_len)
-            }
-            continue
-        }
-        if k == tok.tok_kw_table() {
-            p.pos = p.pos + 1
-            let tline = p_line(p)
-            let name_sid = p_intern_cur(mut p, mut a)
-            let _ = p_expect(mut p, mut a, tok.tok_lbrace(), "expected '{' in table".as_ptr())
-            let len_sid = tok.str_intern_cstr(mut a.pool, "__len".as_ptr())
-            let fstart = a.st_field_items.len
-            rt.ibuf_push(mut a.st_field_items, len_sid)
-            rt.ibuf_push(mut a.st_field_items, ast.ty_i64())
-            var flen: i64 = 1
-            var col_sids = rt.ibuf_new(8)
-            var col_vtys = rt.ibuf_new(8)
-            while p_kind(p) != tok.tok_rbrace() && p_kind(p) != tok.tok_eof() {
-                let fname = p_intern_cur(mut p, mut a)
-                let _ = p_expect(mut p, mut a, tok.tok_colon(), "expected ':' in table field".as_ptr())
-                let fty = parse_type(mut p, mut a)
-                let vty = ast.ast_intern_vec(mut a, fty)
-                rt.ibuf_push(mut a.st_field_items, fname)
-                rt.ibuf_push(mut a.st_field_items, vty)
-                rt.ibuf_push(mut col_sids, fname)
-                rt.ibuf_push(mut col_vtys, vty)
-                flen = flen + 1
-                let _ = p_eat(mut p, tok.tok_comma())
-            }
-            let _ = p_expect(mut p, mut a, tok.tok_rbrace(), "expected '}' after table".as_ptr())
-            if ast.ast_find_struct(a, name_sid) < 0 {
-                rt.ibuf_push(mut a.st_name, name_sid)
-                rt.ibuf_push(mut a.st_fstart, fstart)
-                rt.ibuf_push(mut a.st_flen, flen)
-                rt.ibuf_push(mut a.st_tparam_start, 0)
-                rt.ibuf_push(mut a.st_tparam_len, 0)
-            }
-            let tbl_ty = ast.ast_intern_struct_ty(mut a, name_sid)
-            let n_sid = tok.str_intern_cstr(mut a.pool, "n".as_ptr())
-            let z_pstart = a.param_items.len
-            rt.ibuf_push(mut a.param_items, n_sid)
-            rt.ibuf_push(mut a.param_items, ast.ty_i64())
-            rt.ibuf_push(mut a.param_items, 0)
-            var sfl = rt.ibuf_new(flen * 2)
-            rt.ibuf_push(mut sfl, len_sid)
-            rt.ibuf_push(mut sfl, ast.ast_add_node(mut a, ast.nk_var(), n_sid, 0, p.mod_idx, 0, tline))
-            var ci: i64 = 0
-            while ci < col_sids.len {
-                let csid = rt.ibuf_get(col_sids, ci)
-                let cvty = rt.ibuf_get(col_vtys, ci)
-                let nv = ast.ast_add_node(mut a, ast.nk_var(), n_sid, 0, p.mod_idx, 0, tline)
-                let zc = ast.ast_add_node(mut a, ast.nk_ptr_static(), cvty, ast.pso_vec_zeroed(), nv, 0, tline)
-                rt.ibuf_push(mut sfl, csid)
-                rt.ibuf_push(mut sfl, zc)
-                ci = ci + 1
-            }
-            let sfstart = ast.ast_push_list(mut a, sfl)
-            rt.ibuf_free(mut sfl)
-            let sl_node = ast.ast_add_node(mut a, ast.nk_struct_lit(), name_sid, sfstart, flen, 0, tline)
-            let z_body = ast.ast_add_node(mut a, ast.nk_block(), a.list_items.len, 0, sl_node, 0, tline)
-            let z_orig = tok.str_intern_cstr(mut a.pool, "zeroed".as_ptr())
-            let z_full = p_make_static_fn_sid(mut a, name_sid, z_orig)
-            rt.ibuf_push(mut a.fn_name, z_full)
-            rt.ibuf_push(mut a.fn_orig, z_orig)
-            rt.ibuf_push(mut a.fn_mod, p.mod_idx)
-            rt.ibuf_push(mut a.fn_pstart, z_pstart)
-            rt.ibuf_push(mut a.fn_plen, 1)
-            rt.ibuf_push(mut a.fn_tparam_start, 0)
-            rt.ibuf_push(mut a.fn_tparam_len, 0)
-            rt.ibuf_push(mut a.fn_ret, tbl_ty)
-            rt.ibuf_push(mut a.fn_ffi, 0)
-            rt.ibuf_push(mut a.fn_trusted_rt, 0)
-            rt.ibuf_push(mut a.fn_pub, 0)
-            rt.ibuf_push(mut a.fn_caps, 0)
-            rt.ibuf_push(mut a.fn_body, z_body)
-            rt.ibuf_push(mut a.fn_req_start, 0)
-            rt.ibuf_push(mut a.fn_req_len, 0)
-            rt.ibuf_push(mut a.fn_ens_start, 0)
-            rt.ibuf_push(mut a.fn_ens_len, 0)
-            let self_sid = tok.str_intern_cstr(mut a.pool, "self".as_ptr())
-            let l_pstart = a.param_items.len
-            rt.ibuf_push(mut a.param_items, self_sid)
-            rt.ibuf_push(mut a.param_items, tbl_ty)
-            rt.ibuf_push(mut a.param_items, 0)
-            let sv = ast.ast_add_node(mut a, ast.nk_var(), self_sid, 0, p.mod_idx, 0, tline)
-            let lf = ast.ast_add_node(mut a, ast.nk_field(), sv, len_sid, -1, 0, tline)
-            let l_body = ast.ast_add_node(mut a, ast.nk_block(), a.list_items.len, 0, lf, 0, tline)
-            let l_orig = tok.str_intern_cstr(mut a.pool, "len".as_ptr())
-            let l_full = p_make_static_fn_sid(mut a, name_sid, l_orig)
-            rt.ibuf_push(mut a.fn_name, l_full)
-            rt.ibuf_push(mut a.fn_orig, l_orig)
-            rt.ibuf_push(mut a.fn_mod, p.mod_idx)
-            rt.ibuf_push(mut a.fn_pstart, l_pstart)
-            rt.ibuf_push(mut a.fn_plen, 1)
-            rt.ibuf_push(mut a.fn_tparam_start, 0)
-            rt.ibuf_push(mut a.fn_tparam_len, 0)
-            rt.ibuf_push(mut a.fn_ret, ast.ty_i64())
-            rt.ibuf_push(mut a.fn_ffi, 0)
-            rt.ibuf_push(mut a.fn_trusted_rt, 0)
-            rt.ibuf_push(mut a.fn_pub, 0)
-            rt.ibuf_push(mut a.fn_caps, 0)
-            rt.ibuf_push(mut a.fn_body, l_body)
-            rt.ibuf_push(mut a.fn_req_start, 0)
-            rt.ibuf_push(mut a.fn_req_len, 0)
-            rt.ibuf_push(mut a.fn_ens_start, 0)
-            rt.ibuf_push(mut a.fn_ens_len, 0)
-            rt.ibuf_free(mut col_sids)
-            rt.ibuf_free(mut col_vtys)
-            continue
-        }
-        if k == tok.tok_kw_enum() {
-            p.pos = p.pos + 1
-            let name_sid = p_intern_cur(mut p, mut a)
-            let saved_tp = p.tparams.len
-            let tp_start = a.tparam_sids.len
-            let tp_len = parse_tparam_decl_list(mut p, mut a)
-            let _ = p_expect(mut p, mut a, tok.tok_lbrace(), "expected '{' in enum".as_ptr())
-            let vstart = a.en_var_items.len
-            var vlen: i64 = 0
-            var next_tag: i64 = 0
-            while p_kind(p) != tok.tok_rbrace() && p_kind(p) != tok.tok_eof() {
-                let vname = p_intern_cur(mut p, mut a)
-                var payload_ty: i64 = -1
-                var tag_val: i64 = next_tag
-                if p_eat(mut p, tok.tok_lparen()) {
-                    var ptys = rt.ibuf_new(4)
-                    while p_kind(p) != tok.tok_rparen() && p_kind(p) != tok.tok_eof() {
-                        rt.ibuf_push(mut ptys, parse_type(mut p, mut a))
-                        if !p_eat(mut p, tok.tok_comma()) { break }
-                    }
-                    let _ = p_expect(mut p, mut a, tok.tok_rparen(), "expected ')' in enum variant".as_ptr())
-                    if ptys.len == 1 {
-                        payload_ty = rt.ibuf_get(ptys, 0)
-                    } else if ptys.len >= 2 {
-                        let tup_sid = p_make_tup_struct_sid(mut a, name_sid, vname)
-                        let tfstart = a.st_field_items.len
-                        var tfi: i64 = 0
-                        while tfi < ptys.len {
-                            let fsid = p_make_field_sid(mut a, tfi)
-                            rt.ibuf_push(mut a.st_field_items, fsid)
-                            rt.ibuf_push(mut a.st_field_items, rt.ibuf_get(ptys, tfi))
-                            tfi = tfi + 1
-                        }
-                        if ast.ast_find_struct(a, tup_sid) < 0 {
-                            rt.ibuf_push(mut a.st_name, tup_sid)
-                            rt.ibuf_push(mut a.st_fstart, tfstart)
-                            rt.ibuf_push(mut a.st_flen, ptys.len)
-                            rt.ibuf_push(mut a.st_tparam_start, 0)
-                            rt.ibuf_push(mut a.st_tparam_len, 0)
-                        }
-                        payload_ty = ast.ast_intern_struct_ty(mut a, tup_sid)
-                    }
-                    rt.ibuf_free(mut ptys)
-                }
-                if p_eat(mut p, tok.tok_eq()) {
-                    if p_kind(p) == tok.tok_minus() && p_peek_kind(p, 1) == tok.tok_int() {
-                        p.pos = p.pos + 1
-                        tag_val = 0 - tok.parse_int_span(p.src, p_start(p), p_len(p))
-                        p.pos = p.pos + 1
-                    } else if p_kind(p) == tok.tok_int() {
-                        tag_val = tok.parse_int_span(p.src, p_start(p), p_len(p))
-                        p.pos = p.pos + 1
-                    }
-                }
-                next_tag = tag_val + 1
-                rt.ibuf_push(mut a.en_var_items, vname)
-                rt.ibuf_push(mut a.en_var_items, payload_ty)
-                rt.ibuf_push(mut a.en_var_items, tag_val)
-                vlen = vlen + 1
-                let _ = p_eat(mut p, tok.tok_comma())
-            }
-            let _ = p_expect(mut p, mut a, tok.tok_rbrace(), "expected '}' after enum".as_ptr())
-            p.tparams.len = saved_tp
-            if ast.ast_find_enum(a, name_sid) < 0 {
-                rt.ibuf_push(mut a.en_name, name_sid)
-                rt.ibuf_push(mut a.en_vstart, vstart)
-                rt.ibuf_push(mut a.en_vlen, vlen)
-                rt.ibuf_push(mut a.en_tparam_start, tp_start)
-                rt.ibuf_push(mut a.en_tparam_len, tp_len)
-            }
-            continue
-        }
-        if k == tok.tok_kw_impl() {
-            p.pos = p.pos + 1
-            let saved_tp = p.tparams.len
-            let tp_start = a.tparam_sids.len
-            let tp_len = parse_tparam_decl_list(mut p, mut a)
-            let type_sid = p_intern_cur(mut p, mut a)
-            var self_ty = ast.ast_intern_struct_ty(mut a, type_sid)
-            if p_kind(p) == tok.tok_lt() {
-                var impl_targs = rt.ibuf_new(4)
-                parse_type_arg_list(mut p, mut a, mut impl_targs)
-                if impl_targs.len > 0 {
-                    let is_en = ast.ast_find_enum(a, type_sid) >= 0
-                    self_ty = ast.ast_record_generic_ty_ref(mut a, type_sid, impl_targs, is_en)
-                }
-                rt.ibuf_free(mut impl_targs)
-            }
-            let _ = p_expect(mut p, mut a, tok.tok_lbrace(), "expected '{' in impl block".as_ptr())
-            while p_kind(p) != tok.tok_rbrace() && p_kind(p) != tok.tok_eof() {
-                var m_trusted: i64 = 0
-                while p_eat(mut p, tok.tok_at()) {
-                    let attr_sid = p_intern_cur(mut p, mut a)
-                    if p_eat(mut p, tok.tok_lparen()) {
-                        while p_kind(p) != tok.tok_rparen() && p_kind(p) != tok.tok_eof() {
-                            p.pos = p.pos + 1
-                        }
-                        let _ = p_eat(mut p, tok.tok_rparen())
-                    }
-                    if tok.str_eq_cstr(a.pool, attr_sid, "trusted_rt".as_ptr()) {
-                        m_trusted = 1
-                    }
-                }
-                let _ = p_eat(mut p, tok.tok_kw_pub())
-                if p_kind(p) == tok.tok_kw_fn() {
-                    parse_fn_decl(mut p, mut a, m_trusted, 0, type_sid, self_ty, tp_start, tp_len)
-                } else {
-                    ast.ast_err(mut a, p_line(p), "E0104".as_ptr(), "expected 'fn' inside impl block".as_ptr())
-                    p.pos = p.pos + 1
-                }
-            }
-            let _ = p_expect(mut p, mut a, tok.tok_rbrace(), "expected '}' after impl block".as_ptr())
-            p.tparams.len = saved_tp
-            continue
-        }
-        if k == tok.tok_kw_const() {
-            p.pos = p.pos + 1
-            let cname = p_intern_cur(mut p, mut a)
-            var cty = ast.ty_unknown()
-            if p_eat(mut p, tok.tok_colon()) {
-                cty = parse_type(mut p, mut a)
-            }
-            let _ = p_expect(mut p, mut a, tok.tok_eq(), "expected '=' in const".as_ptr())
-            let cexpr = parse_expr(mut p, mut a, true)
-            let _ = p_eat(mut p, tok.tok_semi())
-            rt.ibuf_push(mut a.cn_name, cname)
-            rt.ibuf_push(mut a.cn_ty, cty)
-            rt.ibuf_push(mut a.cn_expr, cexpr)
-            rt.ibuf_push(mut a.cn_mod, p.mod_idx)
-            continue
-        }
-        if k == tok.tok_kw_fn() {
-            parse_fn_decl(mut p, mut a, trusted_rt, is_pub, 0, -1, 0, 0)
-            continue
-        }
-        ast.ast_err(mut a, p_line(p), "E0104".as_ptr(), "unexpected top-level token".as_ptr())
-        p.pos = p.pos + 1
+        let _ = p_expect(mut p, mut a, tok.tok_rparen(), "expected ')' after attribute".as_ptr())
+      }
+      if tok.str_eq_cstr(a.pool, attr_sid, "link".as_ptr()) {
+        link_lib = val_sid
+        ast.ast_add_link_lib(mut a, val_sid)
+      } else if tok.str_eq_cstr(a.pool, attr_sid, "link_name".as_ptr()) {
+        link_name = val_sid
+      } else if tok.str_eq_cstr(a.pool, attr_sid, "trusted_rt".as_ptr()) {
+        trusted_rt = 1
+      }
     }
+    let is_pub: i64 = if p_eat(mut p, tok.tok_kw_pub()) { 1 } else { 0 }
+    let k = p_kind(p)
+    if k == tok.tok_kw_effect() {
+      let eff_line = p_line(p)
+      p.pos = p.pos + 1
+      let eff_sid = p_intern_cur(mut p, mut a)
+      let _ = p_expect(mut p, mut a, tok.tok_lbrace(), "expected '{' after effect name".as_ptr())
+      while p_kind(p) != tok.tok_rbrace() && p_kind(p) != tok.tok_eof() {
+        if p_eat(mut p, tok.tok_kw_fn()) {
+          let op_line = p_line(p)
+          let op_sid = p_intern_cur(mut p, mut a)
+          let fn_sid = p_make_eff_fn_sid(mut a, eff_sid, op_sid)
+          let pstart = parse_params(mut p, mut a)
+          let plen = (a.param_items.len - pstart) / 3
+          var ret = ast.ty_void()
+          if p_eat(mut p, tok.tok_arrow()) { ret = parse_type(mut p, mut a) }
+          let _ = p_eat(mut p, tok.tok_semi())
+          if ast.ast_find_fn(a, fn_sid) < 0 {
+            var tail: i64 = -1
+            if ret == ast.ty_bool() {
+              tail = ast.ast_add_node(mut a, ast.nk_bool(), 0, 0, 0, 0, op_line)
+            } else if ast.ty_is_float(ret) {
+              let z = ast.ast_add_node(mut a, ast.nk_int(), 0, 0, 0, 0, op_line)
+              tail = ast.ast_add_node(mut a, ast.nk_cast(), z, ret, 0, 0, op_line)
+            } else if ret == ast.ty_str() {
+              let esid = tok.str_intern_cstr(mut a.pool, "".as_ptr())
+              tail = ast.ast_add_node(mut a, ast.nk_str(), esid, 0, 0, 0, op_line)
+            } else if ret != ast.ty_void() {
+              tail = ast.ast_add_node(mut a, ast.nk_int(), 0, 0, 0, 0, op_line)
+            }
+            let body = ast.ast_add_node(mut a, ast.nk_block(), 0, 0, tail, 0, op_line)
+            rt.ibuf_push(mut a.fn_name, fn_sid)
+            rt.ibuf_push(mut a.fn_orig, fn_sid)
+            rt.ibuf_push(mut a.fn_mod, p.mod_idx)
+            rt.ibuf_push(mut a.fn_pstart, pstart)
+            rt.ibuf_push(mut a.fn_plen, plen)
+            rt.ibuf_push(mut a.fn_tparam_start, 0)
+            rt.ibuf_push(mut a.fn_tparam_len, 0)
+            rt.ibuf_push(mut a.fn_ret, ret)
+            rt.ibuf_push(mut a.fn_ffi, 0)
+            rt.ibuf_push(mut a.fn_trusted_rt, 0)
+            rt.ibuf_push(mut a.fn_pub, 0)
+            rt.ibuf_push(mut a.fn_caps, 0)
+            rt.ibuf_push(mut a.fn_body, body)
+            rt.ibuf_push(mut a.fn_req_start, 0)
+            rt.ibuf_push(mut a.fn_req_len, 0)
+            rt.ibuf_push(mut a.fn_ens_start, 0)
+            rt.ibuf_push(mut a.fn_ens_len, 0)
+          }
+        } else {
+          p.pos = p.pos + 1
+        }
+      }
+      let _ = p_expect(mut p, mut a, tok.tok_rbrace(), "expected '}' after effect decl".as_ptr())
+      let _ = eff_line
+      continue
+    }
+    if k == tok.tok_kw_use() {
+      parse_use_decl(mut p, mut a)
+      continue
+    }
+    if k == tok.tok_kw_extern() {
+      p.pos = p.pos + 1
+      if p_kind(p) == tok.tok_str() { p.pos = p.pos + 1 }
+      let _ = p_expect(mut p, mut a, tok.tok_kw_fn(), "expected 'fn' after extern".as_ptr())
+      let orig_sid = p_intern_cur(mut p, mut a)
+      let full_sid = p_concat_prefix(mut a, p.mod_prefix, orig_sid)
+      let csym_sid = if link_name > 0 { link_name } else { orig_sid }
+      let pstart = parse_params(mut p, mut a)
+      let plen = (a.param_items.len - pstart) / 3
+      var ret = ast.ty_void()
+      if p_eat(mut p, tok.tok_arrow()) { ret = parse_type(mut p, mut a) }
+      let _ = p_eat(mut p, tok.tok_semi())
+      if ast.ast_find_extern(a, full_sid) < 0 {
+        rt.ibuf_push(mut a.ex_name, full_sid)
+        rt.ibuf_push(mut a.ex_csym, csym_sid)
+        rt.ibuf_push(mut a.ex_link, link_lib)
+        rt.ibuf_push(mut a.ex_pstart, pstart)
+        rt.ibuf_push(mut a.ex_plen, plen)
+        rt.ibuf_push(mut a.ex_ret, ret)
+      }
+      continue
+    }
+    if k == tok.tok_kw_struct() {
+      p.pos = p.pos + 1
+      let name_sid = p_intern_cur(mut p, mut a)
+      let saved_tp = p.tparams.len
+      let tp_start = a.tparam_sids.len
+      let tp_len = parse_tparam_decl_list(mut p, mut a)
+      let _ = p_expect(mut p, mut a, tok.tok_lbrace(), "expected '{' in struct".as_ptr())
+      let fstart = a.st_field_items.len
+      var flen: i64 = 0
+      while p_kind(p) != tok.tok_rbrace() && p_kind(p) != tok.tok_eof() {
+        let fname = p_intern_cur(mut p, mut a)
+        let _ = p_expect(mut p, mut a, tok.tok_colon(), "expected ':' in struct field".as_ptr())
+        let fty = parse_type(mut p, mut a)
+        rt.ibuf_push(mut a.st_field_items, fname)
+        rt.ibuf_push(mut a.st_field_items, fty)
+        flen = flen + 1
+        let _ = p_eat(mut p, tok.tok_comma())
+      }
+      let _ = p_expect(mut p, mut a, tok.tok_rbrace(), "expected '}' after struct".as_ptr())
+      p.tparams.len = saved_tp
+      if ast.ast_find_struct(a, name_sid) < 0 {
+        rt.ibuf_push(mut a.st_name, name_sid)
+        rt.ibuf_push(mut a.st_fstart, fstart)
+        rt.ibuf_push(mut a.st_flen, flen)
+        rt.ibuf_push(mut a.st_tparam_start, tp_start)
+        rt.ibuf_push(mut a.st_tparam_len, tp_len)
+      }
+      continue
+    }
+    if k == tok.tok_kw_table() {
+      p.pos = p.pos + 1
+      let tline = p_line(p)
+      let name_sid = p_intern_cur(mut p, mut a)
+      let _ = p_expect(mut p, mut a, tok.tok_lbrace(), "expected '{' in table".as_ptr())
+      let len_sid = tok.str_intern_cstr(mut a.pool, "__len".as_ptr())
+      let fstart = a.st_field_items.len
+      rt.ibuf_push(mut a.st_field_items, len_sid)
+      rt.ibuf_push(mut a.st_field_items, ast.ty_i64())
+      var flen: i64 = 1
+      var col_sids = rt.ibuf_new(8)
+      var col_vtys = rt.ibuf_new(8)
+      while p_kind(p) != tok.tok_rbrace() && p_kind(p) != tok.tok_eof() {
+        let fname = p_intern_cur(mut p, mut a)
+        let _ = p_expect(mut p, mut a, tok.tok_colon(), "expected ':' in table field".as_ptr())
+        let fty = parse_type(mut p, mut a)
+        let vty = ast.ast_intern_vec(mut a, fty)
+        rt.ibuf_push(mut a.st_field_items, fname)
+        rt.ibuf_push(mut a.st_field_items, vty)
+        rt.ibuf_push(mut col_sids, fname)
+        rt.ibuf_push(mut col_vtys, vty)
+        flen = flen + 1
+        let _ = p_eat(mut p, tok.tok_comma())
+      }
+      let _ = p_expect(mut p, mut a, tok.tok_rbrace(), "expected '}' after table".as_ptr())
+      if ast.ast_find_struct(a, name_sid) < 0 {
+        rt.ibuf_push(mut a.st_name, name_sid)
+        rt.ibuf_push(mut a.st_fstart, fstart)
+        rt.ibuf_push(mut a.st_flen, flen)
+        rt.ibuf_push(mut a.st_tparam_start, 0)
+        rt.ibuf_push(mut a.st_tparam_len, 0)
+      }
+      let tbl_ty = ast.ast_intern_struct_ty(mut a, name_sid)
+      let n_sid = tok.str_intern_cstr(mut a.pool, "n".as_ptr())
+      let z_pstart = a.param_items.len
+      rt.ibuf_push(mut a.param_items, n_sid)
+      rt.ibuf_push(mut a.param_items, ast.ty_i64())
+      rt.ibuf_push(mut a.param_items, 0)
+      var sfl = rt.ibuf_new(flen * 2)
+      rt.ibuf_push(mut sfl, len_sid)
+      rt.ibuf_push(mut sfl, ast.ast_add_node(mut a, ast.nk_var(), n_sid, 0, p.mod_idx, 0, tline))
+      var ci: i64 = 0
+      while ci < col_sids.len {
+        let csid = rt.ibuf_get(col_sids, ci)
+        let cvty = rt.ibuf_get(col_vtys, ci)
+        let nv = ast.ast_add_node(mut a, ast.nk_var(), n_sid, 0, p.mod_idx, 0, tline)
+        let zc = ast.ast_add_node(mut a, ast.nk_ptr_static(), cvty, ast.pso_vec_zeroed(), nv, 0, tline)
+        rt.ibuf_push(mut sfl, csid)
+        rt.ibuf_push(mut sfl, zc)
+        ci = ci + 1
+      }
+      let sfstart = ast.ast_push_list(mut a, sfl)
+      rt.ibuf_free(mut sfl)
+      let sl_node = ast.ast_add_node(mut a, ast.nk_struct_lit(), name_sid, sfstart, flen, 0, tline)
+      let z_body = ast.ast_add_node(mut a, ast.nk_block(), a.list_items.len, 0, sl_node, 0, tline)
+      let z_orig = tok.str_intern_cstr(mut a.pool, "zeroed".as_ptr())
+      let z_full = p_make_static_fn_sid(mut a, name_sid, z_orig)
+      rt.ibuf_push(mut a.fn_name, z_full)
+      rt.ibuf_push(mut a.fn_orig, z_orig)
+      rt.ibuf_push(mut a.fn_mod, p.mod_idx)
+      rt.ibuf_push(mut a.fn_pstart, z_pstart)
+      rt.ibuf_push(mut a.fn_plen, 1)
+      rt.ibuf_push(mut a.fn_tparam_start, 0)
+      rt.ibuf_push(mut a.fn_tparam_len, 0)
+      rt.ibuf_push(mut a.fn_ret, tbl_ty)
+      rt.ibuf_push(mut a.fn_ffi, 0)
+      rt.ibuf_push(mut a.fn_trusted_rt, 0)
+      rt.ibuf_push(mut a.fn_pub, 0)
+      rt.ibuf_push(mut a.fn_caps, 0)
+      rt.ibuf_push(mut a.fn_body, z_body)
+      rt.ibuf_push(mut a.fn_req_start, 0)
+      rt.ibuf_push(mut a.fn_req_len, 0)
+      rt.ibuf_push(mut a.fn_ens_start, 0)
+      rt.ibuf_push(mut a.fn_ens_len, 0)
+      let self_sid = tok.str_intern_cstr(mut a.pool, "self".as_ptr())
+      let l_pstart = a.param_items.len
+      rt.ibuf_push(mut a.param_items, self_sid)
+      rt.ibuf_push(mut a.param_items, tbl_ty)
+      rt.ibuf_push(mut a.param_items, 0)
+      let sv = ast.ast_add_node(mut a, ast.nk_var(), self_sid, 0, p.mod_idx, 0, tline)
+      let lf = ast.ast_add_node(mut a, ast.nk_field(), sv, len_sid, -1, 0, tline)
+      let l_body = ast.ast_add_node(mut a, ast.nk_block(), a.list_items.len, 0, lf, 0, tline)
+      let l_orig = tok.str_intern_cstr(mut a.pool, "len".as_ptr())
+      let l_full = p_make_static_fn_sid(mut a, name_sid, l_orig)
+      rt.ibuf_push(mut a.fn_name, l_full)
+      rt.ibuf_push(mut a.fn_orig, l_orig)
+      rt.ibuf_push(mut a.fn_mod, p.mod_idx)
+      rt.ibuf_push(mut a.fn_pstart, l_pstart)
+      rt.ibuf_push(mut a.fn_plen, 1)
+      rt.ibuf_push(mut a.fn_tparam_start, 0)
+      rt.ibuf_push(mut a.fn_tparam_len, 0)
+      rt.ibuf_push(mut a.fn_ret, ast.ty_i64())
+      rt.ibuf_push(mut a.fn_ffi, 0)
+      rt.ibuf_push(mut a.fn_trusted_rt, 0)
+      rt.ibuf_push(mut a.fn_pub, 0)
+      rt.ibuf_push(mut a.fn_caps, 0)
+      rt.ibuf_push(mut a.fn_body, l_body)
+      rt.ibuf_push(mut a.fn_req_start, 0)
+      rt.ibuf_push(mut a.fn_req_len, 0)
+      rt.ibuf_push(mut a.fn_ens_start, 0)
+      rt.ibuf_push(mut a.fn_ens_len, 0)
+      rt.ibuf_free(mut col_sids)
+      rt.ibuf_free(mut col_vtys)
+      continue
+    }
+    if k == tok.tok_kw_enum() {
+      p.pos = p.pos + 1
+      let name_sid = p_intern_cur(mut p, mut a)
+      let saved_tp = p.tparams.len
+      let tp_start = a.tparam_sids.len
+      let tp_len = parse_tparam_decl_list(mut p, mut a)
+      let _ = p_expect(mut p, mut a, tok.tok_lbrace(), "expected '{' in enum".as_ptr())
+      let vstart = a.en_var_items.len
+      var vlen: i64 = 0
+      var next_tag: i64 = 0
+      while p_kind(p) != tok.tok_rbrace() && p_kind(p) != tok.tok_eof() {
+        let vname = p_intern_cur(mut p, mut a)
+        var payload_ty: i64 = -1
+        var tag_val: i64 = next_tag
+        if p_eat(mut p, tok.tok_lparen()) {
+          var ptys = rt.ibuf_new(4)
+          while p_kind(p) != tok.tok_rparen() && p_kind(p) != tok.tok_eof() {
+            rt.ibuf_push(mut ptys, parse_type(mut p, mut a))
+            if !p_eat(mut p, tok.tok_comma()) { break }
+          }
+          let _ = p_expect(mut p, mut a, tok.tok_rparen(), "expected ')' in enum variant".as_ptr())
+          if ptys.len == 1 {
+            payload_ty = rt.ibuf_get(ptys, 0)
+          } else if ptys.len >= 2 {
+            let tup_sid = p_make_tup_struct_sid(mut a, name_sid, vname)
+            let tfstart = a.st_field_items.len
+            var tfi: i64 = 0
+            while tfi < ptys.len {
+              let fsid = p_make_field_sid(mut a, tfi)
+              rt.ibuf_push(mut a.st_field_items, fsid)
+              rt.ibuf_push(mut a.st_field_items, rt.ibuf_get(ptys, tfi))
+              tfi = tfi + 1
+            }
+            if ast.ast_find_struct(a, tup_sid) < 0 {
+              rt.ibuf_push(mut a.st_name, tup_sid)
+              rt.ibuf_push(mut a.st_fstart, tfstart)
+              rt.ibuf_push(mut a.st_flen, ptys.len)
+              rt.ibuf_push(mut a.st_tparam_start, 0)
+              rt.ibuf_push(mut a.st_tparam_len, 0)
+            }
+            payload_ty = ast.ast_intern_struct_ty(mut a, tup_sid)
+          }
+          rt.ibuf_free(mut ptys)
+        }
+        if p_eat(mut p, tok.tok_eq()) {
+          if p_kind(p) == tok.tok_minus() && p_peek_kind(p, 1) == tok.tok_int() {
+            p.pos = p.pos + 1
+            tag_val = 0 - tok.parse_int_span(p.src, p_start(p), p_len(p))
+            p.pos = p.pos + 1
+          } else if p_kind(p) == tok.tok_int() {
+            tag_val = tok.parse_int_span(p.src, p_start(p), p_len(p))
+            p.pos = p.pos + 1
+          }
+        }
+        next_tag = tag_val + 1
+        rt.ibuf_push(mut a.en_var_items, vname)
+        rt.ibuf_push(mut a.en_var_items, payload_ty)
+        rt.ibuf_push(mut a.en_var_items, tag_val)
+        vlen = vlen + 1
+        let _ = p_eat(mut p, tok.tok_comma())
+      }
+      let _ = p_expect(mut p, mut a, tok.tok_rbrace(), "expected '}' after enum".as_ptr())
+      p.tparams.len = saved_tp
+      if ast.ast_find_enum(a, name_sid) < 0 {
+        rt.ibuf_push(mut a.en_name, name_sid)
+        rt.ibuf_push(mut a.en_vstart, vstart)
+        rt.ibuf_push(mut a.en_vlen, vlen)
+        rt.ibuf_push(mut a.en_tparam_start, tp_start)
+        rt.ibuf_push(mut a.en_tparam_len, tp_len)
+      }
+      continue
+    }
+    if k == tok.tok_kw_impl() {
+      p.pos = p.pos + 1
+      let saved_tp = p.tparams.len
+      let tp_start = a.tparam_sids.len
+      let tp_len = parse_tparam_decl_list(mut p, mut a)
+      let type_sid = p_intern_cur(mut p, mut a)
+      var self_ty = ast.ast_intern_struct_ty(mut a, type_sid)
+      if p_kind(p) == tok.tok_lt() {
+        var impl_targs = rt.ibuf_new(4)
+        parse_type_arg_list(mut p, mut a, mut impl_targs)
+        if impl_targs.len > 0 {
+          let is_en = ast.ast_find_enum(a, type_sid) >= 0
+          self_ty = ast.ast_record_generic_ty_ref(mut a, type_sid, impl_targs, is_en)
+        }
+        rt.ibuf_free(mut impl_targs)
+      }
+      let _ = p_expect(mut p, mut a, tok.tok_lbrace(), "expected '{' in impl block".as_ptr())
+      while p_kind(p) != tok.tok_rbrace() && p_kind(p) != tok.tok_eof() {
+        var m_trusted: i64 = 0
+        while p_eat(mut p, tok.tok_at()) {
+          let attr_sid = p_intern_cur(mut p, mut a)
+          if p_eat(mut p, tok.tok_lparen()) {
+            while p_kind(p) != tok.tok_rparen() && p_kind(p) != tok.tok_eof() { p.pos = p.pos + 1 }
+            let _ = p_eat(mut p, tok.tok_rparen())
+          }
+          if tok.str_eq_cstr(a.pool, attr_sid, "trusted_rt".as_ptr()) { m_trusted = 1 }
+        }
+        let _ = p_eat(mut p, tok.tok_kw_pub())
+        if p_kind(p) == tok.tok_kw_fn() {
+          parse_fn_decl(mut p, mut a, m_trusted, 0, type_sid, self_ty, tp_start, tp_len)
+        } else {
+          ast.ast_err(mut a, p_line(p), "E0104".as_ptr(), "expected 'fn' inside impl block".as_ptr())
+          p.pos = p.pos + 1
+        }
+      }
+      let _ = p_expect(mut p, mut a, tok.tok_rbrace(), "expected '}' after impl block".as_ptr())
+      p.tparams.len = saved_tp
+      continue
+    }
+    if k == tok.tok_kw_const() {
+      p.pos = p.pos + 1
+      let cname = p_intern_cur(mut p, mut a)
+      var cty = ast.ty_unknown()
+      if p_eat(mut p, tok.tok_colon()) { cty = parse_type(mut p, mut a) }
+      let _ = p_expect(mut p, mut a, tok.tok_eq(), "expected '=' in const".as_ptr())
+      let cexpr = parse_expr(mut p, mut a, true)
+      let _ = p_eat(mut p, tok.tok_semi())
+      rt.ibuf_push(mut a.cn_name, cname)
+      rt.ibuf_push(mut a.cn_ty, cty)
+      rt.ibuf_push(mut a.cn_expr, cexpr)
+      rt.ibuf_push(mut a.cn_mod, p.mod_idx)
+      continue
+    }
+    if k == tok.tok_kw_fn() {
+      parse_fn_decl(mut p, mut a, trusted_rt, is_pub, 0, -1, 0, 0)
+      continue
+    }
+    ast.ast_err(mut a, p_line(p), "E0104".as_ptr(), "unexpected top-level token".as_ptr())
+    p.pos = p.pos + 1
+  }
 }
 fn parse_file_recursive(mut a: ast.Ast, path_sid: i64, entry_dir_sid: i64, mod_prefix_sid: i64) with ffi {
-    var i: i64 = 0
-    while i < a.mod_path.len {
-        if rt.ibuf_get(a.mod_path, i) == path_sid {
-            return
-        }
-        i = i + 1
-    }
-    let mod_idx = a.mod_path.len
-    rt.ibuf_push(mut a.mod_path, path_sid)
-    rt.ibuf_push(mut a.mod_prefix, mod_prefix_sid)
-    let prev_diag_mod = a.cur_diag_mod
-    a.cur_diag_mod = mod_idx
-    var src = rt.buf_new(8192)
-    var nb: i64 = 0
-    if a.has_ovr != 0 && path_sid == a.ovr_path {
-        rt.buf_copy_bytes(mut src, a.ovr_buf.data.as_const(), a.ovr_buf.len)
-        nb = src.len
-    } else {
-        nb = rt.read_file_into(tok.str_ptr(a.pool, path_sid), mut src)
-    }
-    if nb < 0 {
-        rt.buf_free(mut src)
-        ast.ast_err(mut a, 0, "E0114".as_ptr(), "failed to read source file".as_ptr())
-        a.cur_diag_mod = prev_diag_mod
-        return
-    }
-    var kinds = rt.ibuf_new(512)
-    var starts = rt.ibuf_new(512)
-    var lens = rt.ibuf_new(512)
-    var lines = rt.ibuf_new(512)
-    let _ = tok.lex_all(src, mut kinds, mut starts, mut lens, mut lines)
-    let cur_dir = dirname_sid(mut a, path_sid)
-    var parser = Parser {
-        src: src,
-        kinds: kinds,
-        starts: starts,
-        lens: lens,
-        lines: lines,
-        pos: 0,
-        ntok: kinds.len,
-        pending_gt: 0,
-        mod_idx: mod_idx,
-        mod_prefix: mod_prefix_sid,
-        cur_dir: cur_dir,
-        entry_dir: entry_dir_sid,
-        tparams: rt.ibuf_new(8),
-    }
-    parse_top_items(mut parser, mut a)
-    rt.ibuf_free(mut parser.tparams)
-    rt.ibuf_free(mut lines)
-    rt.ibuf_free(mut lens)
-    rt.ibuf_free(mut starts)
-    rt.ibuf_free(mut kinds)
+  var i: i64 = 0
+  while i < a.mod_path.len {
+    if rt.ibuf_get(a.mod_path, i) == path_sid { return }
+    i = i + 1
+  }
+  let mod_idx = a.mod_path.len
+  rt.ibuf_push(mut a.mod_path, path_sid)
+  rt.ibuf_push(mut a.mod_prefix, mod_prefix_sid)
+  let prev_diag_mod = a.cur_diag_mod
+  a.cur_diag_mod = mod_idx
+  var src = rt.buf_new(8192)
+  var nb: i64 = 0
+  if a.has_ovr != 0 && path_sid == a.ovr_path {
+    rt.buf_copy_bytes(mut src, a.ovr_buf.data.as_const(), a.ovr_buf.len)
+    nb = src.len
+  } else {
+    nb = rt.read_file_into(tok.str_ptr(a.pool, path_sid), mut src)
+  }
+  if nb < 0 {
     rt.buf_free(mut src)
+    ast.ast_err(mut a, 0, "E0114".as_ptr(), "failed to read source file".as_ptr())
     a.cur_diag_mod = prev_diag_mod
+    return
+  }
+  var kinds = rt.ibuf_new(512)
+  var starts = rt.ibuf_new(512)
+  var lens = rt.ibuf_new(512)
+  var lines = rt.ibuf_new(512)
+  let _ = tok.lex_all(src, mut kinds, mut starts, mut lens, mut lines)
+  let cur_dir = dirname_sid(mut a, path_sid)
+  var parser = Parser {
+    src: src,
+    kinds: kinds,
+    starts: starts,
+    lens: lens,
+    lines: lines,
+    pos: 0,
+    ntok: kinds.len,
+    pending_gt: 0,
+    mod_idx: mod_idx,
+    mod_prefix: mod_prefix_sid,
+    cur_dir: cur_dir,
+    entry_dir: entry_dir_sid,
+    tparams: rt.ibuf_new(8),
+  }
+  parse_top_items(mut parser, mut a)
+  rt.ibuf_free(mut parser.tparams)
+  rt.ibuf_free(mut lines)
+  rt.ibuf_free(mut lens)
+  rt.ibuf_free(mut starts)
+  rt.ibuf_free(mut kinds)
+  rt.buf_free(mut src)
+  a.cur_diag_mod = prev_diag_mod
 }
 fn parse_program_entry(mut a: ast.Ast, entry_path: Ptr<u8>) with ffi {
-    let path_sid = tok.str_intern_cstr(mut a.pool, entry_path)
-    let entry_dir = dirname_sid(mut a, path_sid)
-    parse_file_recursive(mut a, path_sid, entry_dir, 0)
+  let path_sid = tok.str_intern_cstr(mut a.pool, entry_path)
+  let entry_dir = dirname_sid(mut a, path_sid)
+  parse_file_recursive(mut a, path_sid, entry_dir, 0)
 }
 fn parse_program_entry_buf(mut a: ast.Ast, virtual_path: Ptr<u8>, src_buf: RtByteBuf) with ffi {
-    let path_sid = tok.str_intern_cstr(mut a.pool, virtual_path)
-    let entry_dir = dirname_sid(mut a, path_sid)
-    rt.ibuf_push(mut a.mod_path, path_sid)
-    rt.ibuf_push(mut a.mod_prefix, 0)
-    var kinds = rt.ibuf_new(512)
-    var starts = rt.ibuf_new(512)
-    var lens = rt.ibuf_new(512)
-    var lines = rt.ibuf_new(512)
-    let _ = tok.lex_all(src_buf, mut kinds, mut starts, mut lens, mut lines)
-    var parser = Parser {
-        src: src_buf,
-        kinds: kinds,
-        starts: starts,
-        lens: lens,
-        lines: lines,
-        pos: 0,
-        ntok: kinds.len,
-        pending_gt: 0,
-        mod_idx: 0,
-        mod_prefix: 0,
-        cur_dir: entry_dir,
-        entry_dir: entry_dir,
-        tparams: rt.ibuf_new(8),
-    }
-    parse_top_items(mut parser, mut a)
-    rt.ibuf_free(mut parser.tparams)
-    rt.ibuf_free(mut lines)
-    rt.ibuf_free(mut lens)
-    rt.ibuf_free(mut starts)
-    rt.ibuf_free(mut kinds)
+  let path_sid = tok.str_intern_cstr(mut a.pool, virtual_path)
+  let entry_dir = dirname_sid(mut a, path_sid)
+  rt.ibuf_push(mut a.mod_path, path_sid)
+  rt.ibuf_push(mut a.mod_prefix, 0)
+  var kinds = rt.ibuf_new(512)
+  var starts = rt.ibuf_new(512)
+  var lens = rt.ibuf_new(512)
+  var lines = rt.ibuf_new(512)
+  let _ = tok.lex_all(src_buf, mut kinds, mut starts, mut lens, mut lines)
+  var parser = Parser {
+    src: src_buf,
+    kinds: kinds,
+    starts: starts,
+    lens: lens,
+    lines: lines,
+    pos: 0,
+    ntok: kinds.len,
+    pending_gt: 0,
+    mod_idx: 0,
+    mod_prefix: 0,
+    cur_dir: entry_dir,
+    entry_dir: entry_dir,
+    tparams: rt.ibuf_new(8),
+  }
+  parse_top_items(mut parser, mut a)
+  rt.ibuf_free(mut parser.tparams)
+  rt.ibuf_free(mut lines)
+  rt.ibuf_free(mut lens)
+  rt.ibuf_free(mut starts)
+  rt.ibuf_free(mut kinds)
 }
 fn parse_mod0_overlay(mut a: ast.Ast, path_sid: i64, src_buf: RtByteBuf) with ffi {
-    let entry_dir = dirname_sid(mut a, path_sid)
-    let prev_diag_mod = a.cur_diag_mod
-    a.cur_diag_mod = 0
-    var kinds = rt.ibuf_new(512)
-    var starts = rt.ibuf_new(512)
-    var lens = rt.ibuf_new(512)
-    var lines = rt.ibuf_new(512)
-    let _ = tok.lex_all(src_buf, mut kinds, mut starts, mut lens, mut lines)
-    var parser = Parser {
-        src: src_buf,
-        kinds: kinds,
-        starts: starts,
-        lens: lens,
-        lines: lines,
-        pos: 0,
-        ntok: kinds.len,
-        pending_gt: 0,
-        mod_idx: 0,
-        mod_prefix: 0,
-        cur_dir: entry_dir,
-        entry_dir: entry_dir,
-        tparams: rt.ibuf_new(8),
-    }
-    parse_top_items(mut parser, mut a)
-    rt.ibuf_free(mut parser.tparams)
-    rt.ibuf_free(mut lines)
-    rt.ibuf_free(mut lens)
-    rt.ibuf_free(mut starts)
-    rt.ibuf_free(mut kinds)
-    a.cur_diag_mod = prev_diag_mod
+  let entry_dir = dirname_sid(mut a, path_sid)
+  let prev_diag_mod = a.cur_diag_mod
+  a.cur_diag_mod = 0
+  var kinds = rt.ibuf_new(512)
+  var starts = rt.ibuf_new(512)
+  var lens = rt.ibuf_new(512)
+  var lines = rt.ibuf_new(512)
+  let _ = tok.lex_all(src_buf, mut kinds, mut starts, mut lens, mut lines)
+  var parser = Parser {
+    src: src_buf,
+    kinds: kinds,
+    starts: starts,
+    lens: lens,
+    lines: lines,
+    pos: 0,
+    ntok: kinds.len,
+    pending_gt: 0,
+    mod_idx: 0,
+    mod_prefix: 0,
+    cur_dir: entry_dir,
+    entry_dir: entry_dir,
+    tparams: rt.ibuf_new(8),
+  }
+  parse_top_items(mut parser, mut a)
+  rt.ibuf_free(mut parser.tparams)
+  rt.ibuf_free(mut lines)
+  rt.ibuf_free(mut lens)
+  rt.ibuf_free(mut starts)
+  rt.ibuf_free(mut kinds)
+  a.cur_diag_mod = prev_diag_mod
 }

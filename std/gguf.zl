@@ -75,9 +75,7 @@ fn __zl_g_bytes_eq(a: Ptr<u8>, alen: i64, b: Ptr<u8>, blen: i64) -> bool {
 @trusted_rt
 fn __zl_g_make_str(src: Ptr<u8>, n: i64) -> str {
   let dst = __zl_str_alloc_with_len(n)
-  if n > 0 {
-    let _ = __zl_c_memcpy(dst, src, n as u64)
-  }
+  if n > 0 { let _ = __zl_c_memcpy(dst, src, n as u64) }
   dst.write(n, 0 as u8)
   str_from_ptr(dst.as_const())
 }
@@ -142,9 +140,7 @@ fn gguf_open(path: str) -> i64 {
   let _ = __zl_c_lseek(fd, 0, 0 as i32)
   let map = __zl_g_mmap(MutPtr<u8>::null(), fsize as u64, 1 as i32, 2 as i32, fd, 0)
   let _ = __zl_c_close(fd)
-  if map.addr() == ((-1) as u64) || map.is_null() {
-    return 0
-  }
+  if map.addr() == ((-1) as u64) || map.is_null() { return 0 }
   let base = map.as_const()
   let magic = __zl_g_r_u32(base, 0)
   if magic != 1179993927 {
@@ -187,18 +183,10 @@ fn gguf_open(path: str) -> i64 {
     else if vtype == 10 || vtype == 11 { iv = __zl_g_r_u64(base, voff) }
     else if vtype == 9 { iv = __zl_g_r_u64(base, voff + 4) }
     kv_arr.write(ki * 6 + 4, iv)
-    if __zl_g_bytes_eq(base.offset(koff), klen, "general.alignment".as_ptr(), 17) && iv > 0 {
-      alignment = iv
-    }
-    if __zl_g_bytes_eq(base.offset(koff), klen, "tokenizer.ggml.tokens".as_ptr(), 21) && vtype == 9 {
-      k_tok_pos = voff
-    }
-    if __zl_g_bytes_eq(base.offset(koff), klen, "tokenizer.ggml.merges".as_ptr(), 21) && vtype == 9 {
-      k_mrg_pos = voff
-    }
-    if __zl_g_bytes_eq(base.offset(koff), klen, "tokenizer.ggml.token_type".as_ptr(), 25) && vtype == 9 {
-      k_ttype_pos = voff
-    }
+    if __zl_g_bytes_eq(base.offset(koff), klen, "general.alignment".as_ptr(), 17) && iv > 0 { alignment = iv }
+    if __zl_g_bytes_eq(base.offset(koff), klen, "tokenizer.ggml.tokens".as_ptr(), 21) && vtype == 9 { k_tok_pos = voff }
+    if __zl_g_bytes_eq(base.offset(koff), klen, "tokenizer.ggml.merges".as_ptr(), 21) && vtype == 9 { k_mrg_pos = voff }
+    if __zl_g_bytes_eq(base.offset(koff), klen, "tokenizer.ggml.token_type".as_ptr(), 25) && vtype == 9 { k_ttype_pos = voff }
     pos = __zl_g_skip_val(base, fsize, pos, vtype)
     ki = ki + 1
   }
@@ -310,9 +298,7 @@ fn __zl_g_find_kv(h: i64, key: str) -> i64 {
   while i < n {
     let koff = kv_arr.read(i * 6 + 0)
     let klen = kv_arr.read(i * 6 + 1)
-    if __zl_g_bytes_eq(base.offset(koff), klen, kp, kl) {
-      return i
-    }
+    if __zl_g_bytes_eq(base.offset(koff), klen, kp, kl) { return i }
     i = i + 1
   }
   -1
@@ -332,9 +318,7 @@ fn __zl_g_find_tensor(h: i64, name: str) -> i64 {
   while i < n {
     let noff = t_arr.read(i * 10 + 0)
     let nlen = t_arr.read(i * 10 + 1)
-    if __zl_g_bytes_eq(base.offset(noff), nlen, np, nl) {
-      return i
-    }
+    if __zl_g_bytes_eq(base.offset(noff), nlen, np, nl) { return i }
     i = i + 1
   }
   -1
@@ -670,9 +654,7 @@ fn __zl_g_hex_nib(b: i64) -> i64 {
 }
 @trusted_rt
 fn __zl_g_gpt2_cp_to_byte(cp: i64) -> i64 {
-  if (cp >= 33 && cp <= 126) || (cp >= 161 && cp <= 172) || (cp >= 174 && cp <= 255) {
-    return cp
-  }
+  if (cp >= 33 && cp <= 126) || (cp >= 161 && cp <= 172) || (cp >= 174 && cp <= 255) { return cp }
   if cp >= 256 && cp < 324 {
     let idx = cp - 256
     var cur: i64 = 0
@@ -708,9 +690,7 @@ fn __zl_g_tmap_lookup(base: Ptr<u8>, tmap: Ptr<i64>, tmask: i64, qptr: Ptr<u8>, 
     let slen = tmap.read(idx * 3 + 1)
     if slen == qlen {
       let soff = tmap.read(idx * 3)
-      if qlen == 0 || __zl_c_memcmp(base.offset(soff), qptr, qlen as u64) == (0 as i32) {
-        return idp1 - 1
-      }
+      if qlen == 0 || __zl_c_memcmp(base.offset(soff), qptr, qlen as u64) == (0 as i32) { return idp1 - 1 }
     }
     idx = (idx + 1) & tmask
   }
@@ -742,9 +722,7 @@ fn gguf_load_bpe_into(
     ttype_cnt = __zl_g_r_u64(base, ttype_pos + 4)
   }
   var tcap: i64 = 16
-  while tcap < n_toks * 2 {
-    tcap = tcap * 2
-  }
+  while tcap < n_toks * 2 { tcap = tcap * 2 }
   let tmask = tcap - 1
   let tmap = MutPtr<i64>::cast(__zl_c_calloc((tcap * 3) as u64, 8 as u64))
   var scratch_cap: i64 = 4096
@@ -756,9 +734,7 @@ fn gguf_load_bpe_into(
     let toff = p + 8
     let tptr = base.offset(toff)
     var idx = __zl_g_fnv1a(tptr, slen) & tmask
-    while tmap.read(idx * 3 + 2) != 0 {
-      idx = (idx + 1) & tmask
-    }
+    while tmap.read(idx * 3 + 2) != 0 { idx = (idx + 1) & tmask }
     tmap.write(idx * 3, toff)
     tmap.write(idx * 3 + 1, slen)
     tmap.write(idx * 3 + 2, i + 1)
@@ -767,14 +743,10 @@ fn gguf_load_bpe_into(
       scratch = __zl_c_realloc(scratch, scratch_cap as u64)
     }
     var ttype: i64 = 1
-    if ttype_pos >= 0 && (ttype_etype == 4 || ttype_etype == 5) && i < ttype_cnt {
-      ttype = __zl_g_r_i32(base, ttype_pos + 12 + i * 4)
-    }
+    if ttype_pos >= 0 && (ttype_etype == 4 || ttype_etype == 5) && i < ttype_cnt { ttype = __zl_g_r_i32(base, ttype_pos + 12 + i * 4) }
     var out_len: i64 = 0
     if ttype == 3 || ttype == 4 {
-      if slen > 0 {
-        let _ = __zl_c_memcpy(scratch, tptr, slen as u64)
-      }
+      if slen > 0 { let _ = __zl_c_memcpy(scratch, tptr, slen as u64) }
       out_len = slen
     } else if ttype == 6 && slen == 6
       && __zl_g_r_u8(base, toff) == 60

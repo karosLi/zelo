@@ -174,9 +174,7 @@ fn splitmix64(x: i64) -> i64 {
 fn __zl_str_alloc_with_len(len: i64) -> MutPtr<u8> {
   let n = if len < 0 { 0 } else { len }
   let raw = __zl_c_malloc((16 + n + 1) as u64)
-  if raw.is_null() {
-    __zl_c_exit(137 as i32)
-  }
+  if raw.is_null() { __zl_c_exit(137 as i32) }
   let hdr = MutPtr<i64>::cast(raw)
   hdr.write(0, 6505509120415863329)
   hdr.write(1, n)
@@ -186,14 +184,10 @@ fn __zl_str_alloc_with_len(len: i64) -> MutPtr<u8> {
 }
 @trusted_rt
 fn str_len(s: Ptr<u8>) -> i64 {
-  if s.is_null() {
-    return 0
-  }
+  if s.is_null() { return 0 }
   if (s.addr() & 7) == 0 && (s.addr() & 4095) >= 16 {
     let m = Ptr<i64>::cast(s.offset(-16)).read(0)
-    if m == 6505509120415863329 {
-      return Ptr<i64>::cast(s.offset(-8)).read(0)
-    }
+    if m == 6505509120415863329 { return Ptr<i64>::cast(s.offset(-8)).read(0) }
   }
   __zl_c_strlen(s) as i64
 }
@@ -222,12 +216,8 @@ fn str_concat(a: Ptr<u8>, b: Ptr<u8>) -> MutPtr<u8> {
   let la = str_len(a)
   let lb = str_len(b)
   let out = __zl_str_alloc_with_len(la + lb)
-  if la > 0 {
-    let _ = __zl_c_memcpy(out, a, la as u64)
-  }
-  if lb > 0 {
-    let _ = __zl_c_memcpy(out.offset(la), b, lb as u64)
-  }
+  if la > 0 { let _ = __zl_c_memcpy(out, a, la as u64) }
+  if lb > 0 { let _ = __zl_c_memcpy(out.offset(la), b, lb as u64) }
   out
 }
 @trusted_rt
@@ -260,9 +250,7 @@ fn __zl_str_slice(s: Ptr<u8>, lo: i64, hi: i64) -> MutPtr<u8> {
   let b = if hi < a { a } else if hi > n { n } else { hi }
   let len = b - a
   let dst = __zl_str_alloc_with_len(len)
-  if len > 0 {
-    let _ = __zl_c_memcpy(dst, s.offset(a), len as u64)
-  }
+  if len > 0 { let _ = __zl_c_memcpy(dst, s.offset(a), len as u64) }
   dst.write(len, 0 as u8)
   dst
 }
@@ -410,9 +398,7 @@ fn __zl_fmt_f64(v: f64) -> MutPtr<u8> {
       d = d - 1
     }
     var dlen: i64 = 6
-    while dlen > 0 && digits.read(dlen - 1) == (48 as u8) {
-      dlen = dlen - 1
-    }
+    while dlen > 0 && digits.read(dlen - 1) == (48 as u8) { dlen = dlen - 1 }
     var j: i64 = 0
     while j < dlen {
       tmp.write(pos, digits.read(j))
@@ -422,9 +408,7 @@ fn __zl_fmt_f64(v: f64) -> MutPtr<u8> {
     __zl_c_free(digits)
   }
   let out = __zl_str_alloc_with_len(pos)
-  if pos > 0 {
-    let _ = __zl_c_memcpy(out, tmp.as_const(), pos as u64)
-  }
+  if pos > 0 { let _ = __zl_c_memcpy(out, tmp.as_const(), pos as u64) }
   __zl_c_free(tmp)
   out
 }
@@ -494,9 +478,7 @@ fn println_bool(v: bool) with io {
 }
 @trusted_rt
 fn __zl_vec_alloc(byte_cap: i64) -> MutPtr<u8> {
-  if byte_cap <= 0 {
-    return MutPtr<u8>::null()
-  }
+  if byte_cap <= 0 { return MutPtr<u8>::null() }
   if byte_cap <= 134217728 {
     let vc = __zl_hw_vcache_ptr()
     let cnt = if vc.is_null() { 0 } else { vc.read(0) }
@@ -521,21 +503,15 @@ fn __zl_vec_alloc(byte_cap: i64) -> MutPtr<u8> {
   if !__zl_is_linux() && byte_cap >= 16384 && byte_cap <= 16777216 {
     let aligned_cap = (byte_cap + 16383) & (-16384)
     let p = __zl_c_aligned_alloc(16384 as u64, aligned_cap as u64)
-    if !p.is_null() {
-      return p
-    }
+    if !p.is_null() { return p }
   }
   let p = __zl_c_malloc(byte_cap as u64)
-  if p.is_null() {
-    __zl_c_exit(137 as i32)
-  }
+  if p.is_null() { __zl_c_exit(137 as i32) }
   p
 }
 @trusted_rt
 fn __zl_vec_alloc_zeroed(byte_cap: i64) -> MutPtr<u8> {
-  if byte_cap <= 0 {
-    return MutPtr<u8>::null()
-  }
+  if byte_cap <= 0 { return MutPtr<u8>::null() }
   if byte_cap <= 134217728 {
     let vc = __zl_hw_vcache_ptr()
     let cnt = if vc.is_null() { 0 } else { vc.read(0) }
@@ -567,9 +543,7 @@ fn __zl_vec_alloc_zeroed(byte_cap: i64) -> MutPtr<u8> {
     }
   }
   let p = __zl_c_calloc(1 as u64, byte_cap as u64)
-  if p.is_null() {
-    __zl_c_exit(137 as i32)
-  }
+  if p.is_null() { __zl_c_exit(137 as i32) }
   p
 }
 @trusted_rt
@@ -601,20 +575,14 @@ fn __zl_vec_grow(old_ptr: MutPtr<u8>, old_bytes: i64, new_bytes: i64) -> MutPtr<
     }
     return np
   }
-  if old_ptr.is_null() {
-    return __zl_vec_alloc(new_bytes)
-  }
+  if old_ptr.is_null() { return __zl_vec_alloc(new_bytes) }
   let np = __zl_c_realloc(old_ptr, new_bytes as u64)
-  if np.is_null() {
-    __zl_c_exit(137 as i32)
-  }
+  if np.is_null() { __zl_c_exit(137 as i32) }
   np
 }
 @trusted_rt
 fn __zl_vec_drop(ptr: MutPtr<u8>) {
-  if !ptr.is_null() {
-    __zl_c_free(ptr)
-  }
+  if !ptr.is_null() { __zl_c_free(ptr) }
 }
 @trusted_rt
 fn __zl_vec_drop_cap(ptr: MutPtr<u8>, byte_cap: i64) {

@@ -90,15 +90,11 @@ struct RtI64Buf {
 fn std_rt__buf_new(cap: i64) -> RtByteBuf with ffi {
   let init_cap = if cap < 64 { 64 } else { cap }
   let p = __zl_rt_malloc(init_cap as u64)
-  if p.is_null() {
-    __zl_rt_exit(137 as i32)
-  }
+  if p.is_null() { __zl_rt_exit(137 as i32) }
   RtByteBuf { data: p, len: 0, cap: init_cap }
 }
 fn std_rt__buf_free(mut b: RtByteBuf) with ffi {
-  if !b.data.is_null() {
-    __zl_rt_free(b.data)
-  }
+  if !b.data.is_null() { __zl_rt_free(b.data) }
   b.data = MutPtr<u8>::null()
   b.len = 0
   b.cap = 0
@@ -108,21 +104,15 @@ fn std_rt__buf_clear(mut b: RtByteBuf) with ffi {
 }
 fn std_rt__buf_reserve(mut b: RtByteBuf, extra: i64) with ffi {
   let needed = b.len + extra
-  if needed <= b.cap {
-    return
-  }
+  if needed <= b.cap { return }
   var new_cap = if b.cap < 64 { 64 } else { b.cap }
-  while new_cap < needed {
-    new_cap = new_cap * 2
-  }
+  while new_cap < needed { new_cap = new_cap * 2 }
   let next = if b.data.is_null() {
     __zl_rt_malloc(new_cap as u64)
   } else {
     __zl_rt_realloc(b.data, new_cap as u64)
   }
-  if next.is_null() {
-    __zl_rt_exit(137 as i32)
-  }
+  if next.is_null() { __zl_rt_exit(137 as i32) }
   b.data = next
   b.cap = new_cap
 }
@@ -160,16 +150,12 @@ fn std_rt__buf_push_i64_le(mut b: RtByteBuf, v: i64) with ffi {
   b.len = b.len + 8
 }
 fn std_rt__cstr_len(s: Ptr<u8>) -> i64 with ffi {
-  if s.is_null() {
-    return 0
-  }
+  if s.is_null() { return 0 }
   __zl_rt_strlen(s) as i64
 }
 fn std_rt__buf_push_cstr(mut b: RtByteBuf, s: Ptr<u8>) with ffi {
   let n = std_rt__cstr_len(s)
-  if n <= 0 {
-    return
-  }
+  if n <= 0 { return }
   std_rt__buf_reserve(mut b, n)
   let _ = __zl_rt_memcpy(b.data.offset(b.len), s, n as u64)
   b.len = b.len + n
@@ -184,9 +170,7 @@ fn std_rt__buf_push_i64_dec(mut b: RtByteBuf, v: i64) with ffi {
     return
   }
   let tmp = __zl_rt_malloc(32 as u64)
-  if tmp.is_null() {
-    __zl_rt_exit(137 as i32)
-  }
+  if tmp.is_null() { __zl_rt_exit(137 as i32) }
   var n = v
   let neg = n < 0
   var pos: i64 = 0
@@ -197,9 +181,7 @@ fn std_rt__buf_push_i64_dec(mut b: RtByteBuf, v: i64) with ffi {
     pos = pos + 1
     n = n / 10
   }
-  if neg {
-    std_rt__buf_push_u8(mut b, 45 as u8)
-  }
+  if neg { std_rt__buf_push_u8(mut b, 45 as u8) }
   std_rt__buf_reserve(mut b, pos)
   var i = pos - 1
   while i >= 0 {
@@ -217,9 +199,7 @@ fn std_rt__ibuf_new(cap: i64) -> RtI64Buf with ffi {
   let init_cap = if cap < 64 { 64 } else { cap }
   let bytes = (init_cap as u64) * (8 as u64)
   let raw = __zl_rt_malloc(bytes)
-  if raw.is_null() {
-    __zl_rt_exit(137 as i32)
-  }
+  if raw.is_null() { __zl_rt_exit(137 as i32) }
   let p = MutPtr<i64>::cast(raw)
   RtI64Buf { data: p, len: 0, cap: init_cap }
 }
@@ -234,22 +214,16 @@ fn std_rt__ibuf_free(mut b: RtI64Buf) with ffi {
 }
 fn std_rt__ibuf_reserve(mut b: RtI64Buf, extra: i64) with ffi {
   let needed = b.len + extra
-  if needed <= b.cap {
-    return
-  }
+  if needed <= b.cap { return }
   var new_cap = if b.cap < 64 { 64 } else { b.cap }
-  while new_cap < needed {
-    new_cap = new_cap * 2
-  }
+  while new_cap < needed { new_cap = new_cap * 2 }
   let bytes = (new_cap as u64) * (8 as u64)
   let next_raw = if b.data.is_null() {
     __zl_rt_malloc(bytes)
   } else {
     __zl_rt_realloc(MutPtr<u8>::cast(b.data), bytes)
   }
-  if next_raw.is_null() {
-    __zl_rt_exit(137 as i32)
-  }
+  if next_raw.is_null() { __zl_rt_exit(137 as i32) }
   b.data = MutPtr<i64>::cast(next_raw)
   b.cap = new_cap
 }
@@ -265,16 +239,12 @@ fn std_rt__ibuf_set(mut b: RtI64Buf, idx: i64, v: i64) with ffi {
   b.data.write(idx, v)
 }
 fn std_rt__write_stdout(p: Ptr<u8>, len: i64) with ffi {
-  if p.is_null() || len <= 0 {
-    return
-  }
+  if p.is_null() || len <= 0 { return }
   var off: i64 = 0
   while off < len {
     let rem = len - off
     let n = __zl_rt_write(1 as i32, p.offset(off), rem as u64)
-    if n <= 0 {
-      return
-    }
+    if n <= 0 { return }
     off = off + n
   }
 }
@@ -298,9 +268,7 @@ fn std_rt__println_int(v: i64) with ffi {
 }
 fn std_rt__read_file_into(path: Ptr<u8>, mut dst: RtByteBuf) -> i64 with ffi {
   let fd = __zl_rt_open(path, 0 as i32)
-  if fd < (0 as i32) {
-    return -1
-  }
+  if fd < (0 as i32) { return -1 }
   var total: i64 = 0
   while true {
     std_rt__buf_reserve(mut dst, 4096)
@@ -309,9 +277,7 @@ fn std_rt__read_file_into(path: Ptr<u8>, mut dst: RtByteBuf) -> i64 with ffi {
       let _ = __zl_rt_close(fd)
       return -1
     }
-    if n == 0 {
-      break
-    }
+    if n == 0 { break }
     dst.len = dst.len + n
     total = total + n
   }
@@ -320,9 +286,7 @@ fn std_rt__read_file_into(path: Ptr<u8>, mut dst: RtByteBuf) -> i64 with ffi {
 }
 fn std_rt__write_file_buf(path: Ptr<u8>, src: RtByteBuf) -> i64 with ffi {
   let fd = __zl_rt_creat(path, 420 as u32)
-  if fd < (0 as i32) {
-    return -1
-  }
+  if fd < (0 as i32) { return -1 }
   var off: i64 = 0
   while off < src.len {
     let rem = src.len - off
@@ -334,9 +298,7 @@ fn std_rt__write_file_buf(path: Ptr<u8>, src: RtByteBuf) -> i64 with ffi {
     off = off + n
   }
   let rc = __zl_rt_close(fd)
-  if rc < (0 as i32) {
-    return -1
-  }
+  if rc < (0 as i32) { return -1 }
   off
 }
 fn std_rt__host_info_word() -> i64 with ffi {
@@ -376,37 +338,27 @@ fn std_rt__argc() -> i64 with ffi {
 }
 fn std_rt__argv_cstr(idx: i64) -> Ptr<u8> with ffi {
   let argc = std_rt__argc()
-  if idx < 0 || idx >= argc {
-    return Ptr<u8>::null()
-  }
+  if idx < 0 || idx >= argc { return Ptr<u8>::null() }
   let argv = __zl_get_argv()
-  if argv.is_null() {
-    return Ptr<u8>::null()
-  }
+  if argv.is_null() { return Ptr<u8>::null() }
   argv.read(idx)
 }
 fn std_rt__envp() -> Ptr<Ptr<u8> > with ffi {
   __zl_get_envp()
 }
 fn std_rt__write_stderr(p: Ptr<u8>, len: i64) with ffi {
-  if p.is_null() || len <= 0 {
-    return
-  }
+  if p.is_null() || len <= 0 { return }
   var off: i64 = 0
   while off < len {
     let rem = len - off
     let n = __zl_rt_write(2 as i32, p.offset(off), rem as u64)
-    if n <= 0 {
-      return
-    }
+    if n <= 0 { return }
     off = off + n
   }
 }
 fn std_rt__write_file(path: Ptr<u8>, data: Ptr<u8>, len: i64) -> i64 with ffi {
   let fd = __zl_rt_creat(path, 420 as u32)
-  if fd < (0 as i32) {
-    return -1
-  }
+  if fd < (0 as i32) { return -1 }
   var off: i64 = 0
   while off < len {
     let rem = len - off
@@ -418,38 +370,26 @@ fn std_rt__write_file(path: Ptr<u8>, data: Ptr<u8>, len: i64) -> i64 with ffi {
     off = off + n
   }
   let rc = __zl_rt_close(fd)
-  if rc < (0 as i32) {
-    return -1
-  }
+  if rc < (0 as i32) { return -1 }
   off
 }
 fn std_rt__file_exists(path: Ptr<u8>) -> bool with ffi {
-  if path.is_null() {
-    return false
-  }
+  if path.is_null() { return false }
   __zl_rt_access(path, 0 as i32) == (0 as i32)
 }
 fn std_rt__unlink_file(path: Ptr<u8>) -> i64 with ffi {
-  if path.is_null() {
-    return -1
-  }
+  if path.is_null() { return -1 }
   __zl_rt_unlink(path) as i64
 }
 fn std_rt__getenv_cstr(name: Ptr<u8>) -> Ptr<u8> with ffi {
-  if name.is_null() {
-    return Ptr<u8>::null()
-  }
+  if name.is_null() { return Ptr<u8>::null() }
   __zl_rt_getenv(name)
 }
 fn std_rt__spawn_wait(prog: Ptr<u8>, argv: Ptr<Ptr<u8> >) -> i64 with ffi {
-  if prog.is_null() {
-    return -1
-  }
+  if prog.is_null() { return -1 }
   let envp = __zl_get_envp()
   let raw = __zl_rt_malloc(8 as u64)
-  if raw.is_null() {
-    return -1
-  }
+  if raw.is_null() { return -1 }
   let pid_ptr = MutPtr<i32>::cast(raw)
   let st_ptr = pid_ptr.offset(1)
   pid_ptr.write(0, 0 as i32)
@@ -470,9 +410,7 @@ fn std_rt__spawn_wait(prog: Ptr<u8>, argv: Ptr<Ptr<u8> >) -> i64 with ffi {
   let wr = __zl_rt_waitpid(pid, st_ptr, 0 as i32)
   let st = st_ptr.read(0) as i64
   __zl_rt_free(raw)
-  if wr < (0 as i32) {
-    return -1
-  }
+  if wr < (0 as i32) { return -1 }
   let sig = st & 127
   if sig == 0 {
     (st >> 8) & 255
@@ -507,13 +445,9 @@ fn std_rt__read_u32_le(p: Ptr<u8>, off: i64) -> i64 with ffi {
   b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
 }
 fn std_rt__file_stat_info(path: Ptr<u8>, out3: MutPtr<i64>) -> i64 with ffi {
-  if path.is_null() {
-    return -1
-  }
+  if path.is_null() { return -1 }
   let st = __zl_rt_malloc(256 as u64)
-  if st.is_null() {
-    return -1
-  }
+  if st.is_null() { return -1 }
   let _ = __zl_rt_memset(st, 0 as i32, 256 as u64)
   let rc = __zl_rt_stat(path, st)
   if rc != (0 as i32) {
@@ -542,9 +476,7 @@ fn std_rt__file_stat_info(path: Ptr<u8>, out3: MutPtr<i64>) -> i64 with ffi {
     out3.write(1, msec)
     out3.write(2, mnsec)
   }
-  if (mode & 61440) == 16384 {
-    return 1
-  }
+  if (mode & 61440) == 16384 { return 1 }
   0
 }
 fn std_rt__is_dir(path: Ptr<u8>) -> bool with ffi {
@@ -552,15 +484,11 @@ fn std_rt__is_dir(path: Ptr<u8>) -> bool with ffi {
   st == 1
 }
 fn std_rt__ensure_dir(path: Ptr<u8>) with ffi {
-  if path.is_null() {
-    return
-  }
+  if path.is_null() { return }
   let _ = __zl_rt_mkdir(path, 493 as u32)
 }
 fn std_rt__clone_or_copy_exec(src: Ptr<u8>, dst: Ptr<u8>) -> i64 with ffi {
-  if src.is_null() || dst.is_null() {
-    return -1
-  }
+  if src.is_null() || dst.is_null() { return -1 }
   if __zl_rt_access(dst, 1 as i32) == (0 as i32) {
     var st = std_rt__buf_new(64)
     let ps = MutPtr<i64>::cast(st.data)
@@ -578,9 +506,7 @@ fn std_rt__clone_or_copy_exec(src: Ptr<u8>, dst: Ptr<u8>) -> i64 with ffi {
       std_rt__buf_free(mut bd)
     }
     std_rt__buf_free(mut st)
-    if same {
-      return 0
-    }
+    if same { return 0 }
   }
   let _ = __zl_rt_unlink(dst)
   if std_rt__host_os() == 0 {
@@ -601,16 +527,12 @@ fn std_rt__clone_or_copy_exec(src: Ptr<u8>, dst: Ptr<u8>) -> i64 with ffi {
   }
   let w = std_rt__write_file(dst, buf.data.as_const(), buf.len)
   std_rt__buf_free(mut buf)
-  if w < 0 {
-    return -1
-  }
+  if w < 0 { return -1 }
   let _ = __zl_rt_chmod(dst, 493 as u32)
   0
 }
 fn std_rt__write_file_atomic(dst: Ptr<u8>, data: Ptr<u8>, len: i64, is_exec: bool) -> i64 with ffi {
-  if dst.is_null() {
-    return -1
-  }
+  if dst.is_null() { return -1 }
   var tmp = std_rt__buf_new(std_rt__cstr_len(dst) + 32)
   std_rt__buf_push_cstr(mut tmp, dst)
   std_rt__buf_push_str(mut tmp, ".tmp.")
@@ -622,9 +544,7 @@ fn std_rt__write_file_atomic(dst: Ptr<u8>, data: Ptr<u8>, len: i64, is_exec: boo
     std_rt__buf_free(mut tmp)
     return -1
   }
-  if is_exec {
-    let _ = __zl_rt_chmod(tmp.data.as_const(), 493 as u32)
-  }
+  if is_exec { let _ = __zl_rt_chmod(tmp.data.as_const(), 493 as u32) }
   let rrc = __zl_rt_rename(tmp.data.as_const(), dst)
   if rrc != (0 as i32) {
     let _ = __zl_rt_unlink(tmp.data.as_const())
@@ -635,28 +555,34 @@ fn std_rt__write_file_atomic(dst: Ptr<u8>, data: Ptr<u8>, len: i64, is_exec: boo
   0
 }
 fn std_rt__dlopen_global(path: Ptr<u8>) -> MutPtr<u8> with ffi {
-  if path.is_null() {
-    return MutPtr<u8>::null()
-  }
+  if path.is_null() { return MutPtr<u8>::null() }
   let mode: i32 = if std_rt__host_os() == 1 { 257 as i32 } else { 9 as i32 }
   __zl_rt_dlopen(path, mode)
 }
+fn std_rt__dlopen_lazy(path: Ptr<u8>) -> MutPtr<u8> with ffi {
+  if path.is_null() { return MutPtr<u8>::null() }
+  __zl_rt_dlopen(path, 1 as i32)
+}
+fn std_rt__dlsym_handle(h: MutPtr<u8>, sym: Ptr<u8>) -> u64 with ffi {
+  if h.is_null() || sym.is_null() { return 0 as u64 }
+  __zl_rt_dlsym(h, sym).addr()
+}
+fn std_rt__host_cache_get(idx: i64) -> i64 with ffi {
+  __zl_host_cache_ptr().read(idx)
+}
+fn std_rt__host_cache_set(idx: i64, val: i64) with ffi {
+  __zl_host_cache_ptr().write(idx, val)
+}
 fn std_rt__opendir_raw(path: Ptr<u8>) -> MutPtr<u8> with ffi {
-  if path.is_null() {
-    return MutPtr<u8>::null()
-  }
+  if path.is_null() { return MutPtr<u8>::null() }
   __zl_rt_opendir(path)
 }
 fn std_rt__readdir_raw(dirp: MutPtr<u8>) -> Ptr<u8> with ffi {
-  if dirp.is_null() {
-    return Ptr<u8>::null()
-  }
+  if dirp.is_null() { return Ptr<u8>::null() }
   __zl_rt_readdir(dirp)
 }
 fn std_rt__closedir_raw(dirp: MutPtr<u8>) with ffi {
-  if dirp.is_null() {
-    return
-  }
+  if dirp.is_null() { return }
   let _ = __zl_rt_closedir(dirp)
 }
 fn std_rt__dirent_name_ptr(ent: Ptr<u8>) -> Ptr<u8> with ffi {
@@ -758,9 +684,7 @@ fn std_rt__jit_alloc(size: i64) -> MutPtr<u8> with ffi {
   aligned = (aligned + 16383) & (-16384)
   let flags: i32 = if std_rt__host_os() == 1 { 34 as i32 } else { 6146 as i32 }
   let p = __zl_rt_mmap(MutPtr<u8>::null(), aligned as u64, 7 as i32, flags, (-1) as i32, 0)
-  if p.is_null() || p.addr() == (18446744073709551615 as u64) {
-    return MutPtr<u8>::null()
-  }
+  if p.is_null() || p.addr() == (18446744073709551615 as u64) { return MutPtr<u8>::null() }
   p
 }
 fn std_rt__jit_free(p: MutPtr<u8>, size: i64) with ffi {
@@ -781,21 +705,15 @@ fn std_rt__jit_write_enable(enable_write: bool) with ffi {
 fn std_rt__jit_icache_invalidate(p: Ptr<u8>, len: i64) with ffi {
   if std_rt__host_os() == 1 {
     let cc_addr = std_rt__jit_dlsym("__clear_cache".as_ptr())
-    if cc_addr != (0 as u64) {
-      __zl_call_icache(cc_addr as i64, p, len, 1 as i32)
-    }
+    if cc_addr != (0 as u64) { __zl_call_icache(cc_addr as i64, p, len, 1 as i32) }
   } else {
     let ic_addr = std_rt__jit_dlsym("sys_icache_invalidate".as_ptr())
-    if ic_addr != (0 as u64) {
-      __zl_call_icache(ic_addr as i64, p, len, 0 as i32)
-    }
+    if ic_addr != (0 as u64) { __zl_call_icache(ic_addr as i64, p, len, 0 as i32) }
   }
 }
 fn std_rt__jit_dlsym(sym: Ptr<u8>) -> u64 with ffi {
   var lib_h = MutPtr<u8>::null()
-  if std_rt__host_os() != 1 {
-    lib_h = MutPtr<u8>::from_addr(18446744073709551614 as u64)
-  }
+  if std_rt__host_os() != 1 { lib_h = MutPtr<u8>::from_addr(18446744073709551614 as u64) }
   __zl_rt_dlsym(lib_h, sym).addr()
 }
 fn std_rt__jit_call_fn0_i64(fn_addr: u64) -> i64 with ffi {
@@ -813,9 +731,7 @@ fn std_rt__jit_clock_ns() -> i64 with ffi {
 fn std_rt__jit_str_len(s: Ptr<u8>) -> i64 with ffi {
   if s.is_null() { return 0 }
   let hdr = Ptr<i64>::cast(s.offset(-16))
-  if hdr.read(0) == 6505509120415863329 {
-    return hdr.read(1)
-  }
+  if hdr.read(0) == 6505509120415863329 { return hdr.read(1) }
   std_rt__cstr_len(s)
 }
 fn std_rt__jit_print_i64(v: i64) with ffi {
@@ -833,9 +749,7 @@ fn std_rt__jit_println_i64(v: i64) with ffi {
 }
 fn std_rt__jit_print_str(s: Ptr<u8>) with ffi {
   let n = std_rt__jit_str_len(s)
-  if n > 0 {
-    let _ = __zl_rt_write(1 as i32, s, n as u64)
-  }
+  if n > 0 { let _ = __zl_rt_write(1 as i32, s, n as u64) }
 }
 fn std_rt__jit_println_str(s: Ptr<u8>) with ffi {
   std_rt__jit_print_str(s)
