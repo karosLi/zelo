@@ -2,39 +2,39 @@ use std.fs as fs
 use std.cfg_core
 @trusted_rt
 fn __tl_is_bare(b: i64) -> bool {
-    if (b & -128) != 0 { return false }
-    let m = if b < 64 { 0x03ff200000000000 } else { 0x07fffffe87fffffe }
-    ((m >> (b & 63)) & 1) != 0
+  if (b & -128) != 0 { return false }
+  let m = if b < 64 { 0x03ff200000000000 } else { 0x07fffffe87fffffe }
+  ((m >> (b & 63)) & 1) != 0
 }
 @trusted_rt
 fn __tl_skip_ws_nl_com(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
-    var p = p0
-    while p < end {
-        let b = (rp.read(p) as i64) & 255
-        if b == 32 || b == 9 || b == 10 || b == 13 {
-            p = p + 1
-        } else if b == 35 {
-            p = p + 1
-            while p < end {
-                let cb = (rp.read(p) as i64) & 255
-                if cb == 10 || cb == 13 { break }
-                if (cb < 32 && cb != 9) || cb == 127 { return -1 }
-                p = p + 1
-            }
-        } else {
-            break
-        }
+  var p = p0
+  while p < end {
+    let b = (rp.read(p) as i64) & 255
+    if b == 32 || b == 9 || b == 10 || b == 13 {
+      p = p + 1
+    } else if b == 35 {
+      p = p + 1
+      while p < end {
+        let cb = (rp.read(p) as i64) & 255
+        if cb == 10 || cb == 13 { break }
+        if (cb < 32 && cb != 9) || cb == 127 { return -1 }
+        p = p + 1
+      }
+    } else {
+      break
     }
-    p
+  }
+  p
 }
 @trusted_rt
 fn __tl_is_delim(b: i64) -> bool {
-    b == 32 || b == 9 || b == 10 || b == 13 || b == 35 || b == 44 || b == 93 || b == 125
+  b == 32 || b == 9 || b == 10 || b == 13 || b == 35 || b == 44 || b == 93 || b == 125
 }
 @trusted_rt
 fn __tl_check_eol(rp: Ptr<u8>, p0: i64, end: i64) -> bool {
-    let p = __cfg_skip_hws(rp, p0, end)
-    p >= end || __cfg_u8(rp, p) == 35
+  let p = __cfg_skip_hws(rp, p0, end)
+  p >= end || __cfg_u8(rp, p) == 35
 }
 @trusted_rt
 fn __tl_f64_pos_inf() -> i64 { 0x7FF0000000000000 }
@@ -44,1753 +44,1753 @@ fn __tl_f64_neg_inf() -> i64 { -4503599627370496 }
 fn __tl_f64_qnan() -> i64 { 0x7FF8000000000000 }
 @trusted_rt
 fn __tl_validate_dq_esc(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
-    if p0 + 1 >= end { return -1 }
-    let e = __cfg_u8(rp, p0 + 1)
-    if e == 98 || e == 116 || e == 110 || e == 102 || e == 114 || e == 34 || e == 92 {
-        return p0 + 2
+  if p0 + 1 >= end { return -1 }
+  let e = __cfg_u8(rp, p0 + 1)
+  if e == 98 || e == 116 || e == 110 || e == 102 || e == 114 || e == 34 || e == 92 {
+    return p0 + 2
+  }
+  if e == 117 {
+    if p0 + 6 > end { return -1 }
+    var cp: i64 = 0
+    var i: i64 = 0
+    while i < 4 {
+      let h = __cfg_hex(__cfg_u8(rp, p0 + 2 + i))
+      if h < 0 { return -1 }
+      cp = (cp << 4) | h
+      i = i + 1
     }
-    if e == 117 {
-        if p0 + 6 > end { return -1 }
-        var cp: i64 = 0
-        var i: i64 = 0
-        while i < 4 {
-            let h = __cfg_hex(__cfg_u8(rp, p0 + 2 + i))
-            if h < 0 { return -1 }
-            cp = (cp << 4) | h
-            i = i + 1
-        }
-        if cp >= 0xD800 && cp <= 0xDFFF { return -1 }
-        return p0 + 6
+    if cp >= 0xD800 && cp <= 0xDFFF { return -1 }
+    return p0 + 6
+  }
+  if e == 85 {
+    if p0 + 10 > end { return -1 }
+    var cp: i64 = 0
+    var i: i64 = 0
+    while i < 8 {
+      let h = __cfg_hex(__cfg_u8(rp, p0 + 2 + i))
+      if h < 0 { return -1 }
+      cp = (cp << 4) | h
+      i = i + 1
     }
-    if e == 85 {
-        if p0 + 10 > end { return -1 }
-        var cp: i64 = 0
-        var i: i64 = 0
-        while i < 8 {
-            let h = __cfg_hex(__cfg_u8(rp, p0 + 2 + i))
-            if h < 0 { return -1 }
-            cp = (cp << 4) | h
-            i = i + 1
-        }
-        if cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) { return -1 }
-        return p0 + 10
-    }
-    -1
+    if cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) { return -1 }
+    return p0 + 10
+  }
+  -1
 }
 @trusted_rt
 fn __tl_scan_dq_end(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
-    var p = p0 + 1
-    while p + 32 <= end {
-        let m = __zl_hw_scan_dq32(rp.offset(p))
-        if m == 0 {
-            p = p + 32
-        } else {
-            let pos = p + __zl_hw_ctz64(m)
-            let b = __cfg_u8(rp, pos)
-            if b == 34 { return pos + 1 }
-            if b == 92 {
-                p = __tl_validate_dq_esc(rp, pos, end)
-                if p < 0 { return -1 }
-            } else {
-                return -1
-            }
-        }
+  var p = p0 + 1
+  while p + 32 <= end {
+    let m = __zl_hw_scan_dq32(rp.offset(p))
+    if m == 0 {
+      p = p + 32
+    } else {
+      let pos = p + __zl_hw_ctz64(m)
+      let b = __cfg_u8(rp, pos)
+      if b == 34 { return pos + 1 }
+      if b == 92 {
+        p = __tl_validate_dq_esc(rp, pos, end)
+        if p < 0 { return -1 }
+      } else {
+        return -1
+      }
     }
-    while p < end {
-        let b = __cfg_u8(rp, p)
-        if b == 34 { return p + 1 }
-        if b == 92 {
-            p = __tl_validate_dq_esc(rp, p, end)
-            if p < 0 { return -1 }
-        } else if b < 32 || b == 127 {
-            return -1
-        } else {
-            p = p + 1
-        }
+  }
+  while p < end {
+    let b = __cfg_u8(rp, p)
+    if b == 34 { return p + 1 }
+    if b == 92 {
+      p = __tl_validate_dq_esc(rp, p, end)
+      if p < 0 { return -1 }
+    } else if b < 32 || b == 127 {
+      return -1
+    } else {
+      p = p + 1
     }
-    -1
+  }
+  -1
 }
 @trusted_rt
 fn __tl_scan_sq_end(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
-    var p = p0 + 1
-    while p + 32 <= end {
-        let m = __zl_hw_scan_sq32(rp.offset(p))
-        if m == 0 {
-            p = p + 32
-        } else {
-            let pos = p + __zl_hw_ctz64(m)
-            let b = __cfg_u8(rp, pos)
-            if b == 39 { return pos + 1 }
-            return -1
-        }
+  var p = p0 + 1
+  while p + 32 <= end {
+    let m = __zl_hw_scan_sq32(rp.offset(p))
+    if m == 0 {
+      p = p + 32
+    } else {
+      let pos = p + __zl_hw_ctz64(m)
+      let b = __cfg_u8(rp, pos)
+      if b == 39 { return pos + 1 }
+      return -1
     }
-    while p < end {
-        let b = __cfg_u8(rp, p)
-        if b == 39 { return p + 1 }
-        if b < 32 || b == 127 { return -1 }
-        p = p + 1
-    }
-    -1
+  }
+  while p < end {
+    let b = __cfg_u8(rp, p)
+    if b == 39 { return p + 1 }
+    if b < 32 || b == 127 { return -1 }
+    p = p + 1
+  }
+  -1
 }
 @trusted_rt
 fn __tl_validate_num_or_dt(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
-    var p = p0
-    if p >= end { return -1 }
-    let c0 = __cfg_u8(rp, p)
-    var sp = p
-    if c0 == 43 || c0 == 45 { sp = p + 1 }
-    if sp + 3 <= end {
-        let a = __cfg_u8(rp, sp)
-        let b = __cfg_u8(rp, sp + 1)
-        let c = __cfg_u8(rp, sp + 2)
-        if a == 105 && b == 110 && c == 102 {
-            return sp + 3
-        }
-        if a == 110 && b == 97 && c == 110 {
-            return sp + 3
-        }
+  var p = p0
+  if p >= end { return -1 }
+  let c0 = __cfg_u8(rp, p)
+  var sp = p
+  if c0 == 43 || c0 == 45 { sp = p + 1 }
+  if sp + 3 <= end {
+    let a = __cfg_u8(rp, sp)
+    let b = __cfg_u8(rp, sp + 1)
+    let c = __cfg_u8(rp, sp + 2)
+    if a == 105 && b == 110 && c == 102 {
+      return sp + 3
     }
-    if c0 == 48 && p + 2 <= end {
-        let b1 = __cfg_u8(rp, p + 1)
-        if b1 == 120 || b1 == 111 || b1 == 98 {
-            p = p + 2
-            var prev_us = true
-            var digits: i64 = 0
-            while p < end {
-                let ch = __cfg_u8(rp, p)
-                if ch == 95 {
-                    if prev_us { return -1 }
-                    prev_us = true
-                    p = p + 1
-                } else {
-                    let ok = if b1 == 120 { __cfg_hex(ch) >= 0 }
-                             else if b1 == 111 { ch >= 48 && ch <= 55 }
-                             else { ch == 48 || ch == 49 }
-                    if !ok { break }
-                    prev_us = false
-                    digits = digits + 1
-                    p = p + 1
-                }
-            }
-            if digits == 0 || prev_us { return -1 }
-            return p
-        }
+    if a == 110 && b == 97 && c == 110 {
+      return sp + 3
     }
-    if p + 8 <= end && __cfg_is_digit(c0) && __cfg_is_digit(__cfg_u8(rp, p + 1)) {
-        if __cfg_u8(rp, p + 2) == 58 {
-            while p < end {
-                let ch = __cfg_u8(rp, p)
-                if __cfg_is_digit(ch) || ch == 58 || ch == 46 { p = p + 1 } else { break }
-            }
-            return p
+  }
+  if c0 == 48 && p + 2 <= end {
+    let b1 = __cfg_u8(rp, p + 1)
+    if b1 == 120 || b1 == 111 || b1 == 98 {
+      p = p + 2
+      var prev_us = true
+      var digits: i64 = 0
+      while p < end {
+        let ch = __cfg_u8(rp, p)
+        if ch == 95 {
+          if prev_us { return -1 }
+          prev_us = true
+          p = p + 1
+        } else {
+          let ok = if b1 == 120 { __cfg_hex(ch) >= 0 }
+              else if b1 == 111 { ch >= 48 && ch <= 55 }
+              else { ch == 48 || ch == 49 }
+          if !ok { break }
+          prev_us = false
+          digits = digits + 1
+          p = p + 1
         }
-        if p + 10 <= end && __cfg_u8(rp, p + 4) == 45 && __cfg_u8(rp, p + 7) == 45 {
-            p = p + 10
-            if p < end {
-                let sep = __cfg_u8(rp, p)
-                if sep == 84 || sep == 116 {
-                    p = p + 1
-                    while p < end {
-                        let ch = __cfg_u8(rp, p)
-                        if __cfg_is_digit(ch) || ch == 58 || ch == 46 || ch == 90 || ch == 122 || ch == 43 || ch == 45 {
-                            p = p + 1
-                        } else { break }
-                    }
-                } else if sep == 32 && p + 3 < end && __cfg_is_digit(__cfg_u8(rp, p + 1)) && __cfg_is_digit(__cfg_u8(rp, p + 2)) && __cfg_u8(rp, p + 3) == 58 {
-                    p = p + 1
-                    while p < end {
-                        let ch = __cfg_u8(rp, p)
-                        if __cfg_is_digit(ch) || ch == 58 || ch == 46 || ch == 90 || ch == 122 || ch == 43 || ch == 45 {
-                            p = p + 1
-                        } else { break }
-                    }
-                }
-            }
-            return p
-        }
+      }
+      if digits == 0 || prev_us { return -1 }
+      return p
     }
-    var has_sign = false
-    if c0 == 43 || c0 == 45 {
-        has_sign = true
-        p = p + 1
+  }
+  if p + 8 <= end && __cfg_is_digit(c0) && __cfg_is_digit(__cfg_u8(rp, p + 1)) {
+    if __cfg_u8(rp, p + 2) == 58 {
+      while p < end {
+        let ch = __cfg_u8(rp, p)
+        if __cfg_is_digit(ch) || ch == 58 || ch == 46 { p = p + 1 } else { break }
+      }
+      return p
     }
-    if p >= end { return -1 }
-    let d0 = __cfg_u8(rp, p)
-    if !__cfg_is_digit(d0) { return -1 }
-    if d0 == 48 {
-        p = p + 1
-        if p < end {
-            let nx = __cfg_u8(rp, p)
-            if __cfg_is_digit(nx) || nx == 95 { return -1 }
-        }
-    } else {
-        var prev_us = false
-        p = p + 1
-        while p < end {
+    if p + 10 <= end && __cfg_u8(rp, p + 4) == 45 && __cfg_u8(rp, p + 7) == 45 {
+      p = p + 10
+      if p < end {
+        let sep = __cfg_u8(rp, p)
+        if sep == 84 || sep == 116 {
+          p = p + 1
+          while p < end {
             let ch = __cfg_u8(rp, p)
-            if __cfg_is_digit(ch) { prev_us = false; p = p + 1 }
-            else if ch == 95 {
-                if prev_us { return -1 }
-                prev_us = true; p = p + 1
+            if __cfg_is_digit(ch) || ch == 58 || ch == 46 || ch == 90 || ch == 122 || ch == 43 || ch == 45 {
+              p = p + 1
             } else { break }
-        }
-        if prev_us { return -1 }
-    }
-    if p < end && __cfg_u8(rp, p) == 46 {
-        p = p + 1
-        if p >= end || !__cfg_is_digit(__cfg_u8(rp, p)) { return -1 }
-        var prev_us = false
-        p = p + 1
-        while p < end {
+          }
+        } else if sep == 32 && p + 3 < end && __cfg_is_digit(__cfg_u8(rp, p + 1)) && __cfg_is_digit(__cfg_u8(rp, p + 2)) && __cfg_u8(rp, p + 3) == 58 {
+          p = p + 1
+          while p < end {
             let ch = __cfg_u8(rp, p)
-            if __cfg_is_digit(ch) { prev_us = false; p = p + 1 }
-            else if ch == 95 {
-                if prev_us { return -1 }
-                prev_us = true; p = p + 1
+            if __cfg_is_digit(ch) || ch == 58 || ch == 46 || ch == 90 || ch == 122 || ch == 43 || ch == 45 {
+              p = p + 1
             } else { break }
+          }
         }
-        if prev_us { return -1 }
+      }
+      return p
     }
+  }
+  var has_sign = false
+  if c0 == 43 || c0 == 45 {
+    has_sign = true
+    p = p + 1
+  }
+  if p >= end { return -1 }
+  let d0 = __cfg_u8(rp, p)
+  if !__cfg_is_digit(d0) { return -1 }
+  if d0 == 48 {
+    p = p + 1
     if p < end {
-        let ex = __cfg_u8(rp, p)
-        if ex == 101 || ex == 69 {
-            p = p + 1
-            if p < end && (__cfg_u8(rp, p) == 43 || __cfg_u8(rp, p) == 45) {
-                p = p + 1
-            }
-            if p >= end || !__cfg_is_digit(__cfg_u8(rp, p)) { return -1 }
-            var prev_us = false
-            p = p + 1
-            while p < end {
-                let ch = __cfg_u8(rp, p)
-                if __cfg_is_digit(ch) { prev_us = false; p = p + 1 }
-                else if ch == 95 {
-                    if prev_us { return -1 }
-                    prev_us = true; p = p + 1
-                } else { break }
-            }
-            if prev_us { return -1 }
-        }
+      let nx = __cfg_u8(rp, p)
+      if __cfg_is_digit(nx) || nx == 95 { return -1 }
     }
-    let _ = has_sign
-    p
+  } else {
+    var prev_us = false
+    p = p + 1
+    while p < end {
+      let ch = __cfg_u8(rp, p)
+      if __cfg_is_digit(ch) { prev_us = false; p = p + 1 }
+      else if ch == 95 {
+        if prev_us { return -1 }
+        prev_us = true; p = p + 1
+      } else { break }
+    }
+    if prev_us { return -1 }
+  }
+  if p < end && __cfg_u8(rp, p) == 46 {
+    p = p + 1
+    if p >= end || !__cfg_is_digit(__cfg_u8(rp, p)) { return -1 }
+    var prev_us = false
+    p = p + 1
+    while p < end {
+      let ch = __cfg_u8(rp, p)
+      if __cfg_is_digit(ch) { prev_us = false; p = p + 1 }
+      else if ch == 95 {
+        if prev_us { return -1 }
+        prev_us = true; p = p + 1
+      } else { break }
+    }
+    if prev_us { return -1 }
+  }
+  if p < end {
+    let ex = __cfg_u8(rp, p)
+    if ex == 101 || ex == 69 {
+      p = p + 1
+      if p < end && (__cfg_u8(rp, p) == 43 || __cfg_u8(rp, p) == 45) {
+        p = p + 1
+      }
+      if p >= end || !__cfg_is_digit(__cfg_u8(rp, p)) { return -1 }
+      var prev_us = false
+      p = p + 1
+      while p < end {
+        let ch = __cfg_u8(rp, p)
+        if __cfg_is_digit(ch) { prev_us = false; p = p + 1 }
+        else if ch == 95 {
+          if prev_us { return -1 }
+          prev_us = true; p = p + 1
+        } else { break }
+      }
+      if prev_us { return -1 }
+    }
+  }
+  let _ = has_sign
+  p
 }
 @trusted_rt
 fn __tl_scan_dq_swar(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
-    var p = p0 + 1
-    while p + 8 <= end {
-        let w = Ptr<i64>::cast(rp.offset(p)).read(0)
-        let xq = w ^ 0x2222222222222222
-        let xb = w ^ 0x5c5c5c5c5c5c5c5c
-        let m = (((xq - 0x0101010101010101) & (~xq)) | ((xb - 0x0101010101010101) & (~xb))) & -9187201950435737472
-        if m == 0 {
-            p = p + 8
-            continue
-        }
-        let hit = p + (__zl_hw_ctz64(m) >> 3)
-        if __cfg_u8(rp, hit) == 34 { return hit + 1 }
-        p = __tl_validate_dq_esc(rp, hit, end)
-        if p < 0 { return -1 }
+  var p = p0 + 1
+  while p + 8 <= end {
+    let w = Ptr<i64>::cast(rp.offset(p)).read(0)
+    let xq = w ^ 0x2222222222222222
+    let xb = w ^ 0x5c5c5c5c5c5c5c5c
+    let m = (((xq - 0x0101010101010101) & (~xq)) | ((xb - 0x0101010101010101) & (~xb))) & -9187201950435737472
+    if m == 0 {
+      p = p + 8
+      continue
     }
-    while p < end {
-        let b = __cfg_u8(rp, p)
-        if b == 34 { return p + 1 }
-        if b == 92 {
-            p = __tl_validate_dq_esc(rp, p, end)
-            if p < 0 { return -1 }
-        } else if b < 32 || b == 127 {
-            return -1
-        } else {
-            p = p + 1
-        }
+    let hit = p + (__zl_hw_ctz64(m) >> 3)
+    if __cfg_u8(rp, hit) == 34 { return hit + 1 }
+    p = __tl_validate_dq_esc(rp, hit, end)
+    if p < 0 { return -1 }
+  }
+  while p < end {
+    let b = __cfg_u8(rp, p)
+    if b == 34 { return p + 1 }
+    if b == 92 {
+      p = __tl_validate_dq_esc(rp, p, end)
+      if p < 0 { return -1 }
+    } else if b < 32 || b == 127 {
+      return -1
+    } else {
+      p = p + 1
     }
-    -1
+  }
+  -1
 }
 @trusted_rt
 fn __tl_scan_sq_swar(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
-    var p = p0 + 1
-    while p + 8 <= end {
-        let w = Ptr<i64>::cast(rp.offset(p)).read(0)
-        let xq = w ^ 0x2727272727272727
-        let m = ((xq - 0x0101010101010101) & (~xq)) & -9187201950435737472
-        if m == 0 {
-            p = p + 8
-            continue
-        }
-        return p + (__zl_hw_ctz64(m) >> 3) + 1
+  var p = p0 + 1
+  while p + 8 <= end {
+    let w = Ptr<i64>::cast(rp.offset(p)).read(0)
+    let xq = w ^ 0x2727272727272727
+    let m = ((xq - 0x0101010101010101) & (~xq)) & -9187201950435737472
+    if m == 0 {
+      p = p + 8
+      continue
     }
-    while p < end {
-        let b = __cfg_u8(rp, p)
-        if b == 39 { return p + 1 }
-        if b < 32 || b == 127 { return -1 }
-        p = p + 1
-    }
-    -1
+    return p + (__zl_hw_ctz64(m) >> 3) + 1
+  }
+  while p < end {
+    let b = __cfg_u8(rp, p)
+    if b == 39 { return p + 1 }
+    if b < 32 || b == 127 { return -1 }
+    p = p + 1
+  }
+  -1
 }
 @trusted_rt
 fn __tl_try_validate_scalar_val(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
-    if p0 >= end { return -1 }
-    let c = __cfg_u8(rp, p0)
-    if c == 34 {
-        if p0 + 3 <= end && __cfg_u8(rp, p0 + 1) == 34 && __cfg_u8(rp, p0 + 2) == 34 { return -2 }
-        return __tl_scan_dq_swar(rp, p0, end)
+  if p0 >= end { return -1 }
+  let c = __cfg_u8(rp, p0)
+  if c == 34 {
+    if p0 + 3 <= end && __cfg_u8(rp, p0 + 1) == 34 && __cfg_u8(rp, p0 + 2) == 34 { return -2 }
+    return __tl_scan_dq_swar(rp, p0, end)
+  }
+  if c == 39 {
+    if p0 + 3 <= end && __cfg_u8(rp, p0 + 1) == 39 && __cfg_u8(rp, p0 + 2) == 39 { return -2 }
+    return __tl_scan_sq_swar(rp, p0, end)
+  }
+  if c == 116 {
+    if p0 + 4 <= end && __cfg_u8(rp, p0 + 1) == 114 && __cfg_u8(rp, p0 + 2) == 117 && __cfg_u8(rp, p0 + 3) == 101 {
+      if p0 + 4 < end && !__tl_is_delim(__cfg_u8(rp, p0 + 4)) { return -1 }
+      return p0 + 4
     }
-    if c == 39 {
-        if p0 + 3 <= end && __cfg_u8(rp, p0 + 1) == 39 && __cfg_u8(rp, p0 + 2) == 39 { return -2 }
-        return __tl_scan_sq_swar(rp, p0, end)
+    return -1
+  }
+  if c == 102 {
+    if p0 + 5 <= end && __cfg_u8(rp, p0 + 1) == 97 && __cfg_u8(rp, p0 + 2) == 108 && __cfg_u8(rp, p0 + 3) == 115 && __cfg_u8(rp, p0 + 4) == 101 {
+      if p0 + 5 < end && !__tl_is_delim(__cfg_u8(rp, p0 + 5)) { return -1 }
+      return p0 + 5
     }
-    if c == 116 {
-        if p0 + 4 <= end && __cfg_u8(rp, p0 + 1) == 114 && __cfg_u8(rp, p0 + 2) == 117 && __cfg_u8(rp, p0 + 3) == 101 {
-            if p0 + 4 < end && !__tl_is_delim(__cfg_u8(rp, p0 + 4)) { return -1 }
-            return p0 + 4
-        }
-        return -1
+    return -1
+  }
+  if c == 91 || c == 123 { return -2 }
+  if c >= 49 && c <= 57 {
+    var p = p0 + 1
+    while p < end {
+      let b = __cfg_u8(rp, p)
+      if b >= 48 && b <= 57 { p = p + 1 } else { break }
     }
-    if c == 102 {
-        if p0 + 5 <= end && __cfg_u8(rp, p0 + 1) == 97 && __cfg_u8(rp, p0 + 2) == 108 && __cfg_u8(rp, p0 + 3) == 115 && __cfg_u8(rp, p0 + 4) == 101 {
-            if p0 + 5 < end && !__tl_is_delim(__cfg_u8(rp, p0 + 5)) { return -1 }
-            return p0 + 5
-        }
-        return -1
+    if p == end { return p }
+    let nx = __cfg_u8(rp, p)
+    if nx == 46 {
+      let dot = p
+      p = p + 1
+      while p < end {
+        let b = __cfg_u8(rp, p)
+        if b >= 48 && b <= 57 { p = p + 1 } else { break }
+      }
+      if p > dot + 1 && (p == end || __tl_is_delim(__cfg_u8(rp, p))) { return p }
+    } else if (p - p0 != 4) && __tl_is_delim(nx) {
+      return p
     }
-    if c == 91 || c == 123 { return -2 }
-    if c >= 49 && c <= 57 {
-        var p = p0 + 1
-        while p < end {
-            let b = __cfg_u8(rp, p)
-            if b >= 48 && b <= 57 { p = p + 1 } else { break }
-        }
-        if p == end { return p }
-        let nx = __cfg_u8(rp, p)
-        if nx == 46 {
-            let dot = p
-            p = p + 1
-            while p < end {
-                let b = __cfg_u8(rp, p)
-                if b >= 48 && b <= 57 { p = p + 1 } else { break }
-            }
-            if p > dot + 1 && (p == end || __tl_is_delim(__cfg_u8(rp, p))) { return p }
-        } else if (p - p0 != 4) && __tl_is_delim(nx) {
-            return p
-        }
-    }
-    let ne = __tl_validate_num_or_dt(rp, p0, end)
-    if ne < 0 { return -1 }
-    if ne < end && !__tl_is_delim(__cfg_u8(rp, ne)) { return -1 }
-    ne
+  }
+  let ne = __tl_validate_num_or_dt(rp, p0, end)
+  if ne < 0 { return -1 }
+  if ne < end && !__tl_is_delim(__cfg_u8(rp, ne)) { return -1 }
+  ne
 }
 @trusted_rt
 fn __tl_try_validate_inline_arr(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
-    var p = __cfg_skip_hws(rp, p0 + 1, end)
-    if p >= end { return -2 }
-    if __cfg_u8(rp, p) == 93 { return p + 1 }
-    while p < end {
-        if __cfg_u8(rp, p) == 34 && !(p + 3 <= end && __cfg_u8(rp, p + 1) == 34 && __cfg_u8(rp, p + 2) == 34) {
-            let ve = __tl_scan_dq_swar(rp, p, end)
-            if ve < 0 { return -1 }
-            if ve + 2 < end && __cfg_u8(rp, ve) == 44 && __cfg_u8(rp, ve + 1) == 32 && __cfg_u8(rp, ve + 2) != 93 {
-                p = ve + 2
-                continue
-            }
-            if ve < end && __cfg_u8(rp, ve) == 93 { return ve + 1 }
-            p = __cfg_skip_hws(rp, ve, end)
-            if p >= end { return -2 }
-            let sep = __cfg_u8(rp, p)
-            if sep == 44 {
-                p = __cfg_skip_hws(rp, p + 1, end)
-                if p >= end { return -2 }
-                if __cfg_u8(rp, p) == 93 { return p + 1 }
-            } else if sep == 93 {
-                return p + 1
-            } else {
-                return -1
-            }
-            continue
-        }
-        let ve = __tl_try_validate_scalar_val(rp, p, end)
-        if ve < 0 { return ve }
-        p = __cfg_skip_hws(rp, ve, end)
+  var p = __cfg_skip_hws(rp, p0 + 1, end)
+  if p >= end { return -2 }
+  if __cfg_u8(rp, p) == 93 { return p + 1 }
+  while p < end {
+    if __cfg_u8(rp, p) == 34 && !(p + 3 <= end && __cfg_u8(rp, p + 1) == 34 && __cfg_u8(rp, p + 2) == 34) {
+      let ve = __tl_scan_dq_swar(rp, p, end)
+      if ve < 0 { return -1 }
+      if ve + 2 < end && __cfg_u8(rp, ve) == 44 && __cfg_u8(rp, ve + 1) == 32 && __cfg_u8(rp, ve + 2) != 93 {
+        p = ve + 2
+        continue
+      }
+      if ve < end && __cfg_u8(rp, ve) == 93 { return ve + 1 }
+      p = __cfg_skip_hws(rp, ve, end)
+      if p >= end { return -2 }
+      let sep = __cfg_u8(rp, p)
+      if sep == 44 {
+        p = __cfg_skip_hws(rp, p + 1, end)
         if p >= end { return -2 }
-        let sep = __cfg_u8(rp, p)
-        if sep == 44 {
-            p = __cfg_skip_hws(rp, p + 1, end)
-            if p >= end { return -2 }
-            if __cfg_u8(rp, p) == 93 { return p + 1 }
-        } else if sep == 93 {
-            return p + 1
-        } else {
-            return -1
-        }
+        if __cfg_u8(rp, p) == 93 { return p + 1 }
+      } else if sep == 93 {
+        return p + 1
+      } else {
+        return -1
+      }
+      continue
     }
-    -2
+    let ve = __tl_try_validate_scalar_val(rp, p, end)
+    if ve < 0 { return ve }
+    p = __cfg_skip_hws(rp, ve, end)
+    if p >= end { return -2 }
+    let sep = __cfg_u8(rp, p)
+    if sep == 44 {
+      p = __cfg_skip_hws(rp, p + 1, end)
+      if p >= end { return -2 }
+      if __cfg_u8(rp, p) == 93 { return p + 1 }
+    } else if sep == 93 {
+      return p + 1
+    } else {
+      return -1
+    }
+  }
+  -2
 }
 @trusted_rt
 fn __tl_try_flat_aot(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<i64>, mut hints_out: Vec<i64>) -> i64 {
-    if n <= 0 || n > 0x7fffffff { return -2 }
-    var pos: i64 = 0
-    if n >= 3 && __cfg_u8(rp, 0) == 0xEF && __cfg_u8(rp, 1) == 0xBB && __cfg_u8(rp, 2) == 0xBF {
-        pos = 3
-    }
-    let cfg_box = __zl_c_calloc(7 as u64, 8 as u64)
-    let masks5_p = MutPtr<i64>::cast(cfg_box)
-    let in_str_p = MutPtr<i64>::cast(cfg_box.offset(40))
-    let esc_p = MutPtr<i64>::cast(cfg_box.offset(48))
-    let ko_arr = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
-    let kl_arr = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
-    let kh_arr = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
-    let kw_arr = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
-    let tpl_kw = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
-    let tpl_plen = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
-    let tpl_pm0 = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
-    let tpl_pm1 = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
-    let tpl_pw0 = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
-    let tpl_pw1 = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
-    var sec_off: i64 = -1
-    var sec_len: i64 = 0
-    var sec_kw: i64 = 0
-    var hdr_len: i64 = 0
-    var hdr_m0: i64 = 0
-    var hdr_m1: i64 = 0
-    var hdr_w0: i64 = 0
-    var hdr_w1: i64 = 0
-    var item_start: i64 = -1
-    var n_keys: i64 = 0
-    var tpl_len: i64 = 0
-    var has_tpl = false
-    var schema_ok = false
-    var res: i64 = 1
-    var ls = pos
-    var blk = pos
-    var nl_mask: i64 = 0
-    var quote_mask: i64 = 0
-    var bs_mask: i64 = 0
-    var cur_blk_start: i64 = pos
-    var have_cfg_blk = false
-    while ls < n {
-        var le: i64 = -1
-        while le < 0 {
-            if nl_mask != 0 {
-                let tz = __zl_hw_ctz64(nl_mask)
-                let hit = cur_blk_start + tz
-                nl_mask = nl_mask & (nl_mask - 1)
-                if hit >= ls {
-                    le = hit
-                }
-            } else if blk + 64 <= n {
-                cur_blk_start = blk
-                in_str_p.write(0, 0)
-                esc_p.write(0, 0)
-                __zl_hw_cfg_scan64(rp.offset(blk), in_str_p, esc_p, masks5_p)
-                nl_mask = masks5_p.read(0)
-                quote_mask = masks5_p.read(1)
-                bs_mask = masks5_p.read(2)
-                have_cfg_blk = true
-                blk = blk + 64
-                if masks5_p.read(4) != 0 {
-                    res = -1
-                    break
-                }
-            } else {
-                have_cfg_blk = false
-                var p = if blk > ls { blk } else { ls }
-                while p < n {
-                    let b = __cfg_u8(rp, p)
-                    if b == 10 || b == 13 {
-                        le = p
-                        blk = p + 1
-                        break
-                    }
-                    if __cfg_bad_ctrl(b) {
-                        res = -1
-                        break
-                    }
-                    p = p + 1
-                }
-                if res < 0 { break }
-                if le < 0 {
-                    le = n
-                    blk = n
-                }
-            }
+  if n <= 0 || n > 0x7fffffff { return -2 }
+  var pos: i64 = 0
+  if n >= 3 && __cfg_u8(rp, 0) == 0xEF && __cfg_u8(rp, 1) == 0xBB && __cfg_u8(rp, 2) == 0xBF {
+    pos = 3
+  }
+  let cfg_box = __zl_c_calloc(7 as u64, 8 as u64)
+  let masks5_p = MutPtr<i64>::cast(cfg_box)
+  let in_str_p = MutPtr<i64>::cast(cfg_box.offset(40))
+  let esc_p = MutPtr<i64>::cast(cfg_box.offset(48))
+  let ko_arr = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
+  let kl_arr = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
+  let kh_arr = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
+  let kw_arr = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
+  let tpl_kw = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
+  let tpl_plen = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
+  let tpl_pm0 = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
+  let tpl_pm1 = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
+  let tpl_pw0 = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
+  let tpl_pw1 = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
+  var sec_off: i64 = -1
+  var sec_len: i64 = 0
+  var sec_kw: i64 = 0
+  var hdr_len: i64 = 0
+  var hdr_m0: i64 = 0
+  var hdr_m1: i64 = 0
+  var hdr_w0: i64 = 0
+  var hdr_w1: i64 = 0
+  var item_start: i64 = -1
+  var n_keys: i64 = 0
+  var tpl_len: i64 = 0
+  var has_tpl = false
+  var schema_ok = false
+  var res: i64 = 1
+  var ls = pos
+  var blk = pos
+  var nl_mask: i64 = 0
+  var quote_mask: i64 = 0
+  var bs_mask: i64 = 0
+  var cur_blk_start: i64 = pos
+  var have_cfg_blk = false
+  while ls < n {
+    var le: i64 = -1
+    while le < 0 {
+      if nl_mask != 0 {
+        let tz = __zl_hw_ctz64(nl_mask)
+        let hit = cur_blk_start + tz
+        nl_mask = nl_mask & (nl_mask - 1)
+        if hit >= ls {
+          le = hit
+        }
+      } else if blk + 64 <= n {
+        cur_blk_start = blk
+        in_str_p.write(0, 0)
+        esc_p.write(0, 0)
+        __zl_hw_cfg_scan64(rp.offset(blk), in_str_p, esc_p, masks5_p)
+        nl_mask = masks5_p.read(0)
+        quote_mask = masks5_p.read(1)
+        bs_mask = masks5_p.read(2)
+        have_cfg_blk = true
+        blk = blk + 64
+        if masks5_p.read(4) != 0 {
+          res = -1
+          break
+        }
+      } else {
+        have_cfg_blk = false
+        var p = if blk > ls { blk } else { ls }
+        while p < n {
+          let b = __cfg_u8(rp, p)
+          if b == 10 || b == 13 {
+            le = p
+            blk = p + 1
+            break
+          }
+          if __cfg_bad_ctrl(b) {
+            res = -1
+            break
+          }
+          p = p + 1
         }
         if res < 0 { break }
-        var fast_done = false
-        if hdr_len > 0 && (le - ls) == hdr_len && ls + 16 <= n
-            && (Ptr<i64>::cast(rp.offset(ls)).read(0) & hdr_m0) == hdr_w0
-            && (hdr_len <= 8 || (Ptr<i64>::cast(rp.offset(ls + 8)).read(0) & hdr_m1) == hdr_w1) {
-            if !has_tpl && n_keys > 0 {
-                var ti: i64 = 0
-                var all_packed = true
-                while ti < n_keys {
-                    let tk = kw_arr.read(ti)
-                    if tk == 0 { all_packed = false; break }
-                    tpl_kw.write(ti, tk)
-                    if ti < 8 {
-                        hints_out[ti] = tk
-                        hints_out[8 + ti] = ko_arr.read(ti) - item_start
-                    }
-                    ti = ti + 1
-                }
-                if all_packed {
-                    tpl_len = n_keys
-                    has_tpl = true
-                }
-            }
-            let slen = ls - item_start
-            if slen < 0 || slen > 0x00ffffff {
-                res = -2
-                break
-            }
-            spans.push(((slen & 0x00ffffff) << 32) | (item_start & 0xffffffff))
-            var ns = le
-            if ns < n && __cfg_u8(rp, ns) == 13 { ns = ns + 1 }
-            if ns < n && __cfg_u8(rp, ns) == 10 { ns = ns + 1 }
-            item_start = ns
-            n_keys = 0
-            schema_ok = has_tpl
+        if le < 0 {
+          le = n
+          blk = n
+        }
+      }
+    }
+    if res < 0 { break }
+    var fast_done = false
+    if hdr_len > 0 && (le - ls) == hdr_len && ls + 16 <= n
+      && (Ptr<i64>::cast(rp.offset(ls)).read(0) & hdr_m0) == hdr_w0
+      && (hdr_len <= 8 || (Ptr<i64>::cast(rp.offset(ls + 8)).read(0) & hdr_m1) == hdr_w1) {
+      if !has_tpl && n_keys > 0 {
+        var ti: i64 = 0
+        var all_packed = true
+        while ti < n_keys {
+          let tk = kw_arr.read(ti)
+          if tk == 0 { all_packed = false; break }
+          tpl_kw.write(ti, tk)
+          if ti < 8 {
+            hints_out[ti] = tk
+            hints_out[8 + ti] = ko_arr.read(ti) - item_start
+          }
+          ti = ti + 1
+        }
+        if all_packed {
+          tpl_len = n_keys
+          has_tpl = true
+        }
+      }
+      let slen = ls - item_start
+      if slen < 0 || slen > 0x00ffffff {
+        res = -2
+        break
+      }
+      spans.push(((slen & 0x00ffffff) << 32) | (item_start & 0xffffffff))
+      var ns = le
+      if ns < n && __cfg_u8(rp, ns) == 13 { ns = ns + 1 }
+      if ns < n && __cfg_u8(rp, ns) == 10 { ns = ns + 1 }
+      item_start = ns
+      n_keys = 0
+      schema_ok = has_tpl
+      fast_done = true
+    } else if schema_ok && n_keys < tpl_len {
+      let plen = tpl_plen.read(n_keys)
+      if plen > 0 && ls + plen < le && ls + 16 <= n
+        && (Ptr<i64>::cast(rp.offset(ls)).read(0) & tpl_pm0.read(n_keys)) == tpl_pw0.read(n_keys)
+        && (plen <= 8 || (Ptr<i64>::cast(rp.offset(ls + 8)).read(0) & tpl_pm1.read(n_keys)) == tpl_pw1.read(n_keys))
+        && !__cfg_is_hws(__cfg_u8(rp, ls + plen)) {
+        let vp = ls + plen
+        n_keys = n_keys + 1
+        let vc = __cfg_u8(rp, vp)
+        var ve: i64 = -1
+        if have_cfg_blk && vp >= cur_blk_start && le <= cur_blk_start + 64 && le > vp {
+          let v_bit = vp - cur_blk_start
+          let e_bit = le - cur_blk_start
+          let hi_m: i64 = if e_bit == 64 { -1 } else { (1 << e_bit) - 1 }
+          let wmask = hi_m & (~((1 << v_bit) - 1))
+          if vc == 34 && le >= vp + 2 && (bs_mask & wmask) == 0 && __cfg_u8(rp, le - 1) == 34
+            && ((quote_mask & wmask) == ((1 << v_bit) | (1 << (e_bit - 1)))) {
             fast_done = true
-        } else if schema_ok && n_keys < tpl_len {
-            let plen = tpl_plen.read(n_keys)
-            if plen > 0 && ls + plen < le && ls + 16 <= n
-                && (Ptr<i64>::cast(rp.offset(ls)).read(0) & tpl_pm0.read(n_keys)) == tpl_pw0.read(n_keys)
-                && (plen <= 8 || (Ptr<i64>::cast(rp.offset(ls + 8)).read(0) & tpl_pm1.read(n_keys)) == tpl_pw1.read(n_keys))
-                && !__cfg_is_hws(__cfg_u8(rp, ls + plen)) {
-                let vp = ls + plen
-                n_keys = n_keys + 1
-                let vc = __cfg_u8(rp, vp)
-                var ve: i64 = -1
-                if have_cfg_blk && vp >= cur_blk_start && le <= cur_blk_start + 64 && le > vp {
-                    let v_bit = vp - cur_blk_start
-                    let e_bit = le - cur_blk_start
-                    let hi_m: i64 = if e_bit == 64 { -1 } else { (1 << e_bit) - 1 }
-                    let wmask = hi_m & (~((1 << v_bit) - 1))
-                    if vc == 34 && le >= vp + 2 && (bs_mask & wmask) == 0 && __cfg_u8(rp, le - 1) == 34
-                        && ((quote_mask & wmask) == ((1 << v_bit) | (1 << (e_bit - 1)))) {
-                        fast_done = true
-                    } else if vc == 91 && (bs_mask & wmask) == 0 && __cfg_fast_dq_arr_64(rp, vp, le, cur_blk_start, quote_mask) == 1 {
-                        fast_done = true
-                    }
-                }
-                if !fast_done {
-                    if vc == 91 {
-                        ve = __tl_try_validate_inline_arr(rp, vp, le)
-                    } else {
-                        ve = __tl_try_validate_scalar_val(rp, vp, le)
-                    }
-                    if ve < 0 {
-                        res = ve
-                        break
-                    }
-                    if ve < le && !__tl_check_eol(rp, ve, le) {
-                        res = -1
-                        break
-                    }
-                    fast_done = true
-                }
-            } else {
-                var bi: i64 = 0
-                while bi < n_keys {
-                    let tk = tpl_kw.read(bi)
-                    kw_arr.write(bi, tk)
-                    kh_arr.write(bi, tk)
-                    bi = bi + 1
-                }
-                schema_ok = false
-            }
+          } else if vc == 91 && (bs_mask & wmask) == 0 && __cfg_fast_dq_arr_64(rp, vp, le, cur_blk_start, quote_mask) == 1 {
+            fast_done = true
+          }
         }
-        let p = if fast_done { le } else { __cfg_skip_hws(rp, ls, le) }
-        if !fast_done && p < le {
-            let b0 = __cfg_u8(rp, p)
-            if b0 == 35 {
-            } else if b0 == 91 {
-                if p + 1 >= le || __cfg_u8(rp, p + 1) != 91 {
-                    res = -2
-                    break
-                }
-                let kp = __cfg_skip_hws(rp, p + 2, le)
-                var ke = kp
-                while ke < le && __tl_is_bare(__cfg_u8(rp, ke)) { ke = ke + 1 }
-                if ke == kp {
-                    res = -2
-                    break
-                }
-                let ap = __cfg_skip_hws(rp, ke, le)
-                if ap + 2 > le || __cfg_u8(rp, ap) != 93 || __cfg_u8(rp, ap + 1) != 93 {
-                    res = -2
-                    break
-                }
-                if !__tl_check_eol(rp, ap + 2, le) {
-                    res = -1
-                    break
-                }
-                let klen = ke - kp
-                let skw: i64 = if klen >= 1 && klen <= 7 && kp + 8 <= n {
-                    let km = (1 << (klen << 3)) - 1
-                    (klen << 56) | (Ptr<i64>::cast(rp.offset(kp)).read(0) & km)
-                } else { 0 }
-                if sec_off < 0 {
-                    sec_off = kp
-                    sec_len = klen
-                    sec_kw = skw
-                    let hl = le - ls
-                    if hl >= 5 && hl <= 16 && ls + 16 <= n {
-                        hdr_len = hl
-                        hdr_m0 = if hl >= 8 { -1 } else { (1 << (hl << 3)) - 1 }
-                        hdr_m1 = if hl <= 8 { 0 } else if hl == 16 { -1 } else { (1 << ((hl - 8) << 3)) - 1 }
-                        hdr_w0 = Ptr<i64>::cast(rp.offset(ls)).read(0) & hdr_m0
-                        hdr_w1 = if hl > 8 { Ptr<i64>::cast(rp.offset(ls + 8)).read(0) & hdr_m1 } else { 0 }
-                    }
-                } else {
-                    let sec_same = if sec_kw != 0 && skw != 0 { sec_kw == skw } else { __cfg_bytes_eq(rp, sec_off, sec_len, kp, klen) }
-                    if !sec_same {
-                        res = -2
-                        break
-                    }
-                    if !has_tpl && n_keys > 0 {
-                        var ti: i64 = 0
-                        var all_packed = true
-                        while ti < n_keys {
-                            let tk = kw_arr.read(ti)
-                            if tk == 0 { all_packed = false; break }
-                            tpl_kw.write(ti, tk)
-                            if ti < 8 {
-                                hints_out[ti] = tk
-                                hints_out[8 + ti] = ko_arr.read(ti) - item_start
-                            }
-                            ti = ti + 1
-                        }
-                        if all_packed {
-                            tpl_len = n_keys
-                            has_tpl = true
-                        }
-                    }
-                    let slen = ls - item_start
-                    if slen < 0 || slen > 0x00ffffff {
-                        res = -2
-                        break
-                    }
-                    spans.push(((slen & 0x00ffffff) << 32) | (item_start & 0xffffffff))
-                }
-                var ns = le
-                if ns < n && __cfg_u8(rp, ns) == 13 { ns = ns + 1 }
-                if ns < n && __cfg_u8(rp, ns) == 10 { ns = ns + 1 }
-                item_start = ns
-                n_keys = 0
-                schema_ok = has_tpl
-            } else {
-                if sec_off < 0 {
-                    res = -2
-                    break
-                }
-                if !__tl_is_bare(b0) {
-                    res = -2
-                    break
-                }
-                var ke = p + 1
-                while ke < le && __tl_is_bare(__cfg_u8(rp, ke)) { ke = ke + 1 }
-                let ep = __cfg_skip_hws(rp, ke, le)
-                if ep >= le || __cfg_u8(rp, ep) != 61 {
-                    res = -2
-                    break
-                }
-                let klen = ke - p
-                let kw: i64 = if klen >= 1 && klen <= 7 && p + 8 <= n {
-                    let km = (1 << (klen << 3)) - 1
-                    (klen << 56) | (Ptr<i64>::cast(rp.offset(p)).read(0) & km)
-                } else { 0 }
-                if schema_ok && kw != 0 && n_keys < tpl_len && tpl_kw.read(n_keys) == kw {
-                    ko_arr.write(n_keys, p)
-                    kl_arr.write(n_keys, klen)
-                    kh_arr.write(n_keys, kw)
-                    kw_arr.write(n_keys, kw)
-                    n_keys = n_keys + 1
-                } else {
-                    schema_ok = false
-                    let kh: i64 = if kw != 0 { kw } else { __cfg_fnv_bytes(rp, p, klen) }
-                    var di: i64 = 0
-                    while di < n_keys {
-                        let dkw = kw_arr.read(di)
-                        let dup = if kw != 0 && dkw != 0 {
-                            dkw == kw
-                        } else {
-                            kh_arr.read(di) == kh && __cfg_bytes_eq(rp, ko_arr.read(di), kl_arr.read(di), p, klen)
-                        }
-                        if dup {
-                            res = -1
-                            break
-                        }
-                        di = di + 1
-                    }
-                    if res < 0 { break }
-                    if n_keys >= 32 {
-                        res = -2
-                        break
-                    }
-                    ko_arr.write(n_keys, p)
-                    kl_arr.write(n_keys, klen)
-                    kh_arr.write(n_keys, kh)
-                    kw_arr.write(n_keys, kw)
-                    n_keys = n_keys + 1
-                }
-                let vp = __cfg_skip_hws(rp, ep + 1, le)
-                if vp >= le {
-                    res = -1
-                    break
-                }
-                if !has_tpl && n_keys > 0 && n_keys <= 32 {
-                    let ti = n_keys - 1
-                    let plen = vp - ls
-                    if plen >= 3 && plen <= 16 && ls + 16 <= n {
-                        let m0: i64 = if plen >= 8 { -1 } else { (1 << (plen << 3)) - 1 }
-                        let m1: i64 = if plen <= 8 { 0 } else if plen == 16 { -1 } else { (1 << ((plen - 8) << 3)) - 1 }
-                        tpl_plen.write(ti, plen)
-                        tpl_pm0.write(ti, m0)
-                        tpl_pm1.write(ti, m1)
-                        tpl_pw0.write(ti, Ptr<i64>::cast(rp.offset(ls)).read(0) & m0)
-                        tpl_pw1.write(ti, if plen > 8 { Ptr<i64>::cast(rp.offset(ls + 8)).read(0) & m1 } else { 0 })
-                    } else {
-                        tpl_plen.write(ti, 0)
-                    }
-                }
-                let vc = __cfg_u8(rp, vp)
-                var ve: i64 = -1
-                if vc == 91 {
-                    ve = __tl_try_validate_inline_arr(rp, vp, le)
-                } else {
-                    ve = __tl_try_validate_scalar_val(rp, vp, le)
-                }
-                if ve < 0 {
-                    res = ve
-                    break
-                }
-                if !__tl_check_eol(rp, ve, le) {
-                    res = -1
-                    break
-                }
-            }
+        if !fast_done {
+          if vc == 91 {
+            ve = __tl_try_validate_inline_arr(rp, vp, le)
+          } else {
+            ve = __tl_try_validate_scalar_val(rp, vp, le)
+          }
+          if ve < 0 {
+            res = ve
+            break
+          }
+          if ve < le && !__tl_check_eol(rp, ve, le) {
+            res = -1
+            break
+          }
+          fast_done = true
         }
-        var next_ls = le
-        if next_ls < n && __cfg_u8(rp, next_ls) == 13 {
-            if next_ls + 1 < n && __cfg_u8(rp, next_ls + 1) == 10 {
-                if nl_mask != 0 && cur_blk_start + __zl_hw_ctz64(nl_mask) == next_ls + 1 {
-                    nl_mask = nl_mask & (nl_mask - 1)
-                } else if blk == next_ls + 1 {
-                    blk = blk + 1
-                }
-                next_ls = next_ls + 2
-            } else {
-                next_ls = next_ls + 1
-            }
-        } else if next_ls < n && __cfg_u8(rp, next_ls) == 10 {
-            next_ls = next_ls + 1
+      } else {
+        var bi: i64 = 0
+        while bi < n_keys {
+          let tk = tpl_kw.read(bi)
+          kw_arr.write(bi, tk)
+          kh_arr.write(bi, tk)
+          bi = bi + 1
         }
-        ls = next_ls
+        schema_ok = false
+      }
     }
-    if res == 1 {
+    let p = if fast_done { le } else { __cfg_skip_hws(rp, ls, le) }
+    if !fast_done && p < le {
+      let b0 = __cfg_u8(rp, p)
+      if b0 == 35 {
+      } else if b0 == 91 {
+        if p + 1 >= le || __cfg_u8(rp, p + 1) != 91 {
+          res = -2
+          break
+        }
+        let kp = __cfg_skip_hws(rp, p + 2, le)
+        var ke = kp
+        while ke < le && __tl_is_bare(__cfg_u8(rp, ke)) { ke = ke + 1 }
+        if ke == kp {
+          res = -2
+          break
+        }
+        let ap = __cfg_skip_hws(rp, ke, le)
+        if ap + 2 > le || __cfg_u8(rp, ap) != 93 || __cfg_u8(rp, ap + 1) != 93 {
+          res = -2
+          break
+        }
+        if !__tl_check_eol(rp, ap + 2, le) {
+          res = -1
+          break
+        }
+        let klen = ke - kp
+        let skw: i64 = if klen >= 1 && klen <= 7 && kp + 8 <= n {
+          let km = (1 << (klen << 3)) - 1
+          (klen << 56) | (Ptr<i64>::cast(rp.offset(kp)).read(0) & km)
+        } else { 0 }
         if sec_off < 0 {
-            res = -2
+          sec_off = kp
+          sec_len = klen
+          sec_kw = skw
+          let hl = le - ls
+          if hl >= 5 && hl <= 16 && ls + 16 <= n {
+            hdr_len = hl
+            hdr_m0 = if hl >= 8 { -1 } else { (1 << (hl << 3)) - 1 }
+            hdr_m1 = if hl <= 8 { 0 } else if hl == 16 { -1 } else { (1 << ((hl - 8) << 3)) - 1 }
+            hdr_w0 = Ptr<i64>::cast(rp.offset(ls)).read(0) & hdr_m0
+            hdr_w1 = if hl > 8 { Ptr<i64>::cast(rp.offset(ls + 8)).read(0) & hdr_m1 } else { 0 }
+          }
         } else {
-            let slen = n - item_start
-            if slen < 0 || slen > 0x00ffffff {
-                res = -2
-            } else {
-                spans.push(((slen & 0x00ffffff) << 32) | (item_start & 0xffffffff))
-                sec_out[0] = sec_off
-                sec_out[1] = sec_len
+          let sec_same = if sec_kw != 0 && skw != 0 { sec_kw == skw } else { __cfg_bytes_eq(rp, sec_off, sec_len, kp, klen) }
+          if !sec_same {
+            res = -2
+            break
+          }
+          if !has_tpl && n_keys > 0 {
+            var ti: i64 = 0
+            var all_packed = true
+            while ti < n_keys {
+              let tk = kw_arr.read(ti)
+              if tk == 0 { all_packed = false; break }
+              tpl_kw.write(ti, tk)
+              if ti < 8 {
+                hints_out[ti] = tk
+                hints_out[8 + ti] = ko_arr.read(ti) - item_start
+              }
+              ti = ti + 1
             }
+            if all_packed {
+              tpl_len = n_keys
+              has_tpl = true
+            }
+          }
+          let slen = ls - item_start
+          if slen < 0 || slen > 0x00ffffff {
+            res = -2
+            break
+          }
+          spans.push(((slen & 0x00ffffff) << 32) | (item_start & 0xffffffff))
         }
+        var ns = le
+        if ns < n && __cfg_u8(rp, ns) == 13 { ns = ns + 1 }
+        if ns < n && __cfg_u8(rp, ns) == 10 { ns = ns + 1 }
+        item_start = ns
+        n_keys = 0
+        schema_ok = has_tpl
+      } else {
+        if sec_off < 0 {
+          res = -2
+          break
+        }
+        if !__tl_is_bare(b0) {
+          res = -2
+          break
+        }
+        var ke = p + 1
+        while ke < le && __tl_is_bare(__cfg_u8(rp, ke)) { ke = ke + 1 }
+        let ep = __cfg_skip_hws(rp, ke, le)
+        if ep >= le || __cfg_u8(rp, ep) != 61 {
+          res = -2
+          break
+        }
+        let klen = ke - p
+        let kw: i64 = if klen >= 1 && klen <= 7 && p + 8 <= n {
+          let km = (1 << (klen << 3)) - 1
+          (klen << 56) | (Ptr<i64>::cast(rp.offset(p)).read(0) & km)
+        } else { 0 }
+        if schema_ok && kw != 0 && n_keys < tpl_len && tpl_kw.read(n_keys) == kw {
+          ko_arr.write(n_keys, p)
+          kl_arr.write(n_keys, klen)
+          kh_arr.write(n_keys, kw)
+          kw_arr.write(n_keys, kw)
+          n_keys = n_keys + 1
+        } else {
+          schema_ok = false
+          let kh: i64 = if kw != 0 { kw } else { __cfg_fnv_bytes(rp, p, klen) }
+          var di: i64 = 0
+          while di < n_keys {
+            let dkw = kw_arr.read(di)
+            let dup = if kw != 0 && dkw != 0 {
+              dkw == kw
+            } else {
+              kh_arr.read(di) == kh && __cfg_bytes_eq(rp, ko_arr.read(di), kl_arr.read(di), p, klen)
+            }
+            if dup {
+              res = -1
+              break
+            }
+            di = di + 1
+          }
+          if res < 0 { break }
+          if n_keys >= 32 {
+            res = -2
+            break
+          }
+          ko_arr.write(n_keys, p)
+          kl_arr.write(n_keys, klen)
+          kh_arr.write(n_keys, kh)
+          kw_arr.write(n_keys, kw)
+          n_keys = n_keys + 1
+        }
+        let vp = __cfg_skip_hws(rp, ep + 1, le)
+        if vp >= le {
+          res = -1
+          break
+        }
+        if !has_tpl && n_keys > 0 && n_keys <= 32 {
+          let ti = n_keys - 1
+          let plen = vp - ls
+          if plen >= 3 && plen <= 16 && ls + 16 <= n {
+            let m0: i64 = if plen >= 8 { -1 } else { (1 << (plen << 3)) - 1 }
+            let m1: i64 = if plen <= 8 { 0 } else if plen == 16 { -1 } else { (1 << ((plen - 8) << 3)) - 1 }
+            tpl_plen.write(ti, plen)
+            tpl_pm0.write(ti, m0)
+            tpl_pm1.write(ti, m1)
+            tpl_pw0.write(ti, Ptr<i64>::cast(rp.offset(ls)).read(0) & m0)
+            tpl_pw1.write(ti, if plen > 8 { Ptr<i64>::cast(rp.offset(ls + 8)).read(0) & m1 } else { 0 })
+          } else {
+            tpl_plen.write(ti, 0)
+          }
+        }
+        let vc = __cfg_u8(rp, vp)
+        var ve: i64 = -1
+        if vc == 91 {
+          ve = __tl_try_validate_inline_arr(rp, vp, le)
+        } else {
+          ve = __tl_try_validate_scalar_val(rp, vp, le)
+        }
+        if ve < 0 {
+          res = ve
+          break
+        }
+        if !__tl_check_eol(rp, ve, le) {
+          res = -1
+          break
+        }
+      }
     }
-    __zl_c_free(MutPtr<u8>::cast(tpl_pw1))
-    __zl_c_free(MutPtr<u8>::cast(tpl_pw0))
-    __zl_c_free(MutPtr<u8>::cast(tpl_pm1))
-    __zl_c_free(MutPtr<u8>::cast(tpl_pm0))
-    __zl_c_free(MutPtr<u8>::cast(tpl_plen))
-    __zl_c_free(MutPtr<u8>::cast(tpl_kw))
-    __zl_c_free(MutPtr<u8>::cast(kw_arr))
-    __zl_c_free(MutPtr<u8>::cast(kh_arr))
-    __zl_c_free(MutPtr<u8>::cast(kl_arr))
-    __zl_c_free(MutPtr<u8>::cast(ko_arr))
-    __zl_c_free(cfg_box)
-    res
+    var next_ls = le
+    if next_ls < n && __cfg_u8(rp, next_ls) == 13 {
+      if next_ls + 1 < n && __cfg_u8(rp, next_ls + 1) == 10 {
+        if nl_mask != 0 && cur_blk_start + __zl_hw_ctz64(nl_mask) == next_ls + 1 {
+          nl_mask = nl_mask & (nl_mask - 1)
+        } else if blk == next_ls + 1 {
+          blk = blk + 1
+        }
+        next_ls = next_ls + 2
+      } else {
+        next_ls = next_ls + 1
+      }
+    } else if next_ls < n && __cfg_u8(rp, next_ls) == 10 {
+      next_ls = next_ls + 1
+    }
+    ls = next_ls
+  }
+  if res == 1 {
+    if sec_off < 0 {
+      res = -2
+    } else {
+      let slen = n - item_start
+      if slen < 0 || slen > 0x00ffffff {
+        res = -2
+      } else {
+        spans.push(((slen & 0x00ffffff) << 32) | (item_start & 0xffffffff))
+        sec_out[0] = sec_off
+        sec_out[1] = sec_len
+      }
+    }
+  }
+  __zl_c_free(MutPtr<u8>::cast(tpl_pw1))
+  __zl_c_free(MutPtr<u8>::cast(tpl_pw0))
+  __zl_c_free(MutPtr<u8>::cast(tpl_pm1))
+  __zl_c_free(MutPtr<u8>::cast(tpl_pm0))
+  __zl_c_free(MutPtr<u8>::cast(tpl_plen))
+  __zl_c_free(MutPtr<u8>::cast(tpl_kw))
+  __zl_c_free(MutPtr<u8>::cast(kw_arr))
+  __zl_c_free(MutPtr<u8>::cast(kh_arr))
+  __zl_c_free(MutPtr<u8>::cast(kl_arr))
+  __zl_c_free(MutPtr<u8>::cast(ko_arr))
+  __zl_c_free(cfg_box)
+  res
 }
 @trusted_rt
 fn __tl_span_scan_range(rp: Ptr<u8>, start: i64, end: i64, kp: Ptr<u8>, kn: i64, kp0: i64, kword: i64, kmask: i64) -> i64 {
-    var p = start
+  var p = start
+  while p < end {
     while p < end {
-        while p < end {
-            let b = __cfg_u8(rp, p)
-            if b == 32 || b == 9 || b == 10 || b == 13 { p = p + 1 } else { break }
-        }
-        if p >= end { return -1 }
-        let b0 = __cfg_u8(rp, p)
-        if b0 == kp0 && p + kn < end {
-            let matched = if kn >= 1 && kn <= 7 && p + 8 <= end {
-                (Ptr<i64>::cast(rp.offset(p)).read(0) & kmask) == kword
-            } else {
-                kn == 0 || __zl_c_memcmp(rp.offset(p), kp, kn as u64) == (0 as i32)
-            }
-            if matched && !__tl_is_bare(__cfg_u8(rp, p + kn)) {
-                var ep = p + kn
-                while ep < end && __cfg_is_hws(__cfg_u8(rp, ep)) { ep = ep + 1 }
-                if ep < end && __cfg_u8(rp, ep) == 61 {
-                    ep = ep + 1
-                    while ep < end && __cfg_is_hws(__cfg_u8(rp, ep)) { ep = ep + 1 }
-                    return ep
-                }
-            }
-        }
-        while p + 8 <= end {
-            let w = Ptr<i64>::cast(rp.offset(p)).read(0)
-            let xn = w ^ 0x0a0a0a0a0a0a0a0a
-            let m = ((xn - 0x0101010101010101) & (~xn)) & -9187201950435737472
-            if m == 0 {
-                p = p + 8
-            } else {
-                p = p + (__zl_hw_ctz64(m) >> 3) + 1
-                break
-            }
-        }
-        if p >= end || __cfg_u8(rp, p - 1) == 10 { continue }
-        while p < end && __cfg_u8(rp, p) != 10 { p = p + 1 }
-        if p < end { p = p + 1 }
+      let b = __cfg_u8(rp, p)
+      if b == 32 || b == 9 || b == 10 || b == 13 { p = p + 1 } else { break }
     }
-    -1
+    if p >= end { return -1 }
+    let b0 = __cfg_u8(rp, p)
+    if b0 == kp0 && p + kn < end {
+      let matched = if kn >= 1 && kn <= 7 && p + 8 <= end {
+        (Ptr<i64>::cast(rp.offset(p)).read(0) & kmask) == kword
+      } else {
+        kn == 0 || __zl_c_memcmp(rp.offset(p), kp, kn as u64) == (0 as i32)
+      }
+      if matched && !__tl_is_bare(__cfg_u8(rp, p + kn)) {
+        var ep = p + kn
+        while ep < end && __cfg_is_hws(__cfg_u8(rp, ep)) { ep = ep + 1 }
+        if ep < end && __cfg_u8(rp, ep) == 61 {
+          ep = ep + 1
+          while ep < end && __cfg_is_hws(__cfg_u8(rp, ep)) { ep = ep + 1 }
+          return ep
+        }
+      }
+    }
+    while p + 8 <= end {
+      let w = Ptr<i64>::cast(rp.offset(p)).read(0)
+      let xn = w ^ 0x0a0a0a0a0a0a0a0a
+      let m = ((xn - 0x0101010101010101) & (~xn)) & -9187201950435737472
+      if m == 0 {
+        p = p + 8
+      } else {
+        p = p + (__zl_hw_ctz64(m) >> 3) + 1
+        break
+      }
+    }
+    if p >= end || __cfg_u8(rp, p - 1) == 10 { continue }
+    while p < end && __cfg_u8(rp, p) != 10 { p = p + 1 }
+    if p < end { p = p + 1 }
+  }
+  -1
 }
 @trusted_rt
 fn __tl_span_find_val_off(rp: Ptr<u8>, off: i64, slen: i64, hints: Vec<i64>, key: str) -> i64 {
-    let end = off + slen
-    let kn = str_len(key)
-    let kp = key.as_ptr()
-    let kp0 = if kn > 0 { __cfg_u8(kp, 0) } else { 0 }
-    var kword: i64 = 0
-    var kmask: i64 = 0
-    if kn >= 1 && kn <= 7 {
-        kmask = (1 << (kn << 3)) - 1
-        var ki: i64 = 0
-        while ki < kn {
-            kword = kword | (__cfg_u8(kp, ki) << (ki << 3))
-            ki = ki + 1
-        }
-        if hints.len() == 16 {
-            let qk = (kn << 56) | kword
-            var hi: i64 = 0
-            while hi < 8 {
-                if hints[hi] == qk {
-                    var start = off + hints[8 + hi] - 16
-                    if start > off && start < end {
-                        while start < end && __cfg_u8(rp, start) != 10 { start = start + 1 }
-                        if start < end { start = start + 1 }
-                        if start < end {
-                            let r = __tl_span_scan_range(rp, start, end, kp, kn, kp0, kword, kmask)
-                            if r >= 0 { return r }
-                            return __tl_span_scan_range(rp, off, start, kp, kn, kp0, kword, kmask)
-                        }
-                    }
-                    break
-                }
-                hi = hi + 1
-            }
-        }
+  let end = off + slen
+  let kn = str_len(key)
+  let kp = key.as_ptr()
+  let kp0 = if kn > 0 { __cfg_u8(kp, 0) } else { 0 }
+  var kword: i64 = 0
+  var kmask: i64 = 0
+  if kn >= 1 && kn <= 7 {
+    kmask = (1 << (kn << 3)) - 1
+    var ki: i64 = 0
+    while ki < kn {
+      kword = kword | (__cfg_u8(kp, ki) << (ki << 3))
+      ki = ki + 1
     }
-    __tl_span_scan_range(rp, off, end, kp, kn, kp0, kword, kmask)
+    if hints.len() == 16 {
+      let qk = (kn << 56) | kword
+      var hi: i64 = 0
+      while hi < 8 {
+        if hints[hi] == qk {
+          var start = off + hints[8 + hi] - 16
+          if start > off && start < end {
+            while start < end && __cfg_u8(rp, start) != 10 { start = start + 1 }
+            if start < end { start = start + 1 }
+            if start < end {
+              let r = __tl_span_scan_range(rp, start, end, kp, kn, kp0, kword, kmask)
+              if r >= 0 { return r }
+              return __tl_span_scan_range(rp, off, start, kp, kn, kp0, kword, kmask)
+            }
+          }
+          break
+        }
+        hi = hi + 1
+      }
+    }
+  }
+  __tl_span_scan_range(rp, off, end, kp, kn, kp0, kword, kmask)
 }
 @trusted_rt
 fn __tl_span_i64(rp: Ptr<u8>, off: i64, slen: i64, hints: Vec<i64>, key: str, def: i64) -> i64 {
-    var p = __tl_span_find_val_off(rp, off, slen, hints, key)
-    if p < 0 { return def }
-    let end = off + slen
-    var neg = false
-    let c0 = __cfg_u8(rp, p)
-    if c0 == 45 { neg = true; p = p + 1 }
-    else if c0 == 43 { p = p + 1 }
-    var acc: i64 = 0
-    var seen = false
-    while p < end {
-        let b = __cfg_u8(rp, p)
-        if b >= 48 && b <= 57 {
-            acc = acc * 10 + (b - 48)
-            seen = true
-            p = p + 1
-        } else if b == 95 {
-            p = p + 1
-        } else {
-            break
-        }
+  var p = __tl_span_find_val_off(rp, off, slen, hints, key)
+  if p < 0 { return def }
+  let end = off + slen
+  var neg = false
+  let c0 = __cfg_u8(rp, p)
+  if c0 == 45 { neg = true; p = p + 1 }
+  else if c0 == 43 { p = p + 1 }
+  var acc: i64 = 0
+  var seen = false
+  while p < end {
+    let b = __cfg_u8(rp, p)
+    if b >= 48 && b <= 57 {
+      acc = acc * 10 + (b - 48)
+      seen = true
+      p = p + 1
+    } else if b == 95 {
+      p = p + 1
+    } else {
+      break
     }
-    if !seen { return def }
-    if neg { 0 - acc } else { acc }
+  }
+  if !seen { return def }
+  if neg { 0 - acc } else { acc }
 }
 @trusted_rt
 fn __tl_span_bool(rp: Ptr<u8>, off: i64, slen: i64, hints: Vec<i64>, key: str, def: bool) -> bool {
-    let p = __tl_span_find_val_off(rp, off, slen, hints, key)
-    if p < 0 { return def }
-    let end = off + slen
-    if p + 4 <= end && __cfg_u8(rp, p) == 116 && __cfg_u8(rp, p + 1) == 114 && __cfg_u8(rp, p + 2) == 117 && __cfg_u8(rp, p + 3) == 101 {
-        return true
-    }
-    if p + 5 <= end && __cfg_u8(rp, p) == 102 && __cfg_u8(rp, p + 1) == 97 && __cfg_u8(rp, p + 2) == 108 && __cfg_u8(rp, p + 3) == 115 && __cfg_u8(rp, p + 4) == 101 {
-        return false
-    }
-    def
+  let p = __tl_span_find_val_off(rp, off, slen, hints, key)
+  if p < 0 { return def }
+  let end = off + slen
+  if p + 4 <= end && __cfg_u8(rp, p) == 116 && __cfg_u8(rp, p + 1) == 114 && __cfg_u8(rp, p + 2) == 117 && __cfg_u8(rp, p + 3) == 101 {
+    return true
+  }
+  if p + 5 <= end && __cfg_u8(rp, p) == 102 && __cfg_u8(rp, p + 1) == 97 && __cfg_u8(rp, p + 2) == 108 && __cfg_u8(rp, p + 3) == 115 && __cfg_u8(rp, p + 4) == 101 {
+    return false
+  }
+  def
 }
 @trusted_rt
 fn __tl_span_f64(rp: Ptr<u8>, off: i64, slen: i64, hints: Vec<i64>, key: str, def: f64) -> f64 {
-    let p = __tl_span_find_val_off(rp, off, slen, hints, key)
-    if p < 0 { return def }
-    let end = off + slen
-    var e = p
-    while e < end && !__tl_is_delim(__cfg_u8(rp, e)) { e = e + 1 }
-    if e <= p { return def }
-    __cfg_parse_f64_bytes(rp, p, e - p, true)
+  let p = __tl_span_find_val_off(rp, off, slen, hints, key)
+  if p < 0 { return def }
+  let end = off + slen
+  var e = p
+  while e < end && !__tl_is_delim(__cfg_u8(rp, e)) { e = e + 1 }
+  if e <= p { return def }
+  __cfg_parse_f64_bytes(rp, p, e - p, true)
 }
 @trusted_rt
 fn __tl_span_str(rp: Ptr<u8>, off: i64, slen: i64, hints: Vec<i64>, key: str) -> str {
-    let p = __tl_span_find_val_off(rp, off, slen, hints, key)
-    if p < 0 { return "" }
-    let end = off + slen
-    let c = __cfg_u8(rp, p)
-    if c == 34 {
-        let ve = __tl_scan_dq_end(rp, p, end)
-        if ve < 0 { return "" }
-        return __cfg_str_from_slice(rp, p + 1, ve - p - 2)
-    }
-    if c == 39 {
-        let ve = __tl_scan_sq_end(rp, p, end)
-        if ve < 0 { return "" }
-        return __cfg_str_from_slice(rp, p + 1, ve - p - 2)
-    }
-    ""
+  let p = __tl_span_find_val_off(rp, off, slen, hints, key)
+  if p < 0 { return "" }
+  let end = off + slen
+  let c = __cfg_u8(rp, p)
+  if c == 34 {
+    let ve = __tl_scan_dq_end(rp, p, end)
+    if ve < 0 { return "" }
+    return __cfg_str_from_slice(rp, p + 1, ve - p - 2)
+  }
+  if c == 39 {
+    let ve = __tl_scan_sq_end(rp, p, end)
+    if ve < 0 { return "" }
+    return __cfg_str_from_slice(rp, p + 1, ve - p - 2)
+  }
+  ""
 }
 @trusted_rt
 fn __tl_dom_parse_dq_str(mut d: CfgDom, p0: i64, end: i64, out_info: MutPtr<i64>) -> i64 {
-    let rp = d.rp
-    let is_ml = p0 + 3 <= end && __cfg_u8(rp, p0 + 1) == 34 && __cfg_u8(rp, p0 + 2) == 34
-    if !is_ml {
-        var p = p0 + 1
-        var has_esc = false
-        while p < end {
-            let b = __cfg_u8(rp, p)
-            if b == 34 {
-                if !has_esc {
-                    out_info.write(0, p0 + 1)
-                    out_info.write(1, p - (p0 + 1))
-                    out_info.write(2, 0)
-                    return p + 1
-                }
-                break
-            }
-            if b == 92 { has_esc = true; break }
-            if b < 32 || b == 127 { return -1 }
-            p = p + 1
-        }
-        if p >= end { return -1 }
-        let start = d.arena.len()
-        p = p0 + 1
-        while p < end {
-            let b = __cfg_u8(rp, p)
-            if b == 34 {
-                out_info.write(0, start)
-                out_info.write(1, d.arena.len() - start)
-                out_info.write(2, 1)
-                return p + 1
-            }
-            if b == 92 {
-                if p + 1 >= end { return -1 }
-                let e = __cfg_u8(rp, p + 1)
-                if e == 98 { d.arena.push(8 as u8); p = p + 2 }
-                else if e == 116 { d.arena.push(9 as u8); p = p + 2 }
-                else if e == 110 { d.arena.push(10 as u8); p = p + 2 }
-                else if e == 102 { d.arena.push(12 as u8); p = p + 2 }
-                else if e == 114 { d.arena.push(13 as u8); p = p + 2 }
-                else if e == 34 { d.arena.push(34 as u8); p = p + 2 }
-                else if e == 92 { d.arena.push(92 as u8); p = p + 2 }
-                else if e == 117 || e == 85 {
-                    let nd: i64 = if e == 117 { 4 } else { 8 }
-                    if p + 2 + nd > end { return -1 }
-                    var cp: i64 = 0
-                    var hi: i64 = 0
-                    while hi < nd {
-                        let hx = __cfg_hex(__cfg_u8(rp, p + 2 + hi))
-                        if hx < 0 { return -1 }
-                        cp = (cp << 4) | hx
-                        hi = hi + 1
-                    }
-                    if cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) { return -1 }
-                    __cfg_push_utf8(mut d.arena, cp)
-                    p = p + 2 + nd
-                } else {
-                    return -1
-                }
-            } else if b < 32 || b == 127 {
-                return -1
-            } else {
-                d.arena.push(b as u8)
-                p = p + 1
-            }
-        }
-        return -1
-    }
-    var p = p0 + 3
-    if p < end && __cfg_u8(rp, p) == 10 { p = p + 1 }
-    else if p + 1 < end && __cfg_u8(rp, p) == 13 && __cfg_u8(rp, p + 1) == 10 { p = p + 2 }
-    let start = d.arena.len()
+  let rp = d.rp
+  let is_ml = p0 + 3 <= end && __cfg_u8(rp, p0 + 1) == 34 && __cfg_u8(rp, p0 + 2) == 34
+  if !is_ml {
+    var p = p0 + 1
+    var has_esc = false
     while p < end {
-        let b = __cfg_u8(rp, p)
-        if b == 34 {
-            var qcnt: i64 = 0
-            while p + qcnt < end && __cfg_u8(rp, p + qcnt) == 34 { qcnt = qcnt + 1 }
-            if qcnt >= 3 {
-                if qcnt > 5 { return -1 }
-                let extra_q = qcnt - 3
-                var qi: i64 = 0
-                while qi < extra_q { d.arena.push(34 as u8); qi = qi + 1 }
-                out_info.write(0, start)
-                out_info.write(1, d.arena.len() - start)
-                out_info.write(2, 1)
-                return p + qcnt
-            }
-            var qi: i64 = 0
-            while qi < qcnt { d.arena.push(34 as u8); qi = qi + 1 }
-            p = p + qcnt
-        } else if b == 92 {
-            var tp = p + 1
-            while tp < end && __cfg_is_hws(__cfg_u8(rp, tp)) { tp = tp + 1 }
-            if tp < end && (__cfg_u8(rp, tp) == 10 || __cfg_u8(rp, tp) == 13) {
-                while tp < end {
-                    let tb = __cfg_u8(rp, tp)
-                    if tb == 32 || tb == 9 || tb == 10 || tb == 13 { tp = tp + 1 } else { break }
-                }
-                p = tp
-            } else {
-                if p + 1 >= end { return -1 }
-                let e = __cfg_u8(rp, p + 1)
-                if e == 98 { d.arena.push(8 as u8); p = p + 2 }
-                else if e == 116 { d.arena.push(9 as u8); p = p + 2 }
-                else if e == 110 { d.arena.push(10 as u8); p = p + 2 }
-                else if e == 102 { d.arena.push(12 as u8); p = p + 2 }
-                else if e == 114 { d.arena.push(13 as u8); p = p + 2 }
-                else if e == 34 { d.arena.push(34 as u8); p = p + 2 }
-                else if e == 92 { d.arena.push(92 as u8); p = p + 2 }
-                else if e == 117 || e == 85 {
-                    let nd: i64 = if e == 117 { 4 } else { 8 }
-                    if p + 2 + nd > end { return -1 }
-                    var cp: i64 = 0
-                    var hi: i64 = 0
-                    while hi < nd {
-                        let hx = __cfg_hex(__cfg_u8(rp, p + 2 + hi))
-                        if hx < 0 { return -1 }
-                        cp = (cp << 4) | hx
-                        hi = hi + 1
-                    }
-                    if cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) { return -1 }
-                    __cfg_push_utf8(mut d.arena, cp)
-                    p = p + 2 + nd
-                } else {
-                    return -1
-                }
-            }
-        } else if __cfg_bad_ctrl(b) {
-            return -1
-        } else {
-            d.arena.push(b as u8)
-            p = p + 1
+      let b = __cfg_u8(rp, p)
+      if b == 34 {
+        if !has_esc {
+          out_info.write(0, p0 + 1)
+          out_info.write(1, p - (p0 + 1))
+          out_info.write(2, 0)
+          return p + 1
         }
+        break
+      }
+      if b == 92 { has_esc = true; break }
+      if b < 32 || b == 127 { return -1 }
+      p = p + 1
     }
-    -1
+    if p >= end { return -1 }
+    let start = d.arena.len()
+    p = p0 + 1
+    while p < end {
+      let b = __cfg_u8(rp, p)
+      if b == 34 {
+        out_info.write(0, start)
+        out_info.write(1, d.arena.len() - start)
+        out_info.write(2, 1)
+        return p + 1
+      }
+      if b == 92 {
+        if p + 1 >= end { return -1 }
+        let e = __cfg_u8(rp, p + 1)
+        if e == 98 { d.arena.push(8 as u8); p = p + 2 }
+        else if e == 116 { d.arena.push(9 as u8); p = p + 2 }
+        else if e == 110 { d.arena.push(10 as u8); p = p + 2 }
+        else if e == 102 { d.arena.push(12 as u8); p = p + 2 }
+        else if e == 114 { d.arena.push(13 as u8); p = p + 2 }
+        else if e == 34 { d.arena.push(34 as u8); p = p + 2 }
+        else if e == 92 { d.arena.push(92 as u8); p = p + 2 }
+        else if e == 117 || e == 85 {
+          let nd: i64 = if e == 117 { 4 } else { 8 }
+          if p + 2 + nd > end { return -1 }
+          var cp: i64 = 0
+          var hi: i64 = 0
+          while hi < nd {
+            let hx = __cfg_hex(__cfg_u8(rp, p + 2 + hi))
+            if hx < 0 { return -1 }
+            cp = (cp << 4) | hx
+            hi = hi + 1
+          }
+          if cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) { return -1 }
+          __cfg_push_utf8(mut d.arena, cp)
+          p = p + 2 + nd
+        } else {
+          return -1
+        }
+      } else if b < 32 || b == 127 {
+        return -1
+      } else {
+        d.arena.push(b as u8)
+        p = p + 1
+      }
+    }
+    return -1
+  }
+  var p = p0 + 3
+  if p < end && __cfg_u8(rp, p) == 10 { p = p + 1 }
+  else if p + 1 < end && __cfg_u8(rp, p) == 13 && __cfg_u8(rp, p + 1) == 10 { p = p + 2 }
+  let start = d.arena.len()
+  while p < end {
+    let b = __cfg_u8(rp, p)
+    if b == 34 {
+      var qcnt: i64 = 0
+      while p + qcnt < end && __cfg_u8(rp, p + qcnt) == 34 { qcnt = qcnt + 1 }
+      if qcnt >= 3 {
+        if qcnt > 5 { return -1 }
+        let extra_q = qcnt - 3
+        var qi: i64 = 0
+        while qi < extra_q { d.arena.push(34 as u8); qi = qi + 1 }
+        out_info.write(0, start)
+        out_info.write(1, d.arena.len() - start)
+        out_info.write(2, 1)
+        return p + qcnt
+      }
+      var qi: i64 = 0
+      while qi < qcnt { d.arena.push(34 as u8); qi = qi + 1 }
+      p = p + qcnt
+    } else if b == 92 {
+      var tp = p + 1
+      while tp < end && __cfg_is_hws(__cfg_u8(rp, tp)) { tp = tp + 1 }
+      if tp < end && (__cfg_u8(rp, tp) == 10 || __cfg_u8(rp, tp) == 13) {
+        while tp < end {
+          let tb = __cfg_u8(rp, tp)
+          if tb == 32 || tb == 9 || tb == 10 || tb == 13 { tp = tp + 1 } else { break }
+        }
+        p = tp
+      } else {
+        if p + 1 >= end { return -1 }
+        let e = __cfg_u8(rp, p + 1)
+        if e == 98 { d.arena.push(8 as u8); p = p + 2 }
+        else if e == 116 { d.arena.push(9 as u8); p = p + 2 }
+        else if e == 110 { d.arena.push(10 as u8); p = p + 2 }
+        else if e == 102 { d.arena.push(12 as u8); p = p + 2 }
+        else if e == 114 { d.arena.push(13 as u8); p = p + 2 }
+        else if e == 34 { d.arena.push(34 as u8); p = p + 2 }
+        else if e == 92 { d.arena.push(92 as u8); p = p + 2 }
+        else if e == 117 || e == 85 {
+          let nd: i64 = if e == 117 { 4 } else { 8 }
+          if p + 2 + nd > end { return -1 }
+          var cp: i64 = 0
+          var hi: i64 = 0
+          while hi < nd {
+            let hx = __cfg_hex(__cfg_u8(rp, p + 2 + hi))
+            if hx < 0 { return -1 }
+            cp = (cp << 4) | hx
+            hi = hi + 1
+          }
+          if cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) { return -1 }
+          __cfg_push_utf8(mut d.arena, cp)
+          p = p + 2 + nd
+        } else {
+          return -1
+        }
+      }
+    } else if __cfg_bad_ctrl(b) {
+      return -1
+    } else {
+      d.arena.push(b as u8)
+      p = p + 1
+    }
+  }
+  -1
 }
 @trusted_rt
 fn __tl_dom_parse_sq_str(mut d: CfgDom, p0: i64, end: i64, out_info: MutPtr<i64>) -> i64 {
-    let rp = d.rp
-    let is_ml = p0 + 3 <= end && __cfg_u8(rp, p0 + 1) == 39 && __cfg_u8(rp, p0 + 2) == 39
-    if !is_ml {
-        let ve = __tl_scan_sq_end(rp, p0, end)
-        if ve < 0 { return -1 }
-        out_info.write(0, p0 + 1)
-        out_info.write(1, ve - p0 - 2)
+  let rp = d.rp
+  let is_ml = p0 + 3 <= end && __cfg_u8(rp, p0 + 1) == 39 && __cfg_u8(rp, p0 + 2) == 39
+  if !is_ml {
+    let ve = __tl_scan_sq_end(rp, p0, end)
+    if ve < 0 { return -1 }
+    out_info.write(0, p0 + 1)
+    out_info.write(1, ve - p0 - 2)
+    out_info.write(2, 0)
+    return ve
+  }
+  var p = p0 + 3
+  if p < end && __cfg_u8(rp, p) == 10 { p = p + 1 }
+  else if p + 1 < end && __cfg_u8(rp, p) == 13 && __cfg_u8(rp, p + 1) == 10 { p = p + 2 }
+  let start = p
+  while p < end {
+    let b = __cfg_u8(rp, p)
+    if b == 39 {
+      var qcnt: i64 = 0
+      while p + qcnt < end && __cfg_u8(rp, p + qcnt) == 39 { qcnt = qcnt + 1 }
+      if qcnt >= 3 {
+        if qcnt > 5 { return -1 }
+        let extra_q = qcnt - 3
+        out_info.write(0, start)
+        out_info.write(1, (p + extra_q) - start)
         out_info.write(2, 0)
-        return ve
+        return p + qcnt
+      }
+      p = p + qcnt
+    } else if __cfg_bad_ctrl(b) {
+      return -1
+    } else {
+      p = p + 1
     }
-    var p = p0 + 3
-    if p < end && __cfg_u8(rp, p) == 10 { p = p + 1 }
-    else if p + 1 < end && __cfg_u8(rp, p) == 13 && __cfg_u8(rp, p + 1) == 10 { p = p + 2 }
-    let start = p
-    while p < end {
-        let b = __cfg_u8(rp, p)
-        if b == 39 {
-            var qcnt: i64 = 0
-            while p + qcnt < end && __cfg_u8(rp, p + qcnt) == 39 { qcnt = qcnt + 1 }
-            if qcnt >= 3 {
-                if qcnt > 5 { return -1 }
-                let extra_q = qcnt - 3
-                out_info.write(0, start)
-                out_info.write(1, (p + extra_q) - start)
-                out_info.write(2, 0)
-                return p + qcnt
-            }
-            p = p + qcnt
-        } else if __cfg_bad_ctrl(b) {
-            return -1
-        } else {
-            p = p + 1
-        }
-    }
-    -1
+  }
+  -1
 }
 @trusted_rt
 fn __tl_dom_parse_key_seg(mut d: CfgDom, p0: i64, end: i64, out_info: MutPtr<i64>) -> i64 {
-    let rp = d.rp
-    let p = __cfg_skip_hws(rp, p0, end)
-    if p >= end { return -1 }
-    let b = __cfg_u8(rp, p)
-    if b == 34 {
-        if p + 3 <= end && __cfg_u8(rp, p + 1) == 34 && __cfg_u8(rp, p + 2) == 34 { return -1 }
-        return __tl_dom_parse_dq_str(mut d, p, end, out_info)
-    }
-    if b == 39 {
-        if p + 3 <= end && __cfg_u8(rp, p + 1) == 39 && __cfg_u8(rp, p + 2) == 39 { return -1 }
-        return __tl_dom_parse_sq_str(mut d, p, end, out_info)
-    }
-    if !__tl_is_bare(b) { return -1 }
-    var pe = p + 1
-    while pe < end && __tl_is_bare(__cfg_u8(rp, pe)) { pe = pe + 1 }
-    out_info.write(0, p)
-    out_info.write(1, pe - p)
-    out_info.write(2, 0)
-    pe
+  let rp = d.rp
+  let p = __cfg_skip_hws(rp, p0, end)
+  if p >= end { return -1 }
+  let b = __cfg_u8(rp, p)
+  if b == 34 {
+    if p + 3 <= end && __cfg_u8(rp, p + 1) == 34 && __cfg_u8(rp, p + 2) == 34 { return -1 }
+    return __tl_dom_parse_dq_str(mut d, p, end, out_info)
+  }
+  if b == 39 {
+    if p + 3 <= end && __cfg_u8(rp, p + 1) == 39 && __cfg_u8(rp, p + 2) == 39 { return -1 }
+    return __tl_dom_parse_sq_str(mut d, p, end, out_info)
+  }
+  if !__tl_is_bare(b) { return -1 }
+  var pe = p + 1
+  while pe < end && __tl_is_bare(__cfg_u8(rp, pe)) { pe = pe + 1 }
+  out_info.write(0, p)
+  out_info.write(1, pe - p)
+  out_info.write(2, 0)
+  pe
 }
 @trusted_rt
 fn __tl_dom_parse_int_val(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
-    var p = p0
-    let c0 = __cfg_u8(rp, p)
-    if c0 == 48 && p + 2 <= end {
-        let b1 = __cfg_u8(rp, p + 1)
-        if b1 == 120 || b1 == 111 || b1 == 98 {
-            let base: i64 = if b1 == 120 { 16 } else if b1 == 111 { 8 } else { 2 }
-            p = p + 2
-            var acc: i64 = 0
-            while p < end {
-                let ch = __cfg_u8(rp, p)
-                if ch == 95 { p = p + 1 }
-                else {
-                    let h = __cfg_hex(ch)
-                    if h < 0 || h >= base { break }
-                    acc = acc * base + h
-                    p = p + 1
-                }
-            }
-            return acc
-        }
-    }
-    var neg = false
-    if c0 == 45 { neg = true; p = p + 1 }
-    else if c0 == 43 { p = p + 1 }
-    var acc: i64 = 0
-    while p < end {
+  var p = p0
+  let c0 = __cfg_u8(rp, p)
+  if c0 == 48 && p + 2 <= end {
+    let b1 = __cfg_u8(rp, p + 1)
+    if b1 == 120 || b1 == 111 || b1 == 98 {
+      let base: i64 = if b1 == 120 { 16 } else if b1 == 111 { 8 } else { 2 }
+      p = p + 2
+      var acc: i64 = 0
+      while p < end {
         let ch = __cfg_u8(rp, p)
         if ch == 95 { p = p + 1 }
-        else if ch >= 48 && ch <= 57 { acc = acc * 10 + (ch - 48); p = p + 1 }
-        else { break }
+        else {
+          let h = __cfg_hex(ch)
+          if h < 0 || h >= base { break }
+          acc = acc * base + h
+          p = p + 1
+        }
+      }
+      return acc
     }
-    if neg { 0 - acc } else { acc }
+  }
+  var neg = false
+  if c0 == 45 { neg = true; p = p + 1 }
+  else if c0 == 43 { p = p + 1 }
+  var acc: i64 = 0
+  while p < end {
+    let ch = __cfg_u8(rp, p)
+    if ch == 95 { p = p + 1 }
+    else if ch >= 48 && ch <= 57 { acc = acc * 10 + (ch - 48); p = p + 1 }
+    else { break }
+  }
+  if neg { 0 - acc } else { acc }
 }
 @trusted_rt
 fn __tl_dom_parse_val(mut d: CfgDom, p0: i64, end: i64, koff: i64, klen: i64, kin_ar: i64, out_node: MutPtr<i64>) -> i64 {
-    let rp = d.rp
-    let p = __cfg_skip_hws(rp, p0, end)
-    if p >= end { return -1 }
-    let c = __cfg_u8(rp, p)
-    let info = MutPtr<i64>::cast(__zl_c_malloc(24 as u64))
-    if c == 34 {
-        let pe = __tl_dom_parse_dq_str(mut d, p, end, info)
-        if pe < 0 { __zl_c_free(MutPtr<u8>::cast(info)); return -1 }
-        let nid = __cfg_dom_add(mut d, 4, 0, info.read(0), info.read(1), info.read(2), koff, klen, kin_ar)
-        __zl_c_free(MutPtr<u8>::cast(info))
-        out_node.write(0, nid)
-        return pe
+  let rp = d.rp
+  let p = __cfg_skip_hws(rp, p0, end)
+  if p >= end { return -1 }
+  let c = __cfg_u8(rp, p)
+  let info = MutPtr<i64>::cast(__zl_c_malloc(24 as u64))
+  if c == 34 {
+    let pe = __tl_dom_parse_dq_str(mut d, p, end, info)
+    if pe < 0 { __zl_c_free(MutPtr<u8>::cast(info)); return -1 }
+    let nid = __cfg_dom_add(mut d, 4, 0, info.read(0), info.read(1), info.read(2), koff, klen, kin_ar)
+    __zl_c_free(MutPtr<u8>::cast(info))
+    out_node.write(0, nid)
+    return pe
+  }
+  if c == 39 {
+    let pe = __tl_dom_parse_sq_str(mut d, p, end, info)
+    if pe < 0 { __zl_c_free(MutPtr<u8>::cast(info)); return -1 }
+    let nid = __cfg_dom_add(mut d, 4, 0, info.read(0), info.read(1), info.read(2), koff, klen, kin_ar)
+    __zl_c_free(MutPtr<u8>::cast(info))
+    out_node.write(0, nid)
+    return pe
+  }
+  if c == 116 {
+    __zl_c_free(MutPtr<u8>::cast(info))
+    if p + 4 <= end && __cfg_u8(rp, p + 1) == 114 && __cfg_u8(rp, p + 2) == 117 && __cfg_u8(rp, p + 3) == 101 {
+      if p + 4 < end && !__tl_is_delim(__cfg_u8(rp, p + 4)) { return -1 }
+      out_node.write(0, __cfg_dom_add(mut d, 1, 0, 1, 0, 0, koff, klen, kin_ar))
+      return p + 4
     }
-    if c == 39 {
-        let pe = __tl_dom_parse_sq_str(mut d, p, end, info)
-        if pe < 0 { __zl_c_free(MutPtr<u8>::cast(info)); return -1 }
-        let nid = __cfg_dom_add(mut d, 4, 0, info.read(0), info.read(1), info.read(2), koff, klen, kin_ar)
-        __zl_c_free(MutPtr<u8>::cast(info))
-        out_node.write(0, nid)
-        return pe
+    return -1
+  }
+  if c == 102 {
+    __zl_c_free(MutPtr<u8>::cast(info))
+    if p + 5 <= end && __cfg_u8(rp, p + 1) == 97 && __cfg_u8(rp, p + 2) == 108 && __cfg_u8(rp, p + 3) == 115 && __cfg_u8(rp, p + 4) == 101 {
+      if p + 5 < end && !__tl_is_delim(__cfg_u8(rp, p + 5)) { return -1 }
+      out_node.write(0, __cfg_dom_add(mut d, 1, 0, 0, 0, 0, koff, klen, kin_ar))
+      return p + 5
     }
-    if c == 116 {
-        __zl_c_free(MutPtr<u8>::cast(info))
-        if p + 4 <= end && __cfg_u8(rp, p + 1) == 114 && __cfg_u8(rp, p + 2) == 117 && __cfg_u8(rp, p + 3) == 101 {
-            if p + 4 < end && !__tl_is_delim(__cfg_u8(rp, p + 4)) { return -1 }
-            out_node.write(0, __cfg_dom_add(mut d, 1, 0, 1, 0, 0, koff, klen, kin_ar))
-            return p + 4
-        }
-        return -1
+    return -1
+  }
+  if c == 91 {
+    __zl_c_free(MutPtr<u8>::cast(info))
+    let arr_id = __cfg_dom_add(mut d, 7, 2, -1, -1, 0, koff, klen, kin_ar)
+    var ap = __tl_skip_ws_nl_com(rp, p + 1, end)
+    if ap < 0 || ap >= end { return -1 }
+    if __cfg_u8(rp, ap) == 93 {
+      out_node.write(0, arr_id)
+      return ap + 1
     }
-    if c == 102 {
-        __zl_c_free(MutPtr<u8>::cast(info))
-        if p + 5 <= end && __cfg_u8(rp, p + 1) == 97 && __cfg_u8(rp, p + 2) == 108 && __cfg_u8(rp, p + 3) == 115 && __cfg_u8(rp, p + 4) == 101 {
-            if p + 5 < end && !__tl_is_delim(__cfg_u8(rp, p + 5)) { return -1 }
-            out_node.write(0, __cfg_dom_add(mut d, 1, 0, 0, 0, 0, koff, klen, kin_ar))
-            return p + 5
-        }
-        return -1
-    }
-    if c == 91 {
-        __zl_c_free(MutPtr<u8>::cast(info))
-        let arr_id = __cfg_dom_add(mut d, 7, 2, -1, -1, 0, koff, klen, kin_ar)
-        var ap = __tl_skip_ws_nl_com(rp, p + 1, end)
-        if ap < 0 || ap >= end { return -1 }
+    let child_out = MutPtr<i64>::cast(__zl_c_malloc(8 as u64))
+    while ap < end {
+      ap = __tl_dom_parse_val(mut d, ap, end, 0, 0, 0, child_out)
+      if ap < 0 { __zl_c_free(MutPtr<u8>::cast(child_out)); return -1 }
+      __cfg_dom_attach(mut d, arr_id, child_out.read(0))
+      ap = __tl_skip_ws_nl_com(rp, ap, end)
+      if ap < 0 || ap >= end { __zl_c_free(MutPtr<u8>::cast(child_out)); return -1 }
+      let sb = __cfg_u8(rp, ap)
+      if sb == 44 {
+        ap = __tl_skip_ws_nl_com(rp, ap + 1, end)
+        if ap < 0 || ap >= end { __zl_c_free(MutPtr<u8>::cast(child_out)); return -1 }
         if __cfg_u8(rp, ap) == 93 {
-            out_node.write(0, arr_id)
-            return ap + 1
+          __zl_c_free(MutPtr<u8>::cast(child_out))
+          out_node.write(0, arr_id)
+          return ap + 1
         }
-        let child_out = MutPtr<i64>::cast(__zl_c_malloc(8 as u64))
-        while ap < end {
-            ap = __tl_dom_parse_val(mut d, ap, end, 0, 0, 0, child_out)
-            if ap < 0 { __zl_c_free(MutPtr<u8>::cast(child_out)); return -1 }
-            __cfg_dom_attach(mut d, arr_id, child_out.read(0))
-            ap = __tl_skip_ws_nl_com(rp, ap, end)
-            if ap < 0 || ap >= end { __zl_c_free(MutPtr<u8>::cast(child_out)); return -1 }
-            let sb = __cfg_u8(rp, ap)
-            if sb == 44 {
-                ap = __tl_skip_ws_nl_com(rp, ap + 1, end)
-                if ap < 0 || ap >= end { __zl_c_free(MutPtr<u8>::cast(child_out)); return -1 }
-                if __cfg_u8(rp, ap) == 93 {
-                    __zl_c_free(MutPtr<u8>::cast(child_out))
-                    out_node.write(0, arr_id)
-                    return ap + 1
-                }
-            } else if sb == 93 {
-                __zl_c_free(MutPtr<u8>::cast(child_out))
-                out_node.write(0, arr_id)
-                return ap + 1
-            } else {
-                __zl_c_free(MutPtr<u8>::cast(child_out))
-                return -1
-            }
-        }
+      } else if sb == 93 {
+        __zl_c_free(MutPtr<u8>::cast(child_out))
+        out_node.write(0, arr_id)
+        return ap + 1
+      } else {
         __zl_c_free(MutPtr<u8>::cast(child_out))
         return -1
+      }
     }
-    if c == 123 {
-        let tbl_id = __cfg_dom_add(mut d, 8, 3, -1, -1, 0, koff, klen, kin_ar)
-        var tp = __cfg_skip_hws(rp, p + 1, end)
-        if tp >= end { __zl_c_free(MutPtr<u8>::cast(info)); return -1 }
-        if __cfg_u8(rp, tp) == 125 {
-            __zl_c_free(MutPtr<u8>::cast(info))
-            out_node.write(0, tbl_id)
-            return tp + 1
-        }
-        while tp < end {
-            let pe = __tl_dom_parse_kv_line(mut d, tbl_id, tp, end, true)
-            if pe < 0 { __zl_c_free(MutPtr<u8>::cast(info)); return -1 }
-            tp = __cfg_skip_hws(rp, pe, end)
-            if tp >= end { __zl_c_free(MutPtr<u8>::cast(info)); return -1 }
-            let sb = __cfg_u8(rp, tp)
-            if sb == 44 {
-                tp = __cfg_skip_hws(rp, tp + 1, end)
-            } else if sb == 125 {
-                __zl_c_free(MutPtr<u8>::cast(info))
-                out_node.write(0, tbl_id)
-                return tp + 1
-            } else {
-                __zl_c_free(MutPtr<u8>::cast(info))
-                return -1
-            }
-        }
+    __zl_c_free(MutPtr<u8>::cast(child_out))
+    return -1
+  }
+  if c == 123 {
+    let tbl_id = __cfg_dom_add(mut d, 8, 3, -1, -1, 0, koff, klen, kin_ar)
+    var tp = __cfg_skip_hws(rp, p + 1, end)
+    if tp >= end { __zl_c_free(MutPtr<u8>::cast(info)); return -1 }
+    if __cfg_u8(rp, tp) == 125 {
+      __zl_c_free(MutPtr<u8>::cast(info))
+      out_node.write(0, tbl_id)
+      return tp + 1
+    }
+    while tp < end {
+      let pe = __tl_dom_parse_kv_line(mut d, tbl_id, tp, end, true)
+      if pe < 0 { __zl_c_free(MutPtr<u8>::cast(info)); return -1 }
+      tp = __cfg_skip_hws(rp, pe, end)
+      if tp >= end { __zl_c_free(MutPtr<u8>::cast(info)); return -1 }
+      let sb = __cfg_u8(rp, tp)
+      if sb == 44 {
+        tp = __cfg_skip_hws(rp, tp + 1, end)
+      } else if sb == 125 {
+        __zl_c_free(MutPtr<u8>::cast(info))
+        out_node.write(0, tbl_id)
+        return tp + 1
+      } else {
         __zl_c_free(MutPtr<u8>::cast(info))
         return -1
-    }
-    __zl_c_free(MutPtr<u8>::cast(info))
-    let ve = __tl_validate_num_or_dt(rp, p, end)
-    if ve <= p { return -1 }
-    if ve < end && !__tl_is_delim(__cfg_u8(rp, ve)) { return -1 }
-    let tlen = ve - p
-    var sp = p
-    if c == 43 || c == 45 { sp = p + 1 }
-    if sp + 3 == ve && __cfg_u8(rp, sp) == 105 && __cfg_u8(rp, sp + 1) == 110 && __cfg_u8(rp, sp + 2) == 102 {
-        let fb = if c == 45 { __tl_f64_neg_inf() } else { __tl_f64_pos_inf() }
-        out_node.write(0, __cfg_dom_add(mut d, 3, 0, fb, 0, 0, koff, klen, kin_ar))
-        return ve
-    }
-    if sp + 3 == ve && __cfg_u8(rp, sp) == 110 && __cfg_u8(rp, sp + 1) == 97 && __cfg_u8(rp, sp + 2) == 110 {
-        out_node.write(0, __cfg_dom_add(mut d, 3, 0, __tl_f64_qnan(), 0, 0, koff, klen, kin_ar))
-        return ve
-    }
-    var is_hex_oct_bin = c == 48 && p + 2 <= ve && (__cfg_u8(rp, p + 1) == 120 || __cfg_u8(rp, p + 1) == 111 || __cfg_u8(rp, p + 1) == 98)
-    var is_dt = false
-    var is_flt = false
-    if !is_hex_oct_bin {
-        var i = sp
-        while i < ve {
-            let ch = __cfg_u8(rp, i)
-            if ch == 58 || (i > sp && ch == 45 && i + 1 < ve && __cfg_is_digit(__cfg_u8(rp, i + 1)) && __cfg_u8(rp, i - 1) != 101 && __cfg_u8(rp, i - 1) != 69) {
-                is_dt = true
-                break
-            }
-            if ch == 46 || ch == 101 || ch == 69 {
-                is_flt = true
-            }
-            i = i + 1
-        }
-    }
-    if is_dt {
-        out_node.write(0, __cfg_dom_add(mut d, 6, 0, p, tlen, 0, koff, klen, kin_ar))
-    } else if is_flt {
-        let fv = __cfg_parse_f64_bytes(rp, p, tlen, true)
-        out_node.write(0, __cfg_dom_add(mut d, 3, 0, __cfg_f64_to_bits(fv), 0, 0, koff, klen, kin_ar))
-    } else {
-        let iv = __tl_dom_parse_int_val(rp, p, ve)
-        out_node.write(0, __cfg_dom_add(mut d, 2, 0, iv, 0, 0, koff, klen, kin_ar))
-    }
-    ve
-}
-@trusted_rt
-fn __tl_dom_parse_kv_line(mut d: CfgDom, root_tbl: i64, p0: i64, end: i64, is_inline: bool) -> i64 {
-    let rp = d.rp
-    let info = MutPtr<i64>::cast(__zl_c_malloc(24 as u64))
-    var cur = root_tbl
-    var p = p0
-    while true {
-        p = __tl_dom_parse_key_seg(mut d, p, end, info)
-        if p < 0 { __zl_c_free(MutPtr<u8>::cast(info)); return -1 }
-        let koff = info.read(0)
-        let klen = info.read(1)
-        let kin_ar = info.read(2)
-        p = __cfg_skip_hws(rp, p, end)
-        if p >= end { __zl_c_free(MutPtr<u8>::cast(info)); return -1 }
-        let sep = __cfg_u8(rp, p)
-        if sep == 46 {
-            let kp = if kin_ar != 0 { d.arena.as_ptr().offset(koff) } else { rp.offset(koff) }
-            let ex = __cfg_dom_find_child(d, cur, kp, klen)
-            if ex >= 0 {
-                if d.n_kind[ex] != 8 || (d.n_flags[ex] & 2) != 0 {
-                    __zl_c_free(MutPtr<u8>::cast(info))
-                    return -1
-                }
-                cur = ex
-            } else {
-                let nt = __cfg_dom_add(mut d, 8, 0, -1, -1, 0, koff, klen, kin_ar)
-                __cfg_dom_attach(mut d, cur, nt)
-                cur = nt
-            }
-            p = p + 1
-        } else if sep == 61 {
-            let kp = if kin_ar != 0 { d.arena.as_ptr().offset(koff) } else { rp.offset(koff) }
-            if __cfg_dom_find_child(d, cur, kp, klen) >= 0 {
-                __zl_c_free(MutPtr<u8>::cast(info))
-                return -1
-            }
-            let out_node = MutPtr<i64>::cast(__zl_c_malloc(8 as u64))
-            p = __tl_dom_parse_val(mut d, p + 1, end, koff, klen, kin_ar, out_node)
-            if p < 0 {
-                __zl_c_free(MutPtr<u8>::cast(out_node))
-                __zl_c_free(MutPtr<u8>::cast(info))
-                return -1
-            }
-            __cfg_dom_attach(mut d, cur, out_node.read(0))
-            __zl_c_free(MutPtr<u8>::cast(out_node))
-            __zl_c_free(MutPtr<u8>::cast(info))
-            let _ = is_inline
-            return p
-        } else {
-            __zl_c_free(MutPtr<u8>::cast(info))
-            return -1
-        }
+      }
     }
     __zl_c_free(MutPtr<u8>::cast(info))
     return -1
+  }
+  __zl_c_free(MutPtr<u8>::cast(info))
+  let ve = __tl_validate_num_or_dt(rp, p, end)
+  if ve <= p { return -1 }
+  if ve < end && !__tl_is_delim(__cfg_u8(rp, ve)) { return -1 }
+  let tlen = ve - p
+  var sp = p
+  if c == 43 || c == 45 { sp = p + 1 }
+  if sp + 3 == ve && __cfg_u8(rp, sp) == 105 && __cfg_u8(rp, sp + 1) == 110 && __cfg_u8(rp, sp + 2) == 102 {
+    let fb = if c == 45 { __tl_f64_neg_inf() } else { __tl_f64_pos_inf() }
+    out_node.write(0, __cfg_dom_add(mut d, 3, 0, fb, 0, 0, koff, klen, kin_ar))
+    return ve
+  }
+  if sp + 3 == ve && __cfg_u8(rp, sp) == 110 && __cfg_u8(rp, sp + 1) == 97 && __cfg_u8(rp, sp + 2) == 110 {
+    out_node.write(0, __cfg_dom_add(mut d, 3, 0, __tl_f64_qnan(), 0, 0, koff, klen, kin_ar))
+    return ve
+  }
+  var is_hex_oct_bin = c == 48 && p + 2 <= ve && (__cfg_u8(rp, p + 1) == 120 || __cfg_u8(rp, p + 1) == 111 || __cfg_u8(rp, p + 1) == 98)
+  var is_dt = false
+  var is_flt = false
+  if !is_hex_oct_bin {
+    var i = sp
+    while i < ve {
+      let ch = __cfg_u8(rp, i)
+      if ch == 58 || (i > sp && ch == 45 && i + 1 < ve && __cfg_is_digit(__cfg_u8(rp, i + 1)) && __cfg_u8(rp, i - 1) != 101 && __cfg_u8(rp, i - 1) != 69) {
+        is_dt = true
+        break
+      }
+      if ch == 46 || ch == 101 || ch == 69 {
+        is_flt = true
+      }
+      i = i + 1
+    }
+  }
+  if is_dt {
+    out_node.write(0, __cfg_dom_add(mut d, 6, 0, p, tlen, 0, koff, klen, kin_ar))
+  } else if is_flt {
+    let fv = __cfg_parse_f64_bytes(rp, p, tlen, true)
+    out_node.write(0, __cfg_dom_add(mut d, 3, 0, __cfg_f64_to_bits(fv), 0, 0, koff, klen, kin_ar))
+  } else {
+    let iv = __tl_dom_parse_int_val(rp, p, ve)
+    out_node.write(0, __cfg_dom_add(mut d, 2, 0, iv, 0, 0, koff, klen, kin_ar))
+  }
+  ve
+}
+@trusted_rt
+fn __tl_dom_parse_kv_line(mut d: CfgDom, root_tbl: i64, p0: i64, end: i64, is_inline: bool) -> i64 {
+  let rp = d.rp
+  let info = MutPtr<i64>::cast(__zl_c_malloc(24 as u64))
+  var cur = root_tbl
+  var p = p0
+  while true {
+    p = __tl_dom_parse_key_seg(mut d, p, end, info)
+    if p < 0 { __zl_c_free(MutPtr<u8>::cast(info)); return -1 }
+    let koff = info.read(0)
+    let klen = info.read(1)
+    let kin_ar = info.read(2)
+    p = __cfg_skip_hws(rp, p, end)
+    if p >= end { __zl_c_free(MutPtr<u8>::cast(info)); return -1 }
+    let sep = __cfg_u8(rp, p)
+    if sep == 46 {
+      let kp = if kin_ar != 0 { d.arena.as_ptr().offset(koff) } else { rp.offset(koff) }
+      let ex = __cfg_dom_find_child(d, cur, kp, klen)
+      if ex >= 0 {
+        if d.n_kind[ex] != 8 || (d.n_flags[ex] & 2) != 0 {
+          __zl_c_free(MutPtr<u8>::cast(info))
+          return -1
+        }
+        cur = ex
+      } else {
+        let nt = __cfg_dom_add(mut d, 8, 0, -1, -1, 0, koff, klen, kin_ar)
+        __cfg_dom_attach(mut d, cur, nt)
+        cur = nt
+      }
+      p = p + 1
+    } else if sep == 61 {
+      let kp = if kin_ar != 0 { d.arena.as_ptr().offset(koff) } else { rp.offset(koff) }
+      if __cfg_dom_find_child(d, cur, kp, klen) >= 0 {
+        __zl_c_free(MutPtr<u8>::cast(info))
+        return -1
+      }
+      let out_node = MutPtr<i64>::cast(__zl_c_malloc(8 as u64))
+      p = __tl_dom_parse_val(mut d, p + 1, end, koff, klen, kin_ar, out_node)
+      if p < 0 {
+        __zl_c_free(MutPtr<u8>::cast(out_node))
+        __zl_c_free(MutPtr<u8>::cast(info))
+        return -1
+      }
+      __cfg_dom_attach(mut d, cur, out_node.read(0))
+      __zl_c_free(MutPtr<u8>::cast(out_node))
+      __zl_c_free(MutPtr<u8>::cast(info))
+      let _ = is_inline
+      return p
+    } else {
+      __zl_c_free(MutPtr<u8>::cast(info))
+      return -1
+    }
+  }
+  __zl_c_free(MutPtr<u8>::cast(info))
+  return -1
 }
 @trusted_rt
 fn __tl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
-    var d = __cfg_dom_new(rp, n, true)
-    var p: i64 = 0
-    if n >= 3 && __cfg_u8(rp, 0) == 0xEF && __cfg_u8(rp, 1) == 0xBB && __cfg_u8(rp, 2) == 0xBF {
-        p = 3
-    }
-    var cur_tbl: i64 = 0
-    let info = MutPtr<i64>::cast(__zl_c_malloc(24 as u64))
-    var ok = true
-    while p < n {
-        p = __tl_skip_ws_nl_com(rp, p, n)
+  var d = __cfg_dom_new(rp, n, true)
+  var p: i64 = 0
+  if n >= 3 && __cfg_u8(rp, 0) == 0xEF && __cfg_u8(rp, 1) == 0xBB && __cfg_u8(rp, 2) == 0xBF {
+    p = 3
+  }
+  var cur_tbl: i64 = 0
+  let info = MutPtr<i64>::cast(__zl_c_malloc(24 as u64))
+  var ok = true
+  while p < n {
+    p = __tl_skip_ws_nl_com(rp, p, n)
+    if p < 0 { ok = false; break }
+    if p >= n { break }
+    let b = __cfg_u8(rp, p)
+    if b == 91 {
+      let is_aot = p + 1 < n && __cfg_u8(rp, p + 1) == 91
+      p = if is_aot { p + 2 } else { p + 1 }
+      var tbl: i64 = 0
+      while true {
+        p = __tl_dom_parse_key_seg(mut d, p, n, info)
         if p < 0 { ok = false; break }
-        if p >= n { break }
-        let b = __cfg_u8(rp, p)
-        if b == 91 {
-            let is_aot = p + 1 < n && __cfg_u8(rp, p + 1) == 91
-            p = if is_aot { p + 2 } else { p + 1 }
-            var tbl: i64 = 0
-            while true {
-                p = __tl_dom_parse_key_seg(mut d, p, n, info)
-                if p < 0 { ok = false; break }
-                let koff = info.read(0)
-                let klen = info.read(1)
-                let kin_ar = info.read(2)
-                let kp = if kin_ar != 0 { d.arena.as_ptr().offset(koff) } else { rp.offset(koff) }
-                p = __cfg_skip_hws(rp, p, n)
-                if p >= n { ok = false; break }
-                let sep = __cfg_u8(rp, p)
-                if sep == 46 {
-                    let ex = __cfg_dom_find_child(d, tbl, kp, klen)
-                    if ex >= 0 {
-                        if d.n_kind[ex] == 8 {
-                            if (d.n_flags[ex] & 2) != 0 { ok = false; break }
-                            tbl = ex
-                        } else if d.n_kind[ex] == 7 && (d.n_flags[ex] & 4) != 0 {
-                            tbl = d.n_extra[ex]
-                        } else { ok = false; break }
-                    } else {
-                        let nt = __cfg_dom_add(mut d, 8, 0, -1, -1, 0, koff, klen, kin_ar)
-                        __cfg_dom_attach(mut d, tbl, nt)
-                        tbl = nt
-                    }
-                    p = p + 1
-                } else if sep == 93 {
-                    if is_aot {
-                        if p + 1 >= n || __cfg_u8(rp, p + 1) != 93 { ok = false; break }
-                        p = p + 2
-                        var arr = __cfg_dom_find_child(d, tbl, kp, klen)
-                        if arr >= 0 {
-                            if d.n_kind[arr] != 7 || (d.n_flags[arr] & 4) == 0 { ok = false; break }
-                        } else {
-                            arr = __cfg_dom_add(mut d, 7, 4, -1, -1, 0, koff, klen, kin_ar)
-                            __cfg_dom_attach(mut d, tbl, arr)
-                        }
-                        let elem = __cfg_dom_add(mut d, 8, 1, -1, -1, 0, 0, 0, 0)
-                        __cfg_dom_attach(mut d, arr, elem)
-                        cur_tbl = elem
-                    } else {
-                        p = p + 1
-                        let ex = __cfg_dom_find_child(d, tbl, kp, klen)
-                        if ex >= 0 {
-                            if d.n_kind[ex] != 8 || (d.n_flags[ex] & 1) != 0 || (d.n_flags[ex] & 2) != 0 {
-                                ok = false; break
-                            }
-                            d.n_flags[ex] = d.n_flags[ex] | 1
-                            cur_tbl = ex
-                        } else {
-                            let nt = __cfg_dom_add(mut d, 8, 1, -1, -1, 0, koff, klen, kin_ar)
-                            __cfg_dom_attach(mut d, tbl, nt)
-                            cur_tbl = nt
-                        }
-                    }
-                    break
-                } else {
-                    ok = false; break
-                }
+        let koff = info.read(0)
+        let klen = info.read(1)
+        let kin_ar = info.read(2)
+        let kp = if kin_ar != 0 { d.arena.as_ptr().offset(koff) } else { rp.offset(koff) }
+        p = __cfg_skip_hws(rp, p, n)
+        if p >= n { ok = false; break }
+        let sep = __cfg_u8(rp, p)
+        if sep == 46 {
+          let ex = __cfg_dom_find_child(d, tbl, kp, klen)
+          if ex >= 0 {
+            if d.n_kind[ex] == 8 {
+              if (d.n_flags[ex] & 2) != 0 { ok = false; break }
+              tbl = ex
+            } else if d.n_kind[ex] == 7 && (d.n_flags[ex] & 4) != 0 {
+              tbl = d.n_extra[ex]
+            } else { ok = false; break }
+          } else {
+            let nt = __cfg_dom_add(mut d, 8, 0, -1, -1, 0, koff, klen, kin_ar)
+            __cfg_dom_attach(mut d, tbl, nt)
+            tbl = nt
+          }
+          p = p + 1
+        } else if sep == 93 {
+          if is_aot {
+            if p + 1 >= n || __cfg_u8(rp, p + 1) != 93 { ok = false; break }
+            p = p + 2
+            var arr = __cfg_dom_find_child(d, tbl, kp, klen)
+            if arr >= 0 {
+              if d.n_kind[arr] != 7 || (d.n_flags[arr] & 4) == 0 { ok = false; break }
+            } else {
+              arr = __cfg_dom_add(mut d, 7, 4, -1, -1, 0, koff, klen, kin_ar)
+              __cfg_dom_attach(mut d, tbl, arr)
             }
-            if !ok { break }
-            p = __cfg_skip_hws(rp, p, n)
-            if p < n {
-                let eb = __cfg_u8(rp, p)
-                if eb == 35 {
-                    while p < n && __cfg_u8(rp, p) != 10 && __cfg_u8(rp, p) != 13 {
-                        if __cfg_bad_ctrl(__cfg_u8(rp, p)) { ok = false; break }
-                        p = p + 1
-                    }
-                } else if eb != 10 && eb != 13 {
-                    ok = false; break
-                }
+            let elem = __cfg_dom_add(mut d, 8, 1, -1, -1, 0, 0, 0, 0)
+            __cfg_dom_attach(mut d, arr, elem)
+            cur_tbl = elem
+          } else {
+            p = p + 1
+            let ex = __cfg_dom_find_child(d, tbl, kp, klen)
+            if ex >= 0 {
+              if d.n_kind[ex] != 8 || (d.n_flags[ex] & 1) != 0 || (d.n_flags[ex] & 2) != 0 {
+                ok = false; break
+              }
+              d.n_flags[ex] = d.n_flags[ex] | 1
+              cur_tbl = ex
+            } else {
+              let nt = __cfg_dom_add(mut d, 8, 1, -1, -1, 0, koff, klen, kin_ar)
+              __cfg_dom_attach(mut d, tbl, nt)
+              cur_tbl = nt
             }
+          }
+          break
         } else {
-            p = __tl_dom_parse_kv_line(mut d, cur_tbl, p, n, false)
-            if p < 0 { ok = false; break }
-            p = __cfg_skip_hws(rp, p, n)
-            if p < n {
-                let eb = __cfg_u8(rp, p)
-                if eb == 35 {
-                    while p < n && __cfg_u8(rp, p) != 10 && __cfg_u8(rp, p) != 13 {
-                        if __cfg_bad_ctrl(__cfg_u8(rp, p)) { ok = false; break }
-                        p = p + 1
-                    }
-                } else if eb != 10 && eb != 13 {
-                    ok = false; break
-                }
-            }
+          ok = false; break
         }
-        if !ok { break }
+      }
+      if !ok { break }
+      p = __cfg_skip_hws(rp, p, n)
+      if p < n {
+        let eb = __cfg_u8(rp, p)
+        if eb == 35 {
+          while p < n && __cfg_u8(rp, p) != 10 && __cfg_u8(rp, p) != 13 {
+            if __cfg_bad_ctrl(__cfg_u8(rp, p)) { ok = false; break }
+            p = p + 1
+          }
+        } else if eb != 10 && eb != 13 {
+          ok = false; break
+        }
+      }
+    } else {
+      p = __tl_dom_parse_kv_line(mut d, cur_tbl, p, n, false)
+      if p < 0 { ok = false; break }
+      p = __cfg_skip_hws(rp, p, n)
+      if p < n {
+        let eb = __cfg_u8(rp, p)
+        if eb == 35 {
+          while p < n && __cfg_u8(rp, p) != 10 && __cfg_u8(rp, p) != 13 {
+            if __cfg_bad_ctrl(__cfg_u8(rp, p)) { ok = false; break }
+            p = p + 1
+          }
+        } else if eb != 10 && eb != 13 {
+          ok = false; break
+        }
+      }
     }
-    __zl_c_free(MutPtr<u8>::cast(info))
-    if !ok {
-        d.n_kind = Vec<i64>::new()
-    }
-    d
+    if !ok { break }
+  }
+  __zl_c_free(MutPtr<u8>::cast(info))
+  if !ok {
+    d.n_kind = Vec<i64>::new()
+  }
+  d
 }
 struct TomlDoc {
-    mode: i64,
-    view: Slice<u8>,
-    owned: Vec<u8>,
-    spans: Vec<i64>,
-    hints: Vec<i64>,
-    sec_off: i64,
-    sec_len: i64,
-    dom: CfgDom,
+  mode: i64,
+  view: Slice<u8>,
+  owned: Vec<u8>,
+  spans: Vec<i64>,
+  hints: Vec<i64>,
+  sec_off: i64,
+  sec_len: i64,
+  dom: CfgDom,
 }
 @trusted_rt
 fn __tl_doc_raw(doc: TomlDoc) -> Ptr<u8> {
-    if doc.owned.len() > 0 { doc.owned.as_ptr() } else { doc.view.as_ptr() }
+  if doc.owned.len() > 0 { doc.owned.as_ptr() } else { doc.view.as_ptr() }
 }
 @trusted_rt
 fn __tl_doc_raw_len(doc: TomlDoc) -> i64 {
-    if doc.owned.len() > 0 { doc.owned.len() } else { doc.view.len() }
+  if doc.owned.len() > 0 { doc.owned.len() } else { doc.view.len() }
 }
 @trusted_rt
 fn __tl_parse_raw_slice(view: Slice<u8>, owned: Vec<u8>) -> TomlDoc {
-    let rp = if owned.len() > 0 { owned.as_ptr() } else { view.as_ptr() }
-    let n = if owned.len() > 0 { owned.len() } else { view.len() }
-    var spans = Vec<i64>::with_capacity(if n >= 4096 { n / 128 + 16 } else { 16 })
-    var sec_out = Vec<i64>::zeroed(2)
-    var hints = Vec<i64>::zeroed(16)
-    let r = __tl_try_flat_aot(rp, n, mut spans, mut sec_out, mut hints)
-    if r == 1 {
-        return TomlDoc {
-            mode: 1,
-            view: view,
-            owned: owned,
-            spans: spans,
-            hints: hints,
-            sec_off: sec_out[0],
-            sec_len: sec_out[1],
-            dom: __cfg_dom_new(rp, 0, true),
-        }
+  let rp = if owned.len() > 0 { owned.as_ptr() } else { view.as_ptr() }
+  let n = if owned.len() > 0 { owned.len() } else { view.len() }
+  var spans = Vec<i64>::with_capacity(if n >= 4096 { n / 128 + 16 } else { 16 })
+  var sec_out = Vec<i64>::zeroed(2)
+  var hints = Vec<i64>::zeroed(16)
+  let r = __tl_try_flat_aot(rp, n, mut spans, mut sec_out, mut hints)
+  if r == 1 {
+    return TomlDoc {
+      mode: 1,
+      view: view,
+      owned: owned,
+      spans: spans,
+      hints: hints,
+      sec_off: sec_out[0],
+      sec_len: sec_out[1],
+      dom: __cfg_dom_new(rp, 0, true),
     }
-    if r == -1 {
-        return TomlDoc {
-            mode: 0,
-            view: view,
-            owned: owned,
-            spans: Vec<i64>::new(),
-            hints: Vec<i64>::new(),
-            sec_off: 0,
-            sec_len: 0,
-            dom: __cfg_dom_new(rp, 0, true),
-        }
+  }
+  if r == -1 {
+    return TomlDoc {
+      mode: 0,
+      view: view,
+      owned: owned,
+      spans: Vec<i64>::new(),
+      hints: Vec<i64>::new(),
+      sec_off: 0,
+      sec_len: 0,
+      dom: __cfg_dom_new(rp, 0, true),
     }
-    let dom = __tl_dom_parse_all(rp, n)
-    let ok = dom.n_kind.len() > 0
-    TomlDoc {
-        mode: if ok { 2 } else { 0 },
-        view: view,
-        owned: owned,
-        spans: Vec<i64>::new(),
-        hints: Vec<i64>::new(),
-        sec_off: 0,
-        sec_len: 0,
-        dom: dom,
-    }
+  }
+  let dom = __tl_dom_parse_all(rp, n)
+  let ok = dom.n_kind.len() > 0
+  TomlDoc {
+    mode: if ok { 2 } else { 0 },
+    view: view,
+    owned: owned,
+    spans: Vec<i64>::new(),
+    hints: Vec<i64>::new(),
+    sec_off: 0,
+    sec_len: 0,
+    dom: dom,
+  }
 }
 impl TomlDoc {
-    fn is_valid(self) -> bool { self.mode != 0 }
-    fn len(self) -> i64 {
-        if self.mode == 1 { return 1 }
-        if self.mode == 2 { return self.dom.n_cnt[0] }
-        0
+  fn is_valid(self) -> bool { self.mode != 0 }
+  fn len(self) -> i64 {
+    if self.mode == 1 { return 1 }
+    if self.mode == 2 { return self.dom.n_cnt[0] }
+    0
+  }
+  fn has_key(self, key: str) -> bool {
+    if self.mode == 1 {
+      return __cfg_bytes_eq_str(__tl_doc_raw(self), self.sec_off, self.sec_len, key)
     }
-    fn has_key(self, key: str) -> bool {
-        if self.mode == 1 {
-            return __cfg_bytes_eq_str(__tl_doc_raw(self), self.sec_off, self.sec_len, key)
-        }
-        if self.mode == 2 {
-            return __cfg_dom_find_child(self.dom, 0, key.as_ptr(), str_len(key)) >= 0
-        }
-        false
+    if self.mode == 2 {
+      return __cfg_dom_find_child(self.dom, 0, key.as_ptr(), str_len(key)) >= 0
     }
-    fn path_len(self, path: str) -> i64 {
-        if self.mode == 1 {
-            if __cfg_bytes_eq_str(__tl_doc_raw(self), self.sec_off, self.sec_len, path) {
-                return self.spans.len()
-            }
-            return 0
-        }
-        if self.mode == 2 {
-            let id = __cfg_dom_resolve_path(self.dom, path)
-            if id < 0 { return 0 }
-            let k = self.dom.n_kind[id]
-            if k == 7 || k == 8 { return self.dom.n_cnt[id] }
-        }
-        0
+    false
+  }
+  fn path_len(self, path: str) -> i64 {
+    if self.mode == 1 {
+      if __cfg_bytes_eq_str(__tl_doc_raw(self), self.sec_off, self.sec_len, path) {
+        return self.spans.len()
+      }
+      return 0
     }
-    fn at_dom_field(self, idx: i64, key: str) -> i64 {
-        let arr = self.dom.n_val[0]
-        if self.mode != 2 || arr < 0 || self.dom.n_kind[arr] != 7 { return -1 }
-        let c = __cfg_dom_child_at(self.dom, arr, idx)
-        if c >= 0 && self.dom.n_kind[c] == 8 { __cfg_dom_find_child(self.dom, c, key.as_ptr(), str_len(key)) } else { -1 }
+    if self.mode == 2 {
+      let id = __cfg_dom_resolve_path(self.dom, path)
+      if id < 0 { return 0 }
+      let k = self.dom.n_kind[id]
+      if k == 7 || k == 8 { return self.dom.n_cnt[id] }
     }
-    fn at_get_i64(self, idx: i64, key: str, def: i64) -> i64 {
-        if self.mode == 1 && idx >= 0 && idx < self.spans.len() {
-            let e = self.spans[idx]
-            return __tl_span_i64(__tl_doc_raw(self), e & 0xffffffff, (e >> 32) & 0x00ffffff, self.hints, key, def)
-        }
-        __cfg_dom_get_i64(self.dom, self.at_dom_field(idx, key), def)
+    0
+  }
+  fn at_dom_field(self, idx: i64, key: str) -> i64 {
+    let arr = self.dom.n_val[0]
+    if self.mode != 2 || arr < 0 || self.dom.n_kind[arr] != 7 { return -1 }
+    let c = __cfg_dom_child_at(self.dom, arr, idx)
+    if c >= 0 && self.dom.n_kind[c] == 8 { __cfg_dom_find_child(self.dom, c, key.as_ptr(), str_len(key)) } else { -1 }
+  }
+  fn at_get_i64(self, idx: i64, key: str, def: i64) -> i64 {
+    if self.mode == 1 && idx >= 0 && idx < self.spans.len() {
+      let e = self.spans[idx]
+      return __tl_span_i64(__tl_doc_raw(self), e & 0xffffffff, (e >> 32) & 0x00ffffff, self.hints, key, def)
     }
-    fn at_get_bool(self, idx: i64, key: str, def: bool) -> bool {
-        if self.mode == 1 && idx >= 0 && idx < self.spans.len() {
-            let e = self.spans[idx]
-            return __tl_span_bool(__tl_doc_raw(self), e & 0xffffffff, (e >> 32) & 0x00ffffff, self.hints, key, def)
-        }
-        __cfg_dom_get_bool(self.dom, self.at_dom_field(idx, key), def)
+    __cfg_dom_get_i64(self.dom, self.at_dom_field(idx, key), def)
+  }
+  fn at_get_bool(self, idx: i64, key: str, def: bool) -> bool {
+    if self.mode == 1 && idx >= 0 && idx < self.spans.len() {
+      let e = self.spans[idx]
+      return __tl_span_bool(__tl_doc_raw(self), e & 0xffffffff, (e >> 32) & 0x00ffffff, self.hints, key, def)
     }
-    fn at_get_f64(self, idx: i64, key: str, def: f64) -> f64 {
-        if self.mode == 1 && idx >= 0 && idx < self.spans.len() {
-            let e = self.spans[idx]
-            return __tl_span_f64(__tl_doc_raw(self), e & 0xffffffff, (e >> 32) & 0x00ffffff, self.hints, key, def)
-        }
-        __cfg_dom_get_f64(self.dom, self.at_dom_field(idx, key), def)
+    __cfg_dom_get_bool(self.dom, self.at_dom_field(idx, key), def)
+  }
+  fn at_get_f64(self, idx: i64, key: str, def: f64) -> f64 {
+    if self.mode == 1 && idx >= 0 && idx < self.spans.len() {
+      let e = self.spans[idx]
+      return __tl_span_f64(__tl_doc_raw(self), e & 0xffffffff, (e >> 32) & 0x00ffffff, self.hints, key, def)
     }
-    fn at_get_str(self, idx: i64, key: str) -> str {
-        if self.mode == 1 && idx >= 0 && idx < self.spans.len() {
-            let e = self.spans[idx]
-            return __tl_span_str(__tl_doc_raw(self), e & 0xffffffff, (e >> 32) & 0x00ffffff, self.hints, key)
-        }
-        __cfg_dom_get_str(self.dom, self.at_dom_field(idx, key))
+    __cfg_dom_get_f64(self.dom, self.at_dom_field(idx, key), def)
+  }
+  fn at_get_str(self, idx: i64, key: str) -> str {
+    if self.mode == 1 && idx >= 0 && idx < self.spans.len() {
+      let e = self.spans[idx]
+      return __tl_span_str(__tl_doc_raw(self), e & 0xffffffff, (e >> 32) & 0x00ffffff, self.hints, key)
     }
-    fn key_id(self, key: str) -> i64 {
-        if self.mode == 2 { __cfg_dom_find_child(self.dom, 0, key.as_ptr(), str_len(key)) } else { -1 }
+    __cfg_dom_get_str(self.dom, self.at_dom_field(idx, key))
+  }
+  fn key_id(self, key: str) -> i64 {
+    if self.mode == 2 { __cfg_dom_find_child(self.dom, 0, key.as_ptr(), str_len(key)) } else { -1 }
+  }
+  fn path_id(self, path: str) -> i64 {
+    if self.mode == 2 { __cfg_dom_resolve_path(self.dom, path) } else { -1 }
+  }
+  fn get_i64(self, key: str, def: i64) -> i64 { __cfg_dom_get_i64(self.dom, self.key_id(key), def) }
+  fn get_f64(self, key: str, def: f64) -> f64 { __cfg_dom_get_f64(self.dom, self.key_id(key), def) }
+  fn get_bool(self, key: str, def: bool) -> bool { __cfg_dom_get_bool(self.dom, self.key_id(key), def) }
+  fn get_str(self, key: str) -> str { __cfg_dom_get_str(self.dom, self.key_id(key)) }
+  fn get_path_i64(self, path: str, def: i64) -> i64 { __cfg_dom_get_i64(self.dom, self.path_id(path), def) }
+  fn get_path_bool(self, path: str, def: bool) -> bool { __cfg_dom_get_bool(self.dom, self.path_id(path), def) }
+  fn get_path_f64(self, path: str, def: f64) -> f64 { __cfg_dom_get_f64(self.dom, self.path_id(path), def) }
+  fn get_path_str(self, path: str) -> str { __cfg_dom_get_str(self.dom, self.path_id(path)) }
+  fn to_json(self) -> str {
+    if self.mode == 0 { return "" }
+    var out = Vec<u8>::with_capacity(256)
+    if self.mode == 1 {
+      let d = __tl_dom_parse_all(__tl_doc_raw(self), __tl_doc_raw_len(self))
+      if d.n_kind.len() == 0 { return "" }
+      __cfg_dom_emit_json(d, 0, mut out)
+    } else {
+      if self.dom.n_kind.len() == 0 { return "" }
+      __cfg_dom_emit_json(self.dom, 0, mut out)
     }
-    fn path_id(self, path: str) -> i64 {
-        if self.mode == 2 { __cfg_dom_resolve_path(self.dom, path) } else { -1 }
+    __cfg_str_from_slice(out.as_ptr(), 0, out.len())
+  }
+  fn keys(self) -> Vec<str> {
+    var out = Vec<str>::new()
+    if self.mode == 1 {
+      out.push(__cfg_str_from_slice(__tl_doc_raw(self), self.sec_off, self.sec_len))
+      return out
     }
-    fn get_i64(self, key: str, def: i64) -> i64 { __cfg_dom_get_i64(self.dom, self.key_id(key), def) }
-    fn get_f64(self, key: str, def: f64) -> f64 { __cfg_dom_get_f64(self.dom, self.key_id(key), def) }
-    fn get_bool(self, key: str, def: bool) -> bool { __cfg_dom_get_bool(self.dom, self.key_id(key), def) }
-    fn get_str(self, key: str) -> str { __cfg_dom_get_str(self.dom, self.key_id(key)) }
-    fn get_path_i64(self, path: str, def: i64) -> i64 { __cfg_dom_get_i64(self.dom, self.path_id(path), def) }
-    fn get_path_bool(self, path: str, def: bool) -> bool { __cfg_dom_get_bool(self.dom, self.path_id(path), def) }
-    fn get_path_f64(self, path: str, def: f64) -> f64 { __cfg_dom_get_f64(self.dom, self.path_id(path), def) }
-    fn get_path_str(self, path: str) -> str { __cfg_dom_get_str(self.dom, self.path_id(path)) }
-    fn to_json(self) -> str {
-        if self.mode == 0 { return "" }
-        var out = Vec<u8>::with_capacity(256)
-        if self.mode == 1 {
-            let d = __tl_dom_parse_all(__tl_doc_raw(self), __tl_doc_raw_len(self))
-            if d.n_kind.len() == 0 { return "" }
-            __cfg_dom_emit_json(d, 0, mut out)
-        } else {
-            if self.dom.n_kind.len() == 0 { return "" }
-            __cfg_dom_emit_json(self.dom, 0, mut out)
-        }
-        __cfg_str_from_slice(out.as_ptr(), 0, out.len())
+    if self.mode == 2 && self.dom.n_kind.len() > 0 && self.dom.n_kind[0] == 8 {
+      var c = self.dom.n_val[0]
+      while c >= 0 {
+        out.push(__cfg_str_from_slice(__cfg_dom_key_ptr(self.dom, c), 0, self.dom.n_klen[c]))
+        c = self.dom.n_next[c]
+      }
     }
-    fn keys(self) -> Vec<str> {
-        var out = Vec<str>::new()
-        if self.mode == 1 {
-            out.push(__cfg_str_from_slice(__tl_doc_raw(self), self.sec_off, self.sec_len))
-            return out
-        }
-        if self.mode == 2 && self.dom.n_kind.len() > 0 && self.dom.n_kind[0] == 8 {
-            var c = self.dom.n_val[0]
-            while c >= 0 {
-                out.push(__cfg_str_from_slice(__cfg_dom_key_ptr(self.dom, c), 0, self.dom.n_klen[c]))
-                c = self.dom.n_next[c]
-            }
-        }
-        out
-    }
+    out
+  }
 }
 struct TomlBuilder {
-    buf: Vec<u8>,
+  buf: Vec<u8>,
 }
 @trusted_rt
 fn __tl_b_push_key(mut buf: Vec<u8>, key: str) {
-    let n = str_len(key)
-    let p = key.as_ptr()
-    var bare = n > 0
-    var i: i64 = 0
-    while i < n {
-        if !__tl_is_bare((p.read(i) as i64) & 255) { bare = false; break }
-        i = i + 1
-    }
-    if bare {
-        __cfg_push_raw_str(mut buf, key)
-    } else {
-        __cfg_json_esc_push(mut buf, p, n)
-    }
+  let n = str_len(key)
+  let p = key.as_ptr()
+  var bare = n > 0
+  var i: i64 = 0
+  while i < n {
+    if !__tl_is_bare((p.read(i) as i64) & 255) { bare = false; break }
+    i = i + 1
+  }
+  if bare {
+    __cfg_push_raw_str(mut buf, key)
+  } else {
+    __cfg_json_esc_push(mut buf, p, n)
+  }
 }
 impl TomlBuilder {
-    fn comment(mut self, text: str) {
-        __cfg_push_raw_str(mut self.buf, "# ")
-        __cfg_push_raw_str(mut self.buf, text)
-        self.buf.push(10 as u8)
+  fn comment(mut self, text: str) {
+    __cfg_push_raw_str(mut self.buf, "# ")
+    __cfg_push_raw_str(mut self.buf, text)
+    self.buf.push(10 as u8)
+  }
+  fn blank(mut self) {
+    self.buf.push(10 as u8)
+  }
+  fn table(mut self, name: str) {
+    self.buf.push(91 as u8)
+    __cfg_push_raw_str(mut self.buf, name)
+    self.buf.push(93 as u8)
+    self.buf.push(10 as u8)
+  }
+  fn array_table(mut self, name: str) {
+    self.buf.push(91 as u8); self.buf.push(91 as u8)
+    __cfg_push_raw_str(mut self.buf, name)
+    self.buf.push(93 as u8); self.buf.push(93 as u8)
+    self.buf.push(10 as u8)
+  }
+  fn kv_str(mut self, key: str, val: str) {
+    __tl_b_push_key(mut self.buf, key)
+    __cfg_push_raw_str(mut self.buf, " = ")
+    __cfg_json_esc_push(mut self.buf, val.as_ptr(), str_len(val))
+    self.buf.push(10 as u8)
+  }
+  fn kv_i64(mut self, key: str, val: i64) {
+    __tl_b_push_key(mut self.buf, key)
+    __cfg_push_raw_str(mut self.buf, " = ")
+    __cfg_b_push_i64(mut self.buf, val)
+    self.buf.push(10 as u8)
+  }
+  fn kv_f64(mut self, key: str, val: f64) {
+    __tl_b_push_key(mut self.buf, key)
+    __cfg_push_raw_str(mut self.buf, " = ")
+    __cfg_b_push_f64(mut self.buf, val)
+    self.buf.push(10 as u8)
+  }
+  fn kv_bool(mut self, key: str, val: bool) {
+    __tl_b_push_key(mut self.buf, key)
+    __cfg_push_raw_str(mut self.buf, if val { " = true\n" } else { " = false\n" })
+  }
+  fn kv_i64_array(mut self, key: str, vals: Vec<i64>) {
+    __tl_b_push_key(mut self.buf, key)
+    __cfg_push_raw_str(mut self.buf, " = [")
+    var i: i64 = 0
+    while i < vals.len() {
+      if i > 0 { __cfg_push_raw_str(mut self.buf, ", ") }
+      __cfg_b_push_i64(mut self.buf, vals[i])
+      i = i + 1
     }
-    fn blank(mut self) {
-        self.buf.push(10 as u8)
+    __cfg_push_raw_str(mut self.buf, "]\n")
+  }
+  fn kv_str_array(mut self, key: str, vals: Vec<str>) {
+    __tl_b_push_key(mut self.buf, key)
+    __cfg_push_raw_str(mut self.buf, " = [")
+    var i: i64 = 0
+    while i < vals.len() {
+      if i > 0 { __cfg_push_raw_str(mut self.buf, ", ") }
+      __cfg_json_esc_push(mut self.buf, vals[i].as_ptr(), str_len(vals[i]))
+      i = i + 1
     }
-    fn table(mut self, name: str) {
-        self.buf.push(91 as u8)
-        __cfg_push_raw_str(mut self.buf, name)
-        self.buf.push(93 as u8)
-        self.buf.push(10 as u8)
-    }
-    fn array_table(mut self, name: str) {
-        self.buf.push(91 as u8); self.buf.push(91 as u8)
-        __cfg_push_raw_str(mut self.buf, name)
-        self.buf.push(93 as u8); self.buf.push(93 as u8)
-        self.buf.push(10 as u8)
-    }
-    fn kv_str(mut self, key: str, val: str) {
-        __tl_b_push_key(mut self.buf, key)
-        __cfg_push_raw_str(mut self.buf, " = ")
-        __cfg_json_esc_push(mut self.buf, val.as_ptr(), str_len(val))
-        self.buf.push(10 as u8)
-    }
-    fn kv_i64(mut self, key: str, val: i64) {
-        __tl_b_push_key(mut self.buf, key)
-        __cfg_push_raw_str(mut self.buf, " = ")
-        __cfg_b_push_i64(mut self.buf, val)
-        self.buf.push(10 as u8)
-    }
-    fn kv_f64(mut self, key: str, val: f64) {
-        __tl_b_push_key(mut self.buf, key)
-        __cfg_push_raw_str(mut self.buf, " = ")
-        __cfg_b_push_f64(mut self.buf, val)
-        self.buf.push(10 as u8)
-    }
-    fn kv_bool(mut self, key: str, val: bool) {
-        __tl_b_push_key(mut self.buf, key)
-        __cfg_push_raw_str(mut self.buf, if val { " = true\n" } else { " = false\n" })
-    }
-    fn kv_i64_array(mut self, key: str, vals: Vec<i64>) {
-        __tl_b_push_key(mut self.buf, key)
-        __cfg_push_raw_str(mut self.buf, " = [")
-        var i: i64 = 0
-        while i < vals.len() {
-            if i > 0 { __cfg_push_raw_str(mut self.buf, ", ") }
-            __cfg_b_push_i64(mut self.buf, vals[i])
-            i = i + 1
-        }
-        __cfg_push_raw_str(mut self.buf, "]\n")
-    }
-    fn kv_str_array(mut self, key: str, vals: Vec<str>) {
-        __tl_b_push_key(mut self.buf, key)
-        __cfg_push_raw_str(mut self.buf, " = [")
-        var i: i64 = 0
-        while i < vals.len() {
-            if i > 0 { __cfg_push_raw_str(mut self.buf, ", ") }
-            __cfg_json_esc_push(mut self.buf, vals[i].as_ptr(), str_len(vals[i]))
-            i = i + 1
-        }
-        __cfg_push_raw_str(mut self.buf, "]\n")
-    }
-    fn finish(self) -> str {
-        __cfg_str_from_slice(self.buf.as_ptr(), 0, self.buf.len())
-    }
+    __cfg_push_raw_str(mut self.buf, "]\n")
+  }
+  fn finish(self) -> str {
+    __cfg_str_from_slice(self.buf.as_ptr(), 0, self.buf.len())
+  }
 }
 fn std_toml__builder() -> TomlBuilder {
-    TomlBuilder { buf: Vec<u8>::with_capacity(256) }
+  TomlBuilder { buf: Vec<u8>::with_capacity(256) }
 }
 fn std_toml__parse_bytes(data: Slice<u8>) -> TomlDoc {
-    __tl_parse_raw_slice(data, Vec<u8>::new())
+  __tl_parse_raw_slice(data, Vec<u8>::new())
 }
 fn std_toml__parse_file(path: str) -> TomlDoc with fs.Read {
-    __tl_parse_raw_slice(__rt_empty_u8_slice(), fs_mmap_ro_u8(path))
+  __tl_parse_raw_slice(__rt_empty_u8_slice(), fs_mmap_ro_u8(path))
 }
 fn std_toml__parse(s: str) -> TomlDoc {
-    __tl_parse_raw_slice(__rt_empty_u8_slice(), __rt_str_to_u8_vec(s))
+  __tl_parse_raw_slice(__rt_empty_u8_slice(), __rt_str_to_u8_vec(s))
 }
 fn std_toml__validate(s: str) -> bool {
-    let doc = std_toml__parse(s)
-    doc.is_valid()
+  let doc = std_toml__parse(s)
+  doc.is_valid()
 }
 fn std_toml__to_json(s: str) -> str {
-    let doc = std_toml__parse(s)
-    doc.to_json()
+  let doc = std_toml__parse(s)
+  doc.to_json()
 }

@@ -47,6 +47,120 @@ fn find_linux_lld() -> Ptr<u8> with ffi {
     if rt.file_exists("/usr/bin/ld.lld-19".as_ptr()) { return "/usr/bin/ld.lld-19".as_ptr() }
     Ptr<u8>::null()
 }
+fn ensure_linux_nolibc_obj(arch_id: i64, mut out_path: RtByteBuf) -> i64 with ffi {
+    var hbuf = rt.buf_new(32)
+    let st4 = MutPtr<u64>::cast(hbuf.data)
+    hash_compiler_fingerprint(st4, 900 + arch_id)
+    var hex = rt.buf_new(72)
+    rt.buf_push_hash256_hex(mut hex, st4.as_const())
+    rt.buf_free(mut hbuf)
+    build_cache_path(if arch_id == 0 { "nolibc_a_" } else { "nolibc_x_" }, hex, ".o", mut out_path)
+    rt.buf_free(mut hex)
+    if rt.file_exists(out_path.data.as_const()) { return 0 }
+    var ob = rt.buf_new(8192)
+    let rc = llvm_c.compile_linux_nolibc_obj(arch_id, mut ob)
+    if rc == 0 {
+        if rt.write_file_atomic(out_path.data.as_const(), ob.data.as_const(), ob.len, false) < 0 {
+            rt.buf_free(mut ob)
+            return 1
+        }
+    }
+    rt.buf_free(mut ob)
+    rc
+}
+fn nolibc_has_sym(pool: tok.StrPool, csym: i64) -> bool with ffi {
+    let n = tok.str_len(pool, csym)
+    let p = tok.str_ptr(pool, csym)
+    if n >= 5 && ((p.read(0) as i64) & 255) == 95 && ((p.read(1) as i64) & 255) == 95
+        && ((p.read(2) as i64) & 255) == 122 && ((p.read(3) as i64) & 255) == 108
+        && ((p.read(4) as i64) & 255) == 95 { return true }
+    if n >= 5 && ((p.read(0) as i64) & 255) == 108 && ((p.read(1) as i64) & 255) == 108
+        && ((p.read(2) as i64) & 255) == 118 && ((p.read(3) as i64) & 255) == 109
+        && ((p.read(4) as i64) & 255) == 46 { return true }
+    tok.str_eq_cstr(pool, csym, "malloc".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "realloc".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "calloc".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "free".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "posix_memalign".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "aligned_alloc".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "memcpy".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "memset".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "memcmp".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "bcmp".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "memmove".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "strlen".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "write".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "read".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "open".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "creat".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "lseek".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "mmap".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "munmap".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "madvise".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "close".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "access".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "unlink".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "strtod".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "snprintf".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "exit".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "uname".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "clock_gettime".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "pthread_self".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "pthread_create".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "pthread_join".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "sqrt".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "sin".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "cos".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "exp".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "fma".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "sqrtf".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "expf".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "logf".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "fmaf".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "socket".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "setsockopt".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "bind".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "listen".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "getsockname".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "accept".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "connect".as_ptr())
+}
+fn nolibc_is_stub_sym(pool: tok.StrPool, csym: i64) -> bool with ffi {
+    tok.str_eq_cstr(pool, csym, "snprintf".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "sin".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "cos".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "exp".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "expf".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "logf".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "socket".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "setsockopt".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "bind".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "listen".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "getsockname".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "accept".as_ptr())
+        || tok.str_eq_cstr(pool, csym, "connect".as_ptr())
+}
+fn nolibc_supports_ast(a: ast.Ast) -> bool with ffi {
+    if a.target_os != 1 || a.is_lib != 0 || a.uses_std_rt != 0 || a.needs_metal != 0 || a.link_libs.len != 0 {
+        return false
+    }
+    var i: i64 = 0
+    while i < a.ex_csym.len {
+        if !nolibc_has_sym(a.pool, rt.ibuf_get(a.ex_csym, i)) { return false }
+        i = i + 1
+    }
+    var ni: i64 = 0
+    while ni < a.nk.len {
+        if rt.ibuf_get(a.nk, ni) == ast.nk_call() && rt.ibuf_get(a.nd, ni) == ast.ck_extern() {
+            let exi = rt.ibuf_get(a.na, ni)
+            if exi >= 0 && exi < a.ex_csym.len && nolibc_is_stub_sym(a.pool, rt.ibuf_get(a.ex_csym, exi)) {
+                return false
+            }
+        }
+        ni = ni + 1
+    }
+    true
+}
 fn link_object_files_multi(
     a: ast.Ast,
     obj_ptrs: RtI64Buf,
@@ -56,6 +170,46 @@ fn link_object_files_multi(
         let cc_env = rt.getenv_cstr("CC".as_ptr())
         let has_cc_env = !cc_env.is_null() && rt.cstr_len(cc_env) > 0
         let lld_prog = if has_cc_env { Ptr<u8>::null() } else { find_linux_lld() }
+        if a.no_c_rt != 0 && a.is_lib == 0 {
+            var nolibc_path = rt.buf_new(180)
+            if ensure_linux_nolibc_obj(a.target_arch, mut nolibc_path) != 0 {
+                rt.buf_free(mut nolibc_path)
+                return 1
+            }
+            let cc_prog = if has_cc_env { cc_env } else { "/usr/bin/cc".as_ptr() }
+            let use_lld_nl = !lld_prog.is_null()
+            let prog_nl = if use_lld_nl { lld_prog } else { cc_prog }
+            var ab = rt.buf_new(256 + obj_ptrs.len * 8)
+            argv_push(mut ab, prog_nl)
+            if use_lld_nl {
+                argv_push(mut ab, "--gc-sections".as_ptr())
+                argv_push(mut ab, "-static".as_ptr())
+                argv_push(mut ab, "-s".as_ptr())
+                argv_push(mut ab, "-e".as_ptr())
+                argv_push(mut ab, "_start".as_ptr())
+                argv_push(mut ab, "-o".as_ptr())
+                argv_push(mut ab, out_path)
+            } else {
+                argv_push(mut ab, "-nostdlib".as_ptr())
+                argv_push(mut ab, "-static".as_ptr())
+                argv_push(mut ab, "-Wl,--gc-sections".as_ptr())
+                argv_push(mut ab, "-Wl,-e,_start".as_ptr())
+                argv_push(mut ab, "-s".as_ptr())
+                argv_push(mut ab, "-o".as_ptr())
+                argv_push(mut ab, out_path)
+            }
+            var oi_nl: i64 = 0
+            while oi_nl < obj_ptrs.len {
+                argv_push(mut ab, Ptr<u8>::from_addr(rt.ibuf_get(obj_ptrs, oi_nl) as u64))
+                oi_nl = oi_nl + 1
+            }
+            argv_push(mut ab, nolibc_path.data.as_const())
+            argv_push(mut ab, Ptr<u8>::null())
+            let rc_nl = rt.spawn_wait(prog_nl, Ptr<Ptr<u8> >::cast(ab.data.as_const()))
+            rt.buf_free(mut ab)
+            rt.buf_free(mut nolibc_path)
+            return rc_nl
+        }
         let mdir = if a.target_arch == 0 { "/usr/lib/aarch64-linux-gnu".as_ptr() } else { "/usr/lib/x86_64-linux-gnu".as_ptr() }
         let scrt1 = if a.target_arch == 0 { "/usr/lib/aarch64-linux-gnu/Scrt1.o".as_ptr() } else { "/usr/lib/x86_64-linux-gnu/Scrt1.o".as_ptr() }
         let crti = if a.target_arch == 0 { "/usr/lib/aarch64-linux-gnu/crti.o".as_ptr() } else { "/usr/lib/x86_64-linux-gnu/crti.o".as_ptr() }
@@ -274,7 +428,7 @@ fn is_env_no_cache() -> bool with ffi {
 }
 fn hash_compiler_fingerprint(st4: MutPtr<u64>, mode_tag: i64) with ffi {
     rt.hash256_init(st4)
-    let ver = "zeloc-v0.5.5-slice-jit-dfa".as_ptr()
+    let ver = "zeloc-v0.5.8-nolibc-slice".as_ptr()
     rt.hash256_update(st4, ver, rt.cstr_len(ver))
     rt.hash256_u64(st4, mode_tag as u64)
     var st_info = rt.buf_new(32)
@@ -518,7 +672,8 @@ fn dlopen_ast_link_libs(a: ast.Ast) with ffi {
     }
 }
 fn finish_frontend(input_path: Ptr<u8>, mut a: ast.Ast, is_wasm: bool, no_c_runtime: bool, contracts_only: bool) -> i64 with ffi {
-    if !is_wasm && !no_c_runtime && a.uses_std_rt == 0 {
+    a.no_c_rt = if no_c_runtime { 1 } else { 0 }
+    if !is_wasm && a.uses_std_rt == 0 {
         a.needs_std_runtime = 1
     }
     if a.needs_std_runtime != 0 {
@@ -675,6 +830,7 @@ fn compute_dev_api_hash(a: ast.Ast, cg_level: i64, pre_stats: RtI64Buf, mut out_
     hash_i64_val(st4, a.target_os)
     hash_i64_val(st4, a.target_arch)
     hash_i64_val(st4, a.is_lib)
+    hash_i64_val(st4, a.no_c_rt)
     hash_i64_val(st4, a.needs_std_runtime)
     hash_i64_val(st4, a.needs_metal)
     hash_i64_val(st4, a.mod_path.len)
@@ -1109,7 +1265,7 @@ fn run_single_test_file(
         }
         return 0
     }
-    let mode_tag = if is_dev { 20 } else { 23 }
+    let mode_tag = (if is_dev { 20 } else { 23 }) + (rt.host_os() * 2048) + (rt.host_arch() * 4096)
     let pipeline = if is_dev { "globaldce,default<O0>".as_ptr() } else { "globaldce,default<O3>".as_ptr() }
     let cg_level = if is_dev { 0 } else { 3 }
     var mkey_hex = rt.buf_new(72)
@@ -1119,26 +1275,36 @@ fn run_single_test_file(
     var cached_slices = rt.ibuf_new(8)
     var obj_loaded = false
     var ran_slices = false
+    var ran_tbin = false
+    var tbin_path = rt.buf_new(180)
     var slice_rc: i64 = 0
     if !no_cache {
         build_manifest_key_hex(path, mode_tag, mut mkey_hex)
         build_cache_path("man_t_", mkey_hex, ".txt", mut man_path)
-        if check_stat_manifest(man_path.data.as_const(), mut art_hex, true) {
-            var sl_path = rt.buf_new(160)
-            build_cache_path("sl_t_", art_hex, ".txt", mut sl_path)
-            if load_slice_list_file(sl_path.data.as_const(), mut cached_slices) {
+        if check_stat_manifest(man_path.data.as_const(), mut art_hex, false) {
+            build_cache_path("tbin_t_", art_hex, "", mut tbin_path)
+            if rt.file_exists(tbin_path.data.as_const()) {
                 obj_loaded = true
-                ran_slices = true
+                ran_tbin = true
             } else {
-                var cobj = rt.buf_new(160)
-                build_cache_path("obj_t_", art_hex, ".o", mut cobj)
-                if rt.file_exists(cobj.data.as_const()) {
-                    let rn = rt.read_file_into(cobj.data.as_const(), mut obj_buf)
-                    if rn > 0 { obj_loaded = true }
+                tbin_path.len = 0
+                let _ = check_stat_manifest(man_path.data.as_const(), mut art_hex, true)
+                var sl_path = rt.buf_new(160)
+                build_cache_path("sl_t_", art_hex, ".txt", mut sl_path)
+                if load_slice_list_file(sl_path.data.as_const(), mut cached_slices) {
+                    obj_loaded = true
+                    ran_slices = true
+                } else {
+                    var cobj = rt.buf_new(160)
+                    build_cache_path("obj_t_", art_hex, ".o", mut cobj)
+                    if rt.file_exists(cobj.data.as_const()) {
+                        let rn = rt.read_file_into(cobj.data.as_const(), mut obj_buf)
+                        if rn > 0 { obj_loaded = true }
+                    }
+                    rt.buf_free(mut cobj)
                 }
-                rt.buf_free(mut cobj)
+                rt.buf_free(mut sl_path)
             }
-            rt.buf_free(mut sl_path)
         }
     }
     if !obj_loaded {
@@ -1148,6 +1314,7 @@ fn run_single_test_file(
         if compile_frontend_buf(path, harness, mut a, is_dev) != 0 {
             ast.ast_free(mut a)
             free_ptr_ibuf(mut cached_slices)
+            rt.buf_free(mut tbin_path)
             rt.buf_free(mut harness)
             rt.buf_free(mut obj_buf)
             rt.buf_free(mut art_hex)
@@ -1163,6 +1330,7 @@ fn run_single_test_file(
         if rt.host_os() == 1 && a.needs_metal != 0 {
             ast.ast_free(mut a)
             free_ptr_ibuf(mut cached_slices)
+            rt.buf_free(mut tbin_path)
             rt.buf_free(mut obj_buf)
             rt.buf_free(mut art_hex)
             rt.buf_free(mut man_path)
@@ -1193,31 +1361,60 @@ fn run_single_test_file(
             let stats_ok = capture_mod_stats(a, entry_st_buf.data.as_const() as Ptr<i64>, has_entry_st, mut pre_stats)
             var all_obj_paths = rt.ibuf_new(a.mod_path.len + 1)
             var dummy_unlink = rt.ibuf_new(1)
-            let crc = compile_program_slices(a, is_dev, false, pipeline, cg_level, path, path, true, pre_stats, stats_ok, mut all_obj_paths, mut dummy_unlink)
+            let crc = compile_program_slices(a, is_dev, false, pipeline, cg_level, path, path, !has_entry_st, pre_stats, stats_ok, mut all_obj_paths, mut dummy_unlink)
             rt.ibuf_free(mut dummy_unlink)
             if crc != 0 {
                 slice_rc = 1
             } else {
+                var linked_tbin = false
                 if stats_ok && verify_mod_stats(a, pre_stats) {
                     art_hex.len = 0
                     compute_program_content_hash(a, mode_tag, src, true, mut art_hex)
-                    var sl_buf = rt.buf_new(all_obj_paths.len * 160)
-                    var si: i64 = 0
-                    while si < all_obj_paths.len {
-                        rt.buf_push_cstr(mut sl_buf, Ptr<u8>::from_addr(rt.ibuf_get(all_obj_paths, si) as u64))
-                        rt.buf_push_u8(mut sl_buf, 10 as u8)
-                        si = si + 1
+                    if rt.host_os() == 1 && !find_linux_lld().is_null() && nolibc_supports_ast(a) {
+                        a.no_c_rt = 1
+                        tbin_path.len = 0
+                        build_cache_path("tbin_t_", art_hex, "", mut tbin_path)
+                        if link_object_files_multi(a, all_obj_paths, tbin_path.data.as_const()) == 0 {
+                            write_stat_manifest(man_path.data.as_const(), art_hex, a, pre_stats)
+                            linked_tbin = true
+                        } else {
+                            let _ = rt.unlink_file(tbin_path.data.as_const())
+                        }
                     }
-                    var sl_path = rt.buf_new(160)
-                    build_cache_path("sl_t_", art_hex, ".txt", mut sl_path)
-                    let _ = rt.write_file_atomic(sl_path.data.as_const(), sl_buf.data.as_const(), sl_buf.len, false)
-                    rt.buf_free(mut sl_path)
-                    rt.buf_free(mut sl_buf)
-                    write_stat_manifest(man_path.data.as_const(), art_hex, a, pre_stats)
+                    if !linked_tbin {
+                        var sl_buf = rt.buf_new(all_obj_paths.len * 160)
+                        var si: i64 = 0
+                        while si < all_obj_paths.len {
+                            rt.buf_push_cstr(mut sl_buf, Ptr<u8>::from_addr(rt.ibuf_get(all_obj_paths, si) as u64))
+                            rt.buf_push_u8(mut sl_buf, 10 as u8)
+                            si = si + 1
+                        }
+                        var sl_path = rt.buf_new(160)
+                        build_cache_path("sl_t_", art_hex, ".txt", mut sl_path)
+                        let _ = rt.write_file_atomic(sl_path.data.as_const(), sl_buf.data.as_const(), sl_buf.len, false)
+                        rt.buf_free(mut sl_path)
+                        rt.buf_free(mut sl_buf)
+                        write_stat_manifest(man_path.data.as_const(), art_hex, a, pre_stats)
+                    }
                 }
-                dlopen_ast_link_libs(a)
-                let jrc = jit_exec_slice_paths(all_obj_paths, path)
-                slice_rc = if jrc < 0 { 1 } else { jrc }
+                if linked_tbin {
+                    var tb_argv = rt.buf_new(32)
+                    argv_push(mut tb_argv, path)
+                    argv_push(mut tb_argv, Ptr<u8>::null())
+                    let trc = rt.spawn_wait(tbin_path.data.as_const(), Ptr<Ptr<u8> >::cast(tb_argv.data.as_const()))
+                    rt.buf_free(mut tb_argv)
+                    if trc < 0 {
+                        dlopen_ast_link_libs(a)
+                        let jrc = jit_exec_slice_paths(all_obj_paths, path)
+                        slice_rc = if jrc < 0 { 1 } else { jrc }
+                    } else {
+                        slice_rc = trc
+                    }
+                } else {
+                    dlopen_ast_link_libs(a)
+                    let jrc = jit_exec_slice_paths(all_obj_paths, path)
+                    slice_rc = if jrc < 0 { 1 } else { jrc }
+                }
             }
             rt.ibuf_free(mut pre_stats)
             free_ptr_ibuf(mut all_obj_paths)
@@ -1230,6 +1427,7 @@ fn run_single_test_file(
                 rt.ibuf_free(mut pre_stats)
                 ast.ast_free(mut a)
                 free_ptr_ibuf(mut cached_slices)
+                rt.buf_free(mut tbin_path)
                 rt.buf_free(mut entry_st_buf)
                 rt.buf_free(mut obj_buf)
                 rt.buf_free(mut art_hex)
@@ -1263,12 +1461,21 @@ fn run_single_test_file(
         rt.buf_push_u8(mut summary, 10 as u8)
         rt.write_stdout(summary.data.as_const(), summary.len)
         rt.buf_free(mut summary)
-        if ran_slices {
+        if ran_tbin {
+            var tb_argv = rt.buf_new(32)
+            argv_push(mut tb_argv, path)
+            argv_push(mut tb_argv, Ptr<u8>::null())
+            let trc = rt.spawn_wait(tbin_path.data.as_const(), Ptr<Ptr<u8> >::cast(tb_argv.data.as_const()))
+            rt.buf_free(mut tb_argv)
+            slice_rc = if trc < 0 { 1 } else { trc }
+            ran_slices = true
+        } else if ran_slices {
             let jrc = jit_exec_slice_paths(cached_slices, path)
             slice_rc = if jrc < 0 { 1 } else { jrc }
         }
     }
     free_ptr_ibuf(mut cached_slices)
+    rt.buf_free(mut tbin_path)
     rt.buf_free(mut entry_st_buf)
     rt.ibuf_free(mut starts)
     rt.ibuf_free(mut lens)
@@ -1365,7 +1572,7 @@ fn main() -> i64 with ffi {
     }
     let cmd = rt.argv_cstr(1)
     if cstr_eq(cmd, "--version".as_ptr()) || cstr_eq(cmd, "-V".as_ptr()) {
-        rt.println_s("zeloc 0.5.7 (stage2 pure-zelo 5-ring clean-arch, cabi-lib, zelo-toml, lsp-3.17, linux-x64-arm64, std-spatial-2d, arm64-map-jit, lazy-dfa-regex, strict-ieee754-simd, metal4-q8_1-msl, octagon-dbm, llvm-22, wasm32)")
+        rt.println_s("zeloc 0.5.8 (stage2 pure-zelo 5-ring clean-arch, nolibc-static, cabi-lib, zelo-toml, lsp-3.17, linux-x64-arm64, std-spatial-2d, arm64-map-jit, lazy-dfa-regex, strict-ieee754-simd, metal4-q8_1-msl, octagon-dbm, llvm-22, wasm32)")
         return 0
     }
     if cstr_eq(cmd, "arch".as_ptr()) {
@@ -1586,6 +1793,7 @@ fn main() -> i64 with ffi {
         var no_cache = is_env_no_cache()
         var single_tu = false
         var emit_obj = false
+        var emit_nolibc_obj = false
         var req_os: i64 = rt.host_os()
         var req_arch: i64 = rt.host_arch()
         var backend_mode: i64 = 0
@@ -1627,6 +1835,7 @@ fn main() -> i64 with ffi {
             if cstr_eq(arg, "--lib".as_ptr()) { is_lib = true; i = i + 1; continue }
             if cstr_eq(arg, "--no-cache".as_ptr()) { no_cache = true; i = i + 1; continue }
             if cstr_eq(arg, "--emit-obj".as_ptr()) { emit_obj = true; i = i + 1; continue }
+            if cstr_eq(arg, "--emit-nolibc-obj".as_ptr()) { emit_nolibc_obj = true; i = i + 1; continue }
             if cstr_eq(arg, "--emit-header".as_ptr()) && i + 1 < argc {
                 emit_header_path = rt.argv_cstr(i + 1)
                 i = i + 2
@@ -1692,7 +1901,7 @@ fn main() -> i64 with ffi {
                 tools.tool_ensure_parent_dir(emit_csharp_path)
             }
         }
-        if input_path.is_null() {
+        if input_path.is_null() && !emit_nolibc_obj {
             tools.tool_manifest_free(mut man)
             rt.buf_free(mut prog_args)
             print_usage()
@@ -1703,6 +1912,19 @@ fn main() -> i64 with ffi {
             rt.buf_free(mut prog_args)
             rt.println_s("zeloc: missing -o <out_bin>")
             return 1
+        }
+        if emit_nolibc_obj {
+            var nl_buf = rt.buf_new(8192)
+            let crc = llvm_c.compile_linux_nolibc_obj(req_arch, mut nl_buf)
+            var wrc: i64 = -1
+            if crc == 0 {
+                wrc = rt.write_file(out_path, nl_buf.data.as_const(), nl_buf.len)
+            }
+            rt.buf_free(mut nl_buf)
+            tools.tool_manifest_free(mut man)
+            rt.buf_free(mut prog_args)
+            if crc != 0 || wrc < 0 { return 1 }
+            return 0
         }
         if is_lib {
             single_tu = true

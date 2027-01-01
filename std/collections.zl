@@ -1,238 +1,249 @@
 struct BinaryHeap<T> {
-    data: Vec<T>,
-    size: i64,
+  data: Vec<T>,
+  size: i64,
 }
 impl<T: Ord> BinaryHeap<T> {
-    fn len(self) -> i64 {
-        self.size
+  fn len(self) -> i64 {
+    self.size
+  }
+  fn is_empty(self) -> bool {
+    self.size <= 0
+  }
+  fn clear(mut self) {
+    self.size = 0
+  }
+  fn push(mut self, val: T) {
+    var idx = self.size
+    if idx < self.data.len() {
+      self.data[idx] = val
+    } else {
+      self.data.push(val)
     }
-    fn is_empty(self) -> bool {
-        self.size <= 0
+    self.size = idx + 1
+    while idx > 0 {
+      let parent = (idx - 1) >> 2
+      let pv = self.data[parent]
+      if Ord::cmp(val, pv) <= 0 {
+        break
+      }
+      self.data[idx] = pv
+      idx = parent
     }
-    fn clear(mut self) {
-        self.size = 0
+    self.data[idx] = val
+  }
+  fn peek(self) -> Option<T> {
+    if self.size <= 0 {
+      return None
     }
-    fn push(mut self, val: T) {
-        var idx = self.size
-        if idx < self.data.len() {
-            self.data[idx] = val
-        } else {
-            self.data.push(val)
-        }
-        self.size = idx + 1
-        while idx > 0 {
-            let parent = (idx - 1) >> 2
-            let pv = self.data[parent]
-            if Ord::cmp(val, pv) <= 0 {
-                break
-            }
-            self.data[idx] = pv
-            idx = parent
-        }
-        self.data[idx] = val
+    Some(self.data[0])
+  }
+  fn __sift_pop(mut self, new_len: i64) {
+    let last = self.data[new_len]
+    var idx: i64 = 0
+    let full_limit = (new_len - 1) >> 2
+    while idx < full_limit {
+      let c0 = (idx << 2) + 1
+      let gc = (c0 << 2) + 1
+      if gc < new_len {
+        __rt_prefetch_vec(self.data, gc)
+        __rt_prefetch_vec(self.data, gc + 8)
+      }
+      let v0 = self.data[c0]
+      let v1 = self.data[c0 + 1]
+      let v2 = self.data[c0 + 2]
+      let v3 = self.data[c0 + 3]
+      let g10 = Ord::cmp(v1, v0) > 0
+      let b01 = if g10 { c0 + 1 } else { c0 }
+      let m01 = if g10 { v1 } else { v0 }
+      let g32 = Ord::cmp(v3, v2) > 0
+      let b23 = if g32 { c0 + 3 } else { c0 + 2 }
+      let m23 = if g32 { v3 } else { v2 }
+      let g23 = Ord::cmp(m23, m01) > 0
+      let best = if g23 { b23 } else { b01 }
+      let best_v = if g23 { m23 } else { m01 }
+      self.data[idx] = best_v
+      idx = best
     }
-    fn peek(self) -> Option<T> {
-        if self.size <= 0 {
-            return None
+    let c0 = (idx << 2) + 1
+    if c0 < new_len {
+      var best = c0
+      var best_v = self.data[c0]
+      let c1 = c0 + 1
+      if c1 < new_len {
+        let v1 = self.data[c1]
+        if Ord::cmp(v1, best_v) > 0 { best = c1; best_v = v1 }
+        let c2 = c0 + 2
+        if c2 < new_len {
+          let v2 = self.data[c2]
+          if Ord::cmp(v2, best_v) > 0 { best = c2; best_v = v2 }
         }
-        Some(self.data[0])
+      }
+      self.data[idx] = best_v
+      idx = best
     }
-    fn __sift_pop(mut self, new_len: i64) {
-        let last = self.data[new_len]
-        var idx: i64 = 0
-        let full_limit = (new_len - 1) >> 2
-        while idx < full_limit {
-            let c0 = (idx << 2) + 1
-            let gc = (c0 << 2) + 1
-            if gc < new_len {
-                __rt_prefetch_vec(self.data, gc)
-                __rt_prefetch_vec(self.data, gc + 8)
-            }
-            let v0 = self.data[c0]
-            let v1 = self.data[c0 + 1]
-            let v2 = self.data[c0 + 2]
-            let v3 = self.data[c0 + 3]
-            let g10 = Ord::cmp(v1, v0) > 0
-            let b01 = if g10 { c0 + 1 } else { c0 }
-            let m01 = if g10 { v1 } else { v0 }
-            let g32 = Ord::cmp(v3, v2) > 0
-            let b23 = if g32 { c0 + 3 } else { c0 + 2 }
-            let m23 = if g32 { v3 } else { v2 }
-            let g23 = Ord::cmp(m23, m01) > 0
-            let best = if g23 { b23 } else { b01 }
-            let best_v = if g23 { m23 } else { m01 }
-            self.data[idx] = best_v
-            idx = best
-        }
-        let c0 = (idx << 2) + 1
-        if c0 < new_len {
-            var best = c0
-            var best_v = self.data[c0]
-            let c1 = c0 + 1
-            if c1 < new_len {
-                let v1 = self.data[c1]
-                if Ord::cmp(v1, best_v) > 0 { best = c1; best_v = v1 }
-                let c2 = c0 + 2
-                if c2 < new_len {
-                    let v2 = self.data[c2]
-                    if Ord::cmp(v2, best_v) > 0 { best = c2; best_v = v2 }
-                }
-            }
-            self.data[idx] = best_v
-            idx = best
-        }
-        while idx > 0 {
-            let parent = (idx - 1) >> 2
-            let pv = self.data[parent]
-            if Ord::cmp(last, pv) <= 0 {
-                break
-            }
-            self.data[idx] = pv
-            idx = parent
-        }
-        self.data[idx] = last
+    while idx > 0 {
+      let parent = (idx - 1) >> 2
+      let pv = self.data[parent]
+      if Ord::cmp(last, pv) <= 0 {
+        break
+      }
+      self.data[idx] = pv
+      idx = parent
     }
-    fn pop_or(mut self, default_val: T) -> T {
-        let dlen = self.data.len()
-        if self.size <= 0 || self.size > dlen {
-            return default_val
-        }
-        let top = self.data[0]
-        let new_len = self.size - 1
-        self.size = new_len
-        if new_len > 0 { self.__sift_pop(new_len) }
-        top
+    self.data[idx] = last
+  }
+  fn pop_or(mut self, default_val: T) -> T {
+    let dlen = self.data.len()
+    if self.size <= 0 || self.size > dlen {
+      return default_val
     }
-    fn pop(mut self) -> Option<T> {
-        let dlen = self.data.len()
-        if self.size <= 0 || self.size > dlen {
-            return None
-        }
-        let top = self.data[0]
-        let new_len = self.size - 1
-        self.size = new_len
-        if new_len > 0 { self.__sift_pop(new_len) }
-        Some(top)
+    let top = self.data[0]
+    let new_len = self.size - 1
+    self.size = new_len
+    if new_len > 0 { self.__sift_pop(new_len) }
+    top
+  }
+  fn pop(mut self) -> Option<T> {
+    let dlen = self.data.len()
+    if self.size <= 0 || self.size > dlen {
+      return None
     }
+    let top = self.data[0]
+    let new_len = self.size - 1
+    self.size = new_len
+    if new_len > 0 { self.__sift_pop(new_len) }
+    Some(top)
+  }
 }
 fn std_collections__heap_new<T: Ord>() -> BinaryHeap<T> {
-    BinaryHeap<T> { data: Vec<T>::new(), size: 0 }
+  BinaryHeap<T> { data: Vec<T>::new(), size: 0 }
 }
 fn std_collections__heap_with_capacity<T: Ord>(cap: i64) -> BinaryHeap<T> {
-    BinaryHeap<T> { data: Vec<T>::with_capacity(cap), size: 0 }
+  BinaryHeap<T> { data: Vec<T>::with_capacity(cap), size: 0 }
 }
 fn std_collections__sum_i64(arr: Vec<i64>) -> i64 {
-    var acc: i64 = 0
-    for i in 0..arr.len() { acc += arr[i] }
-    acc
+  var acc: i64 = 0
+  for i in 0..arr.len() { acc += arr[i] }
+  acc
 }
 fn std_collections__max_i64(arr: Vec<i64>) -> i64 {
-    if arr.len() <= 0 { return 0 }
-    var best = arr[0]
-    for i in 1..arr.len() {
-        if arr[i] > best { best = arr[i] }
-    }
-    best
+  if arr.len() <= 0 { return 0 }
+  var best = arr[0]
+  for i in 1..arr.len() {
+    if arr[i] > best { best = arr[i] }
+  }
+  best
 }
 fn std_collections__min_i64(arr: Vec<i64>) -> i64 {
-    if arr.len() <= 0 { return 0 }
-    var best = arr[0]
-    for i in 1..arr.len() {
-        if arr[i] < best { best = arr[i] }
-    }
-    best
+  if arr.len() <= 0 { return 0 }
+  var best = arr[0]
+  for i in 1..arr.len() {
+    if arr[i] < best { best = arr[i] }
+  }
+  best
 }
 fn std_collections__sum_f64(arr: Vec<f64>) -> f64 {
-    var acc: f64 = 0.0
-    for i in 0..arr.len() { acc += arr[i] }
-    acc
+  var acc: f64 = 0.0
+  for i in 0..arr.len() { acc += arr[i] }
+  acc
 }
 struct LruCache {
-    pos: Map<i64, i64>,
-    keys: Vec<i64>,
-    vals: Vec<i64>,
-    prev: Vec<i64>,
-    next: Vec<i64>,
-    head: i64,
-    tail: i64,
-    free_head: i64,
-    used: i64,
-    cap: i64,
+  pos: Map<i64, i64>,
+  keys: Vec<i64>,
+  vals: Vec<i64>,
+  prev: Vec<i64>,
+  next: Vec<i64>,
+  head: i64,
+  tail: i64,
+  free_head: i64,
+  used: i64,
+  cap: i64,
+  miss_key: i64,
+  has_miss: bool,
 }
 fn std_collections__lru_new(cap: i64) -> LruCache {
-    let c = if cap > 0 { cap } else { 1 }
-    let mcap = if c * 2 > 16 { c * 2 } else { 16 }
-    LruCache {
-        pos: Map<i64, i64>::with_capacity(mcap),
-        keys: Vec<i64>::zeroed(c),
-        vals: Vec<i64>::zeroed(c),
-        prev: Vec<i64>::zeroed(c),
-        next: Vec<i64>::zeroed(c),
-        head: -1,
-        tail: -1,
-        free_head: -1,
-        used: 0,
-        cap: c,
-    }
+  let c = if cap > 0 { cap } else { 1 }
+  let mcap = if c * 4 > 32 { c * 4 } else { 32 }
+  LruCache {
+    pos: Map<i64, i64>::with_capacity(mcap),
+    keys: Vec<i64>::zeroed(c),
+    vals: Vec<i64>::zeroed(c),
+    prev: Vec<i64>::zeroed(c),
+    next: Vec<i64>::zeroed(c),
+    head: -1,
+    tail: -1,
+    free_head: -1,
+    used: 0,
+    cap: c,
+    miss_key: 0,
+    has_miss: false,
+  }
 }
 impl LruCache {
-    fn len(self) -> i64 { self.pos.len() }
-    fn __move_to_tail(mut self, idx: i64) {
-        if idx == self.tail { return }
-        let pr = self.prev[idx]
-        let nx = self.next[idx]
-        if pr >= 0 { self.next[pr] = nx } else { self.head = nx }
-        if nx >= 0 { self.prev[nx] = pr }
-        self.prev[idx] = self.tail
-        self.next[idx] = -1
-        if self.tail >= 0 { self.next[self.tail] = idx }
-        self.tail = idx
+  fn len(self) -> i64 { self.pos.len() }
+  fn __move_to_tail(mut self, idx: i64) {
+    if idx == self.tail { return }
+    let pr = self.prev[idx]
+    let nx = self.next[idx]
+    if pr >= 0 { self.next[pr] = nx } else { self.head = nx }
+    if nx >= 0 { self.prev[nx] = pr }
+    self.prev[idx] = self.tail
+    self.next[idx] = -1
+    if self.tail >= 0 { self.next[self.tail] = idx }
+    self.tail = idx
+  }
+  fn get_or(mut self, key: i64, def: i64) -> i64 {
+    let idx = self.pos.get_or(key, -1)
+    if idx < 0 {
+      self.has_miss = true
+      self.miss_key = key
+      return def
     }
-    fn get_or(mut self, key: i64, def: i64) -> i64 {
-        let idx = self.pos.get_or(key, -1)
-        if idx < 0 { return def }
-        self.__move_to_tail(idx)
-        self.vals[idx]
+    self.has_miss = false
+    self.__move_to_tail(idx)
+    self.vals[idx]
+  }
+  fn put(mut self, key: i64, val: i64) {
+    let idx = if self.has_miss && self.miss_key == key { -1 } else { self.pos.get_or(key, -1) }
+    self.has_miss = false
+    if idx >= 0 {
+      self.vals[idx] = val
+      self.__move_to_tail(idx)
+      return
     }
-    fn put(mut self, key: i64, val: i64) {
-        let idx = self.pos.get_or(key, -1)
-        if idx >= 0 {
-            self.vals[idx] = val
-            self.__move_to_tail(idx)
-            return
-        }
-        var slot: i64 = 0
-        if self.free_head >= 0 {
-            slot = self.free_head
-            self.free_head = self.next[slot]
-        } else if self.used < self.cap {
-            slot = self.used
-            self.used = self.used + 1
-        } else {
-            slot = self.head
-            let _ = self.pos.remove(self.keys[slot])
-            let nh = self.next[slot]
-            self.head = nh
-            if nh >= 0 { self.prev[nh] = -1 } else { self.tail = -1 }
-        }
-        self.keys[slot] = key
-        self.vals[slot] = val
-        self.pos.insert(key, slot)
-        self.prev[slot] = self.tail
-        self.next[slot] = -1
-        if self.tail >= 0 { self.next[self.tail] = slot } else { self.head = slot }
-        self.tail = slot
+    var slot: i64 = 0
+    if self.free_head >= 0 {
+      slot = self.free_head
+      self.free_head = self.next[slot]
+    } else if self.used < self.cap {
+      slot = self.used
+      self.used = self.used + 1
+    } else {
+      slot = self.head
+      let _ = self.pos.remove(self.keys[slot])
+      let nh = self.next[slot]
+      self.head = nh
+      if nh >= 0 { self.prev[nh] = -1 } else { self.tail = -1 }
     }
-    fn remove(mut self, key: i64) -> bool {
-        let idx = self.pos.get_or(key, -1)
-        if idx < 0 { return false }
-        let _ = self.pos.remove(key)
-        let pr = self.prev[idx]
-        let nx = self.next[idx]
-        if pr >= 0 { self.next[pr] = nx } else { self.head = nx }
-        if nx >= 0 { self.prev[nx] = pr } else { self.tail = pr }
-        self.next[idx] = self.free_head
-        self.free_head = idx
-        true
-    }
+    self.keys[slot] = key
+    self.vals[slot] = val
+    self.pos.insert(key, slot)
+    self.prev[slot] = self.tail
+    self.next[slot] = -1
+    if self.tail >= 0 { self.next[self.tail] = slot } else { self.head = slot }
+    self.tail = slot
+  }
+  fn remove(mut self, key: i64) -> bool {
+    self.has_miss = false
+    let idx = self.pos.get_or(key, -1)
+    if idx < 0 { return false }
+    let _ = self.pos.remove(key)
+    let pr = self.prev[idx]
+    let nx = self.next[idx]
+    if pr >= 0 { self.next[pr] = nx } else { self.head = nx }
+    if nx >= 0 { self.prev[nx] = pr } else { self.tail = pr }
+    self.next[idx] = self.free_head
+    self.free_head = idx
+    true
+  }
 }

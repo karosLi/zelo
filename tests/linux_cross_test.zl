@@ -77,8 +77,11 @@ fn run_emit_obj(target: Ptr<u8>, out_path: Ptr<u8>) -> i64 {
   let sp = lc_spawn(pid_p, p_zeloc, Ptr<u8>::null(), Ptr<u8>::null(), argv.as_const(), lc_envp())
   var rc: i64 = -1
   if sp == (0 as i32) {
-    let _ = lc_waitpid(pid_p.read(0), st_p, 0 as i32)
-    rc = ((st_p.read(0) as i64) >> 8) & 255
+    let wr = lc_waitpid(pid_p.read(0), st_p, 0 as i32)
+    let st = st_p.read(0) as i64
+    if wr >= (0 as i32) && (st & 127) == 0 {
+      rc = (st >> 8) & 255
+    }
   }
   __zl_c_free(pid_raw)
   __zl_c_free(argv_raw)
@@ -94,4 +97,45 @@ fn test_linux_x64_and_arm64_elf64_emit() {
   lc_remove("/tmp/zl_cross_src.zl".as_ptr())
   lc_remove("/tmp/zl_cross_x64.o".as_ptr())
   lc_remove("/tmp/zl_cross_arm64.o".as_ptr())
+}
+@trusted_rt
+fn run_emit_nolibc_obj(target: Ptr<u8>, out_path: Ptr<u8>) -> i64 {
+  let argv_raw = __zl_c_malloc(88 as u64)
+  let argv = MutPtr<Ptr<u8> >::cast(argv_raw)
+  let p_zeloc = "./build/zeloc".as_ptr()
+  argv.write(0, p_zeloc)
+  argv.write(1, "build".as_ptr())
+  argv.write(2, "--release".as_ptr())
+  argv.write(3, "--no-cache".as_ptr())
+  argv.write(4, "--emit-nolibc-obj".as_ptr())
+  argv.write(5, "--target".as_ptr())
+  argv.write(6, target)
+  argv.write(7, "-o".as_ptr())
+  argv.write(8, out_path)
+  argv.write(9, Ptr<u8>::null())
+  let pid_raw = __zl_c_malloc(8 as u64)
+  let pid_p = MutPtr<i32>::cast(pid_raw)
+  let st_p = pid_p.offset(1)
+  pid_p.write(0, 0 as i32)
+  st_p.write(0, 0 as i32)
+  let sp = lc_spawn(pid_p, p_zeloc, Ptr<u8>::null(), Ptr<u8>::null(), argv.as_const(), lc_envp())
+  var rc: i64 = -1
+  if sp == (0 as i32) {
+    let wr = lc_waitpid(pid_p.read(0), st_p, 0 as i32)
+    let st = st_p.read(0) as i64
+    if wr >= (0 as i32) && (st & 127) == 0 {
+      rc = (st >> 8) & 255
+    }
+  }
+  __zl_c_free(pid_raw)
+  __zl_c_free(argv_raw)
+  rc
+}
+fn test_linux_nolibc_elf64_emit() {
+  assert(run_emit_nolibc_obj("linux-x64".as_ptr(), "/tmp/zl_nolibc_x64.o".as_ptr()) == 0)
+  assert(run_emit_nolibc_obj("linux-arm64".as_ptr(), "/tmp/zl_nolibc_arm64.o".as_ptr()) == 0)
+  assert(check_elf64_obj("/tmp/zl_nolibc_x64.o".as_ptr(), 62))
+  assert(check_elf64_obj("/tmp/zl_nolibc_arm64.o".as_ptr(), 183))
+  lc_remove("/tmp/zl_nolibc_x64.o".as_ptr())
+  lc_remove("/tmp/zl_nolibc_arm64.o".as_ptr())
 }

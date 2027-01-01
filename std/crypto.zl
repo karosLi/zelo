@@ -1,316 +1,316 @@
 @trusted_rt
 fn __zl_rotr32(x: i64, n: i64) -> i64 {
-    let u = x & 0xffffffff
-    ((u >> n) | ((u << (32 - n)) & 0xffffffff)) & 0xffffffff
+  let u = x & 0xffffffff
+  ((u >> n) | ((u << (32 - n)) & 0xffffffff)) & 0xffffffff
 }
 @trusted_rt
 fn __zl_sha256_k(t: i64) -> i64 {
-    if t < 16 {
-        if t == 0 { return 0x428a2f98 }
-        if t == 1 { return 0x71374491 }
-        if t == 2 { return 0xb5c0fbcf }
-        if t == 3 { return 0xe9b5dba5 }
-        if t == 4 { return 0x3956c25b }
-        if t == 5 { return 0x59f111f1 }
-        if t == 6 { return 0x923f82a4 }
-        if t == 7 { return 0xab1c5ed5 }
-        if t == 8 { return 0xd807aa98 }
-        if t == 9 { return 0x12835b01 }
-        if t == 10 { return 0x243185be }
-        if t == 11 { return 0x550c7dc3 }
-        if t == 12 { return 0x72be5d74 }
-        if t == 13 { return 0x80deb1fe }
-        if t == 14 { return 0x9bdc06a7 }
-        return 0xc19bf174
-    }
-    if t < 32 {
-        if t == 16 { return 0xe49b69c1 }
-        if t == 17 { return 0xefbe4786 }
-        if t == 18 { return 0x0fc19dc6 }
-        if t == 19 { return 0x240ca1cc }
-        if t == 20 { return 0x2de92c6f }
-        if t == 21 { return 0x4a7484aa }
-        if t == 22 { return 0x5cb0a9dc }
-        if t == 23 { return 0x76f988da }
-        if t == 24 { return 0x983e5152 }
-        if t == 25 { return 0xa831c66d }
-        if t == 26 { return 0xb00327c8 }
-        if t == 27 { return 0xbf597fc7 }
-        if t == 28 { return 0xc6e00bf3 }
-        if t == 29 { return 0xd5a79147 }
-        if t == 30 { return 0x06ca6351 }
-        return 0x14292967
-    }
-    if t < 48 {
-        if t == 32 { return 0x27b70a85 }
-        if t == 33 { return 0x2e1b2138 }
-        if t == 34 { return 0x4d2c6dfc }
-        if t == 35 { return 0x53380d13 }
-        if t == 36 { return 0x650a7354 }
-        if t == 37 { return 0x766a0abb }
-        if t == 38 { return 0x81c2c92e }
-        if t == 39 { return 0x92722c85 }
-        if t == 40 { return 0xa2bfe8a1 }
-        if t == 41 { return 0xa81a664b }
-        if t == 42 { return 0xc24b8b70 }
-        if t == 43 { return 0xc76c51a3 }
-        if t == 44 { return 0xd192e819 }
-        if t == 45 { return 0xd6990624 }
-        if t == 46 { return 0xf40e3585 }
-        return 0x106aa070
-    }
-    if t == 48 { return 0x19a4c116 }
-    if t == 49 { return 0x1e376c08 }
-    if t == 50 { return 0x2748774c }
-    if t == 51 { return 0x34b0bcb5 }
-    if t == 52 { return 0x391c0cb3 }
-    if t == 53 { return 0x4ed8aa4a }
-    if t == 54 { return 0x5b9cca4f }
-    if t == 55 { return 0x682e6ff3 }
-    if t == 56 { return 0x748f82ee }
-    if t == 57 { return 0x78a5636f }
-    if t == 58 { return 0x84c87814 }
-    if t == 59 { return 0x8cc70208 }
-    if t == 60 { return 0x90befffa }
-    if t == 61 { return 0xa4506ceb }
-    if t == 62 { return 0xbef9a3f7 }
-    0xc67178f2
+  if t < 16 {
+    if t == 0 { return 0x428a2f98 }
+    if t == 1 { return 0x71374491 }
+    if t == 2 { return 0xb5c0fbcf }
+    if t == 3 { return 0xe9b5dba5 }
+    if t == 4 { return 0x3956c25b }
+    if t == 5 { return 0x59f111f1 }
+    if t == 6 { return 0x923f82a4 }
+    if t == 7 { return 0xab1c5ed5 }
+    if t == 8 { return 0xd807aa98 }
+    if t == 9 { return 0x12835b01 }
+    if t == 10 { return 0x243185be }
+    if t == 11 { return 0x550c7dc3 }
+    if t == 12 { return 0x72be5d74 }
+    if t == 13 { return 0x80deb1fe }
+    if t == 14 { return 0x9bdc06a7 }
+    return 0xc19bf174
+  }
+  if t < 32 {
+    if t == 16 { return 0xe49b69c1 }
+    if t == 17 { return 0xefbe4786 }
+    if t == 18 { return 0x0fc19dc6 }
+    if t == 19 { return 0x240ca1cc }
+    if t == 20 { return 0x2de92c6f }
+    if t == 21 { return 0x4a7484aa }
+    if t == 22 { return 0x5cb0a9dc }
+    if t == 23 { return 0x76f988da }
+    if t == 24 { return 0x983e5152 }
+    if t == 25 { return 0xa831c66d }
+    if t == 26 { return 0xb00327c8 }
+    if t == 27 { return 0xbf597fc7 }
+    if t == 28 { return 0xc6e00bf3 }
+    if t == 29 { return 0xd5a79147 }
+    if t == 30 { return 0x06ca6351 }
+    return 0x14292967
+  }
+  if t < 48 {
+    if t == 32 { return 0x27b70a85 }
+    if t == 33 { return 0x2e1b2138 }
+    if t == 34 { return 0x4d2c6dfc }
+    if t == 35 { return 0x53380d13 }
+    if t == 36 { return 0x650a7354 }
+    if t == 37 { return 0x766a0abb }
+    if t == 38 { return 0x81c2c92e }
+    if t == 39 { return 0x92722c85 }
+    if t == 40 { return 0xa2bfe8a1 }
+    if t == 41 { return 0xa81a664b }
+    if t == 42 { return 0xc24b8b70 }
+    if t == 43 { return 0xc76c51a3 }
+    if t == 44 { return 0xd192e819 }
+    if t == 45 { return 0xd6990624 }
+    if t == 46 { return 0xf40e3585 }
+    return 0x106aa070
+  }
+  if t == 48 { return 0x19a4c116 }
+  if t == 49 { return 0x1e376c08 }
+  if t == 50 { return 0x2748774c }
+  if t == 51 { return 0x34b0bcb5 }
+  if t == 52 { return 0x391c0cb3 }
+  if t == 53 { return 0x4ed8aa4a }
+  if t == 54 { return 0x5b9cca4f }
+  if t == 55 { return 0x682e6ff3 }
+  if t == 56 { return 0x748f82ee }
+  if t == 57 { return 0x78a5636f }
+  if t == 58 { return 0x84c87814 }
+  if t == 59 { return 0x8cc70208 }
+  if t == 60 { return 0x90befffa }
+  if t == 61 { return 0xa4506ceb }
+  if t == 62 { return 0xbef9a3f7 }
+  0xc67178f2
 }
 @trusted_rt
 fn __zl_sha256_sw_blocks(st: MutPtr<u32>, data: Ptr<u8>, nblocks: i64, ktab: Ptr<u32>) {
-    let w_raw = __zl_c_malloc(256 as u64)
-    let w = MutPtr<u32>::cast(w_raw)
-    var bi: i64 = 0
-    while bi < nblocks {
-        let blk = data.offset(bi * 64)
-        var t: i64 = 0
-        while t < 16 {
-            let b0 = (blk.read(t * 4) as i64) & 255
-            let b1 = (blk.read(t * 4 + 1) as i64) & 255
-            let b2 = (blk.read(t * 4 + 2) as i64) & 255
-            let b3 = (blk.read(t * 4 + 3) as i64) & 255
-            w.write(t, ((b0 << 24) | (b1 << 16) | (b2 << 8) | b3) as u32)
-            t = t + 1
-        }
-        while t < 64 {
-            let w15 = (w.read(t - 15) as i64) & 0xffffffff
-            let w2 = (w.read(t - 2) as i64) & 0xffffffff
-            let s0 = __zl_rotr32(w15, 7) ^ __zl_rotr32(w15, 18) ^ (w15 >> 3)
-            let s1 = __zl_rotr32(w2, 17) ^ __zl_rotr32(w2, 19) ^ (w2 >> 10)
-            let v = (((w.read(t - 16) as i64) + s0 + (w.read(t - 7) as i64) + s1) & 0xffffffff)
-            w.write(t, v as u32)
-            t = t + 1
-        }
-        var a = (st.read(0) as i64) & 0xffffffff
-        var b = (st.read(1) as i64) & 0xffffffff
-        var c = (st.read(2) as i64) & 0xffffffff
-        var d = (st.read(3) as i64) & 0xffffffff
-        var e = (st.read(4) as i64) & 0xffffffff
-        var f = (st.read(5) as i64) & 0xffffffff
-        var g = (st.read(6) as i64) & 0xffffffff
-        var h = (st.read(7) as i64) & 0xffffffff
-        t = 0
-        while t < 64 {
-            let S1 = __zl_rotr32(e, 6) ^ __zl_rotr32(e, 11) ^ __zl_rotr32(e, 25)
-            let ch = (e & f) ^ (((e ^ 0xffffffff) & 0xffffffff) & g)
-            let t1 = (h + S1 + ch + ((ktab.read(t) as i64) & 0xffffffff) + ((w.read(t) as i64) & 0xffffffff)) & 0xffffffff
-            let S0 = __zl_rotr32(a, 2) ^ __zl_rotr32(a, 13) ^ __zl_rotr32(a, 22)
-            let maj = (a & b) ^ (a & c) ^ (b & c)
-            let t2 = (S0 + maj) & 0xffffffff
-            h = g; g = f; f = e; e = (d + t1) & 0xffffffff
-            d = c; c = b; b = a; a = (t1 + t2) & 0xffffffff
-            t = t + 1
-        }
-        st.write(0, (((st.read(0) as i64) + a) & 0xffffffff) as u32)
-        st.write(1, (((st.read(1) as i64) + b) & 0xffffffff) as u32)
-        st.write(2, (((st.read(2) as i64) + c) & 0xffffffff) as u32)
-        st.write(3, (((st.read(3) as i64) + d) & 0xffffffff) as u32)
-        st.write(4, (((st.read(4) as i64) + e) & 0xffffffff) as u32)
-        st.write(5, (((st.read(5) as i64) + f) & 0xffffffff) as u32)
-        st.write(6, (((st.read(6) as i64) + g) & 0xffffffff) as u32)
-        st.write(7, (((st.read(7) as i64) + h) & 0xffffffff) as u32)
-        bi = bi + 1
+  let w_raw = __zl_c_malloc(256 as u64)
+  let w = MutPtr<u32>::cast(w_raw)
+  var bi: i64 = 0
+  while bi < nblocks {
+    let blk = data.offset(bi * 64)
+    var t: i64 = 0
+    while t < 16 {
+      let b0 = (blk.read(t * 4) as i64) & 255
+      let b1 = (blk.read(t * 4 + 1) as i64) & 255
+      let b2 = (blk.read(t * 4 + 2) as i64) & 255
+      let b3 = (blk.read(t * 4 + 3) as i64) & 255
+      w.write(t, ((b0 << 24) | (b1 << 16) | (b2 << 8) | b3) as u32)
+      t = t + 1
     }
-    __zl_c_free(w_raw)
+    while t < 64 {
+      let w15 = (w.read(t - 15) as i64) & 0xffffffff
+      let w2 = (w.read(t - 2) as i64) & 0xffffffff
+      let s0 = __zl_rotr32(w15, 7) ^ __zl_rotr32(w15, 18) ^ (w15 >> 3)
+      let s1 = __zl_rotr32(w2, 17) ^ __zl_rotr32(w2, 19) ^ (w2 >> 10)
+      let v = (((w.read(t - 16) as i64) + s0 + (w.read(t - 7) as i64) + s1) & 0xffffffff)
+      w.write(t, v as u32)
+      t = t + 1
+    }
+    var a = (st.read(0) as i64) & 0xffffffff
+    var b = (st.read(1) as i64) & 0xffffffff
+    var c = (st.read(2) as i64) & 0xffffffff
+    var d = (st.read(3) as i64) & 0xffffffff
+    var e = (st.read(4) as i64) & 0xffffffff
+    var f = (st.read(5) as i64) & 0xffffffff
+    var g = (st.read(6) as i64) & 0xffffffff
+    var h = (st.read(7) as i64) & 0xffffffff
+    t = 0
+    while t < 64 {
+      let S1 = __zl_rotr32(e, 6) ^ __zl_rotr32(e, 11) ^ __zl_rotr32(e, 25)
+      let ch = (e & f) ^ (((e ^ 0xffffffff) & 0xffffffff) & g)
+      let t1 = (h + S1 + ch + ((ktab.read(t) as i64) & 0xffffffff) + ((w.read(t) as i64) & 0xffffffff)) & 0xffffffff
+      let S0 = __zl_rotr32(a, 2) ^ __zl_rotr32(a, 13) ^ __zl_rotr32(a, 22)
+      let maj = (a & b) ^ (a & c) ^ (b & c)
+      let t2 = (S0 + maj) & 0xffffffff
+      h = g; g = f; f = e; e = (d + t1) & 0xffffffff
+      d = c; c = b; b = a; a = (t1 + t2) & 0xffffffff
+      t = t + 1
+    }
+    st.write(0, (((st.read(0) as i64) + a) & 0xffffffff) as u32)
+    st.write(1, (((st.read(1) as i64) + b) & 0xffffffff) as u32)
+    st.write(2, (((st.read(2) as i64) + c) & 0xffffffff) as u32)
+    st.write(3, (((st.read(3) as i64) + d) & 0xffffffff) as u32)
+    st.write(4, (((st.read(4) as i64) + e) & 0xffffffff) as u32)
+    st.write(5, (((st.read(5) as i64) + f) & 0xffffffff) as u32)
+    st.write(6, (((st.read(6) as i64) + g) & 0xffffffff) as u32)
+    st.write(7, (((st.read(7) as i64) + h) & 0xffffffff) as u32)
+    bi = bi + 1
+  }
+  __zl_c_free(w_raw)
 }
 @trusted_rt
 fn __zl_sha256_blocks(st: MutPtr<u32>, data: Ptr<u8>, nblocks: i64, ktab: Ptr<u32>) {
-    if __zl_arch_id() == (0 as i32) {
-        __zl_hw_sha256_arm_blocks(st, data, nblocks, ktab)
-    } else {
-        __zl_sha256_sw_blocks(st, data, nblocks, ktab)
-    }
+  if __zl_arch_id() == (0 as i32) {
+    __zl_hw_sha256_arm_blocks(st, data, nblocks, ktab)
+  } else {
+    __zl_sha256_sw_blocks(st, data, nblocks, ktab)
+  }
 }
 @trusted_rt
 fn __rt_sha256_into(data: Slice<u8>, mut out32: Slice<u8>) -> i64 {
-    if out32.len() < 32 { return -1 }
-    let msg_len = data.len()
-    let st_raw = __zl_c_malloc(32 as u64)
-    let st = MutPtr<u32>::cast(st_raw)
-    st.write(0, 0x6a09e667 as u32)
-    st.write(1, 0xbb67ae85 as u32)
-    st.write(2, 0x3c6ef372 as u32)
-    st.write(3, 0xa54ff53a as u32)
-    st.write(4, 0x510e527f as u32)
-    st.write(5, 0x9b05688c as u32)
-    st.write(6, 0x1f83d9ab as u32)
-    st.write(7, 0x5be0cd19 as u32)
-    let k_raw = __zl_c_malloc(256 as u64)
-    let ktab = MutPtr<u32>::cast(k_raw)
-    var ki: i64 = 0
-    while ki < 64 {
-        ktab.write(ki, __zl_sha256_k(ki) as u32)
-        ki = ki + 1
-    }
-    let nblocks = msg_len / 64
-    if nblocks > 0 {
-        __zl_sha256_blocks(st, data.as_ptr(), nblocks, ktab.as_const())
-    }
-    let rem = msg_len - nblocks * 64
-    let tail = __zl_c_calloc(128 as u64, 1 as u64)
-    if rem > 0 {
-        let _ = __zl_c_memcpy(tail, data.as_ptr().offset(nblocks * 64), rem as u64)
-    }
-    tail.write(rem, 128 as u8)
-    let pad_blocks: i64 = if rem < 56 { 1 } else { 2 }
-    let end_off = pad_blocks * 64
-    let bits64 = msg_len * 8
-    var bi: i64 = 0
-    while bi < 8 {
-        tail.write(end_off - 1 - bi, ((bits64 >> (bi * 8)) & 255) as u8)
-        bi = bi + 1
-    }
-    __zl_sha256_blocks(st, tail.as_const(), pad_blocks, ktab.as_const())
-    __zl_c_free(tail)
-    __zl_c_free(k_raw)
-    var i: i64 = 0
-    while i < 8 {
-        let wd = st.read(i) as i64
-        out32[i * 4] = ((wd >> 24) & 255) as u8
-        out32[i * 4 + 1] = ((wd >> 16) & 255) as u8
-        out32[i * 4 + 2] = ((wd >> 8) & 255) as u8
-        out32[i * 4 + 3] = (wd & 255) as u8
-        i = i + 1
-    }
-    __zl_c_free(st_raw)
-    32
+  if out32.len() < 32 { return -1 }
+  let msg_len = data.len()
+  let st_raw = __zl_c_malloc(32 as u64)
+  let st = MutPtr<u32>::cast(st_raw)
+  st.write(0, 0x6a09e667 as u32)
+  st.write(1, 0xbb67ae85 as u32)
+  st.write(2, 0x3c6ef372 as u32)
+  st.write(3, 0xa54ff53a as u32)
+  st.write(4, 0x510e527f as u32)
+  st.write(5, 0x9b05688c as u32)
+  st.write(6, 0x1f83d9ab as u32)
+  st.write(7, 0x5be0cd19 as u32)
+  let k_raw = __zl_c_malloc(256 as u64)
+  let ktab = MutPtr<u32>::cast(k_raw)
+  var ki: i64 = 0
+  while ki < 64 {
+    ktab.write(ki, __zl_sha256_k(ki) as u32)
+    ki = ki + 1
+  }
+  let nblocks = msg_len / 64
+  if nblocks > 0 {
+    __zl_sha256_blocks(st, data.as_ptr(), nblocks, ktab.as_const())
+  }
+  let rem = msg_len - nblocks * 64
+  let tail = __zl_c_calloc(128 as u64, 1 as u64)
+  if rem > 0 {
+    let _ = __zl_c_memcpy(tail, data.as_ptr().offset(nblocks * 64), rem as u64)
+  }
+  tail.write(rem, 128 as u8)
+  let pad_blocks: i64 = if rem < 56 { 1 } else { 2 }
+  let end_off = pad_blocks * 64
+  let bits64 = msg_len * 8
+  var bi: i64 = 0
+  while bi < 8 {
+    tail.write(end_off - 1 - bi, ((bits64 >> (bi * 8)) & 255) as u8)
+    bi = bi + 1
+  }
+  __zl_sha256_blocks(st, tail.as_const(), pad_blocks, ktab.as_const())
+  __zl_c_free(tail)
+  __zl_c_free(k_raw)
+  var i: i64 = 0
+  while i < 8 {
+    let wd = st.read(i) as i64
+    out32[i * 4] = ((wd >> 24) & 255) as u8
+    out32[i * 4 + 1] = ((wd >> 16) & 255) as u8
+    out32[i * 4 + 2] = ((wd >> 8) & 255) as u8
+    out32[i * 4 + 3] = (wd & 255) as u8
+    i = i + 1
+  }
+  __zl_c_free(st_raw)
+  32
 }
 @trusted_rt
 fn __rt_sha256_hex(data: Slice<u8>) -> str {
-    var digest = Vec<u8>::zeroed(32)
-    let _ = __rt_sha256_into(data, mut digest[0..32])
-    let out = __zl_str_alloc_with_len(64)
-    var i: i64 = 0
-    while i < 32 {
-        let bv = (digest[i] as i64) & 255
-        let hi = (bv >> 4) & 15
-        let lo = bv & 15
-        out.write(i * 2, (if hi < 10 { 48 + hi } else { 87 + hi }) as u8)
-        out.write(i * 2 + 1, (if lo < 10 { 48 + lo } else { 87 + lo }) as u8)
-        i = i + 1
-    }
-    out
+  var digest = Vec<u8>::zeroed(32)
+  let _ = __rt_sha256_into(data, mut digest[0..32])
+  let out = __zl_str_alloc_with_len(64)
+  var i: i64 = 0
+  while i < 32 {
+    let bv = (digest[i] as i64) & 255
+    let hi = (bv >> 4) & 15
+    let lo = bv & 15
+    out.write(i * 2, (if hi < 10 { 48 + hi } else { 87 + hi }) as u8)
+    out.write(i * 2 + 1, (if lo < 10 { 48 + lo } else { 87 + lo }) as u8)
+    i = i + 1
+  }
+  out
 }
 fn std_crypto__rotr32(x: i64, n: i64) -> i64 {
-    let u = x & 0xffffffff
-    ((u >> n) | ((u << (32 - n)) & 0xffffffff)) & 0xffffffff
+  let u = x & 0xffffffff
+  ((u >> n) | ((u << (32 - n)) & 0xffffffff)) & 0xffffffff
 }
 fn std_crypto__padded_byte(data: Slice<u8>, msg_len: i64, total_len: i64, pos: i64) -> i64 {
-    if pos < msg_len {
-        return (data[pos] as i64) & 255
-    }
-    if pos == msg_len {
-        return 128
-    }
-    if pos >= total_len - 8 {
-        let bit_len = msg_len * 8
-        let shift = (total_len - 1 - pos) * 8
-        return (bit_len >> shift) & 255
-    }
-    0
+  if pos < msg_len {
+    return (data[pos] as i64) & 255
+  }
+  if pos == msg_len {
+    return 128
+  }
+  if pos >= total_len - 8 {
+    let bit_len = msg_len * 8
+    let shift = (total_len - 1 - pos) * 8
+    return (bit_len >> shift) & 255
+  }
+  0
 }
 fn std_crypto__k(t: i64) -> i64 {
-    if t < 16 {
-        if t == 0 { return 0x428a2f98 }
-        if t == 1 { return 0x71374491 }
-        if t == 2 { return 0xb5c0fbcf }
-        if t == 3 { return 0xe9b5dba5 }
-        if t == 4 { return 0x3956c25b }
-        if t == 5 { return 0x59f111f1 }
-        if t == 6 { return 0x923f82a4 }
-        if t == 7 { return 0xab1c5ed5 }
-        if t == 8 { return 0xd807aa98 }
-        if t == 9 { return 0x12835b01 }
-        if t == 10 { return 0x243185be }
-        if t == 11 { return 0x550c7dc3 }
-        if t == 12 { return 0x72be5d74 }
-        if t == 13 { return 0x80deb1fe }
-        if t == 14 { return 0x9bdc06a7 }
-        return 0xc19bf174
-    }
-    if t < 32 {
-        if t == 16 { return 0xe49b69c1 }
-        if t == 17 { return 0xefbe4786 }
-        if t == 18 { return 0x0fc19dc6 }
-        if t == 19 { return 0x240ca1cc }
-        if t == 20 { return 0x2de92c6f }
-        if t == 21 { return 0x4a7484aa }
-        if t == 22 { return 0x5cb0a9dc }
-        if t == 23 { return 0x76f988da }
-        if t == 24 { return 0x983e5152 }
-        if t == 25 { return 0xa831c66d }
-        if t == 26 { return 0xb00327c8 }
-        if t == 27 { return 0xbf597fc7 }
-        if t == 28 { return 0xc6e00bf3 }
-        if t == 29 { return 0xd5a79147 }
-        if t == 30 { return 0x06ca6351 }
-        return 0x14292967
-    }
-    if t < 48 {
-        if t == 32 { return 0x27b70a85 }
-        if t == 33 { return 0x2e1b2138 }
-        if t == 34 { return 0x4d2c6dfc }
-        if t == 35 { return 0x53380d13 }
-        if t == 36 { return 0x650a7354 }
-        if t == 37 { return 0x766a0abb }
-        if t == 38 { return 0x81c2c92e }
-        if t == 39 { return 0x92722c85 }
-        if t == 40 { return 0xa2bfe8a1 }
-        if t == 41 { return 0xa81a664b }
-        if t == 42 { return 0xc24b8b70 }
-        if t == 43 { return 0xc76c51a3 }
-        if t == 44 { return 0xd192e819 }
-        if t == 45 { return 0xd6990624 }
-        if t == 46 { return 0xf40e3585 }
-        return 0x106aa070
-    }
-    if t == 48 { return 0x19a4c116 }
-    if t == 49 { return 0x1e376c08 }
-    if t == 50 { return 0x2748774c }
-    if t == 51 { return 0x34b0bcb5 }
-    if t == 52 { return 0x391c0cb3 }
-    if t == 53 { return 0x4ed8aa4a }
-    if t == 54 { return 0x5b9cca4f }
-    if t == 55 { return 0x682e6ff3 }
-    if t == 56 { return 0x748f82ee }
-    if t == 57 { return 0x78a5636f }
-    if t == 58 { return 0x84c87814 }
-    if t == 59 { return 0x8cc70208 }
-    if t == 60 { return 0x90befffa }
-    if t == 61 { return 0xa4506ceb }
-    if t == 62 { return 0xbef9a3f7 }
-    0xc67178f2
+  if t < 16 {
+    if t == 0 { return 0x428a2f98 }
+    if t == 1 { return 0x71374491 }
+    if t == 2 { return 0xb5c0fbcf }
+    if t == 3 { return 0xe9b5dba5 }
+    if t == 4 { return 0x3956c25b }
+    if t == 5 { return 0x59f111f1 }
+    if t == 6 { return 0x923f82a4 }
+    if t == 7 { return 0xab1c5ed5 }
+    if t == 8 { return 0xd807aa98 }
+    if t == 9 { return 0x12835b01 }
+    if t == 10 { return 0x243185be }
+    if t == 11 { return 0x550c7dc3 }
+    if t == 12 { return 0x72be5d74 }
+    if t == 13 { return 0x80deb1fe }
+    if t == 14 { return 0x9bdc06a7 }
+    return 0xc19bf174
+  }
+  if t < 32 {
+    if t == 16 { return 0xe49b69c1 }
+    if t == 17 { return 0xefbe4786 }
+    if t == 18 { return 0x0fc19dc6 }
+    if t == 19 { return 0x240ca1cc }
+    if t == 20 { return 0x2de92c6f }
+    if t == 21 { return 0x4a7484aa }
+    if t == 22 { return 0x5cb0a9dc }
+    if t == 23 { return 0x76f988da }
+    if t == 24 { return 0x983e5152 }
+    if t == 25 { return 0xa831c66d }
+    if t == 26 { return 0xb00327c8 }
+    if t == 27 { return 0xbf597fc7 }
+    if t == 28 { return 0xc6e00bf3 }
+    if t == 29 { return 0xd5a79147 }
+    if t == 30 { return 0x06ca6351 }
+    return 0x14292967
+  }
+  if t < 48 {
+    if t == 32 { return 0x27b70a85 }
+    if t == 33 { return 0x2e1b2138 }
+    if t == 34 { return 0x4d2c6dfc }
+    if t == 35 { return 0x53380d13 }
+    if t == 36 { return 0x650a7354 }
+    if t == 37 { return 0x766a0abb }
+    if t == 38 { return 0x81c2c92e }
+    if t == 39 { return 0x92722c85 }
+    if t == 40 { return 0xa2bfe8a1 }
+    if t == 41 { return 0xa81a664b }
+    if t == 42 { return 0xc24b8b70 }
+    if t == 43 { return 0xc76c51a3 }
+    if t == 44 { return 0xd192e819 }
+    if t == 45 { return 0xd6990624 }
+    if t == 46 { return 0xf40e3585 }
+    return 0x106aa070
+  }
+  if t == 48 { return 0x19a4c116 }
+  if t == 49 { return 0x1e376c08 }
+  if t == 50 { return 0x2748774c }
+  if t == 51 { return 0x34b0bcb5 }
+  if t == 52 { return 0x391c0cb3 }
+  if t == 53 { return 0x4ed8aa4a }
+  if t == 54 { return 0x5b9cca4f }
+  if t == 55 { return 0x682e6ff3 }
+  if t == 56 { return 0x748f82ee }
+  if t == 57 { return 0x78a5636f }
+  if t == 58 { return 0x84c87814 }
+  if t == 59 { return 0x8cc70208 }
+  if t == 60 { return 0x90befffa }
+  if t == 61 { return 0xa4506ceb }
+  if t == 62 { return 0xbef9a3f7 }
+  0xc67178f2
 }
 fn std_crypto__store_u32_be(mut out32: Slice<u8>, off: i64, word: i64) {
-    out32[off] = ((word >> 24) & 255) as u8
-    out32[off + 1] = ((word >> 16) & 255) as u8
-    out32[off + 2] = ((word >> 8) & 255) as u8
-    out32[off + 3] = (word & 255) as u8
+  out32[off] = ((word >> 24) & 255) as u8
+  out32[off + 1] = ((word >> 16) & 255) as u8
+  out32[off + 2] = ((word >> 8) & 255) as u8
+  out32[off + 3] = (word & 255) as u8
 }
 fn std_crypto__sha256_into(data: Slice<u8>, mut out32: Slice<u8>) -> i64 {
-    __rt_sha256_into(data, mut out32)
+  __rt_sha256_into(data, mut out32)
 }
 fn std_crypto__sha256_hex(data: Slice<u8>) -> str {
-    __rt_sha256_hex(data)
+  __rt_sha256_hex(data)
 }
 fn std_crypto__mix_round(a: i64, b: i64) -> i64 { splitmix64(a ^ b) }

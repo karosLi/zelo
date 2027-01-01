@@ -12,35 +12,35 @@ extern "C" fn __zl_time_malloc(size: u64) -> MutPtr<u8>
 extern "C" fn __zl_time_free(p: MutPtr<u8>)
 @trusted_rt
 fn std_time__now_ns() -> i64 {
-    let slot = __zl_time_host_cache_ptr()
-    var clk_id: i32 = 6 as i32
-    let cached = slot.read(2)
-    if cached != 0 {
-        clk_id = if cached == 2 { 1 as i32 } else { 6 as i32 }
-    } else {
-        let ubuf = __zl_time_calloc(2048 as u64, 1 as u64)
-        var is_lin = false
-        if !ubuf.is_null() {
-            let _ = __zl_time_uname(ubuf)
-            is_lin = ((ubuf.read(0) as i64) & 255) == 76
-            __zl_time_free(ubuf)
-        }
-        slot.write(2, if is_lin { 2 } else { 1 })
-        clk_id = if is_lin { 1 as i32 } else { 6 as i32 }
+  let slot = __zl_time_host_cache_ptr()
+  var clk_id: i32 = 6 as i32
+  let cached = slot.read(2)
+  if cached != 0 {
+    clk_id = if cached == 2 { 1 as i32 } else { 6 as i32 }
+  } else {
+    let ubuf = __zl_time_calloc(2048 as u64, 1 as u64)
+    var is_lin = false
+    if !ubuf.is_null() {
+      let _ = __zl_time_uname(ubuf)
+      is_lin = ((ubuf.read(0) as i64) & 255) == 76
+      __zl_time_free(ubuf)
     }
-    let raw = __zl_time_malloc(16 as u64)
-    if raw.is_null() {
-        return 0
-    }
-    let tp = MutPtr<i64>::cast(raw)
-    tp.write(0, 0)
-    tp.write(1, 0)
-    let rc = __zl_time_clock_gettime(clk_id, tp)
-    let sec = tp.read(0)
-    let nsec = tp.read(1)
-    __zl_time_free(raw)
-    if rc != (0 as i32) {
-        return 0
-    }
-    sec * 1000000000 + nsec
+    slot.write(2, if is_lin { 2 } else { 1 })
+    clk_id = if is_lin { 1 as i32 } else { 6 as i32 }
+  }
+  let raw = __zl_time_malloc(16 as u64)
+  if raw.is_null() {
+    return 0
+  }
+  let tp = MutPtr<i64>::cast(raw)
+  tp.write(0, 0)
+  tp.write(1, 0)
+  let rc = __zl_time_clock_gettime(clk_id, tp)
+  let sec = tp.read(0)
+  let nsec = tp.read(1)
+  __zl_time_free(raw)
+  if rc != (0 as i32) {
+    return 0
+  }
+  sec * 1000000000 + nsec
 }

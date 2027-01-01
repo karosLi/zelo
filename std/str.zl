@@ -4,132 +4,132 @@ fn std_str__byte_at(s: str, idx: i64) -> i64 { str_byte_at(s, idx) }
 fn std_str__from_byte(b: i64) -> str { str_from_byte(b) }
 @trusted_rt
 fn std_str__from_bytes(b: Slice<u8>) -> str {
-    let n = b.len()
-    let dst = __zl_str_alloc_with_len(n)
-    if n > 0 { let _ = __zl_c_memcpy(dst, b.as_ptr(), n as u64) }
-    str_from_ptr(dst.as_const())
+  let n = b.len()
+  let dst = __zl_str_alloc_with_len(n)
+  if n > 0 { let _ = __zl_c_memcpy(dst, b.as_ptr(), n as u64) }
+  str_from_ptr(dst.as_const())
 }
 @trusted_rt
 fn std_str__copy_bytes(s: str, mut dst: Slice<u8>) -> i64 {
-    let n = str_len(s)
-    if dst.len() < n { return -1 }
-    if n > 0 { let _ = __zl_c_memcpy(dst.as_mut_ptr(), s.as_ptr(), n as u64) }
-    n
+  let n = str_len(s)
+  if dst.len() < n { return -1 }
+  if n > 0 { let _ = __zl_c_memcpy(dst.as_mut_ptr(), s.as_ptr(), n as u64) }
+  n
 }
 fn std_str__find(haystack: str, needle: str, start: i64) -> i64 { str_find(haystack, needle, start) }
 fn std_str__to_i64(s: str) -> i64 { str_to_i64(s) }
 fn std_str__hash(s: str) -> i64 { str_hash(s) }
 @trusted_rt
 fn std_str__push_str(mut dst: Vec<u8>, s: str) {
-    let n = str_len(s)
-    if n <= 0 { return }
-    let old = dst.len()
-    dst.reserve(n)
-    let _ = __zl_c_memcpy(dst.as_mut_ptr().offset(old), s.as_ptr(), n as u64)
-    dst.set_len(old + n)
+  let n = str_len(s)
+  if n <= 0 { return }
+  let old = dst.len()
+  dst.reserve(n)
+  let _ = __zl_c_memcpy(dst.as_mut_ptr().offset(old), s.as_ptr(), n as u64)
+  dst.set_len(old + n)
 }
 fn std_str__push_u64_dec(mut dst: Vec<u8>, v: u64) {
-    if v == 0 { dst.push(48); return }
-    let start = dst.len()
-    var x = v
-    while x > 0 {
-        dst.push((48 + ((x % 10) as i64)) as u8)
-        x = x / 10
-    }
-    var l = start
-    var r = dst.len() - 1
-    while l < r {
-        let t = dst[l]; dst[l] = dst[r]; dst[r] = t
-        l = l + 1; r = r - 1
-    }
+  if v == 0 { dst.push(48); return }
+  let start = dst.len()
+  var x = v
+  while x > 0 {
+    dst.push((48 + ((x % 10) as i64)) as u8)
+    x = x / 10
+  }
+  var l = start
+  var r = dst.len() - 1
+  while l < r {
+    let t = dst[l]; dst[l] = dst[r]; dst[r] = t
+    l = l + 1; r = r - 1
+  }
 }
 fn std_str__push_i64_dec(mut dst: Vec<u8>, v: i64) {
-    if v < 0 {
-        dst.push(45)
-        std_str__push_u64_dec(mut dst, (0 as u64) - (v as u64))
-    } else {
-        std_str__push_u64_dec(mut dst, v as u64)
-    }
+  if v < 0 {
+    dst.push(45)
+    std_str__push_u64_dec(mut dst, (0 as u64) - (v as u64))
+  } else {
+    std_str__push_u64_dec(mut dst, v as u64)
+  }
 }
 @trusted_rt
 fn std_str__from_u64(v: u64) -> str {
-    var b = Vec<u8>::with_capacity(20)
-    std_str__push_u64_dec(mut b, v)
-    let n = b.len()
-    let dst = __zl_str_alloc_with_len(n)
-    let _ = __zl_c_memcpy(dst, b.as_ptr(), n as u64)
-    str_from_ptr(dst.as_const())
+  var b = Vec<u8>::with_capacity(20)
+  std_str__push_u64_dec(mut b, v)
+  let n = b.len()
+  let dst = __zl_str_alloc_with_len(n)
+  let _ = __zl_c_memcpy(dst, b.as_ptr(), n as u64)
+  str_from_ptr(dst.as_const())
 }
 @trusted_rt
 fn std_str__from_i64(v: i64) -> str {
-    var b = Vec<u8>::with_capacity(21)
-    std_str__push_i64_dec(mut b, v)
-    let n = b.len()
-    let dst = __zl_str_alloc_with_len(n)
-    let _ = __zl_c_memcpy(dst, b.as_ptr(), n as u64)
-    str_from_ptr(dst.as_const())
+  var b = Vec<u8>::with_capacity(21)
+  std_str__push_i64_dec(mut b, v)
+  let n = b.len()
+  let dst = __zl_str_alloc_with_len(n)
+  let _ = __zl_c_memcpy(dst, b.as_ptr(), n as u64)
+  str_from_ptr(dst.as_const())
 }
 @trusted_rt
 fn std_str__hex_u32(v: u32) -> str {
-    let hex = "0123456789abcdef"
-    let dst = __zl_str_alloc_with_len(8)
-    var x = v
-    var i: i64 = 7
-    while i >= 0 {
-        dst.write(i, str_byte_at(hex, (x & 15) as i64) as u8)
-        x = x >> 4
-        i = i - 1
-    }
-    str_from_ptr(dst.as_const())
+  let hex = "0123456789abcdef"
+  let dst = __zl_str_alloc_with_len(8)
+  var x = v
+  var i: i64 = 7
+  while i >= 0 {
+    dst.write(i, str_byte_at(hex, (x & 15) as i64) as u8)
+    x = x >> 4
+    i = i - 1
+  }
+  str_from_ptr(dst.as_const())
 }
 fn std_str__trim(s: str) -> str {
-    let n = str_len(s)
-    var lo: i64 = 0
-    while lo < n && str_byte_at(s, lo) <= 32 { lo = lo + 1 }
-    var hi = n
-    while hi > lo && str_byte_at(s, hi - 1) <= 32 { hi = hi - 1 }
-    s[lo..hi]
+  let n = str_len(s)
+  var lo: i64 = 0
+  while lo < n && str_byte_at(s, lo) <= 32 { lo = lo + 1 }
+  var hi = n
+  while hi > lo && str_byte_at(s, hi - 1) <= 32 { hi = hi - 1 }
+  s[lo..hi]
 }
 fn std_str__split_ws(s: str) -> Vec<str> {
-    let n = str_len(s)
-    var out = Vec<str>::with_capacity(4)
-    var i: i64 = 0
-    while i < n {
-        while i < n && str_byte_at(s, i) <= 32 { i = i + 1 }
-        if i >= n { break }
-        let start = i
-        while i < n && str_byte_at(s, i) > 32 { i = i + 1 }
-        out.push(s[start..i])
-    }
-    out
+  let n = str_len(s)
+  var out = Vec<str>::with_capacity(4)
+  var i: i64 = 0
+  while i < n {
+    while i < n && str_byte_at(s, i) <= 32 { i = i + 1 }
+    if i >= n { break }
+    let start = i
+    while i < n && str_byte_at(s, i) > 32 { i = i + 1 }
+    out.push(s[start..i])
+  }
+  out
 }
 fn std_str__parse_u64_or(s: str, def: u64) -> u64 {
-    let n = str_len(s)
-    if n == 0 { return def }
-    var acc: u64 = 0
-    for i in 0..n {
-        let c = str_byte_at(s, i)
-        if c < 48 || c > 57 { return def }
-        acc = acc * 10 + ((c - 48) as u64)
-    }
-    acc
+  let n = str_len(s)
+  if n == 0 { return def }
+  var acc: u64 = 0
+  for i in 0..n {
+    let c = str_byte_at(s, i)
+    if c < 48 || c > 57 { return def }
+    acc = acc * 10 + ((c - 48) as u64)
+  }
+  acc
 }
 fn std_str__parse_i64_or(s: str, def: i64) -> i64 {
-    let n = str_len(s)
-    if n == 0 { return def }
-    var i: i64 = 0
-    var neg = false
-    if str_byte_at(s, 0) == 45 {
-        if n == 1 { return def }
-        neg = true
-        i = 1
-    }
-    var acc: u64 = 0
-    while i < n {
-        let c = str_byte_at(s, i)
-        if c < 48 || c > 57 { return def }
-        acc = acc * 10 + ((c - 48) as u64)
-        i = i + 1
-    }
-    if neg { (0 as i64) - (acc as i64) } else { acc as i64 }
+  let n = str_len(s)
+  if n == 0 { return def }
+  var i: i64 = 0
+  var neg = false
+  if str_byte_at(s, 0) == 45 {
+    if n == 1 { return def }
+    neg = true
+    i = 1
+  }
+  var acc: u64 = 0
+  while i < n {
+    let c = str_byte_at(s, i)
+    if c < 48 || c > 57 { return def }
+    acc = acc * 10 + ((c - 48) as u64)
+    i = i + 1
+  }
+  if neg { (0 as i64) - (acc as i64) } else { acc as i64 }
 }

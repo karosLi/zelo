@@ -1,1450 +1,1450 @@
 struct Regex {
-    valid: i64,
-    mode: i64,       // 0=invalid, 1=literal, 2=teddy multi-lit, 3=nfa
-    pat: Vec<u8>,
-    lit_len: i64,
-    lit_b0: u8,
-    lit_b1: u8,
-    lit_p1: i64,     // offset of second anchor byte (usually lit_len - 1)
-    t_lut: Vec<u8>,  // 64B LUT: [0..16] lo0, [16..32] hi0, [32..48] lo1, [48..64] hi1
-    m_off: Vec<i64>,
-    m_len: Vec<i64>,
-    m_cnt: i64,
-    m_min_len: i64,
-    op: Vec<i64>,
-    a1: Vec<i64>,
-    a2: Vec<i64>,
-    cls_bits: Vec<i64>, // 4 i64s (256 bits) per char class
-    n_cls: i64,
-    start_pc: i64,
-    anc_off: i64,
-    anc_len: i64,
-    anc_b0: u8,
-    anc_b1: u8,
-    anc_p1: i64,
-    anc_min_back: i64,
-    anc_max_back: i64,
-    anc_no_nl: i64,
-    anc_is_prefix: i64,
-    has_anchor_op: i64,
-    match_pc: i64,
-    start_mask: i64,
-    byte_mask: Vec<i64>,
+  valid: i64,
+  mode: i64,       // 0=invalid, 1=literal, 2=teddy multi-lit, 3=nfa
+  pat: Vec<u8>,
+  lit_len: i64,
+  lit_b0: u8,
+  lit_b1: u8,
+  lit_p1: i64,     // offset of second anchor byte (usually lit_len - 1)
+  t_lut: Vec<u8>,  // 64B LUT: [0..16] lo0, [16..32] hi0, [32..48] lo1, [48..64] hi1
+  m_off: Vec<i64>,
+  m_len: Vec<i64>,
+  m_cnt: i64,
+  m_min_len: i64,
+  op: Vec<i64>,
+  a1: Vec<i64>,
+  a2: Vec<i64>,
+  cls_bits: Vec<i64>, // 4 i64s (256 bits) per char class
+  n_cls: i64,
+  start_pc: i64,
+  anc_off: i64,
+  anc_len: i64,
+  anc_b0: u8,
+  anc_b1: u8,
+  anc_p1: i64,
+  anc_min_back: i64,
+  anc_max_back: i64,
+  anc_no_nl: i64,
+  anc_is_prefix: i64,
+  has_anchor_op: i64,
+  match_pc: i64,
+  start_mask: i64,
+  byte_mask: Vec<i64>,
 }
 @trusted_rt
 fn __rx_u8(p: Ptr<u8>, i: i64) -> i64 { (p.read(i) as i64) & 255 }
 @trusted_rt
 fn __rx_set_bit(mut bits: Vec<i64>, cls_id: i64, ch: i64) {
-    let c = ch & 255
-    let w = cls_id * 4 + (c >> 6)
-    bits[w] = bits[w] | (1 << (c & 63))
+  let c = ch & 255
+  let w = cls_id * 4 + (c >> 6)
+  bits[w] = bits[w] | (1 << (c & 63))
 }
 @trusted_rt
 fn __rx_test_bit(bits: Vec<i64>, cls_id: i64, ch: i64) -> bool {
-    let c = ch & 255
-    let w = cls_id * 4 + (c >> 6)
-    ((bits[w] >> (c & 63)) & 1) != 0
+  let c = ch & 255
+  let w = cls_id * 4 + (c >> 6)
+  ((bits[w] >> (c & 63)) & 1) != 0
 }
 @trusted_rt
 fn __rx_alloc_cls(mut bits: Vec<i64>, mut n_cls: MutPtr<i64>) -> i64 {
-    let id = n_cls.read(0)
-    bits.push(0); bits.push(0); bits.push(0); bits.push(0)
-    n_cls.write(0, id + 1)
-    id
+  let id = n_cls.read(0)
+  bits.push(0); bits.push(0); bits.push(0); bits.push(0)
+  n_cls.write(0, id + 1)
+  id
 }
 @trusted_rt
 fn __rx_fill_escape_cls(mut bits: Vec<i64>, cid: i64, ec: i64) {
-    var ch: i64 = 0
-    let is_d = ec == 100 || ec == 68
-    let is_w = ec == 119 || ec == 87
-    let is_s = ec == 115 || ec == 83
-    let inv = ec == 68 || ec == 87 || ec == 83
-    while ch < 256 {
-        var m = false
-        if is_d { m = ch >= 48 && ch <= 57 }
-        else if is_w { m = (ch >= 97 && ch <= 122) || (ch >= 65 && ch <= 90) || (ch >= 48 && ch <= 57) || ch == 95 }
-        else if is_s { m = ch == 32 || ch == 9 || ch == 10 || ch == 13 || ch == 11 || ch == 12 }
-        if inv { m = !m }
-        if m { __rx_set_bit(mut bits, cid, ch) }
-        ch = ch + 1
-    }
+  var ch: i64 = 0
+  let is_d = ec == 100 || ec == 68
+  let is_w = ec == 119 || ec == 87
+  let is_s = ec == 115 || ec == 83
+  let inv = ec == 68 || ec == 87 || ec == 83
+  while ch < 256 {
+    var m = false
+    if is_d { m = ch >= 48 && ch <= 57 }
+    else if is_w { m = (ch >= 97 && ch <= 122) || (ch >= 65 && ch <= 90) || (ch >= 48 && ch <= 57) || ch == 95 }
+    else if is_s { m = ch == 32 || ch == 9 || ch == 10 || ch == 13 || ch == 11 || ch == 12 }
+    if inv { m = !m }
+    if m { __rx_set_bit(mut bits, cid, ch) }
+    ch = ch + 1
+  }
 }
 @trusted_rt
 fn __rx_emit(mut op: Vec<i64>, mut a1: Vec<i64>, mut a2: Vec<i64>, k: i64, x: i64, y: i64) -> i64 {
-    let pc = op.len()
-    op.push(k)
-    a1.push(x)
-    a2.push(y)
-    pc
+  let pc = op.len()
+  op.push(k)
+  a1.push(x)
+  a2.push(y)
+  pc
 }
 @trusted_rt
 fn __rx_clone_slice(mut op: Vec<i64>, mut a1: Vec<i64>, mut a2: Vec<i64>, start: i64, end: i64) -> i64 {
-    let base = op.len()
-    let delta = base - start
-    var i = start
-    while i < end {
-        let k = op[i]
-        var x = a1[i]
-        var y = a2[i]
-        if k == 4 { x = x + delta; y = y + delta }
-        else if k == 5 { x = x + delta }
-        op.push(k); a1.push(x); a2.push(y)
-        i = i + 1
-    }
-    base
+  let base = op.len()
+  let delta = base - start
+  var i = start
+  while i < end {
+    let k = op[i]
+    var x = a1[i]
+    var y = a2[i]
+    if k == 4 { x = x + delta; y = y + delta }
+    else if k == 5 { x = x + delta }
+    op.push(k); a1.push(x); a2.push(y)
+    i = i + 1
+  }
+  base
 }
 @trusted_rt
 fn __rx_parse_atom(
-    pat: Ptr<u8>, plen: i64, pos_p: MutPtr<i64>,
-    mut op: Vec<i64>, mut a1: Vec<i64>, mut a2: Vec<i64>,
-    mut cls_bits: Vec<i64>, mut n_cls: MutPtr<i64>,
-    ok_p: MutPtr<i64>,
+  pat: Ptr<u8>, plen: i64, pos_p: MutPtr<i64>,
+  mut op: Vec<i64>, mut a1: Vec<i64>, mut a2: Vec<i64>,
+  mut cls_bits: Vec<i64>, mut n_cls: MutPtr<i64>,
+  ok_p: MutPtr<i64>,
 ) -> i64 {
-    let p = pos_p.read(0)
-    if p >= plen { ok_p.write(0, 0); return -1 }
-    let c = __rx_u8(pat, p)
-    if c == 40 {
-        let p_in = if p + 2 < plen && __rx_u8(pat, p + 1) == 63 && __rx_u8(pat, p + 2) == 58 { p + 3 } else { p + 1 }
-        pos_p.write(0, p_in)
-        let s = __rx_parse_alt(pat, plen, pos_p, mut op, mut a1, mut a2, mut cls_bits, n_cls, ok_p)
-        if ok_p.read(0) == 0 { return -1 }
-        let p2 = pos_p.read(0)
-        if p2 >= plen || __rx_u8(pat, p2) != 41 { ok_p.write(0, 0); return -1 }
-        pos_p.write(0, p2 + 1)
-        return s
-    }
-    if c == 46 {
-        pos_p.write(0, p + 1)
-        return __rx_emit(mut op, mut a1, mut a2, 2, 0, 0)
-    }
-    if c == 94 {
-        pos_p.write(0, p + 1)
-        return __rx_emit(mut op, mut a1, mut a2, 6, 0, 0)
-    }
-    if c == 36 {
-        pos_p.write(0, p + 1)
-        return __rx_emit(mut op, mut a1, mut a2, 7, 0, 0)
-    }
-    if c == 92 {
-        if p + 1 >= plen { ok_p.write(0, 0); return -1 }
-        let ec = __rx_u8(pat, p + 1)
-        pos_p.write(0, p + 2)
-        if ec == 100 || ec == 68 || ec == 119 || ec == 87 || ec == 115 || ec == 83 {
-            let cid = __rx_alloc_cls(mut cls_bits, n_cls)
-            __rx_fill_escape_cls(mut cls_bits, cid, ec)
-            return __rx_emit(mut op, mut a1, mut a2, 3, cid, 0)
-        }
-        let lit: i64 = if ec == 110 { 10 } else if ec == 114 { 13 } else if ec == 116 { 9 } else { ec }
-        return __rx_emit(mut op, mut a1, mut a2, 1, lit, 0)
-    }
-    if c == 91 {
-        var q = p + 1
-        var neg = false
-        if q < plen && __rx_u8(pat, q) == 94 { neg = true; q = q + 1 }
-        let cid = __rx_alloc_cls(mut cls_bits, n_cls)
-        var first = true
-        while q < plen {
-            let b = __rx_u8(pat, q)
-            if b == 93 && !first { q = q + 1; break }
-            first = false
-            if b == 92 && q + 1 < plen {
-                let ec = __rx_u8(pat, q + 1)
-                if ec == 100 || ec == 68 || ec == 119 || ec == 87 || ec == 115 || ec == 83 {
-                    let tmp_c = __rx_alloc_cls(mut cls_bits, n_cls)
-                    __rx_fill_escape_cls(mut cls_bits, tmp_c, ec)
-                    var wi: i64 = 0
-                    while wi < 4 {
-                        cls_bits[cid * 4 + wi] = cls_bits[cid * 4 + wi] | cls_bits[tmp_c * 4 + wi]
-                        wi = wi + 1
-                    }
-                    q = q + 2
-                    continue
-                }
-                let lv: i64 = if ec == 110 { 10 } else if ec == 114 { 13 } else if ec == 116 { 9 } else { ec }
-                __rx_set_bit(mut cls_bits, cid, lv)
-                q = q + 2
-            } else if q + 2 < plen && __rx_u8(pat, q + 1) == 45 && __rx_u8(pat, q + 2) != 93 {
-                var hi = __rx_u8(pat, q + 2)
-                var ch = b
-                while ch <= hi {
-                    __rx_set_bit(mut cls_bits, cid, ch)
-                    ch = ch + 1
-                }
-                q = q + 3
-            } else {
-                __rx_set_bit(mut cls_bits, cid, b)
-                q = q + 1
-            }
-        }
-        if q > plen || (q == plen && __rx_u8(pat, q - 1) != 93) { ok_p.write(0, 0); return -1 }
-        if neg {
-            var wi: i64 = 0
-            while wi < 4 {
-                cls_bits[cid * 4 + wi] = cls_bits[cid * 4 + wi] ^ (-1)
-                wi = wi + 1
-            }
-        }
-        pos_p.write(0, q)
-        return __rx_emit(mut op, mut a1, mut a2, 3, cid, 0)
-    }
+  let p = pos_p.read(0)
+  if p >= plen { ok_p.write(0, 0); return -1 }
+  let c = __rx_u8(pat, p)
+  if c == 40 {
+    let p_in = if p + 2 < plen && __rx_u8(pat, p + 1) == 63 && __rx_u8(pat, p + 2) == 58 { p + 3 } else { p + 1 }
+    pos_p.write(0, p_in)
+    let s = __rx_parse_alt(pat, plen, pos_p, mut op, mut a1, mut a2, mut cls_bits, n_cls, ok_p)
+    if ok_p.read(0) == 0 { return -1 }
+    let p2 = pos_p.read(0)
+    if p2 >= plen || __rx_u8(pat, p2) != 41 { ok_p.write(0, 0); return -1 }
+    pos_p.write(0, p2 + 1)
+    return s
+  }
+  if c == 46 {
     pos_p.write(0, p + 1)
-    __rx_emit(mut op, mut a1, mut a2, 1, c, 0)
+    return __rx_emit(mut op, mut a1, mut a2, 2, 0, 0)
+  }
+  if c == 94 {
+    pos_p.write(0, p + 1)
+    return __rx_emit(mut op, mut a1, mut a2, 6, 0, 0)
+  }
+  if c == 36 {
+    pos_p.write(0, p + 1)
+    return __rx_emit(mut op, mut a1, mut a2, 7, 0, 0)
+  }
+  if c == 92 {
+    if p + 1 >= plen { ok_p.write(0, 0); return -1 }
+    let ec = __rx_u8(pat, p + 1)
+    pos_p.write(0, p + 2)
+    if ec == 100 || ec == 68 || ec == 119 || ec == 87 || ec == 115 || ec == 83 {
+      let cid = __rx_alloc_cls(mut cls_bits, n_cls)
+      __rx_fill_escape_cls(mut cls_bits, cid, ec)
+      return __rx_emit(mut op, mut a1, mut a2, 3, cid, 0)
+    }
+    let lit: i64 = if ec == 110 { 10 } else if ec == 114 { 13 } else if ec == 116 { 9 } else { ec }
+    return __rx_emit(mut op, mut a1, mut a2, 1, lit, 0)
+  }
+  if c == 91 {
+    var q = p + 1
+    var neg = false
+    if q < plen && __rx_u8(pat, q) == 94 { neg = true; q = q + 1 }
+    let cid = __rx_alloc_cls(mut cls_bits, n_cls)
+    var first = true
+    while q < plen {
+      let b = __rx_u8(pat, q)
+      if b == 93 && !first { q = q + 1; break }
+      first = false
+      if b == 92 && q + 1 < plen {
+        let ec = __rx_u8(pat, q + 1)
+        if ec == 100 || ec == 68 || ec == 119 || ec == 87 || ec == 115 || ec == 83 {
+          let tmp_c = __rx_alloc_cls(mut cls_bits, n_cls)
+          __rx_fill_escape_cls(mut cls_bits, tmp_c, ec)
+          var wi: i64 = 0
+          while wi < 4 {
+            cls_bits[cid * 4 + wi] = cls_bits[cid * 4 + wi] | cls_bits[tmp_c * 4 + wi]
+            wi = wi + 1
+          }
+          q = q + 2
+          continue
+        }
+        let lv: i64 = if ec == 110 { 10 } else if ec == 114 { 13 } else if ec == 116 { 9 } else { ec }
+        __rx_set_bit(mut cls_bits, cid, lv)
+        q = q + 2
+      } else if q + 2 < plen && __rx_u8(pat, q + 1) == 45 && __rx_u8(pat, q + 2) != 93 {
+        var hi = __rx_u8(pat, q + 2)
+        var ch = b
+        while ch <= hi {
+          __rx_set_bit(mut cls_bits, cid, ch)
+          ch = ch + 1
+        }
+        q = q + 3
+      } else {
+        __rx_set_bit(mut cls_bits, cid, b)
+        q = q + 1
+      }
+    }
+    if q > plen || (q == plen && __rx_u8(pat, q - 1) != 93) { ok_p.write(0, 0); return -1 }
+    if neg {
+      var wi: i64 = 0
+      while wi < 4 {
+        cls_bits[cid * 4 + wi] = cls_bits[cid * 4 + wi] ^ (-1)
+        wi = wi + 1
+      }
+    }
+    pos_p.write(0, q)
+    return __rx_emit(mut op, mut a1, mut a2, 3, cid, 0)
+  }
+  pos_p.write(0, p + 1)
+  __rx_emit(mut op, mut a1, mut a2, 1, c, 0)
 }
 @trusted_rt
 fn __rx_patch_ends(mut op: Vec<i64>, mut a1: Vec<i64>, mut a2: Vec<i64>, start: i64, end: i64, target: i64) {
-    var i = start
-    while i < end {
-        if (op[i] == 4 || op[i] == 5) && a1[i] == -1 { a1[i] = target }
-        if op[i] == 4 && a2[i] == -1 { a2[i] = target }
-        i = i + 1
-    }
+  var i = start
+  while i < end {
+    if (op[i] == 4 || op[i] == 5) && a1[i] == -1 { a1[i] = target }
+    if op[i] == 4 && a2[i] == -1 { a2[i] = target }
+    i = i + 1
+  }
 }
 @trusted_rt
 fn __rx_parse_repeat(
-    pat: Ptr<u8>, plen: i64, pos_p: MutPtr<i64>,
-    mut op: Vec<i64>, mut a1: Vec<i64>, mut a2: Vec<i64>,
-    mut cls_bits: Vec<i64>, mut n_cls: MutPtr<i64>,
-    ok_p: MutPtr<i64>,
+  pat: Ptr<u8>, plen: i64, pos_p: MutPtr<i64>,
+  mut op: Vec<i64>, mut a1: Vec<i64>, mut a2: Vec<i64>,
+  mut cls_bits: Vec<i64>, mut n_cls: MutPtr<i64>,
+  ok_p: MutPtr<i64>,
 ) -> i64 {
-    let atom_start = op.len()
-    let s = __rx_parse_atom(pat, plen, pos_p, mut op, mut a1, mut a2, mut cls_bits, n_cls, ok_p)
-    if ok_p.read(0) == 0 { return -1 }
-    let atom_end = op.len()
-    let p = pos_p.read(0)
-    if p >= plen { return s }
-    let q = __rx_u8(pat, p)
-    if q == 63 {
-        pos_p.write(0, p + 1)
-        let copy_start = __rx_clone_slice(mut op, mut a1, mut a2, atom_start, atom_end)
-        var ri: i64 = atom_start + 1
-        while ri < atom_end {
-            op[ri] = 5; a1[ri] = copy_start; a2[ri] = 0
-            ri = ri + 1
-        }
-        op[atom_start] = 4; a1[atom_start] = copy_start; a2[atom_start] = op.len()
-        return atom_start
+  let atom_start = op.len()
+  let s = __rx_parse_atom(pat, plen, pos_p, mut op, mut a1, mut a2, mut cls_bits, n_cls, ok_p)
+  if ok_p.read(0) == 0 { return -1 }
+  let atom_end = op.len()
+  let p = pos_p.read(0)
+  if p >= plen { return s }
+  let q = __rx_u8(pat, p)
+  if q == 63 {
+    pos_p.write(0, p + 1)
+    let copy_start = __rx_clone_slice(mut op, mut a1, mut a2, atom_start, atom_end)
+    var ri: i64 = atom_start + 1
+    while ri < atom_end {
+      op[ri] = 5; a1[ri] = copy_start; a2[ri] = 0
+      ri = ri + 1
     }
-    if q == 42 {
-        pos_p.write(0, p + 1)
-        let sp = __rx_emit(mut op, mut a1, mut a2, 4, -1, -1)
-        let copy_start = __rx_clone_slice(mut op, mut a1, mut a2, atom_start, atom_end)
-        let jmp_back = __rx_emit(mut op, mut a1, mut a2, 5, sp, 0)
-        op[atom_start] = 5; a1[atom_start] = sp; a2[atom_start] = 0
-        a1[sp] = copy_start
-        a2[sp] = jmp_back + 1
-        return sp
+    op[atom_start] = 4; a1[atom_start] = copy_start; a2[atom_start] = op.len()
+    return atom_start
+  }
+  if q == 42 {
+    pos_p.write(0, p + 1)
+    let sp = __rx_emit(mut op, mut a1, mut a2, 4, -1, -1)
+    let copy_start = __rx_clone_slice(mut op, mut a1, mut a2, atom_start, atom_end)
+    let jmp_back = __rx_emit(mut op, mut a1, mut a2, 5, sp, 0)
+    op[atom_start] = 5; a1[atom_start] = sp; a2[atom_start] = 0
+    a1[sp] = copy_start
+    a2[sp] = jmp_back + 1
+    return sp
+  }
+  if q == 43 {
+    pos_p.write(0, p + 1)
+    let copy_start = __rx_clone_slice(mut op, mut a1, mut a2, atom_start, atom_end)
+    let sp = __rx_emit(mut op, mut a1, mut a2, 4, copy_start, -1)
+    a2[sp] = sp + 1
+    var ri: i64 = atom_start
+    while ri < atom_end {
+      op[ri] = 5; a1[ri] = copy_start; a2[ri] = 0
+      ri = ri + 1
     }
-    if q == 43 {
-        pos_p.write(0, p + 1)
-        let copy_start = __rx_clone_slice(mut op, mut a1, mut a2, atom_start, atom_end)
-        let sp = __rx_emit(mut op, mut a1, mut a2, 4, copy_start, -1)
-        a2[sp] = sp + 1
-        var ri: i64 = atom_start
-        while ri < atom_end {
-            op[ri] = 5; a1[ri] = copy_start; a2[ri] = 0
-            ri = ri + 1
-        }
-        return atom_start
+    return atom_start
+  }
+  if q == 123 {
+    var rp = p + 1
+    var m: i64 = 0
+    var has_m = false
+    while rp < plen && __rx_u8(pat, rp) >= 48 && __rx_u8(pat, rp) <= 57 {
+      m = m * 10 + (__rx_u8(pat, rp) - 48)
+      has_m = true
+      rp = rp + 1
     }
-    if q == 123 {
-        var rp = p + 1
-        var m: i64 = 0
-        var has_m = false
+    if !has_m { return s }
+    var n_max = m
+    var unbounded = false
+    if rp < plen && __rx_u8(pat, rp) == 44 {
+      rp = rp + 1
+      if rp < plen && __rx_u8(pat, rp) == 125 {
+        unbounded = true
+      } else {
+        n_max = 0
         while rp < plen && __rx_u8(pat, rp) >= 48 && __rx_u8(pat, rp) <= 57 {
-            m = m * 10 + (__rx_u8(pat, rp) - 48)
-            has_m = true
-            rp = rp + 1
+          n_max = n_max * 10 + (__rx_u8(pat, rp) - 48)
+          rp = rp + 1
         }
-        if !has_m { return s }
-        var n_max = m
-        var unbounded = false
-        if rp < plen && __rx_u8(pat, rp) == 44 {
-            rp = rp + 1
-            if rp < plen && __rx_u8(pat, rp) == 125 {
-                unbounded = true
-            } else {
-                n_max = 0
-                while rp < plen && __rx_u8(pat, rp) >= 48 && __rx_u8(pat, rp) <= 57 {
-                    n_max = n_max * 10 + (__rx_u8(pat, rp) - 48)
-                    rp = rp + 1
-                }
-            }
-        }
-        if rp >= plen || __rx_u8(pat, rp) != 125 { return s }
-        if m > 32 || (!unbounded && n_max > 32) { ok_p.write(0, 0); return -1 }
-        pos_p.write(0, rp + 1)
-        var ci: i64 = 1
-        while ci < m {
-            let _ = __rx_clone_slice(mut op, mut a1, mut a2, atom_start, atom_end)
-            ci = ci + 1
-        }
-        if unbounded {
-            let sp = __rx_emit(mut op, mut a1, mut a2, 4, -1, -1)
-            let cs = __rx_clone_slice(mut op, mut a1, mut a2, atom_start, atom_end)
-            let jb = __rx_emit(mut op, mut a1, mut a2, 5, sp, 0)
-            a1[sp] = cs
-            a2[sp] = jb + 1
-        } else {
-            var oi = m
-            while oi < n_max {
-                let sp = __rx_emit(mut op, mut a1, mut a2, 4, -1, -1)
-                let cs = __rx_clone_slice(mut op, mut a1, mut a2, atom_start, atom_end)
-                a1[sp] = cs
-                a2[sp] = op.len()
-                oi = oi + 1
-            }
-        }
-        return atom_start
+      }
     }
-    s
+    if rp >= plen || __rx_u8(pat, rp) != 125 { return s }
+    if m > 32 || (!unbounded && n_max > 32) { ok_p.write(0, 0); return -1 }
+    pos_p.write(0, rp + 1)
+    var ci: i64 = 1
+    while ci < m {
+      let _ = __rx_clone_slice(mut op, mut a1, mut a2, atom_start, atom_end)
+      ci = ci + 1
+    }
+    if unbounded {
+      let sp = __rx_emit(mut op, mut a1, mut a2, 4, -1, -1)
+      let cs = __rx_clone_slice(mut op, mut a1, mut a2, atom_start, atom_end)
+      let jb = __rx_emit(mut op, mut a1, mut a2, 5, sp, 0)
+      a1[sp] = cs
+      a2[sp] = jb + 1
+    } else {
+      var oi = m
+      while oi < n_max {
+        let sp = __rx_emit(mut op, mut a1, mut a2, 4, -1, -1)
+        let cs = __rx_clone_slice(mut op, mut a1, mut a2, atom_start, atom_end)
+        a1[sp] = cs
+        a2[sp] = op.len()
+        oi = oi + 1
+      }
+    }
+    return atom_start
+  }
+  s
 }
 @trusted_rt
 fn __rx_parse_concat(
-    pat: Ptr<u8>, plen: i64, pos_p: MutPtr<i64>,
-    mut op: Vec<i64>, mut a1: Vec<i64>, mut a2: Vec<i64>,
-    mut cls_bits: Vec<i64>, mut n_cls: MutPtr<i64>,
-    ok_p: MutPtr<i64>,
+  pat: Ptr<u8>, plen: i64, pos_p: MutPtr<i64>,
+  mut op: Vec<i64>, mut a1: Vec<i64>, mut a2: Vec<i64>,
+  mut cls_bits: Vec<i64>, mut n_cls: MutPtr<i64>,
+  ok_p: MutPtr<i64>,
 ) -> i64 {
-    let start = op.len()
-    while pos_p.read(0) < plen {
-        let c = __rx_u8(pat, pos_p.read(0))
-        if c == 124 || c == 41 { break }
-        let _ = __rx_parse_repeat(pat, plen, pos_p, mut op, mut a1, mut a2, mut cls_bits, n_cls, ok_p)
-        if ok_p.read(0) == 0 { return -1 }
-    }
-    start
+  let start = op.len()
+  while pos_p.read(0) < plen {
+    let c = __rx_u8(pat, pos_p.read(0))
+    if c == 124 || c == 41 { break }
+    let _ = __rx_parse_repeat(pat, plen, pos_p, mut op, mut a1, mut a2, mut cls_bits, n_cls, ok_p)
+    if ok_p.read(0) == 0 { return -1 }
+  }
+  start
 }
 @trusted_rt
 fn __rx_parse_alt(
-    pat: Ptr<u8>, plen: i64, pos_p: MutPtr<i64>,
-    mut op: Vec<i64>, mut a1: Vec<i64>, mut a2: Vec<i64>,
-    mut cls_bits: Vec<i64>, mut n_cls: MutPtr<i64>,
-    ok_p: MutPtr<i64>,
+  pat: Ptr<u8>, plen: i64, pos_p: MutPtr<i64>,
+  mut op: Vec<i64>, mut a1: Vec<i64>, mut a2: Vec<i64>,
+  mut cls_bits: Vec<i64>, mut n_cls: MutPtr<i64>,
+  ok_p: MutPtr<i64>,
 ) -> i64 {
-    let first_start = op.len()
+  let first_start = op.len()
+  let _ = __rx_parse_concat(pat, plen, pos_p, mut op, mut a1, mut a2, mut cls_bits, n_cls, ok_p)
+  if ok_p.read(0) == 0 { return -1 }
+  let p = pos_p.read(0)
+  if p >= plen || __rx_u8(pat, p) != 124 {
+    return first_start
+  }
+  var b_starts = Vec<i64>::new()
+  var b_ends = Vec<i64>::new()
+  b_starts.push(first_start)
+  b_ends.push(op.len())
+  while pos_p.read(0) < plen && __rx_u8(pat, pos_p.read(0)) == 124 {
+    pos_p.write(0, pos_p.read(0) + 1)
+    let bs = op.len()
     let _ = __rx_parse_concat(pat, plen, pos_p, mut op, mut a1, mut a2, mut cls_bits, n_cls, ok_p)
     if ok_p.read(0) == 0 { return -1 }
-    let p = pos_p.read(0)
-    if p >= plen || __rx_u8(pat, p) != 124 {
-        return first_start
-    }
-    var b_starts = Vec<i64>::new()
-    var b_ends = Vec<i64>::new()
-    b_starts.push(first_start)
+    b_starts.push(bs)
     b_ends.push(op.len())
-    while pos_p.read(0) < plen && __rx_u8(pat, pos_p.read(0)) == 124 {
-        pos_p.write(0, pos_p.read(0) + 1)
-        let bs = op.len()
-        let _ = __rx_parse_concat(pat, plen, pos_p, mut op, mut a1, mut a2, mut cls_bits, n_cls, ok_p)
-        if ok_p.read(0) == 0 { return -1 }
-        b_starts.push(bs)
-        b_ends.push(op.len())
+  }
+  let join_pc = __rx_emit(mut op, mut a1, mut a2, 5, -1, 0)
+  let orig_end = join_pc
+  let _ = orig_end
+  let nb = b_starts.len()
+  var cur_entry: i64 = -1
+  var bi = nb - 1
+  var join_fix = Vec<i64>::new()
+  while bi >= 0 {
+    let cs = __rx_clone_slice(mut op, mut a1, mut a2, b_starts[bi], b_ends[bi])
+    if bi < nb - 1 {
+      let jp = __rx_emit(mut op, mut a1, mut a2, 5, -1, 0)
+      join_fix.push(jp)
+      let sp = __rx_emit(mut op, mut a1, mut a2, 4, cs, cur_entry)
+      cur_entry = sp
+    } else {
+      let jp = __rx_emit(mut op, mut a1, mut a2, 5, -1, 0)
+      join_fix.push(jp)
+      cur_entry = cs
     }
-    let join_pc = __rx_emit(mut op, mut a1, mut a2, 5, -1, 0)
-    let orig_end = join_pc
-    let _ = orig_end
-    let nb = b_starts.len()
-    var cur_entry: i64 = -1
-    var bi = nb - 1
-    var join_fix = Vec<i64>::new()
-    while bi >= 0 {
-        let cs = __rx_clone_slice(mut op, mut a1, mut a2, b_starts[bi], b_ends[bi])
-        if bi < nb - 1 {
-            let jp = __rx_emit(mut op, mut a1, mut a2, 5, -1, 0)
-            join_fix.push(jp)
-            let sp = __rx_emit(mut op, mut a1, mut a2, 4, cs, cur_entry)
-            cur_entry = sp
-        } else {
-            let jp = __rx_emit(mut op, mut a1, mut a2, 5, -1, 0)
-            join_fix.push(jp)
-            cur_entry = cs
-        }
-        bi = bi - 1
-    }
-    let after_pc = op.len()
-    var ji: i64 = 0
-    while ji < join_fix.len() {
-        a1[join_fix[ji]] = after_pc
-        ji = ji + 1
-    }
-    a1[join_pc] = after_pc
-    var ri = first_start
-    while ri < join_pc {
-        op[ri] = 5; a1[ri] = cur_entry; a2[ri] = 0
-        ri = ri + 1
-    }
-    cur_entry
+    bi = bi - 1
+  }
+  let after_pc = op.len()
+  var ji: i64 = 0
+  while ji < join_fix.len() {
+    a1[join_fix[ji]] = after_pc
+    ji = ji + 1
+  }
+  a1[join_pc] = after_pc
+  var ri = first_start
+  while ri < join_pc {
+    op[ri] = 5; a1[ri] = cur_entry; a2[ri] = 0
+    ri = ri + 1
+  }
+  cur_entry
 }
 @trusted_rt
 fn __rx_is_meta(b: i64) -> bool {
-    b == 46 || b == 94 || b == 36 || b == 42 || b == 43 || b == 63 || b == 40 || b == 41 || b == 91 || b == 93 || b == 123 || b == 125 || b == 124 || b == 92
+  b == 46 || b == 94 || b == 36 || b == 42 || b == 43 || b == 63 || b == 40 || b == 41 || b == 91 || b == 93 || b == 123 || b == 125 || b == 124 || b == 92
 }
 @trusted_rt
 fn __rx_byte_rarity(b: i64) -> i64 {
-    if b == 64 || b == 95 || b == 46 || b == 47 || b == 58 || b == 45 { return 10 }
-    if b >= 48 && b <= 57 { return 7 }
-    if b >= 65 && b <= 90 { return 8 }
-    if b == 101 || b == 97 || b == 105 || b == 111 || b == 110 || b == 116 || b == 115 || b == 114 || b == 32 { return 1 }
-    if b >= 97 && b <= 122 { return 4 }
-    9
+  if b == 64 || b == 95 || b == 46 || b == 47 || b == 58 || b == 45 { return 10 }
+  if b >= 48 && b <= 57 { return 7 }
+  if b >= 65 && b <= 90 { return 8 }
+  if b == 101 || b == 97 || b == 105 || b == 111 || b == 110 || b == 116 || b == 115 || b == 114 || b == 32 { return 1 }
+  if b >= 97 && b <= 122 { return 4 }
+  9
 }
 @trusted_rt
 fn __rx_eps_closure(r: Regex, init_mask: i64) -> i64 {
-    var visited: i64 = 0
-    var todo = init_mask
-    let n_st = r.op.len()
-    while todo != 0 {
-        let pc = __zl_hw_ctz64(todo)
-        let bit = 1 << pc
-        todo = todo & (todo - 1)
-        if pc < 0 || pc >= n_st || (visited & bit) != 0 { continue }
-        visited = visited | bit
-        let k = r.op[pc]
-        if k == 4 {
-            todo = todo | (1 << r.a1[pc]) | (1 << r.a2[pc])
-        } else if k == 5 {
-            todo = todo | (1 << r.a1[pc])
-        }
+  var visited: i64 = 0
+  var todo = init_mask
+  let n_st = r.op.len()
+  while todo != 0 {
+    let pc = __zl_hw_ctz64(todo)
+    let bit = 1 << pc
+    todo = todo & (todo - 1)
+    if pc < 0 || pc >= n_st || (visited & bit) != 0 { continue }
+    visited = visited | bit
+    let k = r.op[pc]
+    if k == 4 {
+      todo = todo | (1 << r.a1[pc]) | (1 << r.a2[pc])
+    } else if k == 5 {
+      todo = todo | (1 << r.a1[pc])
     }
-    visited
+  }
+  visited
 }
 @trusted_rt
 fn __rx_extract_rare_anchor(mut r: Regex, pp: Ptr<u8>, pn: i64) {
-    var depth: i64 = 0
-    var pi: i64 = 0
-    while pi < pn {
-        let ch = __rx_u8(pp, pi)
-        if ch == 92 { pi = pi + 2; continue }
-        if ch == 91 {
-            pi = pi + 1
-            while pi < pn && __rx_u8(pp, pi) != 93 {
-                if __rx_u8(pp, pi) == 92 { pi = pi + 2 } else { pi = pi + 1 }
-            }
-        } else if ch == 40 { depth = depth + 1 }
-        else if ch == 41 && depth > 0 { depth = depth - 1 }
-        else if ch == 124 && depth == 0 { return }
-        pi = pi + 1
+  var depth: i64 = 0
+  var pi: i64 = 0
+  while pi < pn {
+    let ch = __rx_u8(pp, pi)
+    if ch == 92 { pi = pi + 2; continue }
+    if ch == 91 {
+      pi = pi + 1
+      while pi < pn && __rx_u8(pp, pi) != 93 {
+        if __rx_u8(pp, pi) == 92 { pi = pi + 2 } else { pi = pi + 1 }
+      }
+    } else if ch == 40 { depth = depth + 1 }
+    else if ch == 41 && depth > 0 { depth = depth - 1 }
+    else if ch == 124 && depth == 0 { return }
+    pi = pi + 1
+  }
+  var best_score: i64 = 0
+  var best_off: i64 = 0
+  var best_len: i64 = 0
+  var best_min_back: i64 = 0
+  var best_max_back: i64 = 0
+  var best_is_pfx: i64 = 0
+  var cur_min: i64 = 0
+  var cur_max: i64 = 0 // -1 means unbounded
+  var i: i64 = 0
+  var run_buf = Vec<u8>::with_capacity(pn + 1)
+  while i < pn {
+    let c = __rx_u8(pp, i)
+    if c == 94 {
+      i = i + 1
+      continue
     }
-    var best_score: i64 = 0
-    var best_off: i64 = 0
-    var best_len: i64 = 0
-    var best_min_back: i64 = 0
-    var best_max_back: i64 = 0
-    var best_is_pfx: i64 = 0
-    var cur_min: i64 = 0
-    var cur_max: i64 = 0 // -1 means unbounded
-    var i: i64 = 0
-    var run_buf = Vec<u8>::with_capacity(pn + 1)
+    if c == 36 {
+      break
+    }
+    if c == 91 {
+      var q = i + 1
+      var first = true
+      while q < pn {
+        let b = __rx_u8(pp, q)
+        if b == 93 && !first { q = q + 1; break }
+        first = false
+        if b == 92 && q + 1 < pn { q = q + 2 } else { q = q + 1 }
+      }
+      var qmin: i64 = 1
+      var qmax: i64 = 1
+      if q < pn {
+        let qc = __rx_u8(pp, q)
+        if qc == 63 { qmin = 0; qmax = 1; q = q + 1 }
+        else if qc == 42 { qmin = 0; qmax = -1; q = q + 1 }
+        else if qc == 43 { qmin = 1; qmax = -1; q = q + 1 }
+        else if qc == 123 {
+          var rp = q + 1
+          var m: i64 = 0
+          var nm: i64 = 0
+          var has_comma = false
+          while rp < pn && __rx_u8(pp, rp) >= 48 && __rx_u8(pp, rp) <= 57 {
+            m = m * 10 + (__rx_u8(pp, rp) - 48)
+            rp = rp + 1
+          }
+          if rp < pn && __rx_u8(pp, rp) == 44 {
+            has_comma = true
+            rp = rp + 1
+            if rp < pn && __rx_u8(pp, rp) == 125 {
+              nm = -1
+            } else {
+              while rp < pn && __rx_u8(pp, rp) >= 48 && __rx_u8(pp, rp) <= 57 {
+                nm = nm * 10 + (__rx_u8(pp, rp) - 48)
+                rp = rp + 1
+              }
+            }
+          } else {
+            nm = m
+          }
+          if rp < pn && __rx_u8(pp, rp) == 125 {
+            qmin = m
+            qmax = nm
+            q = rp + 1
+            let _ = has_comma
+          }
+        }
+      }
+      cur_min = cur_min + qmin
+      if cur_max < 0 || qmax < 0 { cur_max = -1 } else { cur_max = cur_max + qmax }
+      i = q
+      continue
+    }
+    if c == 40 || c == 46 {
+      cur_min = cur_min + 1
+      cur_max = -1
+      if c == 40 {
+        break
+      }
+      i = i + 1
+      if i < pn && (__rx_u8(pp, i) == 42 || __rx_u8(pp, i) == 63) {
+        cur_min = cur_min - 1
+        i = i + 1
+      } else if i < pn && __rx_u8(pp, i) == 43 {
+        i = i + 1
+      }
+      continue
+    }
+    let run_min_back = cur_min
+    let run_max_back = cur_max
+    let run_start_out = run_buf.len()
+    var score: i64 = 0
+    var run_len: i64 = 0
+    var broken_by_opt = false
     while i < pn {
-        let c = __rx_u8(pp, i)
-        if c == 94 {
-            i = i + 1
-            continue
+      let b = __rx_u8(pp, i)
+      var lit_b: i64 = -1
+      var adv: i64 = 1
+      if b == 92 && i + 1 < pn {
+        let ec = __rx_u8(pp, i + 1)
+        if ec == 100 || ec == 68 || ec == 119 || ec == 87 || ec == 115 || ec == 83 {
+          break
         }
-        if c == 36 {
-            break
+        lit_b = if ec == 110 { 10 } else if ec == 114 { 13 } else if ec == 116 { 9 } else { ec }
+        adv = 2
+      } else if __rx_is_meta(b) {
+        break
+      } else {
+        lit_b = b
+      }
+      var nxt_i = i + adv
+      if nxt_i < pn {
+        let qc = __rx_u8(pp, nxt_i)
+        if qc == 63 || qc == 42 || (qc == 123 && nxt_i + 1 < pn && __rx_u8(pp, nxt_i + 1) == 48) {
+          broken_by_opt = true
+          break
         }
-        if c == 91 {
-            var q = i + 1
-            var first = true
-            while q < pn {
-                let b = __rx_u8(pp, q)
-                if b == 93 && !first { q = q + 1; break }
-                first = false
-                if b == 92 && q + 1 < pn { q = q + 2 } else { q = q + 1 }
-            }
-            var qmin: i64 = 1
-            var qmax: i64 = 1
-            if q < pn {
-                let qc = __rx_u8(pp, q)
-                if qc == 63 { qmin = 0; qmax = 1; q = q + 1 }
-                else if qc == 42 { qmin = 0; qmax = -1; q = q + 1 }
-                else if qc == 43 { qmin = 1; qmax = -1; q = q + 1 }
-                else if qc == 123 {
-                    var rp = q + 1
-                    var m: i64 = 0
-                    var nm: i64 = 0
-                    var has_comma = false
-                    while rp < pn && __rx_u8(pp, rp) >= 48 && __rx_u8(pp, rp) <= 57 {
-                        m = m * 10 + (__rx_u8(pp, rp) - 48)
-                        rp = rp + 1
-                    }
-                    if rp < pn && __rx_u8(pp, rp) == 44 {
-                        has_comma = true
-                        rp = rp + 1
-                        if rp < pn && __rx_u8(pp, rp) == 125 {
-                            nm = -1
-                        } else {
-                            while rp < pn && __rx_u8(pp, rp) >= 48 && __rx_u8(pp, rp) <= 57 {
-                                nm = nm * 10 + (__rx_u8(pp, rp) - 48)
-                                rp = rp + 1
-                            }
-                        }
-                    } else {
-                        nm = m
-                    }
-                    if rp < pn && __rx_u8(pp, rp) == 125 {
-                        qmin = m
-                        qmax = nm
-                        q = rp + 1
-                        let _ = has_comma
-                    }
-                }
-            }
-            cur_min = cur_min + qmin
-            if cur_max < 0 || qmax < 0 { cur_max = -1 } else { cur_max = cur_max + qmax }
-            i = q
-            continue
-        }
-        if c == 40 || c == 46 {
-            cur_min = cur_min + 1
-            cur_max = -1
-            if c == 40 {
-                break
-            }
-            i = i + 1
-            if i < pn && (__rx_u8(pp, i) == 42 || __rx_u8(pp, i) == 63) {
-                cur_min = cur_min - 1
-                i = i + 1
-            } else if i < pn && __rx_u8(pp, i) == 43 {
-                i = i + 1
-            }
-            continue
-        }
-        let run_min_back = cur_min
-        let run_max_back = cur_max
-        let run_start_out = run_buf.len()
-        var score: i64 = 0
-        var run_len: i64 = 0
-        var broken_by_opt = false
-        while i < pn {
-            let b = __rx_u8(pp, i)
-            var lit_b: i64 = -1
-            var adv: i64 = 1
-            if b == 92 && i + 1 < pn {
-                let ec = __rx_u8(pp, i + 1)
-                if ec == 100 || ec == 68 || ec == 119 || ec == 87 || ec == 115 || ec == 83 {
-                    break
-                }
-                lit_b = if ec == 110 { 10 } else if ec == 114 { 13 } else if ec == 116 { 9 } else { ec }
-                adv = 2
-            } else if __rx_is_meta(b) {
-                break
-            } else {
-                lit_b = b
-            }
-            var nxt_i = i + adv
-            if nxt_i < pn {
-                let qc = __rx_u8(pp, nxt_i)
-                if qc == 63 || qc == 42 || (qc == 123 && nxt_i + 1 < pn && __rx_u8(pp, nxt_i + 1) == 48) {
-                    broken_by_opt = true
-                    break
-                }
-            }
-            run_buf.push(lit_b as u8)
-            score = score + __rx_byte_rarity(lit_b) + 4
-            run_len = run_len + 1
-            i = nxt_i
-            if i < pn && (__rx_u8(pp, i) == 43 || __rx_u8(pp, i) == 123) {
-                if __rx_u8(pp, i) == 43 { cur_max = -1; i = i + 1 }
-                break
-            }
-        }
-        if run_len >= 1 {
-            let is_pfx: i64 = if run_min_back == 0 && run_max_back == 0 { 1 } else { 0 }
-            let eff_score = score + (if is_pfx != 0 && run_len >= 3 { 24 } else if is_pfx != 0 { 8 } else { 0 })
-            if eff_score > best_score {
-                best_score = eff_score
-                best_off = run_start_out
-                best_len = run_len
-                best_min_back = run_min_back
-                best_max_back = run_max_back
-                best_is_pfx = is_pfx
-            }
-            cur_min = cur_min + run_len
-            if cur_max >= 0 { cur_max = cur_max + run_len }
-        } else if broken_by_opt {
-            if __rx_u8(pp, i) == 92 { i = i + 2 } else { i = i + 1 }
-            if i < pn && __rx_u8(pp, i) == 63 {
-                if cur_max >= 0 { cur_max = cur_max + 1 }
-                i = i + 1
-            } else if i < pn && __rx_u8(pp, i) == 42 {
-                cur_max = -1
-                i = i + 1
-            } else {
-                cur_max = -1
-            }
-        } else if i < pn && __rx_u8(pp, i) == 92 {
-            i = i + 2
-            var qmin: i64 = 1
-            var qmax: i64 = 1
-            if i < pn {
-                let qc = __rx_u8(pp, i)
-                if qc == 63 { qmin = 0; qmax = 1; i = i + 1 }
-                else if qc == 42 { qmin = 0; qmax = -1; i = i + 1 }
-                else if qc == 43 { qmin = 1; qmax = -1; i = i + 1 }
-            }
-            cur_min = cur_min + qmin
-            if cur_max < 0 || qmax < 0 { cur_max = -1 } else { cur_max = cur_max + qmax }
-        } else {
-            i = i + 1
-        }
+      }
+      run_buf.push(lit_b as u8)
+      score = score + __rx_byte_rarity(lit_b) + 4
+      run_len = run_len + 1
+      i = nxt_i
+      if i < pn && (__rx_u8(pp, i) == 43 || __rx_u8(pp, i) == 123) {
+        if __rx_u8(pp, i) == 43 { cur_max = -1; i = i + 1 }
+        break
+      }
     }
-    if best_len >= 1 {
-        let base_off = r.pat.len()
-        var j: i64 = 0
-        while j < best_len {
-            r.pat.push(run_buf[best_off + j])
-            j = j + 1
-        }
-        r.anc_off = base_off
-        r.anc_len = best_len
-        r.anc_b0 = r.pat[base_off]
-        r.anc_p1 = if best_len > 1 { best_len - 1 } else { 0 }
-        r.anc_b1 = r.pat[base_off + r.anc_p1]
-        r.anc_min_back = best_min_back
-        r.anc_max_back = best_max_back
-        r.anc_is_prefix = best_is_pfx
+    if run_len >= 1 {
+      let is_pfx: i64 = if run_min_back == 0 && run_max_back == 0 { 1 } else { 0 }
+      let eff_score = score + (if is_pfx != 0 && run_len >= 3 { 24 } else if is_pfx != 0 { 8 } else { 0 })
+      if eff_score > best_score {
+        best_score = eff_score
+        best_off = run_start_out
+        best_len = run_len
+        best_min_back = run_min_back
+        best_max_back = run_max_back
+        best_is_pfx = is_pfx
+      }
+      cur_min = cur_min + run_len
+      if cur_max >= 0 { cur_max = cur_max + run_len }
+    } else if broken_by_opt {
+      if __rx_u8(pp, i) == 92 { i = i + 2 } else { i = i + 1 }
+      if i < pn && __rx_u8(pp, i) == 63 {
+        if cur_max >= 0 { cur_max = cur_max + 1 }
+        i = i + 1
+      } else if i < pn && __rx_u8(pp, i) == 42 {
+        cur_max = -1
+        i = i + 1
+      } else {
+        cur_max = -1
+      }
+    } else if i < pn && __rx_u8(pp, i) == 92 {
+      i = i + 2
+      var qmin: i64 = 1
+      var qmax: i64 = 1
+      if i < pn {
+        let qc = __rx_u8(pp, i)
+        if qc == 63 { qmin = 0; qmax = 1; i = i + 1 }
+        else if qc == 42 { qmin = 0; qmax = -1; i = i + 1 }
+        else if qc == 43 { qmin = 1; qmax = -1; i = i + 1 }
+      }
+      cur_min = cur_min + qmin
+      if cur_max < 0 || qmax < 0 { cur_max = -1 } else { cur_max = cur_max + qmax }
+    } else {
+      i = i + 1
     }
+  }
+  if best_len >= 1 {
+    let base_off = r.pat.len()
+    var j: i64 = 0
+    while j < best_len {
+      r.pat.push(run_buf[best_off + j])
+      j = j + 1
+    }
+    r.anc_off = base_off
+    r.anc_len = best_len
+    r.anc_b0 = r.pat[base_off]
+    r.anc_p1 = if best_len > 1 { best_len - 1 } else { 0 }
+    r.anc_b1 = r.pat[base_off + r.anc_p1]
+    r.anc_min_back = best_min_back
+    r.anc_max_back = best_max_back
+    r.anc_is_prefix = best_is_pfx
+  }
 }
 @trusted_rt
 fn __rx_compile(pat_s: str) -> Regex {
-    let pn = str_len(pat_s)
-    let pp = pat_s.as_ptr()
-    var pat = Vec<u8>::with_capacity(pn + 1)
-    var i: i64 = 0
-    while i < pn { pat.push(pp.read(i)); i = i + 1 }
-    var r = Regex {
-        valid: 1, mode: 0, pat: pat,
-        lit_len: 0, lit_b0: 0 as u8, lit_b1: 0 as u8, lit_p1: 0,
-        t_lut: Vec<u8>::zeroed(64),
-        m_off: Vec<i64>::new(), m_len: Vec<i64>::new(), m_cnt: 0, m_min_len: 0,
-        op: Vec<i64>::new(), a1: Vec<i64>::new(), a2: Vec<i64>::new(),
-        cls_bits: Vec<i64>::new(), n_cls: 0, start_pc: 0,
-        anc_off: 0, anc_len: 0, anc_b0: 0 as u8, anc_b1: 0 as u8, anc_p1: 0,
-        anc_min_back: 0, anc_max_back: 0, anc_no_nl: 1, anc_is_prefix: 0,
-        has_anchor_op: 0, match_pc: 0, start_mask: 0, byte_mask: Vec<i64>::new(),
+  let pn = str_len(pat_s)
+  let pp = pat_s.as_ptr()
+  var pat = Vec<u8>::with_capacity(pn + 1)
+  var i: i64 = 0
+  while i < pn { pat.push(pp.read(i)); i = i + 1 }
+  var r = Regex {
+    valid: 1, mode: 0, pat: pat,
+    lit_len: 0, lit_b0: 0 as u8, lit_b1: 0 as u8, lit_p1: 0,
+    t_lut: Vec<u8>::zeroed(64),
+    m_off: Vec<i64>::new(), m_len: Vec<i64>::new(), m_cnt: 0, m_min_len: 0,
+    op: Vec<i64>::new(), a1: Vec<i64>::new(), a2: Vec<i64>::new(),
+    cls_bits: Vec<i64>::new(), n_cls: 0, start_pc: 0,
+    anc_off: 0, anc_len: 0, anc_b0: 0 as u8, anc_b1: 0 as u8, anc_p1: 0,
+    anc_min_back: 0, anc_max_back: 0, anc_no_nl: 1, anc_is_prefix: 0,
+    has_anchor_op: 0, match_pc: 0, start_mask: 0, byte_mask: Vec<i64>::new(),
+  }
+  if pn == 0 {
+    r.mode = 1
+    return r
+  }
+  var has_meta = false
+  var has_pipe = false
+  i = 0
+  while i < pn {
+    let b = __rx_u8(pp, i)
+    if b == 92 {
+      has_meta = true
+      i = i + 2
+      continue
     }
-    if pn == 0 {
-        r.mode = 1
-        return r
-    }
-    var has_meta = false
-    var has_pipe = false
+    if b == 124 { has_pipe = true }
+    else if __rx_is_meta(b) { has_meta = true }
+    i = i + 1
+  }
+  if !has_meta && !has_pipe {
+    r.mode = 1
+    r.lit_len = pn
+    r.lit_b0 = pp.read(0)
+    r.lit_p1 = if pn > 1 { pn - 1 } else { 0 }
+    r.lit_b1 = pp.read(r.lit_p1)
+    return r
+  }
+  if !has_meta && has_pipe {
+    var s: i64 = 0
+    var ok_multi = true
+    var min_l: i64 = 1000000
     i = 0
-    while i < pn {
-        let b = __rx_u8(pp, i)
-        if b == 92 {
-            has_meta = true
-            i = i + 2
-            continue
+    while i <= pn {
+      if i == pn || __rx_u8(pp, i) == 124 {
+        let l = i - s
+        if l < 1 { ok_multi = false; break }
+        r.m_off.push(s)
+        r.m_len.push(l)
+        if l < min_l { min_l = l }
+        s = i + 1
+      }
+      i = i + 1
+    }
+    if ok_multi && r.m_off.len() >= 2 && r.m_off.len() <= 8 {
+      r.mode = 2
+      r.m_cnt = r.m_off.len()
+      r.m_min_len = min_l
+      if min_l >= 2 {
+        var mi: i64 = 0
+        while mi < r.m_cnt {
+          let bit = 1 << mi
+          let b0 = __rx_u8(pp, r.m_off[mi])
+          let b1 = __rx_u8(pp, r.m_off[mi] + 1)
+          let lo0 = b0 & 15
+          let hi0 = (b0 >> 4) & 15
+          let lo1 = b1 & 15
+          let hi1 = (b1 >> 4) & 15
+          r.t_lut[lo0] = ((r.t_lut[lo0] as i64) | bit) as u8
+          r.t_lut[16 + hi0] = ((r.t_lut[16 + hi0] as i64) | bit) as u8
+          r.t_lut[32 + lo1] = ((r.t_lut[32 + lo1] as i64) | bit) as u8
+          r.t_lut[48 + hi1] = ((r.t_lut[48 + hi1] as i64) | bit) as u8
+          mi = mi + 1
         }
-        if b == 124 { has_pipe = true }
-        else if __rx_is_meta(b) { has_meta = true }
-        i = i + 1
-    }
-    if !has_meta && !has_pipe {
-        r.mode = 1
-        r.lit_len = pn
-        r.lit_b0 = pp.read(0)
-        r.lit_p1 = if pn > 1 { pn - 1 } else { 0 }
-        r.lit_b1 = pp.read(r.lit_p1)
-        return r
-    }
-    if !has_meta && has_pipe {
-        var s: i64 = 0
-        var ok_multi = true
-        var min_l: i64 = 1000000
-        i = 0
-        while i <= pn {
-            if i == pn || __rx_u8(pp, i) == 124 {
-                let l = i - s
-                if l < 1 { ok_multi = false; break }
-                r.m_off.push(s)
-                r.m_len.push(l)
-                if l < min_l { min_l = l }
-                s = i + 1
-            }
-            i = i + 1
+      } else {
+        var mi: i64 = 0
+        while mi < r.m_cnt {
+          let bit = 1 << mi
+          let b0 = __rx_u8(pp, r.m_off[mi])
+          let lo0 = b0 & 15
+          let hi0 = (b0 >> 4) & 15
+          r.t_lut[lo0] = ((r.t_lut[lo0] as i64) | bit) as u8
+          r.t_lut[16 + hi0] = ((r.t_lut[16 + hi0] as i64) | bit) as u8
+          mi = mi + 1
         }
-        if ok_multi && r.m_off.len() >= 2 && r.m_off.len() <= 8 {
-            r.mode = 2
-            r.m_cnt = r.m_off.len()
-            r.m_min_len = min_l
-            if min_l >= 2 {
-                var mi: i64 = 0
-                while mi < r.m_cnt {
-                    let bit = 1 << mi
-                    let b0 = __rx_u8(pp, r.m_off[mi])
-                    let b1 = __rx_u8(pp, r.m_off[mi] + 1)
-                    let lo0 = b0 & 15
-                    let hi0 = (b0 >> 4) & 15
-                    let lo1 = b1 & 15
-                    let hi1 = (b1 >> 4) & 15
-                    r.t_lut[lo0] = ((r.t_lut[lo0] as i64) | bit) as u8
-                    r.t_lut[16 + hi0] = ((r.t_lut[16 + hi0] as i64) | bit) as u8
-                    r.t_lut[32 + lo1] = ((r.t_lut[32 + lo1] as i64) | bit) as u8
-                    r.t_lut[48 + hi1] = ((r.t_lut[48 + hi1] as i64) | bit) as u8
-                    mi = mi + 1
-                }
-            } else {
-                var mi: i64 = 0
-                while mi < r.m_cnt {
-                    let bit = 1 << mi
-                    let b0 = __rx_u8(pp, r.m_off[mi])
-                    let lo0 = b0 & 15
-                    let hi0 = (b0 >> 4) & 15
-                    r.t_lut[lo0] = ((r.t_lut[lo0] as i64) | bit) as u8
-                    r.t_lut[16 + hi0] = ((r.t_lut[16 + hi0] as i64) | bit) as u8
-                    mi = mi + 1
-                }
-                var li: i64 = 32
-                while li < 64 { r.t_lut[li] = 255 as u8; li = li + 1 }
-            }
-            return r
-        }
-        r.m_off.clear()
-        r.m_len.clear()
+        var li: i64 = 32
+        while li < 64 { r.t_lut[li] = 255 as u8; li = li + 1 }
+      }
+      return r
     }
-    let pos_p = MutPtr<i64>::cast(__zl_c_malloc(8 as u64))
-    let n_cls_p = MutPtr<i64>::cast(__zl_c_malloc(8 as u64))
-    let ok_p = MutPtr<i64>::cast(__zl_c_malloc(8 as u64))
-    pos_p.write(0, 0)
-    n_cls_p.write(0, 0)
-    ok_p.write(0, 1)
-    let st = __rx_parse_alt(pp, pn, pos_p, mut r.op, mut r.a1, mut r.a2, mut r.cls_bits, n_cls_p, ok_p)
-    let _ = __rx_emit(mut r.op, mut r.a1, mut r.a2, 0, 0, 0)
-    let parsed_ok = ok_p.read(0) != 0 && pos_p.read(0) == pn
-    r.n_cls = n_cls_p.read(0)
-    r.start_pc = st
-    __zl_c_free(MutPtr<u8>::cast(ok_p))
-    __zl_c_free(MutPtr<u8>::cast(n_cls_p))
-    __zl_c_free(MutPtr<u8>::cast(pos_p))
-    if !parsed_ok {
-        r.valid = 0
-        r.mode = 0
-        return r
-    }
-    r.mode = 3
-    var no_nl: i64 = 1
-    var has_anc: i64 = 0
-    var pci: i64 = 0
+    r.m_off.clear()
+    r.m_len.clear()
+  }
+  let pos_p = MutPtr<i64>::cast(__zl_c_malloc(8 as u64))
+  let n_cls_p = MutPtr<i64>::cast(__zl_c_malloc(8 as u64))
+  let ok_p = MutPtr<i64>::cast(__zl_c_malloc(8 as u64))
+  pos_p.write(0, 0)
+  n_cls_p.write(0, 0)
+  ok_p.write(0, 1)
+  let st = __rx_parse_alt(pp, pn, pos_p, mut r.op, mut r.a1, mut r.a2, mut r.cls_bits, n_cls_p, ok_p)
+  let _ = __rx_emit(mut r.op, mut r.a1, mut r.a2, 0, 0, 0)
+  let parsed_ok = ok_p.read(0) != 0 && pos_p.read(0) == pn
+  r.n_cls = n_cls_p.read(0)
+  r.start_pc = st
+  __zl_c_free(MutPtr<u8>::cast(ok_p))
+  __zl_c_free(MutPtr<u8>::cast(n_cls_p))
+  __zl_c_free(MutPtr<u8>::cast(pos_p))
+  if !parsed_ok {
+    r.valid = 0
+    r.mode = 0
+    return r
+  }
+  r.mode = 3
+  var no_nl: i64 = 1
+  var has_anc: i64 = 0
+  var pci: i64 = 0
+  while pci < r.op.len() {
+    let okind = r.op[pci]
+    if okind == 6 || okind == 7 { has_anc = 1 }
+    if okind == 1 && r.a1[pci] == 10 { no_nl = 0 }
+    if okind == 3 && __rx_test_bit(r.cls_bits, r.a1[pci], 10) { no_nl = 0 }
+    pci = pci + 1
+  }
+  r.has_anchor_op = has_anc
+  r.anc_no_nl = no_nl
+  if r.op.len() <= 62 && has_anc == 0 {
+    r.match_pc = r.op.len() - 1
+    r.start_mask = __rx_eps_closure(r, 1 << r.start_pc)
+    r.byte_mask = Vec<i64>::zeroed(256)
+    pci = 0
     while pci < r.op.len() {
-        let okind = r.op[pci]
-        if okind == 6 || okind == 7 { has_anc = 1 }
-        if okind == 1 && r.a1[pci] == 10 { no_nl = 0 }
-        if okind == 3 && __rx_test_bit(r.cls_bits, r.a1[pci], 10) { no_nl = 0 }
-        pci = pci + 1
-    }
-    r.has_anchor_op = has_anc
-    r.anc_no_nl = no_nl
-    if r.op.len() <= 62 && has_anc == 0 {
-        r.match_pc = r.op.len() - 1
-        r.start_mask = __rx_eps_closure(r, 1 << r.start_pc)
-        r.byte_mask = Vec<i64>::zeroed(256)
-        pci = 0
-        while pci < r.op.len() {
-            let okind = r.op[pci]
-            let bit = 1 << pci
-            if okind == 1 {
-                let ch = r.a1[pci] & 255
-                r.byte_mask[ch] = r.byte_mask[ch] | bit
-            } else if okind == 2 {
-                var b: i64 = 0
-                while b < 256 {
-                    if b != 10 { r.byte_mask[b] = r.byte_mask[b] | bit }
-                    b = b + 1
-                }
-            } else if okind == 3 {
-                let cid = r.a1[pci]
-                var b: i64 = 0
-                while b < 256 {
-                    if __rx_test_bit(r.cls_bits, cid, b) { r.byte_mask[b] = r.byte_mask[b] | bit }
-                    b = b + 1
-                }
-            }
-            pci = pci + 1
+      let okind = r.op[pci]
+      let bit = 1 << pci
+      if okind == 1 {
+        let ch = r.a1[pci] & 255
+        r.byte_mask[ch] = r.byte_mask[ch] | bit
+      } else if okind == 2 {
+        var b: i64 = 0
+        while b < 256 {
+          if b != 10 { r.byte_mask[b] = r.byte_mask[b] | bit }
+          b = b + 1
         }
+      } else if okind == 3 {
+        let cid = r.a1[pci]
+        var b: i64 = 0
+        while b < 256 {
+          if __rx_test_bit(r.cls_bits, cid, b) { r.byte_mask[b] = r.byte_mask[b] | bit }
+          b = b + 1
+        }
+      }
+      pci = pci + 1
     }
-    if !has_pipe {
-        __rx_extract_rare_anchor(mut r, pp, pn)
-    }
-    r
+  }
+  if !has_pipe {
+    __rx_extract_rare_anchor(mut r, pp, pn)
+  }
+  r
 }
 @trusted_rt
 fn __rx_lit_eq(tp: Ptr<u8>, pos: i64, lp: Ptr<u8>, llen: i64) -> bool {
-    if llen <= 0 { return true }
-    __zl_c_memcmp(tp.offset(pos), lp, llen as u64) == (0 as i32)
+  if llen <= 0 { return true }
+  __zl_c_memcmp(tp.offset(pos), lp, llen as u64) == (0 as i32)
 }
 @trusted_rt
 fn __rx_find_lit(tp: Ptr<u8>, tlen: i64, from: i64, r: Regex) -> i64 {
-    let ll = r.lit_len
-    if ll == 0 { return if from <= tlen { from } else { -1 } }
-    if ll > tlen || from > tlen - ll { return -1 }
-    let lp = r.pat.as_ptr()
-    let b0 = r.lit_b0
-    let b1 = r.lit_b1
-    let p1 = r.lit_p1
-    let limit = tlen - ll + 1
-    var p = from
-    while p + 64 <= limit {
-        let m0 = __zl_hw_memchr64(tp.offset(p), (b0 as i64) & 255)
-        if m0 == 0 { p = p + 64; continue }
-        var m = if p1 > 0 { m0 & __zl_hw_memchr64(tp.offset(p + p1), (b1 as i64) & 255) } else { m0 }
-        while m != 0 {
-            let off = __zl_hw_ctz64(m)
-            let hit = p + off
-            if ll <= 2 || __rx_lit_eq(tp, hit, lp, ll) { return hit }
-            m = m & (m - 1)
-        }
-        p = p + 64
+  let ll = r.lit_len
+  if ll == 0 { return if from <= tlen { from } else { -1 } }
+  if ll > tlen || from > tlen - ll { return -1 }
+  let lp = r.pat.as_ptr()
+  let b0 = r.lit_b0
+  let b1 = r.lit_b1
+  let p1 = r.lit_p1
+  let limit = tlen - ll + 1
+  var p = from
+  while p + 64 <= limit {
+    let m0 = __zl_hw_memchr64(tp.offset(p), (b0 as i64) & 255)
+    if m0 == 0 { p = p + 64; continue }
+    var m = if p1 > 0 { m0 & __zl_hw_memchr64(tp.offset(p + p1), (b1 as i64) & 255) } else { m0 }
+    while m != 0 {
+      let off = __zl_hw_ctz64(m)
+      let hit = p + off
+      if ll <= 2 || __rx_lit_eq(tp, hit, lp, ll) { return hit }
+      m = m & (m - 1)
     }
-    while p < limit {
-        if tp.read(p) == b0 && tp.read(p + p1) == b1 && (ll <= 2 || __rx_lit_eq(tp, p, lp, ll)) {
-            return p
-        }
-        p = p + 1
+    p = p + 64
+  }
+  while p < limit {
+    if tp.read(p) == b0 && tp.read(p + p1) == b1 && (ll <= 2 || __rx_lit_eq(tp, p, lp, ll)) {
+      return p
     }
-    -1
+    p = p + 1
+  }
+  -1
 }
 @trusted_rt
 fn __rx_match_teddy_at(tp: Ptr<u8>, tlen: i64, pos: i64, r: Regex) -> i64 {
-    let pp = r.pat.as_ptr()
-    let lut = r.t_lut.as_ptr()
-    let b0 = __rx_u8(tp, pos)
-    var bm = ((lut.read(b0 & 15) as i64) & (lut.read(16 + ((b0 >> 4) & 15)) as i64)) & 255
-    if r.m_min_len >= 2 && pos + 1 < tlen {
-        let b1 = __rx_u8(tp, pos + 1)
-        bm = bm & (lut.read(32 + (b1 & 15)) as i64) & (lut.read(48 + ((b1 >> 4) & 15)) as i64)
+  let pp = r.pat.as_ptr()
+  let lut = r.t_lut.as_ptr()
+  let b0 = __rx_u8(tp, pos)
+  var bm = ((lut.read(b0 & 15) as i64) & (lut.read(16 + ((b0 >> 4) & 15)) as i64)) & 255
+  if r.m_min_len >= 2 && pos + 1 < tlen {
+    let b1 = __rx_u8(tp, pos + 1)
+    bm = bm & (lut.read(32 + (b1 & 15)) as i64) & (lut.read(48 + ((b1 >> 4) & 15)) as i64)
+  }
+  while bm != 0 {
+    let i = __zl_hw_ctz64(bm)
+    let ml = r.m_len[i]
+    if pos + ml <= tlen && __zl_c_memcmp(tp.offset(pos), pp.offset(r.m_off[i]), ml as u64) == (0 as i32) {
+      return ml
     }
-    while bm != 0 {
-        let i = __zl_hw_ctz64(bm)
-        let ml = r.m_len[i]
-        if pos + ml <= tlen && __zl_c_memcmp(tp.offset(pos), pp.offset(r.m_off[i]), ml as u64) == (0 as i32) {
-            return ml
-        }
-        bm = bm & (bm - 1)
-    }
-    -1
+    bm = bm & (bm - 1)
+  }
+  -1
 }
 @trusted_rt
 fn __rx_find_teddy_span(tp: Ptr<u8>, tlen: i64, from: i64, r: Regex) -> i64 {
-    let min_l = r.m_min_len
-    if from + min_l > tlen { return -1 }
-    let lut = r.t_lut.as_ptr()
-    let limit = tlen - min_l + 1
-    var p = from
-    while p + 65 <= tlen && p + 64 <= limit {
-        var m = __zl_hw_teddy64(tp.offset(p), lut)
-        while m != 0 {
-            let hit = p + __zl_hw_ctz64(m)
-            let ml = __rx_match_teddy_at(tp, tlen, hit, r)
-            if ml >= 0 {
-                return ((hit + ml) << 32) | (hit & 0xffffffff)
-            }
-            m = m & (m - 1)
-        }
-        p = p + 64
+  let min_l = r.m_min_len
+  if from + min_l > tlen { return -1 }
+  let lut = r.t_lut.as_ptr()
+  let limit = tlen - min_l + 1
+  var p = from
+  while p + 65 <= tlen && p + 64 <= limit {
+    var m = __zl_hw_teddy64(tp.offset(p), lut)
+    while m != 0 {
+      let hit = p + __zl_hw_ctz64(m)
+      let ml = __rx_match_teddy_at(tp, tlen, hit, r)
+      if ml >= 0 {
+        return ((hit + ml) << 32) | (hit & 0xffffffff)
+      }
+      m = m & (m - 1)
     }
-    while p < limit {
-        let ml = __rx_match_teddy_at(tp, tlen, p, r)
-        if ml >= 0 {
-            return ((p + ml) << 32) | (p & 0xffffffff)
-        }
-        p = p + 1
+    p = p + 64
+  }
+  while p < limit {
+    let ml = __rx_match_teddy_at(tp, tlen, p, r)
+    if ml >= 0 {
+      return ((p + ml) << 32) | (p & 0xffffffff)
     }
-    -1
+    p = p + 1
+  }
+  -1
 }
 @trusted_rt
 fn __rx_nfa_add(r: Regex, mut list: MutPtr<i64>, list_len: MutPtr<i64>, seen: MutPtr<i64>, gen: i64, pc: i64, pos: i64, tlen: i64, tp: Ptr<u8>) {
-    if pc < 0 || pc >= r.op.len() || seen.read(pc) == gen { return }
-    seen.write(pc, gen)
-    let k = r.op[pc]
-    if k == 4 {
-        __rx_nfa_add(r, list, list_len, seen, gen, r.a1[pc], pos, tlen, tp)
-        __rx_nfa_add(r, list, list_len, seen, gen, r.a2[pc], pos, tlen, tp)
-        return
+  if pc < 0 || pc >= r.op.len() || seen.read(pc) == gen { return }
+  seen.write(pc, gen)
+  let k = r.op[pc]
+  if k == 4 {
+    __rx_nfa_add(r, list, list_len, seen, gen, r.a1[pc], pos, tlen, tp)
+    __rx_nfa_add(r, list, list_len, seen, gen, r.a2[pc], pos, tlen, tp)
+    return
+  }
+  if k == 5 {
+    __rx_nfa_add(r, list, list_len, seen, gen, r.a1[pc], pos, tlen, tp)
+    return
+  }
+  if k == 6 {
+    if pos == 0 || __rx_u8(tp, pos - 1) == 10 {
+      __rx_nfa_add(r, list, list_len, seen, gen, pc + 1, pos, tlen, tp)
     }
-    if k == 5 {
-        __rx_nfa_add(r, list, list_len, seen, gen, r.a1[pc], pos, tlen, tp)
-        return
+    return
+  }
+  if k == 7 {
+    if pos == tlen || __rx_u8(tp, pos) == 10 {
+      __rx_nfa_add(r, list, list_len, seen, gen, pc + 1, pos, tlen, tp)
     }
-    if k == 6 {
-        if pos == 0 || __rx_u8(tp, pos - 1) == 10 {
-            __rx_nfa_add(r, list, list_len, seen, gen, pc + 1, pos, tlen, tp)
-        }
-        return
-    }
-    if k == 7 {
-        if pos == tlen || __rx_u8(tp, pos) == 10 {
-            __rx_nfa_add(r, list, list_len, seen, gen, pc + 1, pos, tlen, tp)
-        }
-        return
-    }
-    let idx = list_len.read(0)
-    list.write(idx, pc)
-    list_len.write(0, idx + 1)
+    return
+  }
+  let idx = list_len.read(0)
+  list.write(idx, pc)
+  list_len.write(0, idx + 1)
 }
 @trusted_rt
 fn __rx_alloc_ws(r: Regex) -> MutPtr<i64> {
-    if r.mode != 3 { return MutPtr<i64>::null() }
-    if r.op.len() <= 62 && r.has_anchor_op == 0 {
-        let trans_words = 128 * 128
-        let w = MutPtr<i64>::cast(__zl_c_malloc(((259 + trans_words) * 8) as u64))
-        w.write(0, 0x44464131)
-        w.write(1, 2)
-        w.write(2, 65)
-        let masks = w.offset(3)
-        let acc = w.offset(131)
-        let trans = MutPtr<i32>::cast(w.offset(259))
-        let mbit = 1 << r.match_pc
-        let sm_acc = if (r.start_mask & mbit) != 0 { 1 } else { 0 }
-        masks.write(0, 0); acc.write(0, 0)
-        masks.write(1, r.start_mask); acc.write(1, sm_acc)
-        masks.write(64, r.start_mask); acc.write(64, sm_acc)
-        var bi: i64 = 0
-        while bi < 256 { trans.write(bi, 0 as i32); bi = bi + 1 }
-        var ti: i64 = 256
-        while ti < 128 * 256 { trans.write(ti, (-1) as i32); ti = ti + 1 }
-        return w
-    }
-    let n_st = r.op.len()
-    MutPtr<i64>::cast(__zl_c_calloc((3 * n_st + 3) as u64, 8 as u64))
+  if r.mode != 3 { return MutPtr<i64>::null() }
+  if r.op.len() <= 62 && r.has_anchor_op == 0 {
+    let trans_words = 128 * 128
+    let w = MutPtr<i64>::cast(__zl_c_malloc(((259 + trans_words) * 8) as u64))
+    w.write(0, 0x44464131)
+    w.write(1, 2)
+    w.write(2, 65)
+    let masks = w.offset(3)
+    let acc = w.offset(131)
+    let trans = MutPtr<i32>::cast(w.offset(259))
+    let mbit = 1 << r.match_pc
+    let sm_acc = if (r.start_mask & mbit) != 0 { 1 } else { 0 }
+    masks.write(0, 0); acc.write(0, 0)
+    masks.write(1, r.start_mask); acc.write(1, sm_acc)
+    masks.write(64, r.start_mask); acc.write(64, sm_acc)
+    var bi: i64 = 0
+    while bi < 256 { trans.write(bi, 0 as i32); bi = bi + 1 }
+    var ti: i64 = 256
+    while ti < 128 * 256 { trans.write(ti, (-1) as i32); ti = ti + 1 }
+    return w
+  }
+  let n_st = r.op.len()
+  MutPtr<i64>::cast(__zl_c_calloc((3 * n_st + 3) as u64, 8 as u64))
 }
 @trusted_rt
 fn __rx_free_ws(ws: MutPtr<i64>) {
-    if !ws.is_null() { __zl_c_free(MutPtr<u8>::cast(ws)) }
+  if !ws.is_null() { __zl_c_free(MutPtr<u8>::cast(ws)) }
 }
 @trusted_rt
 fn __rx_dfa_step(r: Regex, w: MutPtr<i64>, s: i64, b: i64, unanchored: bool) -> i64 {
-    let trans = MutPtr<i32>::cast(w.offset(259))
-    let off = (s << 8) | (b & 255)
-    let cached = trans.read(off) as i64
-    if cached >= 0 { return cached }
-    let masks = w.offset(3)
-    let acc = w.offset(131)
-    let cur_m = masks.read(s)
-    var nxt_m = __rx_eps_closure(r, (cur_m & r.byte_mask[b & 255]) << 1)
-    if unanchored { nxt_m = nxt_m | r.start_mask }
-    if nxt_m == 0 {
-        trans.write(off, 0 as i32)
-        return 0
+  let trans = MutPtr<i32>::cast(w.offset(259))
+  let off = (s << 8) | (b & 255)
+  let cached = trans.read(off) as i64
+  if cached >= 0 { return cached }
+  let masks = w.offset(3)
+  let acc = w.offset(131)
+  let cur_m = masks.read(s)
+  var nxt_m = __rx_eps_closure(r, (cur_m & r.byte_mask[b & 255]) << 1)
+  if unanchored { nxt_m = nxt_m | r.start_mask }
+  if nxt_m == 0 {
+    trans.write(off, 0 as i32)
+    return 0
+  }
+  let base: i64 = if unanchored { 64 } else { 1 }
+  let cap: i64 = if unanchored { 128 } else { 64 }
+  let cnt_slot: i64 = if unanchored { 2 } else { 1 }
+  var n_dfa = w.read(cnt_slot)
+  var si = base
+  while si < n_dfa {
+    if masks.read(si) == nxt_m {
+      trans.write(off, si as i32)
+      return si
     }
-    let base: i64 = if unanchored { 64 } else { 1 }
-    let cap: i64 = if unanchored { 128 } else { 64 }
-    let cnt_slot: i64 = if unanchored { 2 } else { 1 }
-    var n_dfa = w.read(cnt_slot)
-    var si = base
-    while si < n_dfa {
-        if masks.read(si) == nxt_m {
-            trans.write(off, si as i32)
-            return si
-        }
-        si = si + 1
-    }
-    var did_reset = false
-    if n_dfa >= cap {
-        var ti = base * 256
-        let tend = cap * 256
-        while ti < tend { trans.write(ti, (-1) as i32); ti = ti + 1 }
-        n_dfa = base + 1
-        w.write(cnt_slot, n_dfa)
-        did_reset = true
-    }
-    let id = n_dfa
-    w.write(cnt_slot, id + 1)
-    masks.write(id, nxt_m)
-    acc.write(id, if (nxt_m & (1 << r.match_pc)) != 0 { 1 } else { 0 })
-    if !did_reset || s == base {
-        trans.write(off, id as i32)
-    }
-    id
+    si = si + 1
+  }
+  var did_reset = false
+  if n_dfa >= cap {
+    var ti = base * 256
+    let tend = cap * 256
+    while ti < tend { trans.write(ti, (-1) as i32); ti = ti + 1 }
+    n_dfa = base + 1
+    w.write(cnt_slot, n_dfa)
+    did_reset = true
+  }
+  let id = n_dfa
+  w.write(cnt_slot, id + 1)
+  masks.write(id, nxt_m)
+  acc.write(id, if (nxt_m & (1 << r.match_pc)) != 0 { 1 } else { 0 })
+  if !did_reset || s == base {
+    trans.write(off, id as i32)
+  }
+  id
 }
 @trusted_rt
 fn __rx_dfa_contains_line_ws(tp: Ptr<u8>, line_start: i64, line_end: i64, r: Regex, w: MutPtr<i64>) -> bool {
-    let acc = w.offset(131)
-    let trans = MutPtr<i32>::cast(w.offset(259))
-    var s: i64 = 64
+  let acc = w.offset(131)
+  let trans = MutPtr<i32>::cast(w.offset(259))
+  var s: i64 = 64
+  if acc.read(s) != 0 { return true }
+  var pos = line_start
+  while pos < line_end {
+    let b = __rx_u8(tp, pos)
+    let ns = trans.read((s << 8) | b) as i64
+    s = if ns >= 0 { ns } else { __rx_dfa_step(r, w, s, b, true) }
     if acc.read(s) != 0 { return true }
-    var pos = line_start
-    while pos < line_end {
-        let b = __rx_u8(tp, pos)
-        let ns = trans.read((s << 8) | b) as i64
-        s = if ns >= 0 { ns } else { __rx_dfa_step(r, w, s, b, true) }
-        if acc.read(s) != 0 { return true }
-        pos = pos + 1
-    }
-    false
+    pos = pos + 1
+  }
+  false
 }
 @trusted_rt
 fn __rx_nfa_match_at_ws(tp: Ptr<u8>, tlen: i64, start_pos: i64, line_end: i64, r: Regex, ws: MutPtr<i64>) -> i64 {
-    if !ws.is_null() && ws.read(0) == 0x44464131 {
-        let acc = ws.offset(131)
-        let trans = MutPtr<i32>::cast(ws.offset(259))
-        var s: i64 = 1
-        var best: i64 = if acc.read(s) != 0 { start_pos } else { -1 }
-        var pos = start_pos
-        while pos < line_end {
+  if !ws.is_null() && ws.read(0) == 0x44464131 {
+    let acc = ws.offset(131)
+    let trans = MutPtr<i32>::cast(ws.offset(259))
+    var s: i64 = 1
+    var best: i64 = if acc.read(s) != 0 { start_pos } else { -1 }
+    var pos = start_pos
+    while pos < line_end {
+      let b = __rx_u8(tp, pos)
+      let ns = trans.read((s << 8) | b) as i64
+      s = if ns >= 0 { ns } else { __rx_dfa_step(r, ws, s, b, false) }
+      if s == 0 { break }
+      pos = pos + 1
+      if acc.read(s) != 0 { best = pos }
+    }
+    return best
+  }
+  let n_st = r.op.len()
+  var own_ws = false
+  var w = ws
+  if w.is_null() {
+    w = MutPtr<i64>::cast(__zl_c_calloc((3 * n_st + 3) as u64, 8 as u64))
+    own_ws = true
+  }
+  let cur = w.offset(3)
+  let nxt = cur.offset(n_st)
+  let seen = nxt.offset(n_st)
+  let clen = w.offset(1)
+  let nlen = w.offset(2)
+  var gen = w.read(0) + 1
+  var best: i64 = -1
+  clen.write(0, 0)
+  __rx_nfa_add(r, cur, clen, seen, gen, r.start_pc, start_pos, line_end, tp)
+  var pos = start_pos
+  while clen.read(0) > 0 {
+    let cn = clen.read(0)
+    var i: i64 = 0
+    while i < cn {
+      if r.op[cur.read(i)] == 0 {
+        best = pos
+        break
+      }
+      i = i + 1
+    }
+    if pos >= line_end { break }
+    let b = __rx_u8(tp, pos)
+    gen = gen + 1
+    nlen.write(0, 0)
+    i = 0
+    while i < cn {
+      let pc = cur.read(i)
+      let k = r.op[pc]
+      if (k == 1 && r.a1[pc] == b)
+        || (k == 2 && b != 10)
+        || (k == 3 && __rx_test_bit(r.cls_bits, r.a1[pc], b)) {
+        __rx_nfa_add(r, nxt, nlen, seen, gen, pc + 1, pos + 1, line_end, tp)
+      }
+      i = i + 1
+    }
+    let c_cnt = nlen.read(0)
+    var si: i64 = 0
+    while si < c_cnt { cur.write(si, nxt.read(si)); si = si + 1 }
+    clen.write(0, c_cnt)
+    pos = pos + 1
+  }
+  w.write(0, gen)
+  if own_ws { __zl_c_free(MutPtr<u8>::cast(w)) }
+  best
+}
+@trusted_rt
+fn __rx_dfa_linear_span(tp: Ptr<u8>, tlen: i64, win_start: i64, r: Regex) -> i64 {
+  let n_st = r.op.len()
+  let raw = MutPtr<i64>::cast(__zl_c_malloc((192 * 8) as u64))
+  var cur_s = raw
+  var nxt_s = raw.offset(64)
+  let eps_next = raw.offset(128)
+  var ei: i64 = 0
+  while ei < n_st {
+    eps_next.write(ei, __rx_eps_closure(r, 1 << (ei + 1)))
+    ei = ei + 1
+  }
+  var cur_m: i64 = 0
+  var best_s: i64 = -1
+  var best_e: i64 = -1
+  var pos = win_start
+  let mbit = 1 << r.match_pc
+  while true {
+    if best_s < 0 {
+      var pc: i64 = 0
+      while pc < n_st {
+        let bit = 1 << pc
+        if (r.start_mask & bit) != 0 && (cur_m & bit) == 0 {
+          cur_m = cur_m | bit
+          cur_s.write(pc, pos)
+        }
+        pc = pc + 1
+      }
+    }
+    if (cur_m & mbit) != 0 {
+      let ms = cur_s.read(r.match_pc)
+      if best_s < 0 || ms < best_s || (ms == best_s && pos > best_e) {
+        best_s = ms
+        best_e = pos
+      }
+    }
+    if pos >= tlen || cur_m == 0 { break }
+    var hit = cur_m & r.byte_mask[__rx_u8(tp, pos)]
+    var nxt_m: i64 = 0
+    while hit != 0 {
+      let pc = __zl_hw_ctz64(hit)
+      hit = hit & (hit - 1)
+      let st = cur_s.read(pc)
+      if best_s < 0 || st <= best_s {
+        var em = eps_next.read(pc)
+        while em != 0 {
+          let q = __zl_hw_ctz64(em)
+          let qb = 1 << q
+          em = em & (em - 1)
+          if (nxt_m & qb) == 0 || st < nxt_s.read(q) {
+            nxt_m = nxt_m | qb
+            nxt_s.write(q, st)
+          }
+        }
+      }
+    }
+    let tmp = cur_s; cur_s = nxt_s; nxt_s = tmp
+    cur_m = nxt_m
+    pos = pos + 1
+    if cur_m == 0 { break }
+  }
+  __zl_c_free(MutPtr<u8>::cast(raw))
+  if best_s >= 0 { (best_e << 32) | (best_s & 0xffffffff) } else { -1 }
+}
+@trusted_rt
+fn __rx_find_span_raw_ws(tp: Ptr<u8>, tlen: i64, from: i64, r: Regex, ws: MutPtr<i64>) -> i64 {
+  if r.valid == 0 || from < 0 || from > tlen { return -1 }
+  if r.mode == 1 {
+    let pos = __rx_find_lit(tp, tlen, from, r)
+    if pos < 0 { return -1 }
+    return ((pos + r.lit_len) << 32) | (pos & 0xffffffff)
+  }
+  if r.mode == 2 {
+    return __rx_find_teddy_span(tp, tlen, from, r)
+  }
+  if r.mode == 3 {
+    let is_dfa = !ws.is_null() && ws.read(0) == 0x44464131
+    var p = from
+    if r.anc_is_prefix == 0 && is_dfa && ws.offset(131).read(1) == 0 {
+      let masks = ws.offset(3)
+      let acc = ws.offset(131)
+      let trans = MutPtr<i32>::cast(ws.offset(259))
+      var s: i64 = 64
+      var win_start = p
+      var hit_end: i64 = -1
+      var pos = p
+      while pos < tlen {
+        let b = __rx_u8(tp, pos)
+        let cur_m = masks.read(s)
+        let ns = trans.read((s << 8) | b) as i64
+        s = if ns >= 0 { ns } else { __rx_dfa_step(r, ws, s, b, true) }
+        if acc.read(s) != 0 { hit_end = pos + 1; break }
+        if s == 64 && (cur_m & r.byte_mask[b]) == 0 { win_start = pos + 1 }
+        pos = pos + 1
+      }
+      if hit_end < 0 { return -1 }
+      if hit_end - win_start > 32 { return __rx_dfa_linear_span(tp, tlen, win_start, r) }
+      p = win_start
+      while p < hit_end {
+        let e = __rx_nfa_match_at_ws(tp, tlen, p, tlen, r, ws)
+        if e >= 0 { return (e << 32) | (p & 0xffffffff) }
+        p = p + 1
+      }
+    }
+    while p <= tlen {
+      if r.anc_is_prefix != 0 {
+        let hit = __rx_find_anchor(tp, tlen, p, r)
+        if hit < 0 { return -1 }
+        p = hit
+      }
+      let e = __rx_nfa_match_at_ws(tp, tlen, p, tlen, r, ws)
+      if e >= 0 {
+        return (e << 32) | (p & 0xffffffff)
+      }
+      p = p + 1
+    }
+  }
+  -1
+}
+@trusted_rt
+fn __rx_find_span_raw(tp: Ptr<u8>, tlen: i64, from: i64, r: Regex) -> i64 {
+  let ws = __rx_alloc_ws(r)
+  let sp = __rx_find_span_raw_ws(tp, tlen, from, r, ws)
+  __rx_free_ws(ws)
+  sp
+}
+@trusted_rt
+fn __rx_skip_to_next_nl(tp: Ptr<u8>, tlen: i64, from: i64) -> i64 {
+  var p = from
+  while p + 64 <= tlen {
+    let m = __zl_hw_memchr64(tp.offset(p), 10)
+    if m != 0 { return p + __zl_hw_ctz64(m) + 1 }
+    p = p + 64
+  }
+  while p < tlen {
+    if __rx_u8(tp, p) == 10 { return p + 1 }
+    p = p + 1
+  }
+  tlen
+}
+@trusted_rt
+fn __rx_replace_all_impl(r: Regex, text: str, repl: str) -> str {
+  let tp = text.as_ptr()
+  let tlen = str_len(text)
+  let rp = repl.as_ptr()
+  let rlen = str_len(repl)
+  let ws = __rx_alloc_ws(r)
+  var out = Vec<u8>::with_capacity(tlen + 32)
+  var p: i64 = 0
+  while p <= tlen {
+    let sp = __rx_find_span_raw_ws(tp, tlen, p, r, ws)
+    if sp < 0 {
+      while p < tlen { out.push(tp.read(p)); p = p + 1 }
+      break
+    }
+    let s = sp & 0xffffffff
+    let e = (sp >> 32) & 0xffffffff
+    while p < s { out.push(tp.read(p)); p = p + 1 }
+    var ri: i64 = 0
+    while ri < rlen { out.push(rp.read(ri)); ri = ri + 1 }
+    p = if e > s { e } else {
+      if s < tlen { out.push(tp.read(s)) }
+      s + 1
+    }
+  }
+  __rx_free_ws(ws)
+  let s_out = __zl_str_alloc_with_len(out.len())
+  if out.len() > 0 { let _ = __zl_c_memcpy(s_out, out.as_ptr(), out.len() as u64) }
+  s_out
+}
+@trusted_rt
+fn __rx_count_matches_raw(r: Regex, tp: Ptr<u8>, tlen: i64) -> i64 {
+  let ws = __rx_alloc_ws(r)
+  var cnt: i64 = 0
+  var p: i64 = 0
+  while p <= tlen {
+    let sp = __rx_find_span_raw_ws(tp, tlen, p, r, ws)
+    if sp < 0 { break }
+    cnt = cnt + 1
+    let s = sp & 0xffffffff
+    let e = (sp >> 32) & 0xffffffff
+    p = if e > s { e } else { s + 1 }
+  }
+  __rx_free_ws(ws)
+  cnt
+}
+@trusted_rt
+fn __rx_find_anchor(tp: Ptr<u8>, tlen: i64, from: i64, r: Regex) -> i64 {
+  let alen = r.anc_len
+  if alen <= 0 || from + alen > tlen { return -1 }
+  let ap = r.pat.as_ptr().offset(r.anc_off)
+  let b0 = r.anc_b0
+  let b1 = r.anc_b1
+  let p1 = r.anc_p1
+  let limit = tlen - alen + 1
+  var p = from
+  while p + 64 <= limit {
+    let m0 = __zl_hw_memchr64(tp.offset(p), (b0 as i64) & 255)
+    if m0 == 0 { p = p + 64; continue }
+    var m = if p1 > 0 { m0 & __zl_hw_memchr64(tp.offset(p + p1), (b1 as i64) & 255) } else { m0 }
+    while m != 0 {
+      let cand = p + __zl_hw_ctz64(m)
+      if alen <= 2 || __zl_c_memcmp(tp.offset(cand), ap, alen as u64) == (0 as i32) {
+        return cand
+      }
+      m = m & (m - 1)
+    }
+    p = p + 64
+  }
+  while p < limit {
+    if tp.read(p) == b0 && tp.read(p + p1) == b1 && (alen <= 2 || __zl_c_memcmp(tp.offset(p), ap, alen as u64) == (0 as i32)) {
+      return p
+    }
+    p = p + 1
+  }
+  -1
+}
+@trusted_rt
+fn __rx_count_lines_raw_ws(r: Regex, tp: Ptr<u8>, tlen: i64, ws: MutPtr<i64>) -> i64 {
+  var cnt: i64 = 0
+  var p: i64 = 0
+  if r.mode == 3 && r.anc_len >= 1 && r.anc_no_nl != 0 {
+    let is_dfa = !ws.is_null() && ws.read(0) == 0x44464131
+    while p < tlen {
+      let hit = __rx_find_anchor(tp, tlen, p, r)
+      if hit < 0 { break }
+      if r.anc_is_prefix != 0 {
+        if is_dfa {
+          let acc = ws.offset(131)
+          let trans = MutPtr<i32>::cast(ws.offset(259))
+          var s: i64 = 1
+          var pos = hit
+          var matched = acc.read(s) != 0
+          while !matched && pos < tlen {
             let b = __rx_u8(tp, pos)
+            if b == 10 { break }
             let ns = trans.read((s << 8) | b) as i64
             s = if ns >= 0 { ns } else { __rx_dfa_step(r, ws, s, b, false) }
             if s == 0 { break }
             pos = pos + 1
-            if acc.read(s) != 0 { best = pos }
+            if acc.read(s) != 0 { matched = true; break }
+          }
+          if matched {
+            cnt = cnt + 1
+            p = __rx_skip_to_next_nl(tp, tlen, pos)
+          } else {
+            p = hit + 1
+          }
+        } else {
+          let next_p = __rx_skip_to_next_nl(tp, tlen, hit)
+          let nl_pos = if next_p > 0 && tp.read(next_p - 1) == (10 as u8) { next_p - 1 } else { next_p }
+          let e = __rx_nfa_match_at_ws(tp, tlen, hit, nl_pos, r, ws)
+          if e >= 0 {
+            cnt = cnt + 1
+            p = next_p
+          } else {
+            p = hit + 1
+          }
         }
-        return best
-    }
-    let n_st = r.op.len()
-    var own_ws = false
-    var w = ws
-    if w.is_null() {
-        w = MutPtr<i64>::cast(__zl_c_calloc((3 * n_st + 3) as u64, 8 as u64))
-        own_ws = true
-    }
-    let cur = w.offset(3)
-    let nxt = cur.offset(n_st)
-    let seen = nxt.offset(n_st)
-    let clen = w.offset(1)
-    let nlen = w.offset(2)
-    var gen = w.read(0) + 1
-    var best: i64 = -1
-    clen.write(0, 0)
-    __rx_nfa_add(r, cur, clen, seen, gen, r.start_pc, start_pos, line_end, tp)
-    var pos = start_pos
-    while clen.read(0) > 0 {
-        let cn = clen.read(0)
-        var i: i64 = 0
-        while i < cn {
-            if r.op[cur.read(i)] == 0 {
-                best = pos
-                break
+      } else {
+        let next_p = __rx_skip_to_next_nl(tp, tlen, hit)
+        let nl_pos = if next_p > 0 && tp.read(next_p - 1) == (10 as u8) { next_p - 1 } else { next_p }
+        var ls = hit
+        while ls > p && tp.read(ls - 1) != (10 as u8) { ls = ls - 1 }
+        var matched = false
+        if is_dfa {
+          matched = __rx_dfa_contains_line_ws(tp, ls, nl_pos, r, ws)
+        } else {
+          var sp = ls
+          while sp <= nl_pos {
+            if __rx_nfa_match_at_ws(tp, tlen, sp, nl_pos, r, ws) >= 0 {
+              matched = true
+              break
             }
-            i = i + 1
+            sp = sp + 1
+          }
         }
-        if pos >= line_end { break }
-        let b = __rx_u8(tp, pos)
-        gen = gen + 1
-        nlen.write(0, 0)
-        i = 0
-        while i < cn {
-            let pc = cur.read(i)
-            let k = r.op[pc]
-            if (k == 1 && r.a1[pc] == b)
-                || (k == 2 && b != 10)
-                || (k == 3 && __rx_test_bit(r.cls_bits, r.a1[pc], b)) {
-                __rx_nfa_add(r, nxt, nlen, seen, gen, pc + 1, pos + 1, line_end, tp)
-            }
-            i = i + 1
-        }
-        let c_cnt = nlen.read(0)
-        var si: i64 = 0
-        while si < c_cnt { cur.write(si, nxt.read(si)); si = si + 1 }
-        clen.write(0, c_cnt)
-        pos = pos + 1
+        if matched { cnt = cnt + 1 }
+        p = next_p
+      }
     }
-    w.write(0, gen)
-    if own_ws { __zl_c_free(MutPtr<u8>::cast(w)) }
-    best
-}
-@trusted_rt
-fn __rx_dfa_linear_span(tp: Ptr<u8>, tlen: i64, win_start: i64, r: Regex) -> i64 {
-    let n_st = r.op.len()
-    let raw = MutPtr<i64>::cast(__zl_c_malloc((192 * 8) as u64))
-    var cur_s = raw
-    var nxt_s = raw.offset(64)
-    let eps_next = raw.offset(128)
-    var ei: i64 = 0
-    while ei < n_st {
-        eps_next.write(ei, __rx_eps_closure(r, 1 << (ei + 1)))
-        ei = ei + 1
-    }
-    var cur_m: i64 = 0
-    var best_s: i64 = -1
-    var best_e: i64 = -1
-    var pos = win_start
-    let mbit = 1 << r.match_pc
-    while true {
-        if best_s < 0 {
-            var pc: i64 = 0
-            while pc < n_st {
-                let bit = 1 << pc
-                if (r.start_mask & bit) != 0 && (cur_m & bit) == 0 {
-                    cur_m = cur_m | bit
-                    cur_s.write(pc, pos)
-                }
-                pc = pc + 1
-            }
-        }
-        if (cur_m & mbit) != 0 {
-            let ms = cur_s.read(r.match_pc)
-            if best_s < 0 || ms < best_s || (ms == best_s && pos > best_e) {
-                best_s = ms
-                best_e = pos
-            }
-        }
-        if pos >= tlen || cur_m == 0 { break }
-        var hit = cur_m & r.byte_mask[__rx_u8(tp, pos)]
-        var nxt_m: i64 = 0
-        while hit != 0 {
-            let pc = __zl_hw_ctz64(hit)
-            hit = hit & (hit - 1)
-            let st = cur_s.read(pc)
-            if best_s < 0 || st <= best_s {
-                var em = eps_next.read(pc)
-                while em != 0 {
-                    let q = __zl_hw_ctz64(em)
-                    let qb = 1 << q
-                    em = em & (em - 1)
-                    if (nxt_m & qb) == 0 || st < nxt_s.read(q) {
-                        nxt_m = nxt_m | qb
-                        nxt_s.write(q, st)
-                    }
-                }
-            }
-        }
-        let tmp = cur_s; cur_s = nxt_s; nxt_s = tmp
-        cur_m = nxt_m
-        pos = pos + 1
-        if cur_m == 0 { break }
-    }
-    __zl_c_free(MutPtr<u8>::cast(raw))
-    if best_s >= 0 { (best_e << 32) | (best_s & 0xffffffff) } else { -1 }
-}
-@trusted_rt
-fn __rx_find_span_raw_ws(tp: Ptr<u8>, tlen: i64, from: i64, r: Regex, ws: MutPtr<i64>) -> i64 {
-    if r.valid == 0 || from < 0 || from > tlen { return -1 }
-    if r.mode == 1 {
-        let pos = __rx_find_lit(tp, tlen, from, r)
-        if pos < 0 { return -1 }
-        return ((pos + r.lit_len) << 32) | (pos & 0xffffffff)
-    }
-    if r.mode == 2 {
-        return __rx_find_teddy_span(tp, tlen, from, r)
-    }
-    if r.mode == 3 {
-        let is_dfa = !ws.is_null() && ws.read(0) == 0x44464131
-        var p = from
-        if r.anc_is_prefix == 0 && is_dfa && ws.offset(131).read(1) == 0 {
-            let masks = ws.offset(3)
-            let acc = ws.offset(131)
-            let trans = MutPtr<i32>::cast(ws.offset(259))
-            var s: i64 = 64
-            var win_start = p
-            var hit_end: i64 = -1
-            var pos = p
-            while pos < tlen {
-                let b = __rx_u8(tp, pos)
-                let cur_m = masks.read(s)
-                let ns = trans.read((s << 8) | b) as i64
-                s = if ns >= 0 { ns } else { __rx_dfa_step(r, ws, s, b, true) }
-                if acc.read(s) != 0 { hit_end = pos + 1; break }
-                if s == 64 && (cur_m & r.byte_mask[b]) == 0 { win_start = pos + 1 }
-                pos = pos + 1
-            }
-            if hit_end < 0 { return -1 }
-            if hit_end - win_start > 32 { return __rx_dfa_linear_span(tp, tlen, win_start, r) }
-            p = win_start
-            while p < hit_end {
-                let e = __rx_nfa_match_at_ws(tp, tlen, p, tlen, r, ws)
-                if e >= 0 { return (e << 32) | (p & 0xffffffff) }
-                p = p + 1
-            }
-        }
-        while p <= tlen {
-            if r.anc_is_prefix != 0 {
-                let hit = __rx_find_anchor(tp, tlen, p, r)
-                if hit < 0 { return -1 }
-                p = hit
-            }
-            let e = __rx_nfa_match_at_ws(tp, tlen, p, tlen, r, ws)
-            if e >= 0 {
-                return (e << 32) | (p & 0xffffffff)
-            }
-            p = p + 1
-        }
-    }
-    -1
-}
-@trusted_rt
-fn __rx_find_span_raw(tp: Ptr<u8>, tlen: i64, from: i64, r: Regex) -> i64 {
-    let ws = __rx_alloc_ws(r)
-    let sp = __rx_find_span_raw_ws(tp, tlen, from, r, ws)
-    __rx_free_ws(ws)
-    sp
-}
-@trusted_rt
-fn __rx_skip_to_next_nl(tp: Ptr<u8>, tlen: i64, from: i64) -> i64 {
-    var p = from
-    while p + 64 <= tlen {
-        let m = __zl_hw_memchr64(tp.offset(p), 10)
-        if m != 0 { return p + __zl_hw_ctz64(m) + 1 }
-        p = p + 64
-    }
-    while p < tlen {
-        if __rx_u8(tp, p) == 10 { return p + 1 }
-        p = p + 1
-    }
-    tlen
-}
-@trusted_rt
-fn __rx_replace_all_impl(r: Regex, text: str, repl: str) -> str {
-    let tp = text.as_ptr()
-    let tlen = str_len(text)
-    let rp = repl.as_ptr()
-    let rlen = str_len(repl)
-    let ws = __rx_alloc_ws(r)
-    var out = Vec<u8>::with_capacity(tlen + 32)
-    var p: i64 = 0
-    while p <= tlen {
-        let sp = __rx_find_span_raw_ws(tp, tlen, p, r, ws)
-        if sp < 0 {
-            while p < tlen { out.push(tp.read(p)); p = p + 1 }
-            break
-        }
-        let s = sp & 0xffffffff
-        let e = (sp >> 32) & 0xffffffff
-        while p < s { out.push(tp.read(p)); p = p + 1 }
-        var ri: i64 = 0
-        while ri < rlen { out.push(rp.read(ri)); ri = ri + 1 }
-        p = if e > s { e } else {
-            if s < tlen { out.push(tp.read(s)) }
-            s + 1
-        }
-    }
-    __rx_free_ws(ws)
-    let s_out = __zl_str_alloc_with_len(out.len())
-    if out.len() > 0 { let _ = __zl_c_memcpy(s_out, out.as_ptr(), out.len() as u64) }
-    s_out
-}
-@trusted_rt
-fn __rx_count_matches_raw(r: Regex, tp: Ptr<u8>, tlen: i64) -> i64 {
-    let ws = __rx_alloc_ws(r)
-    var cnt: i64 = 0
-    var p: i64 = 0
-    while p <= tlen {
-        let sp = __rx_find_span_raw_ws(tp, tlen, p, r, ws)
-        if sp < 0 { break }
-        cnt = cnt + 1
-        let s = sp & 0xffffffff
-        let e = (sp >> 32) & 0xffffffff
-        p = if e > s { e } else { s + 1 }
-    }
-    __rx_free_ws(ws)
-    cnt
-}
-@trusted_rt
-fn __rx_find_anchor(tp: Ptr<u8>, tlen: i64, from: i64, r: Regex) -> i64 {
-    let alen = r.anc_len
-    if alen <= 0 || from + alen > tlen { return -1 }
-    let ap = r.pat.as_ptr().offset(r.anc_off)
-    let b0 = r.anc_b0
-    let b1 = r.anc_b1
-    let p1 = r.anc_p1
-    let limit = tlen - alen + 1
-    var p = from
-    while p + 64 <= limit {
-        let m0 = __zl_hw_memchr64(tp.offset(p), (b0 as i64) & 255)
-        if m0 == 0 { p = p + 64; continue }
-        var m = if p1 > 0 { m0 & __zl_hw_memchr64(tp.offset(p + p1), (b1 as i64) & 255) } else { m0 }
-        while m != 0 {
-            let cand = p + __zl_hw_ctz64(m)
-            if alen <= 2 || __zl_c_memcmp(tp.offset(cand), ap, alen as u64) == (0 as i32) {
-                return cand
-            }
-            m = m & (m - 1)
-        }
-        p = p + 64
-    }
-    while p < limit {
-        if tp.read(p) == b0 && tp.read(p + p1) == b1 && (alen <= 2 || __zl_c_memcmp(tp.offset(p), ap, alen as u64) == (0 as i32)) {
-            return p
-        }
-        p = p + 1
-    }
-    -1
-}
-@trusted_rt
-fn __rx_count_lines_raw_ws(r: Regex, tp: Ptr<u8>, tlen: i64, ws: MutPtr<i64>) -> i64 {
-    var cnt: i64 = 0
-    var p: i64 = 0
-    if r.mode == 3 && r.anc_len >= 1 && r.anc_no_nl != 0 {
-        let is_dfa = !ws.is_null() && ws.read(0) == 0x44464131
-        while p < tlen {
-            let hit = __rx_find_anchor(tp, tlen, p, r)
-            if hit < 0 { break }
-            if r.anc_is_prefix != 0 {
-                if is_dfa {
-                    let acc = ws.offset(131)
-                    let trans = MutPtr<i32>::cast(ws.offset(259))
-                    var s: i64 = 1
-                    var pos = hit
-                    var matched = acc.read(s) != 0
-                    while !matched && pos < tlen {
-                        let b = __rx_u8(tp, pos)
-                        if b == 10 { break }
-                        let ns = trans.read((s << 8) | b) as i64
-                        s = if ns >= 0 { ns } else { __rx_dfa_step(r, ws, s, b, false) }
-                        if s == 0 { break }
-                        pos = pos + 1
-                        if acc.read(s) != 0 { matched = true; break }
-                    }
-                    if matched {
-                        cnt = cnt + 1
-                        p = __rx_skip_to_next_nl(tp, tlen, pos)
-                    } else {
-                        p = hit + 1
-                    }
-                } else {
-                    let next_p = __rx_skip_to_next_nl(tp, tlen, hit)
-                    let nl_pos = if next_p > 0 && tp.read(next_p - 1) == (10 as u8) { next_p - 1 } else { next_p }
-                    let e = __rx_nfa_match_at_ws(tp, tlen, hit, nl_pos, r, ws)
-                    if e >= 0 {
-                        cnt = cnt + 1
-                        p = next_p
-                    } else {
-                        p = hit + 1
-                    }
-                }
-            } else {
-                let next_p = __rx_skip_to_next_nl(tp, tlen, hit)
-                let nl_pos = if next_p > 0 && tp.read(next_p - 1) == (10 as u8) { next_p - 1 } else { next_p }
-                var ls = hit
-                while ls > p && tp.read(ls - 1) != (10 as u8) { ls = ls - 1 }
-                var matched = false
-                if is_dfa {
-                    matched = __rx_dfa_contains_line_ws(tp, ls, nl_pos, r, ws)
-                } else {
-                    var sp = ls
-                    while sp <= nl_pos {
-                        if __rx_nfa_match_at_ws(tp, tlen, sp, nl_pos, r, ws) >= 0 {
-                            matched = true
-                            break
-                        }
-                        sp = sp + 1
-                    }
-                }
-                if matched { cnt = cnt + 1 }
-                p = next_p
-            }
-        }
-        return cnt
-    }
-    while p < tlen {
-        let sp = __rx_find_span_raw_ws(tp, tlen, p, r, ws)
-        if sp < 0 { break }
-        cnt = cnt + 1
-        let e = (sp >> 32) & 0xffffffff
-        p = __rx_skip_to_next_nl(tp, tlen, if e > p { e } else { p + 1 })
-    }
-    cnt
+    return cnt
+  }
+  while p < tlen {
+    let sp = __rx_find_span_raw_ws(tp, tlen, p, r, ws)
+    if sp < 0 { break }
+    cnt = cnt + 1
+    let e = (sp >> 32) & 0xffffffff
+    p = __rx_skip_to_next_nl(tp, tlen, if e > p { e } else { p + 1 })
+  }
+  cnt
 }
 @trusted_rt
 fn __rx_count_lines_raw(r: Regex, tp: Ptr<u8>, tlen: i64) -> i64 {
-    let ws = __rx_alloc_ws(r)
-    let cnt = __rx_count_lines_raw_ws(r, tp, tlen, ws)
-    __rx_free_ws(ws)
-    cnt
+  let ws = __rx_alloc_ws(r)
+  let cnt = __rx_count_lines_raw_ws(r, tp, tlen, ws)
+  __rx_free_ws(ws)
+  cnt
 }
 @trusted_rt
 fn __rx_find_all_spans_raw(r: Regex, tp: Ptr<u8>, tlen: i64) -> Vec<i64> {
-    let ws = __rx_alloc_ws(r)
-    var out = Vec<i64>::new()
-    var p: i64 = 0
-    while p <= tlen {
-        let sp = __rx_find_span_raw_ws(tp, tlen, p, r, ws)
-        if sp < 0 { break }
-        out.push(sp)
-        let s = sp & 0xffffffff
-        let e = (sp >> 32) & 0xffffffff
-        p = if e > s { e } else { s + 1 }
-    }
-    __rx_free_ws(ws)
-    out
+  let ws = __rx_alloc_ws(r)
+  var out = Vec<i64>::new()
+  var p: i64 = 0
+  while p <= tlen {
+    let sp = __rx_find_span_raw_ws(tp, tlen, p, r, ws)
+    if sp < 0 { break }
+    out.push(sp)
+    let s = sp & 0xffffffff
+    let e = (sp >> 32) & 0xffffffff
+    p = if e > s { e } else { s + 1 }
+  }
+  __rx_free_ws(ws)
+  out
 }
 impl Regex {
-    fn is_valid(self) -> bool { self.valid != 0 }
-    fn is_match(self, text: str) -> bool {
-        __rx_find_span_raw(text.as_ptr(), str_len(text), 0, self) >= 0
-    }
-    fn is_match_bytes(self, data: Slice<u8>) -> bool {
-        __rx_find_span_raw(data.as_ptr(), data.len(), 0, self) >= 0
-    }
-    fn find(self, text: str) -> i64 {
-        let sp = __rx_find_span_raw(text.as_ptr(), str_len(text), 0, self)
-        if sp < 0 { return -1 }
-        sp & 0xffffffff
-    }
-    fn find_span(self, text: str, from: i64) -> i64 {
-        __rx_find_span_raw(text.as_ptr(), str_len(text), from, self)
-    }
-    fn find_all_spans(self, text: str) -> Vec<i64> {
-        __rx_find_all_spans_raw(self, text.as_ptr(), str_len(text))
-    }
-    fn find_all_spans_bytes(self, data: Slice<u8>) -> Vec<i64> {
-        __rx_find_all_spans_raw(self, data.as_ptr(), data.len())
-    }
-    fn count_matches(self, text: str) -> i64 {
-        __rx_count_matches_raw(self, text.as_ptr(), str_len(text))
-    }
-    fn count_matching_lines_bytes(self, data: Slice<u8>) -> i64 {
-        __rx_count_lines_raw(self, data.as_ptr(), data.len())
-    }
-    fn count_lines_bytes(self, data: Slice<u8>) -> i64 {
-        __rx_count_lines_raw(self, data.as_ptr(), data.len())
-    }
-    fn count_matching_lines(self, text: str) -> i64 {
-        __rx_count_lines_raw(self, text.as_ptr(), str_len(text))
-    }
-    fn replace_all(self, text: str, repl: str) -> str {
-        __rx_replace_all_impl(self, text, repl)
-    }
+  fn is_valid(self) -> bool { self.valid != 0 }
+  fn is_match(self, text: str) -> bool {
+    __rx_find_span_raw(text.as_ptr(), str_len(text), 0, self) >= 0
+  }
+  fn is_match_bytes(self, data: Slice<u8>) -> bool {
+    __rx_find_span_raw(data.as_ptr(), data.len(), 0, self) >= 0
+  }
+  fn find(self, text: str) -> i64 {
+    let sp = __rx_find_span_raw(text.as_ptr(), str_len(text), 0, self)
+    if sp < 0 { return -1 }
+    sp & 0xffffffff
+  }
+  fn find_span(self, text: str, from: i64) -> i64 {
+    __rx_find_span_raw(text.as_ptr(), str_len(text), from, self)
+  }
+  fn find_all_spans(self, text: str) -> Vec<i64> {
+    __rx_find_all_spans_raw(self, text.as_ptr(), str_len(text))
+  }
+  fn find_all_spans_bytes(self, data: Slice<u8>) -> Vec<i64> {
+    __rx_find_all_spans_raw(self, data.as_ptr(), data.len())
+  }
+  fn count_matches(self, text: str) -> i64 {
+    __rx_count_matches_raw(self, text.as_ptr(), str_len(text))
+  }
+  fn count_matching_lines_bytes(self, data: Slice<u8>) -> i64 {
+    __rx_count_lines_raw(self, data.as_ptr(), data.len())
+  }
+  fn count_lines_bytes(self, data: Slice<u8>) -> i64 {
+    __rx_count_lines_raw(self, data.as_ptr(), data.len())
+  }
+  fn count_matching_lines(self, text: str) -> i64 {
+    __rx_count_lines_raw(self, text.as_ptr(), str_len(text))
+  }
+  fn replace_all(self, text: str, repl: str) -> str {
+    __rx_replace_all_impl(self, text, repl)
+  }
 }
 fn std_regex__compile(pat: str) -> Regex {
-    __rx_compile(pat)
+  __rx_compile(pat)
 }
 fn std_regex__is_match(pat: str, text: str) -> bool {
-    let re = __rx_compile(pat)
-    re.is_match(text)
+  let re = __rx_compile(pat)
+  re.is_match(text)
 }
 @trusted_rt
 fn std_regex__count_lines_file(pat: str, path: str) -> i64 with fs.Read {
-    let re = __rx_compile(pat)
-    let fd = __zl_c_open(path.as_ptr(), 0 as i32)
-    if fd < (0 as i32) { return 0 }
-    var cap: i64 = 2097152
-    var buf = __zl_c_malloc(cap as u64)
-    let ws = __rx_alloc_ws(re)
-    var carry: i64 = 0
-    var total: i64 = 0
-    while true {
-        if carry >= cap {
-            cap = cap * 2
-            buf = __zl_c_realloc(buf, cap as u64)
-        }
-        let got = __zl_c_read(fd, buf.offset(carry), (cap - carry) as u64)
-        if got <= 0 { break }
-        let filled = carry + got
-        var last_nl = filled - 1
-        while last_nl >= 0 && buf.read(last_nl) != (10 as u8) {
-            last_nl = last_nl - 1
-        }
-        if last_nl >= 0 {
-            let chunk_end = last_nl + 1
-            total = total + __rx_count_lines_raw_ws(re, buf.as_const(), chunk_end, ws)
-            let rem = filled - chunk_end
-            if rem > 0 {
-                let _ = __zl_c_memcpy(buf, buf.offset(chunk_end).as_const(), rem as u64)
-            }
-            carry = rem
-        } else {
-            carry = filled
-        }
+  let re = __rx_compile(pat)
+  let fd = __zl_c_open(path.as_ptr(), 0 as i32)
+  if fd < (0 as i32) { return 0 }
+  var cap: i64 = 2097152
+  var buf = __zl_c_malloc(cap as u64)
+  let ws = __rx_alloc_ws(re)
+  var carry: i64 = 0
+  var total: i64 = 0
+  while true {
+    if carry >= cap {
+      cap = cap * 2
+      buf = __zl_c_realloc(buf, cap as u64)
     }
-    if carry > 0 {
-        total = total + __rx_count_lines_raw_ws(re, buf.as_const(), carry, ws)
+    let got = __zl_c_read(fd, buf.offset(carry), (cap - carry) as u64)
+    if got <= 0 { break }
+    let filled = carry + got
+    var last_nl = filled - 1
+    while last_nl >= 0 && buf.read(last_nl) != (10 as u8) {
+      last_nl = last_nl - 1
     }
-    __rx_free_ws(ws)
-    __zl_c_free(buf)
-    let _ = __zl_c_close(fd)
-    total
+    if last_nl >= 0 {
+      let chunk_end = last_nl + 1
+      total = total + __rx_count_lines_raw_ws(re, buf.as_const(), chunk_end, ws)
+      let rem = filled - chunk_end
+      if rem > 0 {
+        let _ = __zl_c_memcpy(buf, buf.offset(chunk_end).as_const(), rem as u64)
+      }
+      carry = rem
+    } else {
+      carry = filled
+    }
+  }
+  if carry > 0 {
+    total = total + __rx_count_lines_raw_ws(re, buf.as_const(), carry, ws)
+  }
+  __rx_free_ws(ws)
+  __zl_c_free(buf)
+  let _ = __zl_c_close(fd)
+  total
 }

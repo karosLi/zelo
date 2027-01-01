@@ -1,138 +1,138 @@
 @trusted_rt
 fn __zl_b64_dec_byte(c: i64) -> i64 {
-    if c >= 65 && c <= 90 { return c - 65 }
-    if c >= 97 && c <= 122 { return c - 71 }
-    if c >= 48 && c <= 57 { return c + 4 }
-    if c == 43 { return 62 }
-    if c == 47 { return 63 }
-    -1
+  if c >= 65 && c <= 90 { return c - 65 }
+  if c >= 97 && c <= 122 { return c - 71 }
+  if c >= 48 && c <= 57 { return c + 4 }
+  if c == 43 { return 62 }
+  if c == 47 { return 63 }
+  -1
 }
 @trusted_rt
 fn __rt_base64_encode_slice(data: Slice<u8>) -> Vec<u8> {
-    let n = data.len()
-    if n <= 0 { return Vec<u8>::new() }
-    let out_len = ((n + 2) / 3) * 4
-    var out = Vec<u8>::with_capacity(out_len)
-    out.set_len(out_len)
-    let sp = data.as_ptr()
-    let dp = out.as_mut_ptr()
-    var i: i64 = 0
-    var o: i64 = 0
-    if __zl_arch_id() == (0 as i32) {
-        while i + 48 <= n {
-            __zl_hw_b64_enc48(sp.offset(i), dp.offset(o))
-            i = i + 48
-            o = o + 64
-        }
+  let n = data.len()
+  if n <= 0 { return Vec<u8>::new() }
+  let out_len = ((n + 2) / 3) * 4
+  var out = Vec<u8>::with_capacity(out_len)
+  out.set_len(out_len)
+  let sp = data.as_ptr()
+  let dp = out.as_mut_ptr()
+  var i: i64 = 0
+  var o: i64 = 0
+  if __zl_arch_id() == (0 as i32) {
+    while i + 48 <= n {
+      __zl_hw_b64_enc48(sp.offset(i), dp.offset(o))
+      i = i + 48
+      o = o + 64
     }
-    let lut = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".as_ptr()
-    while i + 2 < n {
-        let t = (((sp.read(i) as i64) & 255) << 16) | (((sp.read(i + 1) as i64) & 255) << 8) | ((sp.read(i + 2) as i64) & 255)
-        dp.write(o + 0, lut.read((t >> 18) & 63))
-        dp.write(o + 1, lut.read((t >> 12) & 63))
-        dp.write(o + 2, lut.read((t >> 6) & 63))
-        dp.write(o + 3, lut.read(t & 63))
-        i = i + 3
-        o = o + 4
-    }
-    if i < n {
-        let b0 = (sp.read(i) as i64) & 255
-        let has1 = i + 1 < n
-        let b1 = if has1 { (sp.read(i + 1) as i64) & 255 } else { 0 }
-        let t = (b0 << 16) | (b1 << 8)
-        dp.write(o + 0, lut.read((t >> 18) & 63))
-        dp.write(o + 1, lut.read((t >> 12) & 63))
-        dp.write(o + 2, if has1 { lut.read((t >> 6) & 63) } else { 61 as u8 })
-        dp.write(o + 3, 61 as u8)
-    }
-    out
+  }
+  let lut = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".as_ptr()
+  while i + 2 < n {
+    let t = (((sp.read(i) as i64) & 255) << 16) | (((sp.read(i + 1) as i64) & 255) << 8) | ((sp.read(i + 2) as i64) & 255)
+    dp.write(o + 0, lut.read((t >> 18) & 63))
+    dp.write(o + 1, lut.read((t >> 12) & 63))
+    dp.write(o + 2, lut.read((t >> 6) & 63))
+    dp.write(o + 3, lut.read(t & 63))
+    i = i + 3
+    o = o + 4
+  }
+  if i < n {
+    let b0 = (sp.read(i) as i64) & 255
+    let has1 = i + 1 < n
+    let b1 = if has1 { (sp.read(i + 1) as i64) & 255 } else { 0 }
+    let t = (b0 << 16) | (b1 << 8)
+    dp.write(o + 0, lut.read((t >> 18) & 63))
+    dp.write(o + 1, lut.read((t >> 12) & 63))
+    dp.write(o + 2, if has1 { lut.read((t >> 6) & 63) } else { 61 as u8 })
+    dp.write(o + 3, 61 as u8)
+  }
+  out
 }
 @trusted_rt
 fn __rt_base64_decode_slice(data: Slice<u8>) -> Vec<u8> {
-    let n = data.len()
-    if n == 0 || (n & 3) != 0 { return Vec<u8>::new() }
-    let sp = data.as_ptr()
-    var pad: i64 = 0
-    if ((sp.read(n - 1) as i64) & 255) == 61 { pad = pad + 1 }
-    if ((sp.read(n - 2) as i64) & 255) == 61 { pad = pad + 1 }
-    let out_len = (n / 4) * 3 - pad
-    var out = Vec<u8>::with_capacity(out_len)
-    out.set_len(out_len)
-    let dp = out.as_mut_ptr()
-    let limit = if pad > 0 { n - 4 } else { n }
-    var i: i64 = 0
-    var o: i64 = 0
-    let nblocks = limit >> 6
-    if nblocks > 0 && __zl_arch_id() == (0 as i32) {
-        if __zl_hw_b64_dec64(sp, dp, nblocks) < 0 { return Vec<u8>::new() }
-        i = nblocks << 6
-        o = nblocks * 48
-    }
-    while i < limit {
-        let v0 = __zl_b64_dec_byte((sp.read(i + 0) as i64) & 255)
-        let v1 = __zl_b64_dec_byte((sp.read(i + 1) as i64) & 255)
-        let v2 = __zl_b64_dec_byte((sp.read(i + 2) as i64) & 255)
-        let v3 = __zl_b64_dec_byte((sp.read(i + 3) as i64) & 255)
-        if (v0 | v1 | v2 | v3) < 0 { return Vec<u8>::new() }
-        let t = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3
-        dp.write(o + 0, ((t >> 16) & 255) as u8)
-        dp.write(o + 1, ((t >> 8) & 255) as u8)
-        dp.write(o + 2, (t & 255) as u8)
-        i = i + 4
-        o = o + 3
-    }
-    if pad > 0 {
-        let c0 = (sp.read(n - 4) as i64) & 255
-        let c1 = (sp.read(n - 3) as i64) & 255
-        let c2 = (sp.read(n - 2) as i64) & 255
-        let v0 = __zl_b64_dec_byte(c0)
-        let v1 = __zl_b64_dec_byte(c1)
-        if (v0 | v1) < 0 { return Vec<u8>::new() }
-        let p2 = c2 == 61
-        let v2 = if p2 { 0 } else { __zl_b64_dec_byte(c2) }
-        if v2 < 0 { return Vec<u8>::new() }
-        let t = (v0 << 18) | (v1 << 12) | (v2 << 6)
-        dp.write(o, ((t >> 16) & 255) as u8); o = o + 1
-        if !p2 { dp.write(o, ((t >> 8) & 255) as u8) }
-    }
-    out
+  let n = data.len()
+  if n == 0 || (n & 3) != 0 { return Vec<u8>::new() }
+  let sp = data.as_ptr()
+  var pad: i64 = 0
+  if ((sp.read(n - 1) as i64) & 255) == 61 { pad = pad + 1 }
+  if ((sp.read(n - 2) as i64) & 255) == 61 { pad = pad + 1 }
+  let out_len = (n / 4) * 3 - pad
+  var out = Vec<u8>::with_capacity(out_len)
+  out.set_len(out_len)
+  let dp = out.as_mut_ptr()
+  let limit = if pad > 0 { n - 4 } else { n }
+  var i: i64 = 0
+  var o: i64 = 0
+  let nblocks = limit >> 6
+  if nblocks > 0 && __zl_arch_id() == (0 as i32) {
+    if __zl_hw_b64_dec64(sp, dp, nblocks) < 0 { return Vec<u8>::new() }
+    i = nblocks << 6
+    o = nblocks * 48
+  }
+  while i < limit {
+    let v0 = __zl_b64_dec_byte((sp.read(i + 0) as i64) & 255)
+    let v1 = __zl_b64_dec_byte((sp.read(i + 1) as i64) & 255)
+    let v2 = __zl_b64_dec_byte((sp.read(i + 2) as i64) & 255)
+    let v3 = __zl_b64_dec_byte((sp.read(i + 3) as i64) & 255)
+    if (v0 | v1 | v2 | v3) < 0 { return Vec<u8>::new() }
+    let t = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3
+    dp.write(o + 0, ((t >> 16) & 255) as u8)
+    dp.write(o + 1, ((t >> 8) & 255) as u8)
+    dp.write(o + 2, (t & 255) as u8)
+    i = i + 4
+    o = o + 3
+  }
+  if pad > 0 {
+    let c0 = (sp.read(n - 4) as i64) & 255
+    let c1 = (sp.read(n - 3) as i64) & 255
+    let c2 = (sp.read(n - 2) as i64) & 255
+    let v0 = __zl_b64_dec_byte(c0)
+    let v1 = __zl_b64_dec_byte(c1)
+    if (v0 | v1) < 0 { return Vec<u8>::new() }
+    let p2 = c2 == 61
+    let v2 = if p2 { 0 } else { __zl_b64_dec_byte(c2) }
+    if v2 < 0 { return Vec<u8>::new() }
+    let t = (v0 << 18) | (v1 << 12) | (v2 << 6)
+    dp.write(o, ((t >> 16) & 255) as u8); o = o + 1
+    if !p2 { dp.write(o, ((t >> 8) & 255) as u8) }
+  }
+  out
 }
 fn std_enc__base64_encode(data: Slice<u8>) -> Vec<u8> {
-    __rt_base64_encode_slice(data)
+  __rt_base64_encode_slice(data)
 }
 fn std_enc__base64_decode(data: Slice<u8>) -> Vec<u8> {
-    __rt_base64_decode_slice(data)
+  __rt_base64_decode_slice(data)
 }
 fn std_enc__hex_nibble(ch: i64) -> i64 {
-    if ch >= 48 && ch <= 57 { return ch - 48 }
-    if ch >= 97 && ch <= 102 { return ch - 87 }
-    if ch >= 65 && ch <= 70 { return ch - 55 }
-    -1
+  if ch >= 48 && ch <= 57 { return ch - 48 }
+  if ch >= 97 && ch <= 102 { return ch - 87 }
+  if ch >= 65 && ch <= 70 { return ch - 55 }
+  -1
 }
 @trusted_rt
 fn std_enc__hex_encode(data: Slice<u8>) -> str {
-    let n = data.len()
-    if n <= 0 { return "" }
-    let lut = "0123456789abcdef".as_ptr()
-    let sp = data.as_ptr()
-    let out = __zl_str_alloc_with_len(n * 2)
-    for i in 0..n {
-        let bv = (sp.read(i) as i64) & 255
-        out.write(i * 2, lut.read((bv >> 4) & 15))
-        out.write(i * 2 + 1, lut.read(bv & 15))
-    }
-    str_from_ptr(out.as_const())
+  let n = data.len()
+  if n <= 0 { return "" }
+  let lut = "0123456789abcdef".as_ptr()
+  let sp = data.as_ptr()
+  let out = __zl_str_alloc_with_len(n * 2)
+  for i in 0..n {
+    let bv = (sp.read(i) as i64) & 255
+    out.write(i * 2, lut.read((bv >> 4) & 15))
+    out.write(i * 2 + 1, lut.read(bv & 15))
+  }
+  str_from_ptr(out.as_const())
 }
 fn std_enc__hex_decode(s: str) -> Vec<u8> {
-    let n = str_len(s)
-    if (n & 1) != 0 { return Vec<u8>::new() }
-    let out_len = n / 2
-    var out = Vec<u8>::zeroed(out_len)
-    for i in 0..out_len {
-        let hi = std_enc__hex_nibble(str_byte_at(s, i * 2))
-        let lo = std_enc__hex_nibble(str_byte_at(s, i * 2 + 1))
-        if hi < 0 || lo < 0 { return Vec<u8>::new() }
-        out[i] = ((hi << 4) | lo) as u8
-    }
-    out
+  let n = str_len(s)
+  if (n & 1) != 0 { return Vec<u8>::new() }
+  let out_len = n / 2
+  var out = Vec<u8>::zeroed(out_len)
+  for i in 0..out_len {
+    let hi = std_enc__hex_nibble(str_byte_at(s, i * 2))
+    let lo = std_enc__hex_nibble(str_byte_at(s, i * 2 + 1))
+    if hi < 0 || lo < 0 { return Vec<u8>::new() }
+    out[i] = ((hi << 4) | lo) as u8
+  }
+  out
 }

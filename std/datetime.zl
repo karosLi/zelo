@@ -1,86 +1,86 @@
 struct CivilDate {
-    year: i64,
-    month: i64,
-    day: i64,
-    valid: bool,
+  year: i64,
+  month: i64,
+  day: i64,
+  valid: bool,
 }
 fn __dt_is_leap(y: i64) -> bool {
-    (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
+  (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
 }
 fn __dt_days_in_month(y: i64, m: i64) -> i64 {
-    if m == 2 { return if __dt_is_leap(y) { 29 } else { 28 } }
-    if m == 4 || m == 6 || m == 9 || m == 11 { return 30 }
-    31
+  if m == 2 { return if __dt_is_leap(y) { 29 } else { 28 } }
+  if m == 4 || m == 6 || m == 9 || m == 11 { return 30 }
+  31
 }
 fn std_datetime__days_from_civil(y0: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y0 - 1 } else { y0 }
-    let era = (if y >= 0 { y } else { y - 399 }) / 400
-    let yoe = y - era * 400
-    let mp = if m > 2 { m - 3 } else { m + 9 }
-    let doy = (153 * mp + 2) / 5 + d - 1
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
-    era * 146097 + doe - 719468
+  let y = if m <= 2 { y0 - 1 } else { y0 }
+  let era = (if y >= 0 { y } else { y - 399 }) / 400
+  let yoe = y - era * 400
+  let mp = if m > 2 { m - 3 } else { m + 9 }
+  let doy = (153 * mp + 2) / 5 + d - 1
+  let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+  era * 146097 + doe - 719468
 }
 fn std_datetime__civil_from_days(days: i64) -> CivilDate {
-    let z = days + 719468
-    let era = (if z >= 0 { z } else { z - 146096 }) / 146097
-    let doe = z - era * 146097
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
-    let y0 = yoe + era * 400
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
-    let mp = (5 * doy + 2) / 153
-    let d = doy - (153 * mp + 2) / 5 + 1
-    let m = if mp < 10 { mp + 3 } else { mp - 9 }
-    let y = if m <= 2 { y0 + 1 } else { y0 }
-    CivilDate { year: y, month: m, day: d, valid: true }
+  let z = days + 719468
+  let era = (if z >= 0 { z } else { z - 146096 }) / 146097
+  let doe = z - era * 146097
+  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  let y0 = yoe + era * 400
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  let mp = (5 * doy + 2) / 153
+  let d = doy - (153 * mp + 2) / 5 + 1
+  let m = if mp < 10 { mp + 3 } else { mp - 9 }
+  let y = if m <= 2 { y0 + 1 } else { y0 }
+  CivilDate { year: y, month: m, day: d, valid: true }
 }
 fn std_datetime__iso_weekday(days: i64) -> i64 {
-    let r = (days + 3) % 7
-    (if r < 0 { r + 7 } else { r }) + 1
+  let r = (days + 3) % 7
+  (if r < 0 { r + 7 } else { r }) + 1
 }
 fn __dt_parse_digits(t: str, lo: i64, hi: i64) -> i64 {
-    var v: i64 = 0
-    for i in lo..hi {
-        let c = str_byte_at(t, i)
-        if c < 48 || c > 57 { return -1 }
-        v = v * 10 + (c - 48)
-    }
-    v
+  var v: i64 = 0
+  for i in lo..hi {
+    let c = str_byte_at(t, i)
+    if c < 48 || c > 57 { return -1 }
+    v = v * 10 + (c - 48)
+  }
+  v
 }
 fn std_datetime__parse_iso_date(text: str) -> CivilDate {
-    let bad = CivilDate { year: 0, month: 0, day: 0, valid: false }
-    if str_len(text) < 10 || str_byte_at(text, 4) != 45 || str_byte_at(text, 7) != 45 {
-        return bad
-    }
-    let y = __dt_parse_digits(text, 0, 4)
-    let m = __dt_parse_digits(text, 5, 7)
-    let d = __dt_parse_digits(text, 8, 10)
-    if y < 0 || m < 1 || m > 12 || d < 1 || d > __dt_days_in_month(y, m) {
-        return bad
-    }
-    CivilDate { year: y, month: m, day: d, valid: true }
+  let bad = CivilDate { year: 0, month: 0, day: 0, valid: false }
+  if str_len(text) < 10 || str_byte_at(text, 4) != 45 || str_byte_at(text, 7) != 45 {
+    return bad
+  }
+  let y = __dt_parse_digits(text, 0, 4)
+  let m = __dt_parse_digits(text, 5, 7)
+  let d = __dt_parse_digits(text, 8, 10)
+  if y < 0 || m < 1 || m > 12 || d < 1 || d > __dt_days_in_month(y, m) {
+    return bad
+  }
+  CivilDate { year: y, month: m, day: d, valid: true }
 }
 impl CivilDate {
-    fn is_valid(self) -> bool { self.valid }
-    fn iso_weekday(self) -> i64 {
-        std_datetime__iso_weekday(std_datetime__days_from_civil(self.year, self.month, self.day))
-    }
-    @trusted_rt
-    fn to_iso_date(self) -> str {
-        let dst = __zl_str_alloc_with_len(10)
-        let y = self.year
-        let m = self.month
-        let d = self.day
-        dst.write(0, (48 + (y / 1000) % 10) as u8)
-        dst.write(1, (48 + (y / 100) % 10) as u8)
-        dst.write(2, (48 + (y / 10) % 10) as u8)
-        dst.write(3, (48 + y % 10) as u8)
-        dst.write(4, 45 as u8)
-        dst.write(5, (48 + m / 10) as u8)
-        dst.write(6, (48 + m % 10) as u8)
-        dst.write(7, 45 as u8)
-        dst.write(8, (48 + d / 10) as u8)
-        dst.write(9, (48 + d % 10) as u8)
-        str_from_ptr(dst.as_const())
-    }
+  fn is_valid(self) -> bool { self.valid }
+  fn iso_weekday(self) -> i64 {
+    std_datetime__iso_weekday(std_datetime__days_from_civil(self.year, self.month, self.day))
+  }
+  @trusted_rt
+  fn to_iso_date(self) -> str {
+    let dst = __zl_str_alloc_with_len(10)
+    let y = self.year
+    let m = self.month
+    let d = self.day
+    dst.write(0, (48 + (y / 1000) % 10) as u8)
+    dst.write(1, (48 + (y / 100) % 10) as u8)
+    dst.write(2, (48 + (y / 10) % 10) as u8)
+    dst.write(3, (48 + y % 10) as u8)
+    dst.write(4, 45 as u8)
+    dst.write(5, (48 + m / 10) as u8)
+    dst.write(6, (48 + m % 10) as u8)
+    dst.write(7, 45 as u8)
+    dst.write(8, (48 + d / 10) as u8)
+    dst.write(9, (48 + d % 10) as u8)
+    str_from_ptr(dst.as_const())
+  }
 }
