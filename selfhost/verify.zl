@@ -324,7 +324,12 @@ fn extract_aff(a: ast.Ast, nid: i64) -> AffExpr with ffi {
         }
     }
     if k == ast.nk_cast() {
-        return extract_aff(a, rt.ibuf_get(a.na, nid))
+        let sub = rt.ibuf_get(a.na, nid)
+        let tgt = rt.ibuf_get(a.nb, nid)
+        if tgt == ast.ty_i64() && rt.ibuf_get(a.ntype, sub) == ast.ty_i64() {
+            return extract_aff(a, sub)
+        }
+        return AffExpr { kind: 0, sid: 0, coeff: 0 }
     }
     if k == ast.nk_unary() && rt.ibuf_get(a.na, nid) == ast.uop_neg() {
         let sub = extract_aff(a, rt.ibuf_get(a.nb, nid))
@@ -339,6 +344,9 @@ fn extract_aff(a: ast.Ast, nid: i64) -> AffExpr with ffi {
         let op = rt.ibuf_get(a.na, nid)
         let la = extract_aff(a, rt.ibuf_get(a.nb, nid))
         let ra = extract_aff(a, rt.ibuf_get(a.nc, nid))
+        if rt.ibuf_get(a.ntype, nid) != ast.ty_i64() {
+            return AffExpr { kind: 0, sid: 0, coeff: 0 }
+        }
         if op == ast.bop_add() {
             if la.kind == 1 && ra.kind == 1 {
                 return AffExpr { kind: 1, sid: 0, coeff: la.coeff + ra.coeff }
@@ -773,18 +781,22 @@ fn collect_mutated_vars(a: ast.Ast, nid: i64, mut out_sids: RtI64Buf) with ffi {
 
 fn oct_expr_is_nonneg(o: Oct, a: ast.Ast, nid: i64) -> bool with ffi {
     if nid < 0 { return false }
+    let ety = rt.ibuf_get(a.ntype, nid)
+    if ety != ast.ty_i64() && ety != ast.ty_i32() { return false }
     if oct_expr_u31_max(o, a, nid, 0) >= 0 { return true }
-    let ae = extract_aff(a, nid)
-    if oct_prove_nonneg_aff(o, ae) { return true }
     let k = rt.ibuf_get(a.nk, nid)
+    if ety == ast.ty_i64() && k != ast.nk_binary() {
+        let ae = extract_aff(a, nid)
+        if oct_prove_nonneg_aff(o, ae) { return true }
+    }
     if k == ast.nk_binary() {
         let op = rt.ibuf_get(a.na, nid)
         let lhs = rt.ibuf_get(a.nb, nid)
         let rhs = rt.ibuf_get(a.nc, nid)
-        if op == ast.bop_add() || op == ast.bop_mul() || op == ast.bop_div() || op == ast.bop_mod() {
+        if op == ast.bop_div() || op == ast.bop_mod() {
             return oct_expr_is_nonneg(o, a, lhs) && oct_expr_is_nonneg(o, a, rhs)
         }
-        if op == ast.bop_shr() {
+        if op == ast.bop_shr() || op == ast.bop_bitand() {
             return oct_expr_is_nonneg(o, a, lhs)
         }
     }
@@ -1136,20 +1148,19 @@ fn verify_node(mut a: ast.Ast, mut o: Oct, cur_fi: i64, nid: i64) with ffi {
                 pmask = pmask | ast.proof_div0()
                 a.proved_div0 = a.proved_div0 + 1
             }
-            let lt = rt.ibuf_get(a.ntype, lhs)
-            if !ast.ty_is_float(lt) && !ast.ty_is_unsigned(lt) {
-                let nn_l = oct_prove_nonneg_aff(o, la) || oct_expr_is_nonneg(o, a, lhs)
-                let nn_r = oct_prove_nonneg_aff(o, ra) || oct_expr_is_nonneg(o, a, rhs)
+            let nd_ty = rt.ibuf_get(a.nd, nid)
+            let op_ty = if nd_ty > 0 { nd_ty } else { rt.ibuf_get(a.ntype, lhs) }
+            if op_ty == ast.ty_i64() || op_ty == ast.ty_i32() {
+                let ul = oct_expr_u31_max(o, a, lhs, 0)
+                let ur = oct_expr_u31_max(o, a, rhs, 0)
+                let nn_l = if op_ty == ast.ty_i32() { ul >= 0 } else { ul >= 0 || (rt.ibuf_get(a.nk, lhs) != ast.nk_binary() && oct_prove_nonneg_aff(o, la)) || oct_expr_is_nonneg(o, a, lhs) }
+                let nn_r = if op_ty == ast.ty_i32() { ur >= 0 } else { ur >= 0 || (rt.ibuf_get(a.nk, rhs) != ast.nk_binary() && oct_prove_nonneg_aff(o, ra)) || oct_expr_is_nonneg(o, a, rhs) }
                 if nn_l && nn_r {
                     pmask = pmask | ast.proof_nonneg()
                     a.proved_nonneg_div = a.proved_nonneg_div + 1
                 }
-                if (pmask & ast.proof_nonneg()) != 0 && (pmask & ast.proof_div0()) != 0 {
-                    let ul = oct_expr_u31_max(o, a, lhs, 0)
-                    let ur = oct_expr_u31_max(o, a, rhs, 0)
-                    if ul >= 0 && ur > 0 {
-                        pmask = pmask | ast.proof_u31()
-                    }
+                if (pmask & ast.proof_nonneg()) != 0 && (pmask & ast.proof_div0()) != 0 && ul >= 0 && ur > 0 {
+                    pmask = pmask | ast.proof_u31()
                 }
             }
             rt.ibuf_set(mut a.nproved, nid, pmask)

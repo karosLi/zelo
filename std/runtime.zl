@@ -1,8 +1,3 @@
-// Pure-Zelo Zero-C Runtime Standard Library (`std/runtime.zl`).
-// Zero `.c` files. Uses `@trusted_rt` for internal POSIX/libSystem calls so pure user code
-// calling `str_*`, `Vec`, `Map`, `json`, `sha256`, `crc32c`, `base64`, `sort` needs no `with ffi`.
-// `println_*` / `eprintln_*` declare `with io`; `fs_*` declare `with fs`.
-
 @link_name("malloc")
 extern "C" fn __zl_c_malloc(sz: u64) -> MutPtr<u8>
 @link_name("realloc")
@@ -39,22 +34,16 @@ extern "C" fn __zl_c_mmap(addr: MutPtr<u8>, len: u64, prot: i32, flags: i32, fd:
 extern "C" fn __zl_c_munmap(addr: MutPtr<u8>, len: u64) -> i32
 @link_name("madvise")
 extern "C" fn __zl_c_madvise(addr: MutPtr<u8>, len: u64, advice: i32) -> i32
-
 @link_name("close")
 extern "C" fn __zl_c_close(fd: i32) -> i32
-
 @link_name("access")
 extern "C" fn __zl_c_access(path: Ptr<u8>, mode: i32) -> i32
-
 @link_name("strtod")
 extern "C" fn __zl_c_strtod(s: Ptr<u8>, endptr: MutPtr<Ptr<u8>>) -> f64
-
 @link_name("snprintf")
 extern "C" fn __zl_c_snprintf_f64(buf: MutPtr<u8>, sz: u64, fmt: Ptr<u8>, v: f64) -> i32
-
 @link_name("exit")
 extern "C" fn __zl_c_exit(code: i32)
-
 @link_name("__zl_get_argc")
 extern "C" fn __zl_get_argc() -> i32
 @link_name("__zl_get_argv")
@@ -92,133 +81,88 @@ extern "C" fn __zl_m_exp(x: f64) -> f64
 extern "C" fn __zl_m_fma(a: f64, b: f64, c: f64) -> f64
 @link_name("sqrtf")
 extern "C" fn __zl_m_sqrtf(x: f32) -> f32
-
 @link_name("expf")
 extern "C" fn __zl_m_expf(x: f32) -> f32
 @link_name("logf")
 extern "C" fn __zl_m_logf(x: f32) -> f32
 @link_name("fmaf")
 extern "C" fn __zl_m_fmaf(a: f32, b: f32, c: f32) -> f32
-
 @link_name("socket")
 extern "C" fn __zl_c_socket(domain: i32, ty: i32, proto: i32) -> i32
-
 @link_name("setsockopt")
 extern "C" fn __zl_c_setsockopt(fd: i32, level: i32, optname: i32, optval: Ptr<u8>, optlen: u32) -> i32
-
 @link_name("bind")
 extern "C" fn __zl_c_bind(fd: i32, addr: Ptr<u8>, addrlen: u32) -> i32
-
 @link_name("listen")
 extern "C" fn __zl_c_listen(fd: i32, backlog: i32) -> i32
-
 @link_name("getsockname")
 extern "C" fn __zl_c_getsockname(fd: i32, addr: MutPtr<u8>, addrlen: MutPtr<u32>) -> i32
-
 @link_name("accept")
 extern "C" fn __zl_c_accept(fd: i32, addr: MutPtr<u8>, addrlen: MutPtr<u32>) -> i32
-
 @link_name("connect")
 extern "C" fn __zl_c_connect(fd: i32, addr: Ptr<u8>, addrlen: u32) -> i32
-
 @link_name("__zl_hw_mtl_slot")
 extern "C" fn __zl_hw_mtl_slot() -> MutPtr<MutPtr<u8>>
-
 @link_name("__zl_hw_http_slot")
 extern "C" fn __zl_hw_http_slot() -> MutPtr<MutPtr<u8>>
-
 @link_name("__zl_hw_gguf_slot")
 extern "C" fn __zl_hw_gguf_slot() -> MutPtr<MutPtr<u8>>
-
-// LLVM 22 ARM64 hardware intrinsics (defined internally by selfhost/simd_ir.zl)
 @link_name("__zl_hw_vcache_ptr")
 extern "C" fn __zl_hw_vcache_ptr() -> MutPtr<i64>
-
 @link_name("__zl_hw_prefetch")
 extern "C" fn __zl_hw_prefetch(p: Ptr<u8>)
-
 @link_name("__zl_hw_ctz64")
 extern "C" fn __zl_hw_ctz64(x: i64) -> i64
-
 @link_name("__zl_hw_clz64")
 extern "C" fn __zl_hw_clz64(x: i64) -> i64
-
 @link_name("__zl_hw_popcnt64")
 extern "C" fn __zl_hw_popcnt64(x: i64) -> i64
-
 @link_name("__zl_hw_mulhi_u64")
 extern "C" fn __zl_hw_mulhi_u64(a: i64, b: i64) -> i64
-
 @link_name("__zl_hw_load_u64_u")
 extern "C" fn __zl_hw_load_u64_u(p: Ptr<u8>, off: i64) -> i64
-
 @link_name("__zl_hw_load_u32_u")
 extern "C" fn __zl_hw_load_u32_u(p: Ptr<u8>, off: i64) -> i32
-
 @link_name("__zl_hw_crc32cb")
 extern "C" fn __zl_hw_crc32cb(c: i32, b: i32) -> i32
-
 @link_name("__zl_hw_crc32cx")
 extern "C" fn __zl_hw_crc32cx(c: i32, v: i64) -> i32
-
 @link_name("__zl_hw_pmull64_lo")
 extern "C" fn __zl_hw_pmull64_lo(a: i64, b: i64) -> i64
-
 @link_name("__zl_hw_swiss_match16")
 extern "C" fn __zl_hw_swiss_match16(p: Ptr<u8>, byte_val: i64) -> i64
-
 @link_name("__zl_hw_sha256_arm_blocks")
 extern "C" fn __zl_hw_sha256_arm_blocks(state: MutPtr<u32>, data: Ptr<u8>, nblocks: i64, k64: Ptr<u32>)
-
 @link_name("__zl_hw_b64_enc48")
 extern "C" fn __zl_hw_b64_enc48(src48: Ptr<u8>, dst64: MutPtr<u8>)
-
 @link_name("__zl_hw_b64_dec64")
 extern "C" fn __zl_hw_b64_dec64(src64: Ptr<u8>, dst48: MutPtr<u8>, nblocks: i64) -> i64
-
 @link_name("__zl_hw_scan_nl_ctrl64")
 extern "C" fn __zl_hw_scan_nl_ctrl64(p: Ptr<u8>, out_ctrl: MutPtr<i64>) -> i64
-
 @link_name("__zl_hw_scan_dq32")
 extern "C" fn __zl_hw_scan_dq32(p: Ptr<u8>) -> i64
-
 @link_name("__zl_hw_scan_sq32")
 extern "C" fn __zl_hw_scan_sq32(p: Ptr<u8>) -> i64
-
 @link_name("__zl_hw_scan_yaml32")
 extern "C" fn __zl_hw_scan_yaml32(p: Ptr<u8>) -> i64
-
 @link_name("__zl_hw_cfg_scan64")
 extern "C" fn __zl_hw_cfg_scan64(src64: Ptr<u8>, inout_in_str: MutPtr<i64>, inout_esc: MutPtr<i64>, out_masks5: MutPtr<i64>)
-
 @link_name("__zl_hw_memchr64")
 extern "C" fn __zl_hw_memchr64(p: Ptr<u8>, needle: i64) -> i64
-
 @link_name("__zl_hw_memchr2_64")
 extern "C" fn __zl_hw_memchr2_64(p: Ptr<u8>, b0: i64, b1: i64) -> i64
-
 @link_name("__zl_hw_teddy64")
 extern "C" fn __zl_hw_teddy64(p: Ptr<u8>, lut64: Ptr<u8>) -> i64
-
 @link_name("__zl_hw_json_scan64")
 extern "C" fn __zl_hw_json_scan64(p: Ptr<u8>, out4: MutPtr<i64>) -> i64
-
 @link_name("__zl_hw_prefix_xor64")
 extern "C" fn __zl_hw_prefix_xor64(m: i64) -> i64
-
 @link_name("__zl_hw_atomic_add_i64")
 extern "C" fn __zl_hw_atomic_add_i64(p: MutPtr<i64>, v: i64) -> i64
-
 @trusted_rt
 fn atomic_add_i64(p: MutPtr<i64>, v: i64) -> i64 {
     __zl_hw_atomic_add_i64(p, v)
 }
-
-// ============================================================================
-// 1. Hashing & O(1)-Header Strings (ZL_STR_MAGIC = 6505509120415863329)
-//    Layout: [magic: i64 (offset -16)][len: i64 (offset -8)][utf8 bytes... '\0']
-// ============================================================================
-
 @trusted_rt
 fn splitmix64(x: i64) -> i64 {
     var z = x - 7046029254386353131
@@ -226,7 +170,6 @@ fn splitmix64(x: i64) -> i64 {
     z = (z ^ ((z >> 27) & 0x1fffffffff)) * -7723592293110705685
     z ^ ((z >> 31) & 0x1ffffffff)
 }
-
 @trusted_rt
 fn __zl_str_alloc_with_len(len: i64) -> MutPtr<u8> {
     let n = if len < 0 { 0 } else { len }
@@ -241,7 +184,6 @@ fn __zl_str_alloc_with_len(len: i64) -> MutPtr<u8> {
     p.write(n, 0 as u8)
     p
 }
-
 @trusted_rt
 fn str_len(s: Ptr<u8>) -> i64 {
     if s.is_null() {
@@ -255,7 +197,6 @@ fn str_len(s: Ptr<u8>) -> i64 {
     }
     __zl_c_strlen(s) as i64
 }
-
 @trusted_rt
 fn str_eq(a: Ptr<u8>, b: Ptr<u8>) -> bool {
     if a.addr() == b.addr() { return true }
@@ -265,7 +206,6 @@ fn str_eq(a: Ptr<u8>, b: Ptr<u8>) -> bool {
     if la == 0 { return true }
     __zl_c_memcmp(a, b, la as u64) == (0 as i32)
 }
-
 @trusted_rt
 fn str_cmp(a: Ptr<u8>, b: Ptr<u8>) -> i64 {
     let la = str_len(a)
@@ -277,7 +217,6 @@ fn str_cmp(a: Ptr<u8>, b: Ptr<u8>) -> i64 {
     }
     if la < lb { -1 } else if la > lb { 1 } else { 0 }
 }
-
 @trusted_rt
 fn str_concat(a: Ptr<u8>, b: Ptr<u8>) -> MutPtr<u8> {
     let la = str_len(a)
@@ -291,21 +230,18 @@ fn str_concat(a: Ptr<u8>, b: Ptr<u8>) -> MutPtr<u8> {
     }
     out
 }
-
 @trusted_rt
 fn str_byte_at(s: Ptr<u8>, idx: i64) -> i64 {
     let n = str_len(s)
     if idx < 0 || idx >= n { return -1 }
     (s.read(idx) as i64) & 255
 }
-
 @trusted_rt
 fn str_from_byte(b: i64) -> str {
     let out = __zl_str_alloc_with_len(1)
     out.write(0, (b & 255) as u8)
     out
 }
-
 @trusted_rt
 fn str_from_ptr(p: Ptr<u8>) -> str {
     if p.is_null() { return "" }
@@ -317,7 +253,6 @@ fn str_from_ptr(p: Ptr<u8>) -> str {
     if n > 0 { let _ = __zl_c_memcpy(dst, p, n as u64) }
     dst.as_const()
 }
-
 @trusted_rt
 fn __zl_str_slice(s: Ptr<u8>, lo: i64, hi: i64) -> MutPtr<u8> {
     let n = str_len(s)
@@ -331,7 +266,6 @@ fn __zl_str_slice(s: Ptr<u8>, lo: i64, hi: i64) -> MutPtr<u8> {
     dst.write(len, 0 as u8)
     dst
 }
-
 @trusted_rt
 fn str_find(haystack: Ptr<u8>, needle: Ptr<u8>, start: i64) -> i64 {
     let hn = str_len(haystack)
@@ -364,7 +298,6 @@ fn str_find(haystack: Ptr<u8>, needle: Ptr<u8>, start: i64) -> i64 {
     }
     -1
 }
-
 @trusted_rt
 fn str_to_i64(s: Ptr<u8>) -> i64 {
     let n = str_len(s)
@@ -391,7 +324,6 @@ fn str_to_i64(s: Ptr<u8>) -> i64 {
     }
     if neg { 0 - acc } else { acc }
 }
-
 @trusted_rt
 fn str_hash(s: Ptr<u8>) -> i64 {
     let n = str_len(s)
@@ -403,7 +335,6 @@ fn str_hash(s: Ptr<u8>) -> i64 {
     }
     h
 }
-
 @trusted_rt
 fn __zl_fmt_i64(v: i64) -> MutPtr<u8> {
     if v == 0 {
@@ -438,7 +369,6 @@ fn __zl_fmt_i64(v: i64) -> MutPtr<u8> {
     __zl_c_free(tmp)
     out
 }
-
 @trusted_rt
 fn __zl_fmt_f64(v: f64) -> MutPtr<u8> {
     var x = v
@@ -498,7 +428,6 @@ fn __zl_fmt_f64(v: f64) -> MutPtr<u8> {
     __zl_c_free(tmp)
     out
 }
-
 @trusted_rt
 fn __zl_fmt_bool(v: bool) -> MutPtr<u8> {
     if v {
@@ -512,7 +441,6 @@ fn __zl_fmt_bool(v: bool) -> MutPtr<u8> {
     out.write(3, 115 as u8); out.write(4, 101 as u8)
     out
 }
-
 @trusted_rt
 fn __zl_write_fd(fd: i32, p: Ptr<u8>, len: i64) {
     if p.is_null() || len <= 0 { return }
@@ -523,31 +451,26 @@ fn __zl_write_fd(fd: i32, p: Ptr<u8>, len: i64) {
         off = off + n
     }
 }
-
 @trusted_rt
 fn print_str(s: Ptr<u8>) with io {
     __zl_write_fd(1 as i32, s, str_len(s))
 }
-
 @trusted_rt
 fn println_str(s: Ptr<u8>) with io {
     __zl_write_fd(1 as i32, s, str_len(s))
     __zl_write_fd(1 as i32, "\n".as_ptr(), 1)
 }
-
 @trusted_rt
 fn eprintln_str(s: Ptr<u8>) with io {
     __zl_write_fd(2 as i32, s, str_len(s))
     __zl_write_fd(2 as i32, "\n".as_ptr(), 1)
 }
-
 @trusted_rt
 fn print_i64(v: i64) with io {
     let s = __zl_fmt_i64(v)
     __zl_write_fd(1 as i32, s.as_const(), str_len(s.as_const()))
     __zl_c_free(s.offset(-16))
 }
-
 @trusted_rt
 fn println_i64(v: i64) with io {
     let s = __zl_fmt_i64(v)
@@ -555,7 +478,6 @@ fn println_i64(v: i64) with io {
     __zl_write_fd(1 as i32, "\n".as_ptr(), 1)
     __zl_c_free(s.offset(-16))
 }
-
 @trusted_rt
 fn println_f64(v: f64) with io {
     let s = __zl_fmt_f64(v)
@@ -563,7 +485,6 @@ fn println_f64(v: f64) with io {
     __zl_write_fd(1 as i32, "\n".as_ptr(), 1)
     __zl_c_free(s.offset(-16))
 }
-
 @trusted_rt
 fn println_bool(v: bool) with io {
     let s = __zl_fmt_bool(v)
@@ -571,11 +492,6 @@ fn println_bool(v: bool) with io {
     __zl_write_fd(1 as i32, "\n".as_ptr(), 1)
     __zl_c_free(s.offset(-16))
 }
-
-// ============================================================================
-// 2. Zero-GC Vec Allocator (16 KiB-aligned >= 16 KiB, 7-slot TLS vcache).
-// ============================================================================
-
 @trusted_rt
 fn __zl_vec_alloc(byte_cap: i64) -> MutPtr<u8> {
     if byte_cap <= 0 {
@@ -615,7 +531,6 @@ fn __zl_vec_alloc(byte_cap: i64) -> MutPtr<u8> {
     }
     p
 }
-
 @trusted_rt
 fn __zl_vec_alloc_zeroed(byte_cap: i64) -> MutPtr<u8> {
     if byte_cap <= 0 {
@@ -657,7 +572,6 @@ fn __zl_vec_alloc_zeroed(byte_cap: i64) -> MutPtr<u8> {
     }
     p
 }
-
 @trusted_rt
 fn __zl_vec_grow(old_ptr: MutPtr<u8>, old_bytes: i64, new_bytes: i64) -> MutPtr<u8> {
     if old_bytes < 0 {
@@ -696,14 +610,12 @@ fn __zl_vec_grow(old_ptr: MutPtr<u8>, old_bytes: i64, new_bytes: i64) -> MutPtr<
     }
     np
 }
-
 @trusted_rt
 fn __zl_vec_drop(ptr: MutPtr<u8>) {
     if !ptr.is_null() {
         __zl_c_free(ptr)
     }
 }
-
 @trusted_rt
 fn __zl_vec_drop_cap(ptr: MutPtr<u8>, byte_cap: i64) {
     if ptr.is_null() { return }
@@ -739,12 +651,6 @@ fn __zl_vec_drop_cap(ptr: MutPtr<u8>, byte_cap: i64) {
     }
     __zl_c_free(ptr)
 }
-
-// ============================================================================
-// 3. 16B Group-Aligned NEON SwissTable (i64->i64 and str->i64)
-//    Control byte: 0x80 = EMPTY, 0xFE = DELETED, 0x00..0x7F = H2 (7-bit tag)
-// ============================================================================
-
 struct ZlSwissMap {
     ctrl: MutPtr<u8>,
     kv: MutPtr<i64>,
@@ -753,7 +659,6 @@ struct ZlSwissMap {
     len: i64,
     tombstones: i64,
 }
-
 @trusted_rt
 fn __zl_map_with_cap_i64(init_cap: i64) -> MutPtr<ZlSwissMap> {
     var cap: i64 = 16
@@ -773,16 +678,13 @@ fn __zl_map_with_cap_i64(init_cap: i64) -> MutPtr<ZlSwissMap> {
     pi.write(5, 0)
     MutPtr<ZlSwissMap>::cast(raw)
 }
-
 @trusted_rt
 fn __zl_map_new_i64() -> MutPtr<ZlSwissMap> { __zl_map_with_cap_i64(16) }
-
 @trusted_rt
 fn __zl_map_len(m: Ptr<ZlSwissMap>) -> i64 {
     if m.is_null() { return 0 }
     Ptr<i64>::cast(Ptr<u8>::cast(m)).read(4)
 }
-
 @trusted_rt
 fn __zl_map_clear(m: MutPtr<ZlSwissMap>) {
     if m.is_null() { return }
@@ -792,7 +694,6 @@ fn __zl_map_clear(m: MutPtr<ZlSwissMap>) {
     pi.write(4, 0)
     pi.write(5, 0)
 }
-
 @trusted_rt
 fn __zl_map_drop(m: MutPtr<ZlSwissMap>) {
     if m.is_null() { return }
@@ -801,7 +702,6 @@ fn __zl_map_drop(m: MutPtr<ZlSwissMap>) {
     __zl_vec_drop_cap(pp.read(1), pi.read(2))
     __zl_c_free(MutPtr<u8>::cast(m))
 }
-
 @trusted_rt
 fn __zl_map_rehash_i64(m: MutPtr<ZlSwissMap>, new_cap: i64) {
     let pp = MutPtr<MutPtr<u8>>::cast(MutPtr<u8>::cast(m))
@@ -851,14 +751,12 @@ fn __zl_map_rehash_i64(m: MutPtr<ZlSwissMap>, new_cap: i64) {
     pi.write(4, nlen)
     __zl_vec_drop_cap(old_slab, old_bytes)
 }
-
 @trusted_rt
 fn __zl_map_hash_i64(key: i64) -> i64 {
     let x = (key as u64) ^ (0x9e3779b97f4a7c15 as u64)
     let m = (x ^ (x >> (30 as u64))) * (0xbf58476d1ce4e5b9 as u64)
     (m ^ (m >> (29 as u64))) as i64
 }
-
 @trusted_rt
 fn __zl_map_insert_i64(m: MutPtr<ZlSwissMap>, key: i64, val: i64) {
     if m.is_null() { return }
@@ -907,7 +805,6 @@ fn __zl_map_insert_i64(m: MutPtr<ZlSwissMap>, key: i64, val: i64) {
         step = step + 16
     }
 }
-
 @trusted_rt
 fn __zl_map_find_slot_i64(m: Ptr<ZlSwissMap>, key: i64) -> i64 {
     if m.is_null() { return -1 }
@@ -936,7 +833,6 @@ fn __zl_map_find_slot_i64(m: Ptr<ZlSwissMap>, key: i64) -> i64 {
     }
     -1
 }
-
 @trusted_rt
 fn __zl_map_get_or_i64(m: Ptr<ZlSwissMap>, key: i64, def: i64) -> i64 {
     let slot = __zl_map_find_slot_i64(m, key)
@@ -944,12 +840,10 @@ fn __zl_map_get_or_i64(m: Ptr<ZlSwissMap>, key: i64, def: i64) -> i64 {
     let pp = Ptr<MutPtr<u8>>::cast(Ptr<u8>::cast(m))
     Ptr<i64>::cast(pp.read(1).as_const()).read(slot * 2 + 1)
 }
-
 @trusted_rt
 fn __zl_map_contains_i64(m: Ptr<ZlSwissMap>, key: i64) -> bool {
     __zl_map_find_slot_i64(m, key) >= 0
 }
-
 @trusted_rt
 fn __zl_map_remove_i64(m: MutPtr<ZlSwissMap>, key: i64) -> bool {
     let slot = __zl_map_find_slot_i64(m.as_const(), key)
@@ -964,54 +858,37 @@ fn __zl_map_remove_i64(m: MutPtr<ZlSwissMap>, key: i64) -> bool {
     pi.write(5, pi.read(5) + 1)
     true
 }
-
-// String-keyed SwissTable variants (__zl_smap_*)
 @trusted_rt
 fn __zl_smap_new() -> MutPtr<ZlSwissMap> { __zl_map_with_cap_i64(16) }
-
 @trusted_rt
 fn __zl_smap_insert(m: MutPtr<ZlSwissMap>, key: Ptr<u8>, val: i64) {
     let k = key.addr() as i64
     __zl_map_insert_i64(m, str_hash(key), val)
     let _ = k
 }
-
 @trusted_rt
 fn __zl_smap_get_or(m: Ptr<ZlSwissMap>, key: Ptr<u8>, def: i64) -> i64 {
     __zl_map_get_or_i64(m, str_hash(key), def)
 }
-
 @trusted_rt
 fn __zl_smap_contains(m: Ptr<ZlSwissMap>, key: Ptr<u8>) -> bool {
     __zl_map_contains_i64(m, str_hash(key))
 }
-
 @trusted_rt
 fn __zl_smap_remove(m: MutPtr<ZlSwissMap>, key: Ptr<u8>) -> bool {
     __zl_map_remove_i64(m, str_hash(key))
 }
-
 @trusted_rt
 fn __zl_smap_len(m: Ptr<ZlSwissMap>) -> i64 { __zl_map_len(m) }
-
 @trusted_rt
 fn __zl_smap_clear(m: MutPtr<ZlSwissMap>) { __zl_map_clear(m) }
-
 @trusted_rt
 fn __zl_smap_drop(m: MutPtr<ZlSwissMap>) { __zl_map_drop(m) }
-
-// ============================================================================
-// 8. 2-Tier Lazy-Subtree RFC 8259 Strict SIMD-JSON (Exact Tag 1..10 Tape Layout)
-//    Tag 1=Array, 2=Obj, 3=Str, 4=True, 5=False, 6=Null, 7=Num,
-//    8=FlatArr, 9=LazyArrSpan, 10=LazyObjSpan
-// ============================================================================
-
 @trusted_rt
 fn __rt_empty_u8_slice() -> Slice<u8> {
     let v = Vec<u8>::new()
     v[0..0]
 }
-
 @trusted_rt
 fn __rt_str_to_u8_vec(s: str) -> Vec<u8> {
     let n = str_len(s)
@@ -1020,11 +897,6 @@ fn __rt_str_to_u8_vec(s: str) -> Vec<u8> {
     v.set_len(n)
     v
 }
-
-// ============================================================================
-// 9. CLI Arguments, Monotonic Clock & Math Prelude (Zero C runtime)
-// ============================================================================
-
 @trusted_rt
 fn arg_count() -> i64 { __zl_get_argc() as i64 }
 @trusted_rt
@@ -1055,7 +927,6 @@ fn clock_ns() -> i64 {
     if rc != (0 as i32) { return 0 }
     sec * 1000000000 + nsec
 }
-
 @trusted_rt
 fn sqrt(x: f64) -> f64 { __zl_m_sqrt(x) }
 @trusted_rt
@@ -1086,4 +957,3 @@ fn exp_f32(x: f32) -> f32 { __zl_m_expf(x) }
 fn ln_f32(x: f32) -> f32 { __zl_m_logf(x) }
 @trusted_rt
 fn fma_f32(a: f32, b: f32, c: f32) -> f32 { __zl_m_fmaf(a, b, c) }
-

@@ -44,6 +44,15 @@ fn argv_push(mut argv_buf: RtByteBuf, p: Ptr<u8>) with ffi {
     argv_buf.len = argv_buf.len + 8
 }
 
+fn find_linux_lld() -> Ptr<u8> with ffi {
+    if rt.file_exists("/usr/bin/ld.lld".as_ptr()) { return "/usr/bin/ld.lld".as_ptr() }
+    if rt.file_exists("/usr/bin/ld.lld-22".as_ptr()) { return "/usr/bin/ld.lld-22".as_ptr() }
+    if rt.file_exists("/usr/bin/ld.lld-21".as_ptr()) { return "/usr/bin/ld.lld-21".as_ptr() }
+    if rt.file_exists("/usr/bin/ld.lld-20".as_ptr()) { return "/usr/bin/ld.lld-20".as_ptr() }
+    if rt.file_exists("/usr/bin/ld.lld-19".as_ptr()) { return "/usr/bin/ld.lld-19".as_ptr() }
+    Ptr<u8>::null()
+}
+
 fn link_object_files_multi(
     a: ast.Ast,
     obj_ptrs: RtI64Buf,
@@ -51,21 +60,48 @@ fn link_object_files_multi(
 ) -> i64 with ffi {
     if a.target_os == 1 {
         let cc_env = rt.getenv_cstr("CC".as_ptr())
-        let cc_prog = if !cc_env.is_null() && rt.cstr_len(cc_env) > 0 { cc_env } else { "/usr/bin/cc".as_ptr() }
+        let has_cc_env = !cc_env.is_null() && rt.cstr_len(cc_env) > 0
+        let lld_prog = if has_cc_env { Ptr<u8>::null() } else { find_linux_lld() }
+        let mdir = if a.target_arch == 0 { "/usr/lib/aarch64-linux-gnu".as_ptr() } else { "/usr/lib/x86_64-linux-gnu".as_ptr() }
+        let scrt1 = if a.target_arch == 0 { "/usr/lib/aarch64-linux-gnu/Scrt1.o".as_ptr() } else { "/usr/lib/x86_64-linux-gnu/Scrt1.o".as_ptr() }
+        let crti = if a.target_arch == 0 { "/usr/lib/aarch64-linux-gnu/crti.o".as_ptr() } else { "/usr/lib/x86_64-linux-gnu/crti.o".as_ptr() }
+        let crtn = if a.target_arch == 0 { "/usr/lib/aarch64-linux-gnu/crtn.o".as_ptr() } else { "/usr/lib/x86_64-linux-gnu/crtn.o".as_ptr() }
+        let use_lld = !lld_prog.is_null() && rt.file_exists(scrt1) && rt.file_exists(crti) && rt.file_exists(crtn)
+        let cc_prog = if has_cc_env { cc_env } else { "/usr/bin/cc".as_ptr() }
+        let prog = if use_lld { lld_prog } else { cc_prog }
         var argv_buf = rt.buf_new(512 + obj_ptrs.len * 8 + a.link_libs.len * 16)
-        argv_push(mut argv_buf, cc_prog)
-        if a.is_lib != 0 {
-            argv_push(mut argv_buf, "-shared".as_ptr())
+        argv_push(mut argv_buf, prog)
+        if use_lld {
+            argv_push(mut argv_buf, "--gc-sections".as_ptr())
+            argv_push(mut argv_buf, "--build-id=sha1".as_ptr())
+            argv_push(mut argv_buf, "-s".as_ptr())
+            argv_push(mut argv_buf, "-o".as_ptr())
+            argv_push(mut argv_buf, out_path)
+            if a.is_lib != 0 {
+                argv_push(mut argv_buf, "-shared".as_ptr())
+            } else {
+                argv_push(mut argv_buf, "-pie".as_ptr())
+                argv_push(mut argv_buf, "--dynamic-linker".as_ptr())
+                argv_push(mut argv_buf, if a.target_arch == 0 { "/lib/ld-linux-aarch64.so.1".as_ptr() } else { "/lib64/ld-linux-x86-64.so.2".as_ptr() })
+                argv_push(mut argv_buf, scrt1)
+            }
+            argv_push(mut argv_buf, crti)
+        } else {
+            if a.is_lib != 0 { argv_push(mut argv_buf, "-shared".as_ptr()) }
+            argv_push(mut argv_buf, "-Wl,--gc-sections".as_ptr())
+            argv_push(mut argv_buf, "-Wl,--build-id=sha1".as_ptr())
+            argv_push(mut argv_buf, "-s".as_ptr())
+            argv_push(mut argv_buf, "-o".as_ptr())
+            argv_push(mut argv_buf, out_path)
         }
-        argv_push(mut argv_buf, "-Wl,--gc-sections".as_ptr())
-        argv_push(mut argv_buf, "-Wl,--build-id=sha1".as_ptr())
-        argv_push(mut argv_buf, "-s".as_ptr())
-        argv_push(mut argv_buf, "-o".as_ptr())
-        argv_push(mut argv_buf, out_path)
         var oi: i64 = 0
         while oi < obj_ptrs.len {
             argv_push(mut argv_buf, Ptr<u8>::from_addr(rt.ibuf_get(obj_ptrs, oi) as u64))
             oi = oi + 1
+        }
+        if use_lld {
+            argv_push(mut argv_buf, "-L".as_ptr())
+            argv_push(mut argv_buf, mdir)
         }
         var flags_store = rt.ibuf_new(8)
         var li: i64 = 0
@@ -105,17 +141,23 @@ fn link_object_files_multi(
             }
             li = li + 1
         }
-        argv_push(mut argv_buf, "-lpthread".as_ptr())
-        argv_push(mut argv_buf, "-ldl".as_ptr())
-        argv_push(mut argv_buf, "-lm".as_ptr())
-        argv_push(mut argv_buf, Ptr<u8>::null())
-        let rc = rt.spawn_wait(cc_prog, Ptr<Ptr<u8> >::cast(argv_buf.data.as_const()))
-        var fi: i64 = 0
-        while fi < flags_store.len {
-            rt.free_u8(MutPtr<u8>::from_addr(rt.ibuf_get(flags_store, fi) as u64))
-            fi = fi + 1
+        if use_lld {
+            argv_push(mut argv_buf, "--as-needed".as_ptr())
+            let gcc_s = if a.target_arch == 0 { "/lib/aarch64-linux-gnu/libgcc_s.so.1".as_ptr() } else { "/lib/x86_64-linux-gnu/libgcc_s.so.1".as_ptr() }
+            if rt.file_exists(gcc_s) { argv_push(mut argv_buf, gcc_s) }
+            argv_push(mut argv_buf, "-lpthread".as_ptr())
+            argv_push(mut argv_buf, "-ldl".as_ptr())
+            argv_push(mut argv_buf, "-lm".as_ptr())
+            argv_push(mut argv_buf, "-lc".as_ptr())
+            argv_push(mut argv_buf, crtn)
+        } else {
+            argv_push(mut argv_buf, "-lpthread".as_ptr())
+            argv_push(mut argv_buf, "-ldl".as_ptr())
+            argv_push(mut argv_buf, "-lm".as_ptr())
         }
-        rt.ibuf_free(mut flags_store)
+        argv_push(mut argv_buf, Ptr<u8>::null())
+        let rc = rt.spawn_wait(prog, Ptr<Ptr<u8> >::cast(argv_buf.data.as_const()))
+        free_ptr_ibuf(mut flags_store)
         rt.buf_free(mut argv_buf)
         return rc
     }
@@ -248,7 +290,7 @@ fn is_env_no_cache() -> bool with ffi {
 
 fn hash_compiler_fingerprint(st4: MutPtr<u64>, mode_tag: i64) with ffi {
     rt.hash256_init(st4)
-    let ver = "zeloc-v0.5.4-strict-types".as_ptr()
+    let ver = "zeloc-v0.5.5-slice-jit-dfa".as_ptr()
     rt.hash256_update(st4, ver, rt.cstr_len(ver))
     rt.hash256_u64(st4, mode_tag as u64)
     var st_info = rt.buf_new(32)
@@ -392,7 +434,53 @@ fn check_stat_manifest(
     ok && seen_files > 0
 }
 
-fn write_stat_manifest(man_path: Ptr<u8>, art_hex: RtByteBuf, a: ast.Ast) with ffi {
+fn capture_mod_stats(a: ast.Ast, entry_st: Ptr<i64>, has_entry_st: bool, mut out_stats: RtI64Buf) -> bool with ffi {
+    out_stats.len = 0
+    var st_info = rt.buf_new(32)
+    let p3 = MutPtr<i64>::cast(st_info.data)
+    var ok = true
+    var mi: i64 = 0
+    while mi < a.mod_path.len {
+        if mi == 0 && has_entry_st {
+            rt.ibuf_push(mut out_stats, entry_st.read(0))
+            rt.ibuf_push(mut out_stats, entry_st.read(1))
+            rt.ibuf_push(mut out_stats, entry_st.read(2))
+        } else if rt.file_stat_info(tok.str_ptr(a.pool, rt.ibuf_get(a.mod_path, mi)), p3) == 0 {
+            rt.ibuf_push(mut out_stats, p3.read(0))
+            rt.ibuf_push(mut out_stats, p3.read(1))
+            rt.ibuf_push(mut out_stats, p3.read(2))
+        } else {
+            ok = false
+            break
+        }
+        mi = mi + 1
+    }
+    rt.buf_free(mut st_info)
+    ok
+}
+
+fn verify_mod_stats(a: ast.Ast, pre_stats: RtI64Buf) -> bool with ffi {
+    if pre_stats.len != a.mod_path.len * 3 || pre_stats.len == 0 { return false }
+    var st_info = rt.buf_new(32)
+    let p3 = MutPtr<i64>::cast(st_info.data)
+    var ok = true
+    var mi: i64 = 0
+    while mi < a.mod_path.len {
+        if rt.file_stat_info(tok.str_ptr(a.pool, rt.ibuf_get(a.mod_path, mi)), p3) != 0
+            || p3.read(0) != rt.ibuf_get(pre_stats, mi * 3)
+            || p3.read(1) != rt.ibuf_get(pre_stats, mi * 3 + 1)
+            || p3.read(2) != rt.ibuf_get(pre_stats, mi * 3 + 2) {
+            ok = false
+            break
+        }
+        mi = mi + 1
+    }
+    rt.buf_free(mut st_info)
+    ok
+}
+
+fn write_stat_manifest(man_path: Ptr<u8>, art_hex: RtByteBuf, a: ast.Ast, pre_stats: RtI64Buf) with ffi {
+    if !verify_mod_stats(a, pre_stats) { return }
     var mb = rt.buf_new(512 + a.mod_path.len * 80)
     var hi: i64 = 0
     while hi < art_hex.len {
@@ -400,54 +488,45 @@ fn write_stat_manifest(man_path: Ptr<u8>, art_hex: RtByteBuf, a: ast.Ast) with f
         hi = hi + 1
     }
     rt.buf_push_u8(mut mb, 10 as u8)
-
     var li: i64 = 0
     while li < a.link_libs.len {
-        let lsid = rt.ibuf_get(a.link_libs, li)
         rt.buf_push_str(mut mb, "L\t")
-        tok.buf_push_sid(mut mb, a.pool, lsid)
+        tok.buf_push_sid(mut mb, a.pool, rt.ibuf_get(a.link_libs, li))
         rt.buf_push_u8(mut mb, 10 as u8)
         li = li + 1
     }
-
-    var st_info = rt.buf_new(32)
-    let p3 = MutPtr<i64>::cast(st_info.data)
     var mi: i64 = 0
     while mi < a.mod_path.len {
-        let psid = rt.ibuf_get(a.mod_path, mi)
-        let pp = tok.str_ptr(a.pool, psid)
-        if rt.file_stat_info(pp, p3) == 0 {
-            rt.buf_push_str(mut mb, "F\t")
-            rt.buf_push_i64_dec(mut mb, p3.read(0))
-            rt.buf_push_u8(mut mb, 9 as u8)
-            rt.buf_push_i64_dec(mut mb, p3.read(1))
-            rt.buf_push_u8(mut mb, 9 as u8)
-            rt.buf_push_i64_dec(mut mb, p3.read(2))
-            rt.buf_push_u8(mut mb, 9 as u8)
-            tok.buf_push_sid(mut mb, a.pool, psid)
-            rt.buf_push_u8(mut mb, 10 as u8)
-        }
+        rt.buf_push_str(mut mb, "F\t")
+        rt.buf_push_i64_dec(mut mb, rt.ibuf_get(pre_stats, mi * 3))
+        rt.buf_push_u8(mut mb, 9 as u8)
+        rt.buf_push_i64_dec(mut mb, rt.ibuf_get(pre_stats, mi * 3 + 1))
+        rt.buf_push_u8(mut mb, 9 as u8)
+        rt.buf_push_i64_dec(mut mb, rt.ibuf_get(pre_stats, mi * 3 + 2))
+        rt.buf_push_u8(mut mb, 9 as u8)
+        tok.buf_push_sid(mut mb, a.pool, rt.ibuf_get(a.mod_path, mi))
+        rt.buf_push_u8(mut mb, 10 as u8)
         mi = mi + 1
     }
-    rt.buf_free(mut st_info)
     let _ = rt.write_file_atomic(man_path, mb.data.as_const(), mb.len, false)
     rt.buf_free(mut mb)
 }
 
-fn compute_program_content_hash(a: ast.Ast, mode_tag: i64, mut out_hex: RtByteBuf) with ffi {
+fn compute_program_content_hash(a: ast.Ast, mode_tag: i64, src0: RtByteBuf, has_src0: bool, mut out_hex: RtByteBuf) with ffi {
     var hbuf = rt.buf_new(32)
     let st4 = MutPtr<u64>::cast(hbuf.data)
     hash_compiler_fingerprint(st4, mode_tag)
     var fbuf = rt.buf_new(8192)
     var mi: i64 = 0
     while mi < a.mod_path.len {
-        let psid = rt.ibuf_get(a.mod_path, mi)
-        let pp = tok.str_ptr(a.pool, psid)
+        let pp = tok.str_ptr(a.pool, rt.ibuf_get(a.mod_path, mi))
         rt.hash256_update(st4, pp, rt.cstr_len(pp))
-        rt.buf_clear(mut fbuf)
-        let n = rt.read_file_into(pp, mut fbuf)
-        if n > 0 {
-            rt.hash256_update(st4, fbuf.data.as_const(), n)
+        if mi == 0 && has_src0 {
+            rt.hash256_update(st4, src0.data.as_const(), src0.len)
+        } else {
+            rt.buf_clear(mut fbuf)
+            let n = rt.read_file_into(pp, mut fbuf)
+            if n > 0 { rt.hash256_update(st4, fbuf.data.as_const(), n) }
         }
         mi = mi + 1
     }
@@ -567,15 +646,159 @@ fn compile_and_cache_single_tu_obj(
     crc
 }
 
+fn free_ptr_ibuf(mut b: RtI64Buf) with ffi {
+    var i: i64 = 0
+    while i < b.len {
+        rt.free_u8(MutPtr<u8>::from_addr(rt.ibuf_get(b, i) as u64))
+        i = i + 1
+    }
+    rt.ibuf_free(mut b)
+}
+
+fn compile_program_slices(
+    a: ast.Ast,
+    is_dev: bool,
+    no_cache: bool,
+    pipeline: Ptr<u8>,
+    cg_level: i64,
+    out_path: Ptr<u8>,
+    mut all_obj_ptrs: RtI64Buf,
+    mut tmp_objs_to_unlink: RtI64Buf,
+) -> i64 with ffi {
+    var miss_ir_ptrs = rt.ibuf_new(a.mod_path.len + 1)
+    var miss_ir_lens = rt.ibuf_new(a.mod_path.len + 1)
+    var miss_obj_ptrs = rt.ibuf_new(a.mod_path.len + 1)
+    var mi: i64 = 0
+    while mi < a.mod_path.len {
+        var slice_ir = rt.buf_new(8192)
+        let n_owned = ir_emit.emit_module_slice_ir(a, mi, is_dev, mut slice_ir)
+        if n_owned == 0 && mi != 0 {
+            rt.buf_free(mut slice_ir)
+            mi = mi + 1
+            continue
+        }
+        var opath = rt.buf_new(180)
+        if !no_cache {
+            var shbuf = rt.buf_new(32)
+            let st4 = MutPtr<u64>::cast(shbuf.data)
+            hash_compiler_fingerprint(st4, cg_level + 200)
+            rt.hash256_update(st4, slice_ir.data.as_const(), slice_ir.len)
+            var shex = rt.buf_new(72)
+            rt.buf_push_hash256_hex(mut shex, st4.as_const())
+            rt.buf_free(mut shbuf)
+            build_cache_path("ms_", shex, ".o", mut opath)
+            rt.buf_free(mut shex)
+        } else {
+            rt.buf_push_cstr(mut opath, out_path)
+            rt.buf_push_str(mut opath, ".zelo_s")
+            rt.buf_push_i64_dec(mut opath, mi)
+            rt.buf_push_str(mut opath, ".o")
+            rt.buf_push_u8(mut opath, 0 as u8)
+            rt.ibuf_push(mut tmp_objs_to_unlink, opath.data.addr() as i64)
+        }
+        rt.ibuf_push(mut all_obj_ptrs, opath.data.addr() as i64)
+        if !no_cache && rt.file_exists(opath.data.as_const()) {
+            rt.buf_free(mut slice_ir)
+        } else {
+            rt.ibuf_push(mut miss_ir_ptrs, slice_ir.data.addr() as i64)
+            rt.ibuf_push(mut miss_ir_lens, slice_ir.len)
+            rt.ibuf_push(mut miss_obj_ptrs, opath.data.addr() as i64)
+        }
+        mi = mi + 1
+    }
+    let slice_pipeline = if is_dev { "".as_ptr() } else { pipeline }
+    let crc = llvm_c.compile_slices_parallel(miss_ir_ptrs, miss_ir_lens, miss_obj_ptrs, miss_ir_ptrs.len, slice_pipeline, cg_level)
+    free_ptr_ibuf(mut miss_ir_ptrs)
+    rt.ibuf_free(mut miss_ir_lens)
+    rt.ibuf_free(mut miss_obj_ptrs)
+    crc
+}
+
+fn jit_exec_slice_paths(obj_ptrs: RtI64Buf, path: Ptr<u8>) -> i64 with ffi {
+    var j_ptrs = rt.ibuf_new(obj_ptrs.len + 1)
+    var j_lens = rt.ibuf_new(obj_ptrs.len + 1)
+    var read_ok = true
+    var pi: i64 = 0
+    while pi < obj_ptrs.len {
+        var ob = rt.buf_new(8192)
+        let rn = rt.read_file_into(Ptr<u8>::from_addr(rt.ibuf_get(obj_ptrs, pi) as u64), mut ob)
+        if rn <= 0 {
+            rt.buf_free(mut ob)
+            read_ok = false
+            break
+        }
+        rt.ibuf_push(mut j_ptrs, ob.data.addr() as i64)
+        rt.ibuf_push(mut j_lens, ob.len)
+        pi = pi + 1
+    }
+    var rc: i64 = -1
+    if read_ok {
+        var sub_argv = rt.buf_new(32)
+        argv_push(mut sub_argv, path)
+        argv_push(mut sub_argv, Ptr<u8>::null())
+        rc = llvm_c.jit_exec_objs(j_ptrs, j_lens, 1 as i32, Ptr<Ptr<u8> >::cast(sub_argv.data.as_const()))
+        rt.buf_free(mut sub_argv)
+    }
+    free_ptr_ibuf(mut j_ptrs)
+    rt.ibuf_free(mut j_lens)
+    rc
+}
+
+fn load_slice_list_file(sl_path: Ptr<u8>, mut out_ptrs: RtI64Buf) -> bool with ffi {
+    var buf = rt.buf_new(1024)
+    if rt.read_file_into(sl_path, mut buf) <= 0 {
+        rt.buf_free(mut buf)
+        return false
+    }
+    var pos: i64 = 0
+    var ok = true
+    while pos < buf.len && ok {
+        var eol = pos
+        while eol < buf.len && ((rt.buf_get_u8(buf, eol) as i64) & 255) != 10 {
+            eol = eol + 1
+        }
+        if eol > pos {
+            var pb = rt.buf_new(eol - pos + 2)
+            var i = pos
+            while i < eol {
+                rt.buf_push_u8(mut pb, rt.buf_get_u8(buf, i))
+                i = i + 1
+            }
+            rt.buf_push_u8(mut pb, 0 as u8)
+            if rt.file_exists(pb.data.as_const()) {
+                rt.ibuf_push(mut out_ptrs, pb.data.addr() as i64)
+            } else {
+                rt.buf_free(mut pb)
+                ok = false
+            }
+        }
+        pos = eol + 1
+    }
+    rt.buf_free(mut buf)
+    if !ok || out_ptrs.len == 0 {
+        var ci: i64 = 0
+        while ci < out_ptrs.len {
+            rt.free_u8(MutPtr<u8>::from_addr(rt.ibuf_get(out_ptrs, ci) as u64))
+            ci = ci + 1
+        }
+        out_ptrs.len = 0
+        return false
+    }
+    true
+}
+
 fn run_single_test_file(
     path: Ptr<u8>,
     is_dev: bool,
     no_cache: bool,
     quiet_empty: bool,
 ) -> i64 with ffi {
+    var entry_st_buf = rt.buf_new(32)
+    let has_entry_st = rt.file_stat_info(path, MutPtr<i64>::cast(entry_st_buf.data)) == 0
     var src = rt.buf_new(4096)
     let n = rt.read_file_into(path, mut src)
     if n < 0 {
+        rt.buf_free(mut entry_st_buf)
         rt.buf_free(mut src)
         rt.print_s("error: cannot read test file ")
         rt.print_cstr(path)
@@ -602,15 +825,6 @@ fn run_single_test_file(
         return 0
     }
 
-    var summary = rt.buf_new(128)
-    rt.buf_push_str(mut summary, "discovered ")
-    rt.buf_push_i64_dec(mut summary, count)
-    rt.buf_push_str(mut summary, " test(s) in ")
-    rt.buf_push_cstr(mut summary, path)
-    rt.buf_push_u8(mut summary, 10 as u8)
-    rt.write_stdout(summary.data.as_const(), summary.len)
-    rt.buf_free(mut summary)
-
     let mode_tag = if is_dev { 20 } else { 23 }
     let pipeline = if is_dev { "globaldce,default<O0>".as_ptr() } else { "globaldce,default<O3>".as_ptr() }
     let cg_level = if is_dev { 0 } else { 3 }
@@ -619,21 +833,30 @@ fn run_single_test_file(
     var man_path = rt.buf_new(160)
     var art_hex = rt.buf_new(72)
     var obj_buf = rt.buf_new(16384)
+    var cached_slices = rt.ibuf_new(8)
     var obj_loaded = false
+    var ran_slices = false
+    var slice_rc: i64 = 0
 
     if !no_cache {
         build_manifest_key_hex(path, mode_tag, mut mkey_hex)
         build_cache_path("man_t_", mkey_hex, ".txt", mut man_path)
         if check_stat_manifest(man_path.data.as_const(), mut art_hex, true) {
-            var cobj = rt.buf_new(160)
-            build_cache_path("obj_t_", art_hex, ".o", mut cobj)
-            if rt.file_exists(cobj.data.as_const()) {
-                let rn = rt.read_file_into(cobj.data.as_const(), mut obj_buf)
-                if rn > 0 {
-                    obj_loaded = true
+            var sl_path = rt.buf_new(160)
+            build_cache_path("sl_t_", art_hex, ".txt", mut sl_path)
+            if load_slice_list_file(sl_path.data.as_const(), mut cached_slices) {
+                obj_loaded = true
+                ran_slices = true
+            } else {
+                var cobj = rt.buf_new(160)
+                build_cache_path("obj_t_", art_hex, ".o", mut cobj)
+                if rt.file_exists(cobj.data.as_const()) {
+                    let rn = rt.read_file_into(cobj.data.as_const(), mut obj_buf)
+                    if rn > 0 { obj_loaded = true }
                 }
+                rt.buf_free(mut cobj)
             }
-            rt.buf_free(mut cobj)
+            rt.buf_free(mut sl_path)
         }
     }
 
@@ -643,6 +866,7 @@ fn run_single_test_file(
         var a = ast.ast_new()
         if compile_frontend_buf(path, harness, mut a) != 0 {
             ast.ast_free(mut a)
+            free_ptr_ibuf(mut cached_slices)
             rt.buf_free(mut harness)
             rt.buf_free(mut obj_buf)
             rt.buf_free(mut art_hex)
@@ -655,10 +879,9 @@ fn run_single_test_file(
             return 1
         }
         rt.buf_free(mut harness)
-
-        let crc = compile_and_cache_single_tu_obj(a, pipeline, cg_level, no_cache, mut obj_buf)
-        if crc != 0 {
+        if rt.host_os() == 1 && a.needs_metal != 0 {
             ast.ast_free(mut a)
+            free_ptr_ibuf(mut cached_slices)
             rt.buf_free(mut obj_buf)
             rt.buf_free(mut art_hex)
             rt.buf_free(mut man_path)
@@ -667,25 +890,119 @@ fn run_single_test_file(
             rt.ibuf_free(mut lens)
             rt.ibuf_free(mut has_ret)
             rt.buf_free(mut src)
-            return 1
+            var msg = rt.buf_new(128)
+            rt.buf_push_str(mut msg, "skipped ")
+            rt.buf_push_cstr(mut msg, path)
+            rt.buf_push_str(mut msg, " (requires macOS Metal 4)\n")
+            rt.write_stdout(msg.data.as_const(), msg.len)
+            rt.buf_free(mut msg)
+            return 0
         }
-        dlopen_ast_link_libs(a)
-        if !no_cache {
-            art_hex.len = 0
-            compute_program_content_hash(a, mode_tag, mut art_hex)
-            var cobj = rt.buf_new(160)
-            build_cache_path("obj_t_", art_hex, ".o", mut cobj)
-            let _ = rt.write_file_atomic(cobj.data.as_const(), obj_buf.data.as_const(), obj_buf.len, false)
-            rt.buf_free(mut cobj)
-            write_stat_manifest(man_path.data.as_const(), art_hex, a)
+        var summary = rt.buf_new(128)
+        rt.buf_push_str(mut summary, "discovered ")
+        rt.buf_push_i64_dec(mut summary, count)
+        rt.buf_push_str(mut summary, " test(s) in ")
+        rt.buf_push_cstr(mut summary, path)
+        rt.buf_push_u8(mut summary, 10 as u8)
+        rt.write_stdout(summary.data.as_const(), summary.len)
+        rt.buf_free(mut summary)
+
+        if !no_cache && a.mod_path.len >= 3 {
+            ran_slices = true
+            var pre_stats = rt.ibuf_new(a.mod_path.len * 3 + 1)
+            let stats_ok = capture_mod_stats(a, entry_st_buf.data.as_const() as Ptr<i64>, has_entry_st, mut pre_stats)
+            var all_obj_paths = rt.ibuf_new(a.mod_path.len + 1)
+            var dummy_unlink = rt.ibuf_new(1)
+            let crc = compile_program_slices(a, is_dev, false, pipeline, cg_level, path, mut all_obj_paths, mut dummy_unlink)
+            rt.ibuf_free(mut dummy_unlink)
+            if crc != 0 {
+                slice_rc = 1
+            } else {
+                if stats_ok && verify_mod_stats(a, pre_stats) {
+                    art_hex.len = 0
+                    compute_program_content_hash(a, mode_tag, src, true, mut art_hex)
+                    var sl_buf = rt.buf_new(all_obj_paths.len * 160)
+                    var si: i64 = 0
+                    while si < all_obj_paths.len {
+                        rt.buf_push_cstr(mut sl_buf, Ptr<u8>::from_addr(rt.ibuf_get(all_obj_paths, si) as u64))
+                        rt.buf_push_u8(mut sl_buf, 10 as u8)
+                        si = si + 1
+                    }
+                    var sl_path = rt.buf_new(160)
+                    build_cache_path("sl_t_", art_hex, ".txt", mut sl_path)
+                    let _ = rt.write_file_atomic(sl_path.data.as_const(), sl_buf.data.as_const(), sl_buf.len, false)
+                    rt.buf_free(mut sl_path)
+                    rt.buf_free(mut sl_buf)
+                    write_stat_manifest(man_path.data.as_const(), art_hex, a, pre_stats)
+                }
+                dlopen_ast_link_libs(a)
+                let jrc = jit_exec_slice_paths(all_obj_paths, path)
+                slice_rc = if jrc < 0 { 1 } else { jrc }
+            }
+            rt.ibuf_free(mut pre_stats)
+            free_ptr_ibuf(mut all_obj_paths)
+            ast.ast_free(mut a)
+        } else {
+            var pre_stats = rt.ibuf_new(a.mod_path.len * 3 + 1)
+            let stats_ok = !no_cache && capture_mod_stats(a, entry_st_buf.data.as_const() as Ptr<i64>, has_entry_st, mut pre_stats)
+            let crc = compile_and_cache_single_tu_obj(a, pipeline, cg_level, no_cache, mut obj_buf)
+            if crc != 0 {
+                rt.ibuf_free(mut pre_stats)
+                ast.ast_free(mut a)
+                free_ptr_ibuf(mut cached_slices)
+                rt.buf_free(mut entry_st_buf)
+                rt.buf_free(mut obj_buf)
+                rt.buf_free(mut art_hex)
+                rt.buf_free(mut man_path)
+                rt.buf_free(mut mkey_hex)
+                rt.ibuf_free(mut starts)
+                rt.ibuf_free(mut lens)
+                rt.ibuf_free(mut has_ret)
+                rt.buf_free(mut src)
+                return 1
+            }
+            dlopen_ast_link_libs(a)
+            if stats_ok && verify_mod_stats(a, pre_stats) {
+                art_hex.len = 0
+                compute_program_content_hash(a, mode_tag, src, true, mut art_hex)
+                var cobj = rt.buf_new(160)
+                build_cache_path("obj_t_", art_hex, ".o", mut cobj)
+                let _ = rt.write_file_atomic(cobj.data.as_const(), obj_buf.data.as_const(), obj_buf.len, false)
+                rt.buf_free(mut cobj)
+                write_stat_manifest(man_path.data.as_const(), art_hex, a, pre_stats)
+            }
+            rt.ibuf_free(mut pre_stats)
+            ast.ast_free(mut a)
         }
-        ast.ast_free(mut a)
+    } else {
+        var summary = rt.buf_new(128)
+        rt.buf_push_str(mut summary, "discovered ")
+        rt.buf_push_i64_dec(mut summary, count)
+        rt.buf_push_str(mut summary, " test(s) in ")
+        rt.buf_push_cstr(mut summary, path)
+        rt.buf_push_u8(mut summary, 10 as u8)
+        rt.write_stdout(summary.data.as_const(), summary.len)
+        rt.buf_free(mut summary)
+        if ran_slices {
+            let jrc = jit_exec_slice_paths(cached_slices, path)
+            slice_rc = if jrc < 0 { 1 } else { jrc }
+        }
     }
 
+    free_ptr_ibuf(mut cached_slices)
+    rt.buf_free(mut entry_st_buf)
     rt.ibuf_free(mut starts)
     rt.ibuf_free(mut lens)
     rt.ibuf_free(mut has_ret)
     rt.buf_free(mut src)
+
+    if ran_slices {
+        rt.buf_free(mut obj_buf)
+        rt.buf_free(mut art_hex)
+        rt.buf_free(mut man_path)
+        rt.buf_free(mut mkey_hex)
+        return slice_rc
+    }
 
     var sub_argv = rt.buf_new(32)
     argv_push(mut sub_argv, path)
@@ -751,21 +1068,6 @@ fn run_test_file_with_backend(
         return 1
     }
     var trc: i64 = -999999
-    if rt.host_os() == 1 {
-        var check_a = ast.ast_new()
-        let frc = compile_frontend(fp, mut check_a, false, false)
-        let needs_m = check_a.needs_metal != 0
-        ast.ast_free(mut check_a)
-        if frc == 0 && needs_m {
-            var msg = rt.buf_new(128)
-            rt.buf_push_str(mut msg, "skipped ")
-            rt.buf_push_cstr(mut msg, fp)
-            rt.buf_push_str(mut msg, " (requires macOS Metal 4)\n")
-            rt.write_stdout(msg.data.as_const(), msg.len)
-            rt.buf_free(mut msg)
-            return 0
-        }
-    }
     if rt.host_arch() == 0 && (backend_mode == 1 || (backend_mode == 0 && is_dev && no_cache)) {
         var ta = ast.ast_new()
         if compile_frontend(fp, mut ta, false, false) == 0 {
@@ -791,7 +1093,7 @@ fn main() -> i64 with ffi {
     }
     let cmd = rt.argv_cstr(1)
     if cstr_eq(cmd, "--version".as_ptr()) || cstr_eq(cmd, "-V".as_ptr()) {
-        rt.println_s("zeloc 0.5.4 (stage2 pure-zelo 5-ring clean-arch, cabi-lib, zelo-toml, lsp-3.17, linux-x64-arm64, std-spatial-2d, arm64-map-jit, lazy-dfa-regex, strict-ieee754-simd, metal4-q8_1-msl, octagon-dbm, llvm-22, wasm32)")
+        rt.println_s("zeloc 0.5.5 (stage2 pure-zelo 5-ring clean-arch, cabi-lib, zelo-toml, lsp-3.17, linux-x64-arm64, std-spatial-2d, arm64-map-jit, lazy-dfa-regex, strict-ieee754-simd, metal4-q8_1-msl, octagon-dbm, llvm-22, wasm32)")
         return 0
     }
     if cstr_eq(cmd, "arch".as_ptr()) {
@@ -1276,9 +1578,11 @@ fn main() -> i64 with ffi {
             return 0
         }
 
+        var pre_stats_b = rt.ibuf_new(a.mod_path.len * 3 + 1)
+        let stats_b_ok = !no_cache && capture_mod_stats(a, Ptr<i64>::null(), false, mut pre_stats_b)
         if !no_cache {
             art_hex.len = 0
-            compute_program_content_hash(a, mode_tag, mut art_hex)
+            compute_program_content_hash(a, mode_tag, art_hex, false, mut art_hex)
             if !is_run {
                 var cbin = rt.buf_new(160)
                 build_cache_path("bin_", art_hex, "", mut cbin)
@@ -1286,7 +1590,8 @@ fn main() -> i64 with ffi {
                     let cl = rt.clone_or_copy_exec(cbin.data.as_const(), out_path)
                     rt.buf_free(mut cbin)
                     if cl == 0 {
-                        write_stat_manifest(man_path.data.as_const(), art_hex, a)
+                        if stats_b_ok { write_stat_manifest(man_path.data.as_const(), art_hex, a, pre_stats_b) }
+                        rt.ibuf_free(mut pre_stats_b)
                         ast.ast_free(mut a)
                         rt.buf_free(mut art_hex)
                         rt.buf_free(mut man_path)
@@ -1333,13 +1638,14 @@ fn main() -> i64 with ffi {
                 return 1
             }
             dlopen_ast_link_libs(a)
-            if !no_cache {
+            if !no_cache && stats_b_ok {
                 var cobj = rt.buf_new(160)
                 build_cache_path("obj_r_", art_hex, ".o", mut cobj)
                 let _ = rt.write_file_atomic(cobj.data.as_const(), obj_buf.data.as_const(), obj_buf.len, false)
                 rt.buf_free(mut cobj)
-                write_stat_manifest(man_path.data.as_const(), art_hex, a)
+                write_stat_manifest(man_path.data.as_const(), art_hex, a, pre_stats_b)
             }
+            rt.ibuf_free(mut pre_stats_b)
             ast.ast_free(mut a)
             var sub_argv = rt.buf_new(64 + prog_args.len)
             argv_push(mut sub_argv, input_path)
@@ -1368,61 +1674,7 @@ fn main() -> i64 with ffi {
         if !single_tu && a.mod_path.len >= 3 {
             var all_obj_ptrs = rt.ibuf_new(a.mod_path.len + 1)
             var tmp_objs_to_unlink = rt.ibuf_new(a.mod_path.len + 1)
-            var miss_ir_ptrs = rt.ibuf_new(a.mod_path.len + 1)
-            var miss_ir_lens = rt.ibuf_new(a.mod_path.len + 1)
-            var miss_obj_ptrs = rt.ibuf_new(a.mod_path.len + 1)
-            var owned_str_ptrs = rt.ibuf_new(a.mod_path.len * 3 + 4)
-
-            var mi: i64 = 0
-            while mi < a.mod_path.len {
-                var slice_ir = rt.buf_new(8192)
-                let n_owned = ir_emit.emit_module_slice_ir(a, mi, is_dev, mut slice_ir)
-                if n_owned == 0 && mi != 0 {
-                    rt.buf_free(mut slice_ir)
-                    mi = mi + 1
-                    continue
-                }
-                var opath = rt.buf_new(180)
-                if !no_cache {
-                    var shbuf = rt.buf_new(32)
-                    let st4 = MutPtr<u64>::cast(shbuf.data)
-                    hash_compiler_fingerprint(st4, cg_level + 200)
-                    rt.hash256_update(st4, slice_ir.data.as_const(), slice_ir.len)
-                    var shex = rt.buf_new(72)
-                    rt.buf_push_hash256_hex(mut shex, st4.as_const())
-                    rt.buf_free(mut shbuf)
-                    build_cache_path("ms_", shex, ".o", mut opath)
-                    rt.buf_free(mut shex)
-                } else {
-                    rt.buf_push_cstr(mut opath, out_path)
-                    rt.buf_push_str(mut opath, ".zelo_s")
-                    rt.buf_push_i64_dec(mut opath, mi)
-                    rt.buf_push_str(mut opath, ".o")
-                    rt.buf_push_u8(mut opath, 0 as u8)
-                    rt.ibuf_push(mut tmp_objs_to_unlink, opath.data.addr() as i64)
-                }
-                rt.ibuf_push(mut all_obj_ptrs, opath.data.addr() as i64)
-                rt.ibuf_push(mut owned_str_ptrs, opath.data.addr() as i64)
-
-                if !no_cache && rt.file_exists(opath.data.as_const()) {
-                    rt.buf_free(mut slice_ir)
-                } else {
-                    rt.ibuf_push(mut miss_ir_ptrs, slice_ir.data.addr() as i64)
-                    rt.ibuf_push(mut miss_ir_lens, slice_ir.len)
-                    rt.ibuf_push(mut miss_obj_ptrs, opath.data.addr() as i64)
-                }
-                mi = mi + 1
-            }
-
-            let slice_pipeline = if is_dev { "".as_ptr() } else { pipeline }
-            let crc = llvm_c.compile_slices_parallel(
-                miss_ir_ptrs,
-                miss_ir_lens,
-                miss_obj_ptrs,
-                miss_ir_ptrs.len,
-                slice_pipeline,
-                cg_level,
-            )
+            let crc = compile_program_slices(a, is_dev, no_cache, pipeline, cg_level, out_path, mut all_obj_ptrs, mut tmp_objs_to_unlink)
             if crc == 0 {
                 lrc = link_object_files_multi(a, all_obj_ptrs, out_path)
             }
@@ -1431,12 +1683,8 @@ fn main() -> i64 with ffi {
                 let _ = rt.unlink_file(Ptr<u8>::from_addr(rt.ibuf_get(tmp_objs_to_unlink, ui) as u64))
                 ui = ui + 1
             }
-            rt.ibuf_free(mut owned_str_ptrs)
-            rt.ibuf_free(mut miss_obj_ptrs)
-            rt.ibuf_free(mut miss_ir_lens)
-            rt.ibuf_free(mut miss_ir_ptrs)
             rt.ibuf_free(mut tmp_objs_to_unlink)
-            rt.ibuf_free(mut all_obj_ptrs)
+            free_ptr_ibuf(mut all_obj_ptrs)
         } else {
             var obj_buf = rt.buf_new(16384)
             let crc = compile_and_cache_single_tu_obj(a, pipeline, cg_level, no_cache, mut obj_buf)
@@ -1455,13 +1703,14 @@ fn main() -> i64 with ffi {
             rt.buf_free(mut obj_buf)
         }
 
-        if lrc == 0 && !no_cache {
+        if lrc == 0 && !no_cache && stats_b_ok && verify_mod_stats(a, pre_stats_b) {
             var cbin = rt.buf_new(160)
             build_cache_path("bin_", art_hex, "", mut cbin)
             let _ = rt.clone_or_copy_exec(out_path, cbin.data.as_const())
             rt.buf_free(mut cbin)
-            write_stat_manifest(man_path.data.as_const(), art_hex, a)
+            write_stat_manifest(man_path.data.as_const(), art_hex, a, pre_stats_b)
         }
+        rt.ibuf_free(mut pre_stats_b)
 
         ast.ast_free(mut a)
         rt.buf_free(mut art_hex)

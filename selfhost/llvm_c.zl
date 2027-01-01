@@ -538,7 +538,13 @@ fn compile_slices_parallel(
         let p = Ptr<u8>::from_addr(rt.ibuf_get(ir_ptrs, 0) as u64)
         let n = rt.ibuf_get(ir_lens, 0)
         let op = Ptr<u8>::from_addr(rt.ibuf_get(obj_paths, 0) as u64)
-        return compile_ir_to_obj_worker(p, n, op, pass_pipeline, cg_level)
+        var ob = rt.buf_new(8192)
+        var rc = compile_ir_to_buf(p, n, pass_pipeline, cg_level, mut ob)
+        if rc == 0 {
+            if rt.write_file_atomic(op, ob.data.as_const(), ob.len, false) < 0 { rc = 1 }
+        }
+        rt.buf_free(mut ob)
+        return rc
     }
 
     var errs = rt.ibuf_new(n_jobs)
@@ -555,7 +561,12 @@ fn compile_slices_parallel(
             let p = Ptr<u8>::from_addr(rt.ibuf_get(ir_ptrs, ji) as u64)
             let n = rt.ibuf_get(ir_lens, ji)
             let op = Ptr<u8>::from_addr(rt.ibuf_get(obj_paths, ji) as u64)
-            let rc = compile_ir_to_obj_worker(p, n, op, pass_pipeline, cg_level)
+            var ob = rt.buf_new(8192)
+            var rc = compile_ir_to_buf(p, n, pass_pipeline, cg_level, mut ob)
+            if rc == 0 {
+                if rt.write_file_atomic(op, ob.data.as_const(), ob.len, false) < 0 { rc = 1 }
+            }
+            rt.buf_free(mut ob)
             if rc != 0 {
                 errs.data.write(ji, rc)
             }
@@ -626,9 +637,9 @@ fn dlopen_link_lib_cstr(lib_ptr: Ptr<u8>, lib_len: i64) with ffi {
     rt.buf_free(mut dp)
 }
 
-fn jit_exec_obj(
-    obj_ptr: Ptr<u8>,
-    obj_len: i64,
+fn jit_exec_objs(
+    obj_ptrs: RtI64Buf,
+    obj_lens: RtI64Buf,
     sub_argc: i32,
     sub_argv: Ptr<Ptr<u8> >,
 ) -> i64 with ffi {
@@ -666,16 +677,22 @@ fn jit_exec_obj(
     }
     llvm_orc_jd_add_gen(jd, pp_gen.read(0))
 
-    let obj_mb = llvm_create_mem_buf(obj_ptr, obj_len as u64, "zelo_jit_obj".as_ptr())
-    let err3 = llvm_orc_add_obj(jit, jd, obj_mb)
-    if !err3.is_null() {
-        let em = llvm_get_error_message(err3)
-        print_err_msg("zeloc: LLJIT add object failed: ".as_ptr(), em)
-        if !em.is_null() { llvm_dispose_error_message(em) }
-        let derr = llvm_orc_dispose_lljit(jit)
-        if !derr.is_null() { llvm_consume_error(derr) }
-        rt.buf_free(mut slots)
-        return 1
+    var oi: i64 = 0
+    while oi < obj_ptrs.len {
+        let op = Ptr<u8>::from_addr(rt.ibuf_get(obj_ptrs, oi) as u64)
+        let ol = rt.ibuf_get(obj_lens, oi)
+        let obj_mb = llvm_create_mem_buf(op, ol as u64, "zelo_jit_obj".as_ptr())
+        let err3 = llvm_orc_add_obj(jit, jd, obj_mb)
+        if !err3.is_null() {
+            let em = llvm_get_error_message(err3)
+            print_err_msg("zeloc: LLJIT add object failed: ".as_ptr(), em)
+            if !em.is_null() { llvm_dispose_error_message(em) }
+            let derr = llvm_orc_dispose_lljit(jit)
+            if !derr.is_null() { llvm_consume_error(derr) }
+            rt.buf_free(mut slots)
+            return 1
+        }
+        oi = oi + 1
     }
 
     let err4 = llvm_orc_lookup(jit, p_addr, "main".as_ptr())
@@ -693,5 +710,21 @@ fn jit_exec_obj(
     let derr = llvm_orc_dispose_lljit(jit)
     if !derr.is_null() { llvm_consume_error(derr) }
     rt.buf_free(mut slots)
+    rc
+}
+
+fn jit_exec_obj(
+    obj_ptr: Ptr<u8>,
+    obj_len: i64,
+    sub_argc: i32,
+    sub_argv: Ptr<Ptr<u8> >,
+) -> i64 with ffi {
+    var ps = rt.ibuf_new(2)
+    var ls = rt.ibuf_new(2)
+    rt.ibuf_push(mut ps, obj_ptr.addr() as i64)
+    rt.ibuf_push(mut ls, obj_len)
+    let rc = jit_exec_objs(ps, ls, sub_argc, sub_argv)
+    rt.ibuf_free(mut ps)
+    rt.ibuf_free(mut ls)
     rc
 }

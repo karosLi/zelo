@@ -548,14 +548,17 @@ fn sema_node(mut a: ast.Ast, mut s: Sema, nid: i64) -> i64 with ffi {
         let r_nid = rt.ibuf_get(a.nc, nid)
         let lt = sema_node(mut a, mut s, l_nid)
         let rt_ty = sema_node(mut a, mut s, r_nid)
+        let op_ty = if (expr_is_int_lit(a, l_nid) && ast.ty_is_int(rt_ty)) || (expr_is_float_lit(a, l_nid) && ast.ty_is_float(rt_ty)) { rt_ty } else { lt }
         if op == ast.bop_and() || op == ast.bop_or() {
             sema_expect_ty(mut a, s, ast.ty_bool(), lt, l_nid, line, "logical operator requires bool".as_ptr())
             sema_expect_ty(mut a, s, ast.ty_bool(), rt_ty, r_nid, line, "logical operator requires bool".as_ptr())
+            rt.ibuf_set(mut a.nd, nid, ast.ty_bool())
             out_ty = ast.ty_bool()
         } else if op == ast.bop_eq() || op == ast.bop_ne() {
             if !sema_types_compat(a, s, lt, rt_ty, r_nid) && !sema_types_compat(a, s, rt_ty, lt, l_nid) {
                 ast.ast_err(mut a, line, "E0201".as_ptr(), "mismatched operand types in equality".as_ptr())
             }
+            rt.ibuf_set(mut a.nd, nid, op_ty)
             out_ty = ast.ty_bool()
         } else if op == ast.bop_lt() || op == ast.bop_le() || op == ast.bop_gt() || op == ast.bop_ge() {
             let ln = ast.ty_is_int(lt) || ast.ty_is_float(lt)
@@ -563,19 +566,23 @@ fn sema_node(mut a: ast.Ast, mut s: Sema, nid: i64) -> i64 with ffi {
             if !ln || !rn || (!sema_types_compat(a, s, lt, rt_ty, r_nid) && !sema_types_compat(a, s, rt_ty, lt, l_nid)) {
                 ast.ast_err(mut a, line, "E0201".as_ptr(), "mismatched operand types in comparison".as_ptr())
             }
+            rt.ibuf_set(mut a.nd, nid, op_ty)
             out_ty = ast.ty_bool()
         } else if op == ast.bop_shl() || op == ast.bop_shr() {
             if !ast.ty_is_int(lt) || !ast.ty_is_int(rt_ty) {
                 ast.ast_err(mut a, line, "E0201".as_ptr(), "shift operator requires integer operands".as_ptr())
             }
+            rt.ibuf_set(mut a.nd, nid, lt)
             out_ty = lt
         } else if op == ast.bop_bitand() || op == ast.bop_bitor() || op == ast.bop_bitxor() {
             let both_ok = (ast.ty_is_int(lt) && ast.ty_is_int(rt_ty)) || (lt == ast.ty_bool() && rt_ty == ast.ty_bool())
             if !both_ok || (!sema_types_compat(a, s, lt, rt_ty, r_nid) && !sema_types_compat(a, s, rt_ty, lt, l_nid)) {
                 ast.ast_err(mut a, line, "E0201".as_ptr(), "mismatched operand types in bitwise op".as_ptr())
             }
-            out_ty = if expr_is_int_lit(a, l_nid) && ast.ty_is_int(rt_ty) { rt_ty } else { lt }
+            rt.ibuf_set(mut a.nd, nid, op_ty)
+            out_ty = op_ty
         } else if op == ast.bop_add() && lt == ast.ty_str() && rt_ty == ast.ty_str() {
+            rt.ibuf_set(mut a.nd, nid, ast.ty_str())
             out_ty = ast.ty_str()
         } else {
             let ln = ast.ty_is_int(lt) || ast.ty_is_float(lt)
@@ -583,7 +590,8 @@ fn sema_node(mut a: ast.Ast, mut s: Sema, nid: i64) -> i64 with ffi {
             if !ln || !rn || (!sema_types_compat(a, s, lt, rt_ty, r_nid) && !sema_types_compat(a, s, rt_ty, lt, l_nid)) {
                 ast.ast_err(mut a, line, "E0201".as_ptr(), "mismatched operand types".as_ptr())
             }
-            out_ty = if (expr_is_int_lit(a, l_nid) && ast.ty_is_int(rt_ty)) || (expr_is_float_lit(a, l_nid) && ast.ty_is_float(rt_ty)) { rt_ty } else { lt }
+            rt.ibuf_set(mut a.nd, nid, op_ty)
+            out_ty = op_ty
         }
     } else if k == ast.nk_cast() {
         let _ = sema_node(mut a, mut s, rt.ibuf_get(a.na, nid))

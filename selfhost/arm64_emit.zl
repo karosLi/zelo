@@ -330,6 +330,12 @@ fn a64_emit_call_abs(mut e: A64Emit, addr: u64) with ffi {
     a64_emit_u32(mut e, 3594453504)
 }
 
+fn a64_emit_norm_x0(mut e: A64Emit, ty: i64) with ffi {
+    if ty == ast.ty_u8() { a64_emit_u32(mut e, 2453675008) }
+    else if ty == ast.ty_u32() { a64_emit_u32(mut e, 704644064) }
+    else if ty == ast.ty_i32() { a64_emit_u32(mut e, 2470476800) }
+}
+
 fn a64_emit_expr(mut e: A64Emit, a: ast.Ast, nid: i64) with ffi {
     if nid < 0 || nid >= a.nk.len {
         a64_emit_imm64(mut e, 0, 0)
@@ -361,12 +367,8 @@ fn a64_emit_expr(mut e: A64Emit, a: ast.Ast, nid: i64) with ffi {
         if tgt == ast.ty_bool() {
             a64_emit_u32(mut e, 4043309087)
             a64_emit_cset_x0(mut e, 1)
-        } else if tgt == ast.ty_u8() {
-            a64_emit_u32(mut e, 2453675008)
-        } else if tgt == ast.ty_i32() {
-            a64_emit_u32(mut e, 2470468608)
-        } else if tgt == ast.ty_u32() {
-            a64_emit_u32(mut e, 704644064)
+        } else {
+            a64_emit_norm_x0(mut e, tgt)
         }
         return
     }
@@ -375,11 +377,13 @@ fn a64_emit_expr(mut e: A64Emit, a: ast.Ast, nid: i64) with ffi {
         a64_emit_expr(mut e, a, rt.ibuf_get(a.nb, nid))
         if op == ast.uop_neg() {
             a64_emit_u32(mut e, 3405775840)
+            a64_emit_norm_x0(mut e, rt.ibuf_get(a.ntype, nid))
         } else if op == ast.uop_not() {
             a64_emit_u32(mut e, 4043309087)
             a64_emit_cset_x0(mut e, 0)
         } else if op == ast.uop_bitnot() {
             a64_emit_u32(mut e, 2854224864)
+            a64_emit_norm_x0(mut e, rt.ibuf_get(a.ntype, nid))
         }
         return
     }
@@ -411,33 +415,48 @@ fn a64_emit_expr(mut e: A64Emit, a: ast.Ast, nid: i64) with ffi {
             a64_patch_b(mut e, p_end, e.code.len)
             return
         }
+        let nd_ty = rt.ibuf_get(a.nd, nid)
+        let is_shift = op == ast.bop_shl() || op == ast.bop_shr()
+        let op_ty = if is_shift || nd_ty <= 0 { rt.ibuf_get(a.ntype, lhs) } else { nd_ty }
+        let is_uns = ast.ty_is_unsigned(op_ty)
         a64_emit_expr(mut e, a, lhs)
+        a64_emit_norm_x0(mut e, op_ty)
         a64_emit_push_x0(mut e)
         a64_emit_expr(mut e, a, rhs)
+        if !is_shift { a64_emit_norm_x0(mut e, op_ty) }
         a64_emit_u32(mut e, 2852127714)
         a64_emit_pop_reg(mut e, 1)
-        let is_uns = ast.ty_is_unsigned(rt.ibuf_get(a.ntype, lhs))
         if op == ast.bop_add() {
             a64_emit_u32(mut e, 2332164128) // add x0, x1, x2
+            a64_emit_norm_x0(mut e, rt.ibuf_get(a.ntype, nid))
         } else if op == ast.bop_sub() {
             a64_emit_u32(mut e, 3405905952) // sub x0, x1, x2
+            a64_emit_norm_x0(mut e, rt.ibuf_get(a.ntype, nid))
         } else if op == ast.bop_mul() {
             a64_emit_u32(mut e, 2600631328) // madd x0, x1, x2, xzr
+            a64_emit_norm_x0(mut e, rt.ibuf_get(a.ntype, nid))
         } else if op == ast.bop_div() {
             a64_emit_u32(mut e, if is_uns { 2596407328 } else { 2596408352 }) // udiv/sdiv x0, x1, x2
+            a64_emit_norm_x0(mut e, rt.ibuf_get(a.ntype, nid))
         } else if op == ast.bop_mod() {
             a64_emit_u32(mut e, if is_uns { 2596407331 } else { 2596408355 }) // udiv/sdiv x3, x1, x2
             a64_emit_u32(mut e, 2600633440) // msub x0, x3, x2, x1
+            a64_emit_norm_x0(mut e, rt.ibuf_get(a.ntype, nid))
         } else if op == ast.bop_bitand() {
             a64_emit_u32(mut e, 2315386912) // and x0, x1, x2
+            a64_emit_norm_x0(mut e, rt.ibuf_get(a.ntype, nid))
         } else if op == ast.bop_bitor() {
             a64_emit_u32(mut e, 2852257824) // orr x0, x1, x2
+            a64_emit_norm_x0(mut e, rt.ibuf_get(a.ntype, nid))
         } else if op == ast.bop_bitxor() {
             a64_emit_u32(mut e, 3389128736) // eor x0, x1, x2
+            a64_emit_norm_x0(mut e, rt.ibuf_get(a.ntype, nid))
         } else if op == ast.bop_shl() {
             a64_emit_u32(mut e, 2596413472) // lslv x0, x1, x2
+            a64_emit_norm_x0(mut e, rt.ibuf_get(a.ntype, nid))
         } else if op == ast.bop_shr() {
             a64_emit_u32(mut e, if is_uns { 2596414496 } else { 2596415520 }) // lsrv/asrv x0, x1, x2
+            a64_emit_norm_x0(mut e, rt.ibuf_get(a.ntype, nid))
         } else {
             a64_emit_u32(mut e, 3942776895)
             var cond: i64 = 0
@@ -588,9 +607,21 @@ fn a64_emit_stmt(mut e: A64Emit, a: ast.Ast, nid: i64) with ffi {
     }
     if k == ast.nk_assign() {
         let lhs = rt.ibuf_get(a.na, nid)
+        let op = rt.ibuf_get(a.nc, nid)
         let off = a64_find_local(e, rt.ibuf_get(a.na, lhs))
         if off < 0 { e.ok = false; return }
-        a64_emit_expr(mut e, a, rt.ibuf_get(a.nb, nid))
+        if op == ast.aop_eq() {
+            a64_emit_expr(mut e, a, rt.ibuf_get(a.nb, nid))
+        } else {
+            a64_emit_load_slot(mut e, 0, off)
+            a64_emit_push_x0(mut e)
+            a64_emit_expr(mut e, a, rt.ibuf_get(a.nb, nid))
+            a64_emit_u32(mut e, 2852127714)
+            a64_emit_pop_reg(mut e, 1)
+            if op == ast.aop_add_eq() { a64_emit_u32(mut e, 2332164128) }
+            else { a64_emit_u32(mut e, 3405905952) }
+        }
+        a64_emit_norm_x0(mut e, rt.ibuf_get(a.ntype, lhs))
         a64_emit_store_slot(mut e, 0, off)
         return
     }

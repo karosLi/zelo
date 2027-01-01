@@ -1,108 +1,74 @@
 use std.metal_msl
-
 @link("framework:Metal")
 @link("framework:Foundation")
 @link("objc")
 @link_name("sel_registerName")
 extern "C" fn __zl_sel(name: Ptr<u8>) -> Ptr<u8>
-
 @link_name("objc_getClass")
 extern "C" fn __zl_objc_class(name: Ptr<u8>) -> Ptr<u8>
-
 @link_name("MTLCreateSystemDefaultDevice")
 extern "C" fn __zl_mtl_create_device() -> MutPtr<u8>
-
 @link_name("objc_autoreleasePoolPush")
 extern "C" fn __zl_autorelease_push() -> MutPtr<u8>
-
 @link_name("objc_autoreleasePoolPop")
 extern "C" fn __zl_autorelease_pop(pool: MutPtr<u8>)
-
 @link_name("malloc_size")
 extern "C" fn __zl_mtl_malloc_size(p: Ptr<u8>) -> u64
-
 @link_name("objc_msgSend")
 extern "C" fn __zl_msg_0(obj: Ptr<u8>, sel: Ptr<u8>) -> MutPtr<u8>
-
 @link_name("objc_msgSend")
 extern "C" fn __zl_msg_v0(obj: Ptr<u8>, sel: Ptr<u8>)
-
 @link_name("objc_msgSend")
 extern "C" fn __zl_msg_1p(obj: Ptr<u8>, sel: Ptr<u8>, a: Ptr<u8>) -> MutPtr<u8>
-
 @link_name("objc_msgSend")
 extern "C" fn __zl_msg_v1p(obj: Ptr<u8>, sel: Ptr<u8>, a: Ptr<u8>)
-
 @link_name("objc_msgSend")
 extern "C" fn __zl_msg_v1u(obj: Ptr<u8>, sel: Ptr<u8>, a: u64)
-
 @link_name("objc_msgSend")
 extern "C" fn __zl_msg_v1b(obj: Ptr<u8>, sel: Ptr<u8>, a: u8)
-
 @link_name("objc_msgSend")
 extern "C" fn __zl_msg_v1p_i(obj: Ptr<u8>, sel: Ptr<u8>, bytes: Ptr<u8>, len: u64, idx: u64)
-
 @link_name("objc_msgSend")
 extern "C" fn __zl_msg_v2pi(obj: Ptr<u8>, sel: Ptr<u8>, a: Ptr<u8>, b: u64, c: u64)
-
 @link_name("objc_msgSend")
 extern "C" fn __zl_msg_buf_len(obj: Ptr<u8>, sel: Ptr<u8>, len: u64, opts: u64) -> MutPtr<u8>
-
 @link_name("objc_msgSend")
 extern "C" fn __zl_msg_buf_copy(obj: Ptr<u8>, sel: Ptr<u8>, bytes: Ptr<u8>, len: u64, opts: u64) -> MutPtr<u8>
-
 @link_name("objc_msgSend")
 extern "C" fn __zl_msg_buf_nocopy(obj: Ptr<u8>, sel: Ptr<u8>, bytes: Ptr<u8>, len: u64, opts: u64, dealloc: Ptr<u8>) -> MutPtr<u8>
-
 @link_name("objc_msgSend")
 extern "C" fn __zl_msg_new_lib_src(obj: Ptr<u8>, sel: Ptr<u8>, src: Ptr<u8>, opts: Ptr<u8>, err_out: MutPtr<Ptr<u8>>) -> MutPtr<u8>
-
 @link_name("objc_msgSend")
 extern "C" fn __zl_msg_new_pso_desc(obj: Ptr<u8>, sel: Ptr<u8>, desc: Ptr<u8>, opts: u64, refl: Ptr<u8>, err_out: MutPtr<Ptr<u8>>) -> MutPtr<u8>
-
 @link_name("objc_msgSend")
 extern "C" fn __zl_msg_new_pso(obj: Ptr<u8>, sel: Ptr<u8>, fn_obj: Ptr<u8>, err_out: MutPtr<Ptr<u8>>) -> MutPtr<u8>
-
 @link_name("objc_msgSend")
 extern "C" fn __zl_msg_dispatch(obj: Ptr<u8>, sel: Ptr<u8>, grid: Ptr<MtlSize>, tg: Ptr<MtlSize>)
-
 @link_name("objc_msgSend")
 extern "C" fn __zl_msg_max_threads(obj: Ptr<u8>, sel: Ptr<u8>) -> u64
-
 @link_name("objc_msgSend")
 extern "C" fn __zl_msg_status(obj: Ptr<u8>, sel: Ptr<u8>) -> i64
-
 @link_name("objc_msgSend")
 extern "C" fn __zl_msg_retain(obj: Ptr<u8>, sel: Ptr<u8>) -> MutPtr<u8>
-
 @link_name("objc_msgSend")
 extern "C" fn __zl_msg_release(obj: Ptr<u8>, sel: Ptr<u8>)
-
 @link_name("malloc")
 extern "C" fn __zl_mtl_malloc(sz: u64) -> MutPtr<u8>
-
 @link_name("realloc")
 extern "C" fn __zl_mtl_realloc(p: MutPtr<u8>, sz: u64) -> MutPtr<u8>
-
 @link_name("calloc")
 extern "C" fn __zl_mtl_calloc(n: u64, sz: u64) -> MutPtr<u8>
-
 @link_name("free")
 extern "C" fn __zl_mtl_free(p: MutPtr<u8>)
-
 @link_name("memcpy")
 extern "C" fn __zl_mtl_memcpy(dst: MutPtr<u8>, src: Ptr<u8>, n: u64) -> MutPtr<u8>
-
 @link_name("strlen")
 extern "C" fn __zl_mtl_strlen(s: Ptr<u8>) -> u64
-
 struct MtlSize {
     w: i64,
     h: i64,
     d: i64,
 }
-
-
 @trusted_rt
 fn __zl_mtl_fnv1a_cstr(s: Ptr<u8>) -> i64 {
     var h: i64 = 0xcbf29ce484222325
@@ -115,14 +81,12 @@ fn __zl_mtl_fnv1a_cstr(s: Ptr<u8>) -> i64 {
     }
     if h == 0 { 1 } else { h }
 }
-
 @trusted_rt
 fn __zl_mtl_nsstring(cstr: Ptr<u8>) -> MutPtr<u8> {
     let cls = __zl_objc_class("NSString".as_ptr())
     let sel = __zl_sel("stringWithUTF8String:".as_ptr())
     __zl_msg_1p(cls, sel, cstr)
 }
-
 @trusted_rt
 fn __zl_mtl_str_starts(s: Ptr<u8>, pfx: Ptr<u8>) -> bool {
     let pn = __zl_mtl_strlen(pfx) as i64
@@ -133,7 +97,6 @@ fn __zl_mtl_str_starts(s: Ptr<u8>, pfx: Ptr<u8>) -> bool {
     }
     true
 }
-
 @trusted_rt
 fn __zl_mtl_get_state() -> MutPtr<i64> {
     let slot = __zl_hw_mtl_slot()
@@ -173,12 +136,10 @@ fn __zl_mtl_get_state() -> MutPtr<i64> {
     slot.write(0, st_raw)
     st
 }
-
 @trusted_rt
 fn __zl_mtl_has_device(st: MutPtr<i64>) -> bool {
     st.read(0) != 0 && st.read(14) == 0
 }
-
 @trusted_rt
 fn __zl_mtl_retain_inflight(st: MutPtr<i64>, buf: Ptr<u8>) {
     let n = st.read(11)
@@ -194,7 +155,6 @@ fn __zl_mtl_retain_inflight(st: MutPtr<i64>, buf: Ptr<u8>) {
     arr.write(n, buf.addr() as i64)
     st.write(11, n + 1)
 }
-
 @trusted_rt
 fn __zl_mtl_ensure_enc(st: MutPtr<i64>) {
     if st.read(2) != 0 { return }
@@ -213,7 +173,6 @@ fn __zl_mtl_ensure_enc(st: MutPtr<i64>) {
         i = i + 1
     }
 }
-
 @trusted_rt
 fn __zl_mtl_enc_set_pso(st: MutPtr<i64>, pso: Ptr<u8>) {
     let p_i64 = pso.addr() as i64
@@ -222,7 +181,6 @@ fn __zl_mtl_enc_set_pso(st: MutPtr<i64>, pso: Ptr<u8>) {
     __zl_msg_v1p(enc, Ptr<u8>::from_addr(st.read(16) as u64), pso)
     st.write(4, p_i64)
 }
-
 @trusted_rt
 fn __zl_mtl_enc_set_buf(st: MutPtr<i64>, buf: Ptr<u8>, idx: i64) {
     let bbufs = MutPtr<i64>::from_addr(st.read(15) as u64)
@@ -232,7 +190,6 @@ fn __zl_mtl_enc_set_buf(st: MutPtr<i64>, buf: Ptr<u8>, idx: i64) {
     __zl_msg_v2pi(enc, Ptr<u8>::from_addr(st.read(17) as u64), buf, 0 as u64, idx as u64)
     if idx < 32 { bbufs.write(idx, bi) }
 }
-
 @trusted_rt
 fn __zl_mtl_enc_set_buf_off(st: MutPtr<i64>, buf: Ptr<u8>, off: i64, idx: i64) {
     let bbufs = MutPtr<i64>::from_addr(st.read(15) as u64)
@@ -240,7 +197,6 @@ fn __zl_mtl_enc_set_buf_off(st: MutPtr<i64>, buf: Ptr<u8>, off: i64, idx: i64) {
     let enc = Ptr<u8>::from_addr(st.read(3) as u64)
     __zl_msg_v2pi(enc, Ptr<u8>::from_addr(st.read(17) as u64), buf, off as u64, idx as u64)
 }
-
 @trusted_rt
 fn __zl_mtl_enc_set_bytes(st: MutPtr<i64>, ptr: Ptr<u8>, len: i64, idx: i64) {
     let bbufs = MutPtr<i64>::from_addr(st.read(15) as u64)
@@ -248,7 +204,6 @@ fn __zl_mtl_enc_set_bytes(st: MutPtr<i64>, ptr: Ptr<u8>, len: i64, idx: i64) {
     let enc = Ptr<u8>::from_addr(st.read(3) as u64)
     __zl_msg_v1p_i(enc, Ptr<u8>::from_addr(st.read(18) as u64), ptr, len as u64, idx as u64)
 }
-
 @trusted_rt
 fn __zl_mtl_wrap_buf(st: MutPtr<i64>, ptr: Ptr<u8>, byte_len: i64, writable: i64) -> MutPtr<u8> {
     if ptr.is_null() || byte_len <= 0 {
@@ -257,7 +212,6 @@ fn __zl_mtl_wrap_buf(st: MutPtr<i64>, ptr: Ptr<u8>, byte_len: i64, writable: i64
     let dev = Ptr<u8>::from_addr(st.read(0) as u64)
     let cache = MutPtr<i64>::from_addr(st.read(7) as u64)
     let p_addr = ptr.addr() as i64
-
     let last_idx = st.read(26)
     if last_idx >= 0 && last_idx < 64 {
         let lcb = cache.read(last_idx * 3 + 2)
@@ -276,7 +230,6 @@ fn __zl_mtl_wrap_buf(st: MutPtr<i64>, ptr: Ptr<u8>, byte_len: i64, writable: i64
         }
         i = i + 1
     }
-
     if (p_addr & 16383) == 0 {
         let aligned_len = (byte_len + 16383) & (-16384)
         let msz = __zl_mtl_malloc_size(ptr) as i64
@@ -312,7 +265,6 @@ fn __zl_mtl_wrap_buf(st: MutPtr<i64>, ptr: Ptr<u8>, byte_len: i64, writable: i64
             }
         }
     }
-
     let n_st = st.read(9)
     let stbl = MutPtr<i64>::from_addr(st.read(8) as u64)
     i = 0
@@ -343,7 +295,6 @@ fn __zl_mtl_wrap_buf(st: MutPtr<i64>, ptr: Ptr<u8>, byte_len: i64, writable: i64
     __zl_mtl_retain_inflight(st, sbuf.as_const())
     sbuf
 }
-
 @trusted_rt
 fn __zl_mtl_get_dequant_f16_buf(st: MutPtr<i64>, need_bytes: i64) -> MutPtr<u8> {
     if need_bytes <= 0 { return MutPtr<u8>::null() }
@@ -364,7 +315,6 @@ fn __zl_mtl_get_dequant_f16_buf(st: MutPtr<i64>, need_bytes: i64) -> MutPtr<u8> 
     }
     buf
 }
-
 @trusted_rt
 fn __zl_mtl_quantize_q8_1(st: MutPtr<i64>, ba: Ptr<u8>, a_off: i64, k: i64) -> MutPtr<u8> {
     let ba_addr = ba.addr() as i64
@@ -405,7 +355,6 @@ fn __zl_mtl_quantize_q8_1(st: MutPtr<i64>, ba: Ptr<u8>, a_off: i64, k: i64) -> M
     st.write(32, k)
     qbuf
 }
-
 @trusted_rt
 fn __zl_mtl_get_lib(st: MutPtr<i64>, msl_src: Ptr<u8>, use_m4: i64) -> MutPtr<u8> {
     let ltbl = MutPtr<i64>::from_addr(st.read(5) as u64)
@@ -420,7 +369,6 @@ fn __zl_mtl_get_lib(st: MutPtr<i64>, msl_src: Ptr<u8>, use_m4: i64) -> MutPtr<u8
         }
         i = i + 1
     }
-
     let dev = Ptr<u8>::from_addr(st.read(0) as u64)
     let pool = __zl_autorelease_push()
     let ns_src = __zl_mtl_nsstring(msl_src)
@@ -451,7 +399,6 @@ fn __zl_mtl_get_lib(st: MutPtr<i64>, msl_src: Ptr<u8>, use_m4: i64) -> MutPtr<u8
     __zl_autorelease_pop(pool)
     lib
 }
-
 @trusted_rt
 fn __zl_mtl_get_pso_ex(st: MutPtr<i64>, msl_src: Ptr<u8>, kname: Ptr<u8>, use_m4: i64) -> MutPtr<u8> {
     let ptbl = MutPtr<i64>::from_addr(st.read(6) as u64)
@@ -468,7 +415,6 @@ fn __zl_mtl_get_pso_ex(st: MutPtr<i64>, msl_src: Ptr<u8>, kname: Ptr<u8>, use_m4
         }
         probe = probe + 1
     }
-
     let lib = __zl_mtl_get_lib(st, msl_src, use_m4)
     if lib.is_null() { return MutPtr<u8>::null() }
     let dev = Ptr<u8>::from_addr(st.read(0) as u64)
@@ -481,7 +427,6 @@ fn __zl_mtl_get_pso_ex(st: MutPtr<i64>, msl_src: Ptr<u8>, kname: Ptr<u8>, use_m4
     let desc_cls = __zl_objc_class("MTLComputePipelineDescriptor".as_ptr())
     let desc = __zl_msg_0(__zl_msg_0(desc_cls, __zl_sel("alloc".as_ptr())).as_const(), __zl_sel("init".as_ptr()))
     __zl_msg_v1p(desc.as_const(), __zl_sel("setComputeFunction:".as_ptr()), fn_obj.as_const())
-
     if __zl_mtl_str_starts(kname, "zl_simdgroup_gemm".as_ptr())
         || __zl_mtl_str_starts(kname, "zl_mpp_gemm_".as_ptr())
         || __zl_mtl_str_starts(kname, "zl_fused_mpp_".as_ptr())
@@ -494,7 +439,6 @@ fn __zl_mtl_get_pso_ex(st: MutPtr<i64>, msl_src: Ptr<u8>, kname: Ptr<u8>, use_m4
         || __zl_mtl_str_starts(kname, "zl_argmax_".as_ptr()) {
         __zl_msg_v1b(desc.as_const(), __zl_sel("setThreadGroupSizeIsMultipleOfThreadExecutionWidth:".as_ptr()), 1 as u8)
     }
-
     let err_raw = __zl_mtl_malloc(8 as u64)
     let err_p = MutPtr<Ptr<u8>>::cast(err_raw)
     err_p.write(0, Ptr<u8>::null())
@@ -503,7 +447,6 @@ fn __zl_mtl_get_pso_ex(st: MutPtr<i64>, msl_src: Ptr<u8>, kname: Ptr<u8>, use_m4
     __zl_msg_release(desc.as_const(), __zl_sel("release".as_ptr()))
     __zl_msg_release(fn_obj.as_const(), __zl_sel("release".as_ptr()))
     __zl_autorelease_pop(pool)
-
     if !pso.is_null() {
         probe = 0
         while probe < 256 {
@@ -520,12 +463,10 @@ fn __zl_mtl_get_pso_ex(st: MutPtr<i64>, msl_src: Ptr<u8>, kname: Ptr<u8>, use_m4
     }
     pso
 }
-
 @trusted_rt
 fn __zl_mtl_params_ptr(st: MutPtr<i64>) -> MutPtr<u8> {
     MutPtr<u8>::from_addr(st.read(24) as u64)
 }
-
 @trusted_rt
 fn __zl_mtl_begin(st: MutPtr<i64>, msl_src: Ptr<u8>, kname: Ptr<u8>, use_m4: i64) -> bool {
     let pso = __zl_mtl_get_pso_ex(st, msl_src, kname, use_m4)
@@ -534,7 +475,6 @@ fn __zl_mtl_begin(st: MutPtr<i64>, msl_src: Ptr<u8>, kname: Ptr<u8>, use_m4: i64
     __zl_mtl_enc_set_pso(st, pso.as_const())
     true
 }
-
 @trusted_rt
 fn __zl_mtl_dispatch_3buf(
     st: MutPtr<i64>, msl_src: Ptr<u8>, kname: Ptr<u8>, use_m4: i64,

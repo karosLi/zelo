@@ -1,19 +1,11 @@
 use std.fs as fs
 use std.cfg_core
-
-
-
-
-
 @trusted_rt
 fn __tl_is_bare(b: i64) -> bool {
     if (b & -128) != 0 { return false }
     let m = if b < 64 { 0x03ff200000000000 } else { 0x07fffffe87fffffe }
     ((m >> (b & 63)) & 1) != 0
 }
-
-
-
 @trusted_rt
 fn __tl_skip_ws_nl_com(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
     var p = p0
@@ -35,33 +27,21 @@ fn __tl_skip_ws_nl_com(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
     }
     p
 }
-
-
 @trusted_rt
 fn __tl_is_delim(b: i64) -> bool {
     b == 32 || b == 9 || b == 10 || b == 13 || b == 35 || b == 44 || b == 93 || b == 125
 }
-
 @trusted_rt
 fn __tl_check_eol(rp: Ptr<u8>, p0: i64, end: i64) -> bool {
     let p = __cfg_skip_hws(rp, p0, end)
     p >= end || __cfg_u8(rp, p) == 35
 }
-
-
-
-
-
-
-
 @trusted_rt
 fn __tl_f64_pos_inf() -> i64 { 0x7FF0000000000000 }
 @trusted_rt
 fn __tl_f64_neg_inf() -> i64 { -4503599627370496 }
 @trusted_rt
 fn __tl_f64_qnan() -> i64 { 0x7FF8000000000000 }
-
-
 @trusted_rt
 fn __tl_validate_dq_esc(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
     if p0 + 1 >= end { return -1 }
@@ -97,7 +77,6 @@ fn __tl_validate_dq_esc(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
     }
     -1
 }
-
 @trusted_rt
 fn __tl_scan_dq_end(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
     var p = p0 + 1
@@ -131,7 +110,6 @@ fn __tl_scan_dq_end(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
     }
     -1
 }
-
 @trusted_rt
 fn __tl_scan_sq_end(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
     var p = p0 + 1
@@ -154,13 +132,11 @@ fn __tl_scan_sq_end(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
     }
     -1
 }
-
 @trusted_rt
 fn __tl_validate_num_or_dt(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
     var p = p0
     if p >= end { return -1 }
     let c0 = __cfg_u8(rp, p)
-
     var sp = p
     if c0 == 43 || c0 == 45 { sp = p + 1 }
     if sp + 3 <= end {
@@ -174,7 +150,6 @@ fn __tl_validate_num_or_dt(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
             return sp + 3
         }
     }
-
     if c0 == 48 && p + 2 <= end {
         let b1 = __cfg_u8(rp, p + 1)
         if b1 == 120 || b1 == 111 || b1 == 98 {
@@ -201,7 +176,6 @@ fn __tl_validate_num_or_dt(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
             return p
         }
     }
-
     if p + 8 <= end && __cfg_is_digit(c0) && __cfg_is_digit(__cfg_u8(rp, p + 1)) {
         if __cfg_u8(rp, p + 2) == 58 {
             while p < end {
@@ -235,7 +209,6 @@ fn __tl_validate_num_or_dt(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
             return p
         }
     }
-
     var has_sign = false
     if c0 == 43 || c0 == 45 {
         has_sign = true
@@ -302,8 +275,6 @@ fn __tl_validate_num_or_dt(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
     let _ = has_sign
     p
 }
-
-
 @trusted_rt
 fn __tl_scan_dq_swar(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
     var p = p0 + 1
@@ -335,7 +306,6 @@ fn __tl_scan_dq_swar(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
     }
     -1
 }
-
 @trusted_rt
 fn __tl_scan_sq_swar(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
     var p = p0 + 1
@@ -357,7 +327,6 @@ fn __tl_scan_sq_swar(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
     }
     -1
 }
-
 @trusted_rt
 fn __tl_try_validate_scalar_val(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
     if p0 >= end { return -1 }
@@ -410,7 +379,6 @@ fn __tl_try_validate_scalar_val(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
     if ne < end && !__tl_is_delim(__cfg_u8(rp, ne)) { return -1 }
     ne
 }
-
 @trusted_rt
 fn __tl_try_validate_inline_arr(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
     var p = __cfg_skip_hws(rp, p0 + 1, end)
@@ -456,8 +424,6 @@ fn __tl_try_validate_inline_arr(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
     }
     -2
 }
-
-
 @trusted_rt
 fn __tl_try_flat_aot(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<i64>, mut hints_out: Vec<i64>) -> i64 {
     if n <= 0 || n > 0x7fffffff { return -2 }
@@ -479,7 +445,6 @@ fn __tl_try_flat_aot(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
     let tpl_pm1 = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
     let tpl_pw0 = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
     let tpl_pw1 = MutPtr<i64>::cast(__zl_c_malloc((32 * 8) as u64))
-
     var sec_off: i64 = -1
     var sec_len: i64 = 0
     var sec_kw: i64 = 0
@@ -494,7 +459,6 @@ fn __tl_try_flat_aot(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
     var has_tpl = false
     var schema_ok = false
     var res: i64 = 1
-
     var ls = pos
     var blk = pos
     var nl_mask: i64 = 0
@@ -502,7 +466,6 @@ fn __tl_try_flat_aot(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
     var bs_mask: i64 = 0
     var cur_blk_start: i64 = pos
     var have_cfg_blk = false
-
     while ls < n {
         var le: i64 = -1
         while le < 0 {
@@ -551,7 +514,6 @@ fn __tl_try_flat_aot(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
             }
         }
         if res < 0 { break }
-
         var fast_done = false
         if hdr_len > 0 && (le - ls) == hdr_len && ls + 16 <= n
             && (Ptr<i64>::cast(rp.offset(ls)).read(0) & hdr_m0) == hdr_w0
@@ -770,7 +732,6 @@ fn __tl_try_flat_aot(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
                     kw_arr.write(n_keys, kw)
                     n_keys = n_keys + 1
                 }
-
                 let vp = __cfg_skip_hws(rp, ep + 1, le)
                 if vp >= le {
                     res = -1
@@ -808,7 +769,6 @@ fn __tl_try_flat_aot(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
                 }
             }
         }
-
         var next_ls = le
         if next_ls < n && __cfg_u8(rp, next_ls) == 13 {
             if next_ls + 1 < n && __cfg_u8(rp, next_ls + 1) == 10 {
@@ -826,7 +786,6 @@ fn __tl_try_flat_aot(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
         }
         ls = next_ls
     }
-
     if res == 1 {
         if sec_off < 0 {
             res = -2
@@ -841,7 +800,6 @@ fn __tl_try_flat_aot(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
             }
         }
     }
-
     __zl_c_free(MutPtr<u8>::cast(tpl_pw1))
     __zl_c_free(MutPtr<u8>::cast(tpl_pw0))
     __zl_c_free(MutPtr<u8>::cast(tpl_pm1))
@@ -855,7 +813,6 @@ fn __tl_try_flat_aot(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
     __zl_c_free(cfg_box)
     res
 }
-
 @trusted_rt
 fn __tl_span_scan_range(rp: Ptr<u8>, start: i64, end: i64, kp: Ptr<u8>, kn: i64, kp0: i64, kword: i64, kmask: i64) -> i64 {
     var p = start
@@ -899,7 +856,6 @@ fn __tl_span_scan_range(rp: Ptr<u8>, start: i64, end: i64, kp: Ptr<u8>, kn: i64,
     }
     -1
 }
-
 @trusted_rt
 fn __tl_span_find_val_off(rp: Ptr<u8>, off: i64, slen: i64, hints: Vec<i64>, key: str) -> i64 {
     let end = off + slen
@@ -938,7 +894,6 @@ fn __tl_span_find_val_off(rp: Ptr<u8>, off: i64, slen: i64, hints: Vec<i64>, key
     }
     __tl_span_scan_range(rp, off, end, kp, kn, kp0, kword, kmask)
 }
-
 @trusted_rt
 fn __tl_span_i64(rp: Ptr<u8>, off: i64, slen: i64, hints: Vec<i64>, key: str, def: i64) -> i64 {
     var p = __tl_span_find_val_off(rp, off, slen, hints, key)
@@ -965,7 +920,6 @@ fn __tl_span_i64(rp: Ptr<u8>, off: i64, slen: i64, hints: Vec<i64>, key: str, de
     if !seen { return def }
     if neg { 0 - acc } else { acc }
 }
-
 @trusted_rt
 fn __tl_span_bool(rp: Ptr<u8>, off: i64, slen: i64, hints: Vec<i64>, key: str, def: bool) -> bool {
     let p = __tl_span_find_val_off(rp, off, slen, hints, key)
@@ -979,7 +933,6 @@ fn __tl_span_bool(rp: Ptr<u8>, off: i64, slen: i64, hints: Vec<i64>, key: str, d
     }
     def
 }
-
 @trusted_rt
 fn __tl_span_f64(rp: Ptr<u8>, off: i64, slen: i64, hints: Vec<i64>, key: str, def: f64) -> f64 {
     let p = __tl_span_find_val_off(rp, off, slen, hints, key)
@@ -990,7 +943,6 @@ fn __tl_span_f64(rp: Ptr<u8>, off: i64, slen: i64, hints: Vec<i64>, key: str, de
     if e <= p { return def }
     __cfg_parse_f64_bytes(rp, p, e - p, true)
 }
-
 @trusted_rt
 fn __tl_span_str(rp: Ptr<u8>, off: i64, slen: i64, hints: Vec<i64>, key: str) -> str {
     let p = __tl_span_find_val_off(rp, off, slen, hints, key)
@@ -1009,18 +961,6 @@ fn __tl_span_str(rp: Ptr<u8>, off: i64, slen: i64, hints: Vec<i64>, key: str) ->
     }
     ""
 }
-
-
-
-
-
-
-
-
-
-
-
-
 
 @trusted_rt
 fn __tl_dom_parse_dq_str(mut d: CfgDom, p0: i64, end: i64, out_info: MutPtr<i64>) -> i64 {

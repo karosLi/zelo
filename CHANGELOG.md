@@ -10,6 +10,26 @@ Zelo follows clean `0.x` milestone versioning while evolving before `1.0`. Earli
 
 ---
 
+## [0.5.5] - 2027-01-01
+
+### Shared Build/Test Incremental Slice Cache, Direct Linux `ld.lld`, Symmetric Literal Coercion, Linear-Time Unanchored Regex DFA, and Zero-Alloc JSON Length
+
+- **Shared Incremental Slice Compilation & Multi-Object LLJIT (`selfhost/{zeloc,llvm_c,ir_emit}.zl`)**:
+  - Unified `zeloc test` onto per-module slice `.o` caching (`ms_<hash>.o`) matching `zeloc build` with atomic object writes and multi-object `LLVMOrcLLJIT` execution (`jit_exec_objs`), freeing owned slice IR/path buffers.
+  - Scoped implicit runtime declarations in `emit_module_slice_ir` to `std/runtime.zl` only (entry-point invariant), enabling cross-entry slice reuse between `build` and `test`.
+  - Removed the redundant Linux frontend pre-pass in `run_test_file_with_backend`.
+- **Direct Linux `ld.lld` Fast Linker (`selfhost/zeloc.zl`)**:
+  - Invokes `ld.lld` directly on Linux when `CC` is unset and multiarch `Scrt1.o`/`crti.o`/`crtn.o` are present, keeping `/usr/bin/cc` as fallback.
+- **Symmetric Binary Literal Coercion (`selfhost/{sema,ir_emit,arm64_emit,wasm_emit}.zl`)**:
+  - Persists resolved binary operand type on `nk_binary.nd` in `sema.zl` and coerces both operands consistently in LLVM, ARM64 JIT, and Wasm32 backends (fixing `1 + x_u32` and `0 < x_u64`).
+- **Regex & JSON Correctness + Zero-Alloc APIs (`std/{regex,json,collections}.zl`)**:
+  - Fixed `a?b` optional prefix anchor tracking, `foo[0-9]|bar` top-level alternation detection, and separated anchored (`1..63`) vs unanchored (`64..127`) lazy-DFA state partitions with safe per-partition resets.
+  - Added linear-time unanchored DFA window pre-scan in `__rx_find_span_raw_ws`, plus `Regex.find_all_spans_bytes` and `Regex.is_match_bytes`.
+  - Fixed RFC 8259 UTF-16 surrogate pair decoding in `std/json.zl` and added zero-alloc `JsonVal.str_len_or(def)`.
+  - Deduplicated `BinaryHeap.pop` / `pop_or` sift logic in `std/collections.zl`.
+
+---
+
 ## [0.5.4] - 2027-01-01
 
 ### Strict Static Type Checking in `sema.zl` and `Vec`/`Slice` Method/Slice Bounds Traps

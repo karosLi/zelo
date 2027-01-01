@@ -1,5 +1,3 @@
-// bootstrap/bootstrap.zl — 100% Pure-Zelo Zero-Rust/Zero-C Self-Hosting Bootstrapper.
-// Verifies byte-for-byte LLVM IR fixed point: Stage-1 (from seed) -> Stage-2 == Stage-3.
 
 use std.rt as rt
 

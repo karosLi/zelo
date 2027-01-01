@@ -1033,16 +1033,34 @@ fn __rt_json_tape_unescape(raw: Slice<u8>, byte_off: i64) -> str {
                 let h3 = __zl_j_hex_val((rp.read(q + 5) as i64) & 255)
                 if (h0 | h1 | h2 | h3) >= 0 {
                     let cp = (h0 << 12) | (h1 << 8) | (h2 << 4) | h3
-                    if cp < 128 {
-                        buf.write(w, cp as u8); w = w + 1
-                    } else if cp < 2048 {
-                        buf.write(w, (192 | (cp >> 6)) as u8)
-                        buf.write(w + 1, (128 | (cp & 63)) as u8)
+                    if cp >= 55296 && cp <= 56319 && q + 11 < end
+                        && ((rp.read(q + 6) as i64) & 255) == 92 && ((rp.read(q + 7) as i64) & 255) == 117 {
+                        let l0 = __zl_j_hex_val((rp.read(q + 8) as i64) & 255)
+                        let l1 = __zl_j_hex_val((rp.read(q + 9) as i64) & 255)
+                        let l2 = __zl_j_hex_val((rp.read(q + 10) as i64) & 255)
+                        let l3 = __zl_j_hex_val((rp.read(q + 11) as i64) & 255)
+                        let lo = (l0 << 12) | (l1 << 8) | (l2 << 4) | l3
+                        if (l0 | l1 | l2 | l3) >= 0 && lo >= 56320 && lo <= 57343 {
+                            let full = 65536 + ((cp - 55296) << 10) + (lo - 56320)
+                            buf.write(w, (240 | (full >> 18)) as u8)
+                            buf.write(w + 1, (128 | ((full >> 12) & 63)) as u8)
+                            buf.write(w + 2, (128 | ((full >> 6) & 63)) as u8)
+                            buf.write(w + 3, (128 | (full & 63)) as u8)
+                            w = w + 4; q = q + 12
+                            continue
+                        }
+                    }
+                    let scp = if cp >= 55296 && cp <= 57343 { 65533 } else { cp }
+                    if scp < 128 {
+                        buf.write(w, scp as u8); w = w + 1
+                    } else if scp < 2048 {
+                        buf.write(w, (192 | (scp >> 6)) as u8)
+                        buf.write(w + 1, (128 | (scp & 63)) as u8)
                         w = w + 2
                     } else {
-                        buf.write(w, (224 | (cp >> 12)) as u8)
-                        buf.write(w + 1, (128 | ((cp >> 6) & 63)) as u8)
-                        buf.write(w + 2, (128 | (cp & 63)) as u8)
+                        buf.write(w, (224 | (scp >> 12)) as u8)
+                        buf.write(w + 1, (128 | ((scp >> 6) & 63)) as u8)
+                        buf.write(w + 2, (128 | (scp & 63)) as u8)
                         w = w + 3
                     }
                     q = q + 6
@@ -1060,6 +1078,57 @@ fn __rt_json_tape_unescape(raw: Slice<u8>, byte_off: i64) -> str {
     if w > 0 { let _ = __zl_c_memcpy(out, buf.as_const(), w as u64) }
     __zl_c_free(buf)
     str_from_ptr(out.as_const())
+}
+
+@trusted_rt
+fn __rt_json_tape_str_len(raw: Slice<u8>, byte_off: i64, def: i64) -> i64 {
+    let n = raw.len()
+    let rp = raw.as_ptr()
+    if byte_off < 0 || byte_off >= n || ((rp.read(byte_off) as i64) & 255) != 34 { return def }
+    var p = byte_off + 1
+    var has_esc = false
+    while p < n {
+        let c = (rp.read(p) as i64) & 255
+        if c == 34 { break }
+        if c == 92 && p + 1 < n { has_esc = true; p = p + 2 } else { p = p + 1 }
+    }
+    let end = p
+    if end >= n { return def }
+    if !has_esc { return end - (byte_off + 1) }
+    var w: i64 = 0
+    var q = byte_off + 1
+    while q < end {
+        let c = (rp.read(q) as i64) & 255
+        if c == 92 && q + 1 < end {
+            let e = (rp.read(q + 1) as i64) & 255
+            if e == 117 && q + 5 < end {
+                let h0 = __zl_j_hex_val((rp.read(q + 2) as i64) & 255)
+                let h1 = __zl_j_hex_val((rp.read(q + 3) as i64) & 255)
+                let h2 = __zl_j_hex_val((rp.read(q + 4) as i64) & 255)
+                let h3 = __zl_j_hex_val((rp.read(q + 5) as i64) & 255)
+                if (h0 | h1 | h2 | h3) >= 0 {
+                    let cp = (h0 << 12) | (h1 << 8) | (h2 << 4) | h3
+                    if cp >= 55296 && cp <= 56319 && q + 11 < end
+                        && ((rp.read(q + 6) as i64) & 255) == 92 && ((rp.read(q + 7) as i64) & 255) == 117 {
+                        let l0 = __zl_j_hex_val((rp.read(q + 8) as i64) & 255)
+                        let l1 = __zl_j_hex_val((rp.read(q + 9) as i64) & 255)
+                        let l2 = __zl_j_hex_val((rp.read(q + 10) as i64) & 255)
+                        let l3 = __zl_j_hex_val((rp.read(q + 11) as i64) & 255)
+                        let lo = (l0 << 12) | (l1 << 8) | (l2 << 4) | l3
+                        if (l0 | l1 | l2 | l3) >= 0 && lo >= 56320 && lo <= 57343 {
+                            w = w + 4; q = q + 12; continue
+                        }
+                    }
+                    w = w + (if cp < 128 { 1 } else if cp < 2048 { 2 } else { 3 })
+                    q = q + 6; continue
+                }
+            }
+            w = w + 1; q = q + 2
+        } else {
+            w = w + 1; q = q + 1
+        }
+    }
+    w
 }
 
 @trusted_rt
@@ -1890,6 +1959,11 @@ impl JsonVal {
         let entry = if self.idx == -2 { self.inline_entry } else { self.tape[self.idx] }
         let off = entry & 0x00ffffffffffffff
         __rt_json_tape_unescape(self.raw, off)
+    }
+    fn str_len_or(self, def: i64) -> i64 {
+        if self.kind() != 3 { return def }
+        let entry = if self.idx == -2 { self.inline_entry } else { self.tape[self.idx] }
+        __rt_json_tape_str_len(self.raw, entry & 0x00ffffffffffffff, def)
     }
     fn get_str(self, key: str, def: str) -> str { self.get(key).as_str_or(def) }
     fn get_i64(self, key: str, def: i64) -> i64 {
