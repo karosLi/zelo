@@ -70,7 +70,6 @@ fn test_spatial_exact_10k_parity() -> i64 {
 }
 
 fn test_spatial_ties_oob_empty_and_soa() -> i64 {
-    // Equidistant tie-breaking across distinct grid cells (must return smallest index = 0)
     var packed = Vec<i64>::new()
     packed.push(spatial.pack_unit(1024, 0, 1, 50))   // idx 0, d2 = 1024^2
     packed.push(spatial.pack_unit(-1024, 0, 1, 50))  // idx 1, d2 = 1024^2
@@ -85,16 +84,13 @@ fn test_spatial_ties_oob_empty_and_soa() -> i64 {
     let t1 = g.query_packed(0, 0, 1)
     if t1.idx != 0 || t1.d2 != 1048576 { return 1 }
 
-    // Empty team 3 (only dead unit)
     let t3 = g.query_packed(0, 0, 3)
     if t3.idx != -1 { return 2 }
 
-    // Out-of-bounds queries + single far-corner unit
     let oob1 = g.query_packed(-90000, 85000, 2)
     let bf1 = bf_nearest_packed(packed, -90000, 85000, 2)
     if oob1.idx != bf1.idx || oob1.d2 != bf1.d2 { return 3 }
 
-    // Large arbitrary SoA coordinates (outside i16 range)
     var xs = Vec<i64>::with_capacity(64)
     var ys = Vec<i64>::with_capacity(64)
     var teams = Vec<u8>::with_capacity(64)
@@ -138,7 +134,6 @@ fn test_dynamic_grid_incremental() -> i64 {
     var dg = spatial.dynamic_grid_i16(4, 6, n)
     dg.reset_from_packed(packed[0..n])
 
-    // 200 dynamic moves, kills, and respawns
     for m in 0..200 {
         s = s * (6364136223846793005 as u64) + (1442695040888963407 as u64)
         let idx = ((s >> (33 as u64)) as i64) % n
@@ -172,7 +167,6 @@ fn test_dynamic_grid_incremental() -> i64 {
 }
 
 fn test_vec_fill_fast_and_fallback() -> i64 {
-    // Fast path: pre-sized empty multi-vec push
     let n: i64 = 1024
     var a = Vec<i64>::with_capacity(n)
     var b = Vec<u32>::with_capacity(n)
@@ -185,14 +179,12 @@ fn test_vec_fill_fast_and_fallback() -> i64 {
     if a[0] != 7 || a[1023] != 3076 { return 2 }
     if b[0] != (1 as u32) || b[1023] != (1024 as u32) { return 3 }
 
-    // Fallback path 1: Vec::new() (cap == 0)
     var c = Vec<i64>::new()
     for i in 0..64 {
         c.push(i * 2)
     }
     if c.len() != 64 || c[63] != 126 { return 4 }
 
-    // Fallback path 2: non-empty pre-sized Vec
     var d = Vec<i64>::with_capacity(64)
     d.push(999)
     for i in 0..10 {

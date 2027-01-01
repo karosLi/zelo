@@ -1,5 +1,3 @@
-// std/ui.zl — Zero-HTML-string declarative binary DOM/CSSOM/SVG/Canvas Wasm32 UI library.
-// Encodes 14 compact 32-bit command opcodes directly into Wasm32 linear memory.
 
 fn ui_op_create_el() -> i32 { 1 }
 fn ui_op_create_svg() -> i32 { 2 }
@@ -16,7 +14,6 @@ fn ui_op_set_prop() -> i32 { 12 }
 fn ui_op_focus() -> i32 { 13 }
 fn ui_op_commit_frame() -> i32 { 14 }
 
-// Element / SVG tag codes (binary identifiers, no markup strings)
 fn ui_tag_root() -> i32 { 1 }
 fn ui_tag_box() -> i32 { 2 }
 fn ui_tag_text() -> i32 { 3 }
@@ -26,14 +23,10 @@ fn ui_tag_svg() -> i32 { 6 }
 fn ui_tag_path() -> i32 { 7 }
 fn ui_tag_circle() -> i32 { 8 }
 
-// Event codes
 fn ui_evt_click() -> i32 { 1 }
 fn ui_evt_input() -> i32 { 2 }
 fn ui_evt_pointer_move() -> i32 { 3 }
 
-// Command header at base_addr:
-//   [0]: write cursor (in 32-bit words, starting at 2)
-//   [1]: next node id (starting at 1)
 fn ui_cmd_reset(base_addr: i32) {
     let hdr = MutPtr<i32>::from_addr(base_addr as i64)
     hdr.write(0, 2 as i32)

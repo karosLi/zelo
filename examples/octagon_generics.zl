@@ -1,6 +1,3 @@
-// Example 2: Parametric Generics (`Pair<A, B>`, `clamp<T>`) + True Octagon/DBM Relational Proofs
-// Proves binary search midpoint `0 <= lo <= mid < hi <= arr.len()`, sliding window `i + 3 < n`,
-// and 2D stride `0 <= r * cols + c < rows * cols` — all impossible in Grace 0.2.11's 4-bitflag DBM!
 
 struct Pair<A, B> {
     first: A,
@@ -18,7 +15,6 @@ fn binary_search(arr: Vec<i64>, target: i64) -> i64 {
     var hi: i64 = arr.len()
     while lo < hi {
         let mid = lo + (hi - lo) / 2
-        // Octagon/DBM proves: 0 <= mid < arr.len() => bounds check 100% ELIDED!
         let v = arr[mid]
         if v == target {
             return mid
@@ -36,7 +32,6 @@ fn sliding_window_sum(arr: Vec<i64>) -> i64 {
     let n = arr.len()
     var total: i64 = 0
     for i in 0..(n - 3) {
-        // Octagon/DBM proves: 0 <= i, i+1, i+2, i+3 < arr.len() => ALL 4 checks ELIDED!
         total += arr[i] + arr[i + 1] + arr[i + 2] + arr[i + 3]
     }
     total
@@ -48,7 +43,6 @@ fn matrix_trace_sum(grid: Vec<i64>, rows: i64, cols: i64) -> i64
     var acc: i64 = 0
     for r in 0..rows {
         for c in 0..cols {
-            // Octagon 2D stride rule proves: 0 <= r * cols + c < rows * cols <= grid.len()!
             acc += grid[r * cols + c]
         }
     }

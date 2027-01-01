@@ -1,7 +1,5 @@
 use std.fs as fs
 use std.cfg_core
-//
-//
 
 
 
@@ -204,7 +202,6 @@ fn __tl_validate_num_or_dt(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
         }
     }
 
-    // Check RFC 3339 date/time pattern (YYYY-MM-DD or HH:MM:SS)
     if p + 8 <= end && __cfg_is_digit(c0) && __cfg_is_digit(__cfg_u8(rp, p + 1)) {
         if __cfg_u8(rp, p + 2) == 58 {
             while p < end {

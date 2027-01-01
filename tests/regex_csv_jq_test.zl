@@ -1,5 +1,3 @@
-// tests/regex_csv_jq_test.zl — Pure-Zelo NEON std.regex, std.csv & NDJSON jq tests
-// Run: ./build/zeloc test tests/regex_csv_jq_test.zl
 
 use std.regex as regex
 use std.csv as csv
@@ -19,7 +17,6 @@ fn test_regex_literals_and_teddy() {
     assert(re_multi.count_matches("ERROR 1 FATAL 2 PANIC 3 CRITICAL 4") == 4)
     assert(re_multi.count_matching_lines("ERROR FATAL\nINFO ok\nPANIC!\n") == 2)
 
-    // 2-byte Teddy boundary & 1-char alternation fallback
     let pad = "..................................................................."
     assert(re_multi.count_matching_lines(pad + "ERROR\n" + pad + "FATAL\n" + pad + "INFO\n") == 2)
     let re_short = regex.compile("a|bc")
@@ -47,7 +44,6 @@ fn test_regex_nfa_features_and_redos_immunity() {
     assert(re_esc.find("abc 42-zelo end") == 4)
     assert(re_esc.replace_all("a 1-x b 2-y", "TAG") == "a TAG b TAG")
 
-    // ReDoS immunity: Thompson NFA guarantees O(N * states), never exponential backtracking!
     let re_evil = regex.compile("(a+)+b")
     assert(re_evil.is_valid())
     let a40 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -101,7 +97,6 @@ fn test_json_ndjson_filter_sum() {
     let nd_vec = __rt_str_to_u8_vec(nd)
     assert(json.par_ndjson_filter_sum_i64(nd_vec.as_slice(), "status", "ok", "latency") == 100)
 
-    // Multi-chunk (>= 512 KiB) parallel boundary parity check
     var big = Vec<u8>::with_capacity(600000)
     __append_rep_str(mut big, "{\"status\":\"ok\",\"latency\":7}\n{\"status\":\"err\",\"latency\":9}\n", 11000)
     assert(json.par_ndjson_filter_sum_i64(big.as_slice(), "status", "ok", "latency") == 77000)

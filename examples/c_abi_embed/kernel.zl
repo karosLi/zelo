@@ -1,8 +1,3 @@
-// examples/c_abi_embed/kernel.zl
-// Zero-copy C ABI embeddable compute library (`zelo build --lib --release`).
-// Exports `zl_step_particles_cpu`, `zl_saxpy_gpu`, and `zl_dot_slice_cpu` along with
-// a matching C99/C++ header (`ZeloSlice_f32`, `ZeloTable_Particles`, `zelo_alloc_unified`,
-// `zelo_free_unified`, `zelo_gpu_sync`, `zelo_lib_init`).
 
 table Particles {
     x: f32,

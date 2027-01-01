@@ -1,6 +1,3 @@
-// tests/linux_cross_test.zl — Cross-target Linux ELF64 object emission verification.
-// Compiles a multi-feature pure-Zelo program to Linux x86-64 and Linux ARM64 `.o` files
-// and verifies ELF64 magic, class, endianness, ET_REL, and e_machine headers.
 
 @link_name("posix_spawn")
 extern "C" fn lc_spawn(

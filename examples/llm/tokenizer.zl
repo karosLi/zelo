@@ -1,4 +1,3 @@
-// examples/llm/tokenizer.zl — Byte-Level BPE Tokenizer (`Map`, `Vec`, `std.fs`).
 
 use std.fs
 use std.str
@@ -63,7 +62,6 @@ fn tok_load_str(
     max_id + 1
 }
 
-/// Encodes `text` into token IDs via exact minimum-rank iterative Byte-Pair Encoding (BPE).
 fn tok_load(
     path: str,
     mut id_to_tok: Vec<str>,
@@ -159,8 +157,6 @@ fn bpe_encode(
     out_ids.len()
 }
 
-/// Encodes UTF-8 text with GPT-2 / SmolLM2 / Qwen2.5 space-leading word pre-splitting
-/// so BPE merges never accidentally cross word/newline boundaries on real HuggingFace models.
 fn bpe_encode_gpt2(
     text: str,
     tok_to_id: Map<str, i64>,
@@ -195,7 +191,6 @@ fn bpe_encode_gpt2(
     out_ids.len()
 }
 
-/// Encodes a ChatML conversation turn with exact `<|im_start|>` / `<|im_end|>` special token IDs.
 fn bpe_encode_chat(
     sys_prompt: str,
     user_prompt: str,
@@ -224,7 +219,6 @@ fn bpe_encode_chat(
     bpe_encode_gpt2(user_prompt, tok_to_id, merge_rank, merge_to, mut out_ids)
 }
 
-/// Encodes a multi-turn conversation using ChatML when supported, else readable Role: Content turns.
 fn bpe_encode_messages(
     roles: Vec<str>,
     contents: Vec<str>,
@@ -261,7 +255,6 @@ fn bpe_encode_messages(
     bpe_encode(joined, tok_to_id, merge_rank, merge_to, bos_id, mut out_ids)
 }
 
-/// Decodes a sequence of token IDs back into UTF-8 text.
 fn bpe_decode(ids: Vec<i64>, start_idx: i64, id_to_tok: Vec<str>) -> str {
     var out = ""
     let n = ids.len()

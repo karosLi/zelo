@@ -2,9 +2,6 @@ use std.rt as rt
 use ./tok as tok
 use ./ast as ast
 
-// Stage 2 Self-Hosting Recursive-Descent Parser & Module Loader (v0.3.0).
-// Supports `use std.<mod> [as <alias>]`, `use ./<stem> as <alias>`, generics,
-// impl blocks, Vec/Slice/Map, indexing/slicing, turbofish, f"...", assert, gpu for.
 
 struct Parser {
     src: RtByteBuf,
@@ -274,9 +271,6 @@ fn locate_std_file(mut a: ast.Ast, entry_dir: i64, mod_sid: i64) -> i64 with ffi
     -1
 }
 
-// Parse optional `<T, U: Ord>` generic parameter list on struct/enum/fn/impl.
-// Pushes parameter SIDs to both `a.tparam_sids` and `p.tparams`.
-// Returns count of type params parsed.
 fn parse_tparam_decl_list(mut p: Parser, mut a: ast.Ast) -> i64 with ffi {
     if !p_eat(mut p, tok.tok_lt()) {
         return 0
@@ -291,7 +285,6 @@ fn parse_tparam_decl_list(mut p: Parser, mut a: ast.Ast) -> i64 with ffi {
         rt.ibuf_push(mut a.tparam_sids, tp_sid)
         rt.ibuf_push(mut p.tparams, tp_sid)
         count = count + 1
-        // Skip optional trait bound `: Ord` or `: Ord + Clone`
         if p_eat(mut p, tok.tok_colon()) {
             while p_kind(p) == tok.tok_ident() {
                 p.pos = p.pos + 1
@@ -306,7 +299,6 @@ fn parse_tparam_decl_list(mut p: Parser, mut a: ast.Ast) -> i64 with ffi {
     count
 }
 
-// Parse `<T1, T2, ...>` type arguments into `out_buf` (caller frees).
 fn parse_type_arg_list(mut p: Parser, mut a: ast.Ast, mut out_buf: RtI64Buf) with ffi {
     let _ = p_expect(mut p, mut a, tok.tok_lt(), "expected '<'".as_ptr())
     while p_kind(p) != tok.tok_gt() && p_kind(p) != tok.tok_shr() && p_kind(p) != tok.tok_eof() {
@@ -319,7 +311,6 @@ fn parse_type_arg_list(mut p: Parser, mut a: ast.Ast, mut out_buf: RtI64Buf) wit
     let _ = p_expect_gt(mut p, mut a, "expected '>' after type arguments".as_ptr())
 }
 
-// Speculative lookahead: does `p.pos` (pointing at `<`) look like a turbofish type-arg list `<T, ...>(`, `<T, ...>{`, or `<T, ...>::`?
 fn looks_like_turbofish(p: Parser) -> bool with ffi {
     if p_kind(p) != tok.tok_lt() { return false }
     var idx = p.pos + 1
@@ -334,7 +325,6 @@ fn looks_like_turbofish(p: Parser) -> bool with ffi {
             depth = depth - 2
             if depth < 0 { depth = 0 }
         } else if k == tok.tok_ident() || k == tok.tok_comma() || k == tok.tok_dot() {
-            // valid inside type arg list
         } else {
             return false
         }
@@ -530,7 +520,6 @@ fn parse_fstr_expr(mut p: Parser, mut a: ast.Ast, line: i64) -> i64 with ffi {
     let st = p_start(p)
     let ln = p_len(p)
     p.pos = p.pos + 1
-    // Raw span is f"..." -> interior is [st + 2, st + ln - 1)
     let inner_start = st + 2
     let inner_end = st + ln - 1
     var parts = rt.ibuf_new(16)
@@ -548,7 +537,6 @@ fn parse_fstr_expr(mut p: Parser, mut a: ast.Ast, line: i64) -> i64 with ffi {
             continue
         }
         if c == 123 {
-            // Check escaped {{
             if i + 1 < inner_end && ((rt.buf_get_u8(p.src, i + 1) as i64) & 255) == 123 {
                 rt.buf_push_u8(mut lit, 123 as u8)
                 i = i + 2
@@ -848,7 +836,6 @@ fn parse_match_expr(mut p: Parser, mut a: ast.Ast) -> i64 with ffi {
         rt.ibuf_free(mut binds)
         let _ = p_eat(mut p, tok.tok_comma())
 
-        // 5-tuple: (pat_kind, enum_name_sid_or_0, var_name_sid, pat_aux_val_or_bind_sid, arm_body)
         rt.ibuf_push(mut tmp, pat_kind)
         rt.ibuf_push(mut tmp, pat_sid)
         rt.ibuf_push(mut tmp, pat_var_sid)
@@ -1124,7 +1111,6 @@ fn parse_primary(mut p: Parser, mut a: ast.Ast, allow_struct_lit: bool) -> i64 w
 
         let name_sid = p_intern_cur(mut p, mut a)
 
-        // Unqualified Option/Result constructors: None, Some(x), Ok(x), Err(e)
         if tok.str_eq_cstr(a.pool, name_sid, "None".as_ptr()) && p_kind(p) != tok.tok_lparen() {
             let opt_sid = tok.str_intern_cstr(mut a.pool, "Option".as_ptr())
             return ast.ast_add_node(mut a, ast.nk_enum_val(), opt_sid, name_sid, -1, -1, line)
@@ -1144,7 +1130,6 @@ fn parse_primary(mut p: Parser, mut a: ast.Ast, allow_struct_lit: bool) -> i64 w
             return ast.ast_add_node(mut a, ast.nk_enum_val(), res_sid, name_sid, pay, -1, line)
         }
 
-        // Ord::cmp(a, b) or Enum::Variant(payload...) or Type::static_method(args...)
         if p_eat(mut p, tok.tok_colon_colon()) {
             let var_sid = p_intern_cur(mut p, mut a)
             if tok.str_eq_cstr(a.pool, name_sid, "Ord".as_ptr()) && tok.str_eq_cstr(a.pool, var_sid, "cmp".as_ptr()) {
@@ -1183,7 +1168,6 @@ fn parse_primary(mut p: Parser, mut a: ast.Ast, allow_struct_lit: bool) -> i64 w
             return ast.ast_add_node(mut a, ast.nk_enum_val(), name_sid, var_sid, payload, -1, line)
         }
 
-        // Turbofish: foo<T>(...), Foo<T> { ... }, Foo<T>::method(...)
         if looks_like_turbofish(p) {
             var targs = rt.ibuf_new(4)
             parse_type_arg_list(mut p, mut a, mut targs)
@@ -1639,7 +1623,6 @@ fn parse_use_decl(mut p: Parser, mut a: ast.Ast) with ffi {
     let _ = p_expect(mut p, mut a, tok.tok_kw_use(), "expected 'use'".as_ptr())
     let line = p_line(p)
 
-    // Case 1: `use std.<mod> [as <alias>]`
     if p_kind(p) == tok.tok_ident() && tok.span_eq_cstr(p.src, p_start(p), p_len(p), "std".as_ptr()) {
         p.pos = p.pos + 1
         let _ = p_expect(mut p, mut a, tok.tok_dot(), "expected '.' after std".as_ptr())
@@ -1677,7 +1660,6 @@ fn parse_use_decl(mut p: Parser, mut a: ast.Ast) with ffi {
         return
     }
 
-    // Case 2: `use ./<stem> [as <alias>]`
     if p_eat(mut p, tok.tok_dot()) {
         let _ = p_expect(mut p, mut a, tok.tok_slash(), "expected '/' after '.'".as_ptr())
         let stem_sid = p_intern_cur(mut p, mut a)
@@ -1970,7 +1952,6 @@ fn parse_top_items(mut p: Parser, mut a: ast.Ast) with ffi {
             }
             let tbl_ty = ast.ast_intern_struct_ty(mut a, name_sid)
 
-            // Synthesize `fn Name__zeroed(n: i64) -> Name`
             let n_sid = tok.str_intern_cstr(mut a.pool, "n".as_ptr())
             let z_pstart = a.param_items.len
             rt.ibuf_push(mut a.param_items, n_sid)
@@ -2013,7 +1994,6 @@ fn parse_top_items(mut p: Parser, mut a: ast.Ast) with ffi {
             rt.ibuf_push(mut a.fn_ens_start, 0)
             rt.ibuf_push(mut a.fn_ens_len, 0)
 
-            // Synthesize `fn Name__len(self: Name) -> i64`
             let self_sid = tok.str_intern_cstr(mut a.pool, "self".as_ptr())
             let l_pstart = a.param_items.len
             rt.ibuf_push(mut a.param_items, self_sid)

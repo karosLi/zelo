@@ -1,7 +1,4 @@
-// std/metal.zl — 100% Pure-Zelo Metal 4 Unified Memory Driver (Zero Objective-C `.m` files).
 use std.metal_msl
-// Uses direct Objective-C runtime ABI (`sel_registerName`, `objc_getClass`, typed `objc_msgSend`).
-// Do NOT use `@"objc_msgSend$<sel>"` stubs. On ARM64 AAPCS64, `MTLSize` (24B > 16B) is passed by pointer.
 
 @link("framework:Metal")
 @link("framework:Foundation")
@@ -105,18 +102,6 @@ struct MtlSize {
     d: i64,
 }
 
-// Persistent singleton MtlState stored as 32 i64 words (256 bytes) in @__zl_mtl_global:
-// [0]=device, [1]=queue, [2]=active_cb, [3]=active_enc, [4]=bound_pso,
-// [5]=lib_tbl (16*3 i64: msl_ptr, use_m4, id<MTLLibrary>),
-// [6]=pso_tbl (256*4 i64: msl_ptr, khash, use_m4, id<MTLComputePipelineState>),
-// [7]=buf_cache (64*3 i64: host_ptr, aligned_len, id<MTLBuffer>),
-// [8]=staged_tbl (64*3 i64: host_ptr, byte_len, id<MTLBuffer>), [9]=n_staged,
-// [10]=inflight_bufs (resizable i64 array: id<MTLBuffer>), [11]=n_inflight,
-// [12]=dequant_f16_buf, [13]=dequant_f16_bytes, [14]=init_failed, [15]=bound_bufs (32 i64),
-// [16..23]=cached SELs, [24]=128B params scratch, [25]=48B MtlSize scratch,
-// [26]=MRU last_buf_idx, [27]=inflight_cap,
-// [28]=q8_1_buf, [29]=q8_1_cap_bytes, [30]=q8_1_cached_ba,
-// [31]=q8_1_cached_a_off, [32]=q8_1_cached_k
 
 @trusted_rt
 fn __zl_mtl_fnv1a_cstr(s: Ptr<u8>) -> i64 {
@@ -292,7 +277,6 @@ fn __zl_mtl_wrap_buf(st: MutPtr<i64>, ptr: Ptr<u8>, byte_len: i64, writable: i64
         i = i + 1
     }
 
-    // Zero-copy path for 16 KiB VM-page-aligned heap allocations
     if (p_addr & 16383) == 0 {
         let aligned_len = (byte_len + 16383) & (-16384)
         let msz = __zl_mtl_malloc_size(ptr) as i64
@@ -329,7 +313,6 @@ fn __zl_mtl_wrap_buf(st: MutPtr<i64>, ptr: Ptr<u8>, byte_len: i64, writable: i64
         }
     }
 
-    // Persistent staged copy fallback for small / unaligned buffers (zero per-token IOKit alloc/release)
     let n_st = st.read(9)
     let stbl = MutPtr<i64>::from_addr(st.read(8) as u64)
     i = 0
@@ -443,10 +426,8 @@ fn __zl_mtl_get_lib(st: MutPtr<i64>, msl_src: Ptr<u8>, use_m4: i64) -> MutPtr<u8
     let ns_src = __zl_mtl_nsstring(msl_src)
     let opts_cls = __zl_objc_class("MTLCompileOptions".as_ptr())
     let opts = __zl_msg_0(__zl_msg_0(opts_cls, __zl_sel("alloc".as_ptr())).as_const(), __zl_sel("init".as_ptr()))
-    // MTLMathModeFast = 2
     __zl_msg_v1u(opts.as_const(), __zl_sel("setMathMode:".as_ptr()), 2 as u64)
     if use_m4 != 0 {
-        // MTLLanguageVersion4_0 = 262144 (4 << 16)
         __zl_msg_v1u(opts.as_const(), __zl_sel("setLanguageVersion:".as_ptr()), 262144 as u64)
     }
     let err_raw = __zl_mtl_malloc(8 as u64)
@@ -642,7 +623,6 @@ fn gpu_sync() {
     __zl_autorelease_pop(pool)
 }
 
-// Generic launchers used by Stage 2 `gpu for` 1D/2D compiler codegen.
 @trusted_rt
 fn __zl_gpu_launch_1d(
     msl_src: Ptr<u8>,
@@ -727,9 +707,6 @@ fn __zl_gpu_launch_2d(
     0
 }
 
-// ============================================================================
-// High-Level Metal 4 Compute Kernels (1:1 replacement for runtime/zelo_metal.m)
-// ============================================================================
 
 @trusted_rt
 fn gpu_matmul_f32(c: Vec<f32>, a: Vec<f32>, b: Vec<f32>, m: i64, n: i64, k: i64) {
@@ -1102,7 +1079,6 @@ fn gpu_matmul_gguf_off(
         return
     }
 
-    // Fused On-Chip Threadgroup-SRAM Dequant + Metal 4 MPP cooperative_tensor Prefill
     if m >= 8 && (k & 63) == 0 && !fmpp_32x64.is_null() {
         let tg_128x64 = ((n + 63) / 64) * ((m + 127) / 128)
         let is_kq = ggml_type == 12 || ggml_type == 13 || ggml_type == 14
@@ -1137,7 +1113,6 @@ fn gpu_matmul_gguf_off(
         }
     }
 
-    // Fallback for 2 <= M < 8 or (K & 63) != 0: chunked dequant -> FP16 -> Metal 4 MPP NT GEMM
     if !dq_name.is_null() {
         let cap_elems: i64 = 67108864
         var max_rows = ((cap_elems / k) / 128) * 128
@@ -1313,7 +1288,6 @@ fn __zl_gpu_matmul_gguf_multi3(
         }
     }
 
-    // Per-segment fallback
     if m == 1 {
         gpu_matmul_gguf_off(c, c_off, a, a_off, w, w0_off, t0, 1, n0, k)
         gpu_matmul_gguf_off(c, c_off + n0, a, a_off, w, w1_off, t1, 1, n1, k)

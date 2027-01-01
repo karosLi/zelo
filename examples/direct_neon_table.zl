@@ -1,5 +1,3 @@
-// Example 6: Direct ARM64 Zero-Libc `table` SoA + Auto-NEON 128-bit SIMD (`FMLA.2D` / `FADD.2D`)
-// Compiles in < 1 ms with ZERO LLVM, ZERO clang, ZERO ld, ZERO codesign!
 
 table Body {
     x: f64,
@@ -14,7 +12,6 @@ fn main() -> i64 with io {
         b.vx[i] = 2.0
     }
     let dt: f64 = 0.25
-    // Directly vectorized into ARM64 NEON `FMLA.2D` (`b.x[i..i+2] += b.vx[i..i+2] * dt`)!
     for step in 0..20 {
         for i in 0..n {
             b.x[i] = b.x[i] + b.vx[i] * dt

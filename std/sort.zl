@@ -1,6 +1,3 @@
-// ============================================================================
-// 4. 128-Way American-Flag / LSD Radix Sort for i64 and u32 Slices
-// ============================================================================
 
 @trusted_rt
 fn __zl_ins_sort_i64(data: MutPtr<i64>, n: i64) {
@@ -87,7 +84,7 @@ fn __zl_lsd8_bucket_i64(data: MutPtr<i64>, n: i64, rem_bits: i64, tmp: MutPtr<i6
         pass = pass + 1
     }
     if src.addr() != data.addr() {
-        let _ = __zl_c_memcpy(MutPtr<u8>::cast(data), src.as_const(), (n * 8) as u64)
+        let _ = __zl_c_memcpy(MutPtr<u8>::cast(data), Ptr<u8>::cast(src.as_const()), (n * 8) as u64)
     }
 }
 
@@ -191,7 +188,7 @@ fn __zl_lsd12_bucket_i64(data: MutPtr<i64>, n: i64, rem_bits: i64, tmp: MutPtr<i
             }
         }
         if cur_in_tmp {
-            let _ = __zl_c_memcpy(MutPtr<u8>::cast(data), tmp.as_const(), (n * 8) as u64)
+            let _ = __zl_c_memcpy(MutPtr<u8>::cast(data), Ptr<u8>::cast(tmp.as_const()), (n * 8) as u64)
         }
         return
     }
@@ -236,7 +233,7 @@ fn __zl_lsd12_bucket_i64(data: MutPtr<i64>, n: i64, rem_bits: i64, tmp: MutPtr<i
         shift = shift + 12
     }
     if src.addr() != data.addr() {
-        let _ = __zl_c_memcpy(MutPtr<u8>::cast(data), src.as_const(), (n * 8) as u64)
+        let _ = __zl_c_memcpy(MutPtr<u8>::cast(data), Ptr<u8>::cast(src.as_const()), (n * 8) as u64)
     }
 }
 
@@ -348,9 +345,8 @@ fn __zl_hybrid_sort_i64(data: MutPtr<i64>, n: i64, rem_bits_in: i64, cnt_buf: Mu
     }
     if top_shift == 0 { return }
 
-    // Copy bucket end points out before cnt_buf is reused by LSD12.
     let ends_local = MutPtr<i64>::cast(__zl_c_malloc(2048 as u64))
-    let _ = __zl_c_memcpy(MutPtr<u8>::cast(ends_local), endp.as_const(), 2048 as u64)
+    let _ = __zl_c_memcpy(MutPtr<u8>::cast(ends_local), Ptr<u8>::cast(endp.as_const()), 2048 as u64)
 
     let cap_n = if max_b <= 65536 { max_b } else { 65536 }
     let tmp = if cap_n > 32 { MutPtr<i64>::cast(__zl_c_malloc((cap_n * 8) as u64)) } else { MutPtr<i64>::null() }
@@ -360,7 +356,6 @@ fn __zl_hybrid_sort_i64(data: MutPtr<i64>, n: i64, rem_bits_in: i64, cnt_buf: Mu
         let eb = ends_local.read(b)
         let len_b = eb - start
         if len_b <= 1 {
-            // done
         } else if len_b <= 32 {
             __zl_ins_sort_i64(data.offset(start), len_b)
         } else if len_b <= 65536 && top_shift <= 24 {
@@ -419,7 +414,7 @@ fn __zl_sort_i64_fast_u32(data: MutPtr<i64>, n: i64, rem_bits: i64, cnt24: MutPt
         stage.write(bk * 8 + sc, v)
         if sc == 7 {
             let dst_idx = off.read(bk)
-            let _ = __zl_c_memcpy(MutPtr<u8>::cast(tmp.offset(dst_idx)), stage.offset(bk * 8).as_const(), 64 as u64)
+            let _ = __zl_c_memcpy(MutPtr<u8>::cast(tmp.offset(dst_idx)), Ptr<u8>::cast(stage.offset(bk * 8).as_const()), 64 as u64)
             off.write(bk, dst_idx + 8)
             slen.write(bk, 0)
         } else {
@@ -432,7 +427,7 @@ fn __zl_sort_i64_fast_u32(data: MutPtr<i64>, n: i64, rem_bits: i64, cnt24: MutPt
         let sc = slen.read(b)
         if sc > 0 {
             let dst_idx = off.read(b)
-            let _ = __zl_c_memcpy(MutPtr<u8>::cast(tmp.offset(dst_idx)), stage.offset(b * 8).as_const(), (sc * 8) as u64)
+            let _ = __zl_c_memcpy(MutPtr<u8>::cast(tmp.offset(dst_idx)), Ptr<u8>::cast(stage.offset(b * 8).as_const()), (sc * 8) as u64)
             off.write(b, dst_idx + sc)
         }
         b = b + 1
@@ -440,7 +435,7 @@ fn __zl_sort_i64_fast_u32(data: MutPtr<i64>, n: i64, rem_bits: i64, cnt24: MutPt
     __zl_c_free(MutPtr<u8>::cast(slen))
     __zl_c_free(MutPtr<u8>::cast(stage))
     if top_shift == 0 {
-        let _ = __zl_c_memcpy(MutPtr<u8>::cast(data), tmp.as_const(), (n * 8) as u64)
+        let _ = __zl_c_memcpy(MutPtr<u8>::cast(data), Ptr<u8>::cast(tmp.as_const()), (n * 8) as u64)
         __zl_vec_drop_cap(MutPtr<u8>::cast(tmp), n * 8)
         __zl_c_free(MutPtr<u8>::cast(endp))
         __zl_c_free(MutPtr<u8>::cast(off))
@@ -472,7 +467,7 @@ fn __zl_sort_i64_fast_u32(data: MutPtr<i64>, n: i64, rem_bits: i64, cnt24: MutPt
             continue
         }
         if len <= 32 {
-            let _ = __zl_c_memcpy(MutPtr<u8>::cast(data.offset(start)), tmp.offset(start).as_const(), (len * 8) as u64)
+            let _ = __zl_c_memcpy(MutPtr<u8>::cast(data.offset(start)), Ptr<u8>::cast(tmp.offset(start).as_const()), (len * 8) as u64)
             __zl_ins_sort_i64(data.offset(start), len)
             start = eb
             b = b + 1
@@ -688,7 +683,7 @@ fn __zl_lsd8_bucket_u32(data: MutPtr<u32>, n: i64, rem_bits: i64, tmp: MutPtr<u3
         pass = pass + 1
     }
     if src.addr() != data.addr() {
-        let _ = __zl_c_memcpy(MutPtr<u8>::cast(data), src.as_const(), (n * 4) as u64)
+        let _ = __zl_c_memcpy(MutPtr<u8>::cast(data), Ptr<u8>::cast(src.as_const()), (n * 4) as u64)
     }
 }
 
@@ -788,7 +783,7 @@ fn __zl_lsd12_bucket_u32(data: MutPtr<u32>, n: i64, rem_bits: i64, tmp: MutPtr<u
         }
     }
     if cur_in_tmp {
-        let _ = __zl_c_memcpy(MutPtr<u8>::cast(data), tmp.as_const(), (n * 4) as u64)
+        let _ = __zl_c_memcpy(MutPtr<u8>::cast(data), Ptr<u8>::cast(tmp.as_const()), (n * 4) as u64)
     }
 }
 
@@ -868,7 +863,7 @@ fn __zl_sort_u32_raw(data: MutPtr<u32>, n: i64) {
     }
     if top_shift > 0 {
         let ends_local = MutPtr<i64>::cast(__zl_c_malloc(2048 as u64))
-        let _ = __zl_c_memcpy(MutPtr<u8>::cast(ends_local), endp.as_const(), 2048 as u64)
+        let _ = __zl_c_memcpy(MutPtr<u8>::cast(ends_local), Ptr<u8>::cast(endp.as_const()), 2048 as u64)
         let tmp = MutPtr<u32>::cast(__zl_c_malloc((max_b * 4) as u64))
         var start: i64 = 0
         b = 0
@@ -876,7 +871,6 @@ fn __zl_sort_u32_raw(data: MutPtr<u32>, n: i64) {
             let eb = ends_local.read(b)
             let len_b = eb - start
             if len_b <= 1 {
-                // done
             } else if len_b <= 32 {
                 __zl_ins_sort_u32(data.offset(start), len_b)
             } else {

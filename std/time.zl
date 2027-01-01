@@ -1,5 +1,3 @@
-// Pure-Zelo Time Standard Library (zero C runtime).
-// Uses POSIX clock_gettime(CLOCK_MONOTONIC) on both macOS/Darwin (6) and Linux (1).
 
 @link_name("clock_gettime")
 extern "C" fn __zl_time_clock_gettime(clk_id: i32, tp: MutPtr<i64>) -> i32

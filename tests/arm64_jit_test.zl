@@ -21,7 +21,6 @@ fn test_arm64_loops_and_short_circuit() {
         if i > 15 { break }
         s = s + i
     }
-    // 1 + 3 + 5 + 7 + 9 + 11 + 13 + 15 = 64
     assert(s == 64)
     let ok = (s == 64) && (s > 0) && !(s == 0)
     assert(ok)

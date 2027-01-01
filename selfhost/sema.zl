@@ -2,10 +2,6 @@ use std.rt as rt
 use ./tok as tok
 use ./ast as ast
 
-// Stage 2 Self-Hosting Semantic Analyzer & Capability Firewall (v0.3.0).
-// - Resolves types, struct field indices, module alias calls, impl methods,
-//   Vec/Slice/Map methods, indexing/slicing, f-strings, and builtin Ptr/str methods.
-// - Enforces mutability (E0204) and `with ffi` capability firewall (E0401).
 
 struct Sema {
     loc_name: RtI64Buf,
@@ -16,6 +12,7 @@ struct Sema {
     cur_mod: i64,
     cur_prefix: i64,
     cur_ffi: i64,
+    cur_trusted_rt: i64,
     cur_ret: i64,
 }
 
@@ -29,6 +26,7 @@ fn sema_new() -> Sema with ffi {
         cur_mod: 0,
         cur_prefix: 0,
         cur_ffi: 0,
+        cur_trusted_rt: 0,
         cur_ret: ast.ty_void(),
     }
 }
@@ -163,7 +161,6 @@ fn resolve_callee_id(mut a: ast.Ast, mut s: Sema, nid: i64, callee_sid: i64, mod
         rt.ibuf_set(mut a.nd, nid, ast.ck_extern())
         return rt.ibuf_get(a.ex_ret, eid)
     }
-    // Check known runtime intrinsics
     if tok.str_eq_cstr(a.pool, callee_sid, "__rt_prefetch_vec".as_ptr()) {
         rt.ibuf_set(mut a.nd, nid, ast.ck_prefetch_vec())
         return ast.ty_void()
@@ -218,6 +215,170 @@ fn check_assign_target_mut(mut a: ast.Ast, s: Sema, target: i64, line: i64) with
     }
 }
 
+fn expr_is_int_lit(a: ast.Ast, nid: i64) -> bool with ffi {
+    if nid < 0 { return false }
+    let k = rt.ibuf_get(a.nk, nid)
+    if k == ast.nk_int() { return true }
+    if k == ast.nk_block() && rt.ibuf_get(a.nb, nid) == 0 {
+        return expr_is_int_lit(a, rt.ibuf_get(a.nc, nid))
+    }
+    if k == ast.nk_if() && rt.ibuf_get(a.nc, nid) >= 0 {
+        return expr_is_int_lit(a, rt.ibuf_get(a.nb, nid)) && expr_is_int_lit(a, rt.ibuf_get(a.nc, nid))
+    }
+    if k == ast.nk_unary() {
+        let op = rt.ibuf_get(a.na, nid)
+        if op == ast.uop_neg() || op == ast.uop_bitnot() {
+            return expr_is_int_lit(a, rt.ibuf_get(a.nb, nid))
+        }
+        return false
+    }
+    if k == ast.nk_binary() {
+        let op = rt.ibuf_get(a.na, nid)
+        if (op >= ast.bop_add() && op <= ast.bop_mod()) || (op >= ast.bop_bitand() && op <= ast.bop_shr()) {
+            return expr_is_int_lit(a, rt.ibuf_get(a.nb, nid)) && expr_is_int_lit(a, rt.ibuf_get(a.nc, nid))
+        }
+    }
+    false
+}
+
+fn expr_is_float_lit(a: ast.Ast, nid: i64) -> bool with ffi {
+    if nid < 0 { return false }
+    let k = rt.ibuf_get(a.nk, nid)
+    if k == ast.nk_float() { return true }
+    if k == ast.nk_block() && rt.ibuf_get(a.nb, nid) == 0 {
+        return expr_is_float_lit(a, rt.ibuf_get(a.nc, nid))
+    }
+    if k == ast.nk_if() && rt.ibuf_get(a.nc, nid) >= 0 {
+        return expr_is_float_lit(a, rt.ibuf_get(a.nb, nid)) && expr_is_float_lit(a, rt.ibuf_get(a.nc, nid))
+    }
+    if k == ast.nk_unary() && rt.ibuf_get(a.na, nid) == ast.uop_neg() {
+        return expr_is_float_lit(a, rt.ibuf_get(a.nb, nid))
+    }
+    false
+}
+
+fn enum_name_matches_mono(a: ast.Ast, tmpl_sid: i64, mono_sid: i64) -> bool with ffi {
+    if tmpl_sid == mono_sid { return true }
+    let tlen = tok.str_len(a.pool, tmpl_sid)
+    let mlen = tok.str_len(a.pool, mono_sid)
+    if tlen <= 0 || mlen < tlen + 2 { return false }
+    let tp = tok.str_ptr(a.pool, tmpl_sid)
+    let mp = tok.str_ptr(a.pool, mono_sid)
+    var i: i64 = 0
+    while i < tlen {
+        if tp.read(i) != mp.read(i) { return false }
+        i = i + 1
+    }
+    ((mp.read(tlen) as i64) & 255) == 95 && ((mp.read(tlen + 1) as i64) & 255) == 95
+}
+
+fn sema_types_eq(a: ast.Ast, t1: i64, t2: i64) -> bool with ffi {
+    if t1 == t2 || t1 == ast.ty_unknown() || t2 == ast.ty_unknown() { return true }
+    if ast.ty_is_tparam(a, t1) || ast.ty_is_tparam(a, t2) || is_gty_with_tparam(a, t1) || is_gty_with_tparam(a, t2) { return true }
+    if t1 < 0 || t2 < 0 || t1 >= a.ty_kind.len || t2 >= a.ty_kind.len { return false }
+    let k1 = rt.ibuf_get(a.ty_kind, t1)
+    let k2 = rt.ibuf_get(a.ty_kind, t2)
+    if k1 != k2 { return false }
+    if k1 == ast.tyk_prim() { return t1 == t2 }
+    if k1 == ast.tyk_struct() || k1 == ast.tyk_enum() {
+        let e1 = rt.ibuf_get(a.ty_elem, t1)
+        let e2 = rt.ibuf_get(a.ty_elem, t2)
+        return e1 >= 0 && e1 == e2
+    }
+    if k1 == ast.tyk_map() {
+        return sema_types_eq(a, rt.ibuf_get(a.ty_elem, t1), rt.ibuf_get(a.ty_elem, t2))
+            && sema_types_eq(a, rt.ibuf_get(a.ty_aux, t1), rt.ibuf_get(a.ty_aux, t2))
+    }
+    sema_types_eq(a, rt.ibuf_get(a.ty_elem, t1), rt.ibuf_get(a.ty_elem, t2))
+}
+
+fn sema_types_compat(a: ast.Ast, s: Sema, exp_ty: i64, act_ty: i64, act_nid: i64) -> bool with ffi {
+    if sema_types_eq(a, exp_ty, act_ty) { return true }
+    if ast.ty_is_int(exp_ty) && ast.ty_is_int(act_ty) && expr_is_int_lit(a, act_nid) { return true }
+    if ast.ty_is_float(exp_ty) && ast.ty_is_float(act_ty) && expr_is_float_lit(a, act_nid) { return true }
+    if exp_ty >= 0 && exp_ty < a.ty_kind.len && rt.ibuf_get(a.ty_kind, exp_ty) == ast.tyk_ptr() && ast.ty_is_mut_ptr(a, act_ty) {
+        return sema_types_eq(a, rt.ibuf_get(a.ty_elem, exp_ty), rt.ibuf_get(a.ty_elem, act_ty))
+    }
+    if act_ty == ast.ty_str() && exp_ty >= 0 && exp_ty < a.ty_kind.len && rt.ibuf_get(a.ty_kind, exp_ty) == ast.tyk_ptr() && rt.ibuf_get(a.ty_elem, exp_ty) == ast.ty_u8() {
+        return true
+    }
+    if s.cur_trusted_rt != 0 && exp_ty == ast.ty_str() && ast.ty_is_ptr(a, act_ty) && rt.ibuf_get(a.ty_elem, act_ty) == ast.ty_u8() {
+        return true
+    }
+    if ast.ty_is_enum(a, exp_ty) && ast.ty_is_enum(a, act_ty) {
+        let e1 = rt.ibuf_get(a.ty_elem, exp_ty)
+        let e2 = rt.ibuf_get(a.ty_elem, act_ty)
+        if e1 >= 0 && e1 < a.en_name.len && e2 >= 0 && e2 < a.en_name.len {
+            let n1 = rt.ibuf_get(a.en_name, e1)
+            let n2 = rt.ibuf_get(a.en_name, e2)
+            if rt.ibuf_get(a.en_tparam_len, e2) > 0 && enum_name_matches_mono(a, n2, n1) { return true }
+            if rt.ibuf_get(a.en_tparam_len, e1) > 0 && enum_name_matches_mono(a, n1, n2) { return true }
+        }
+    }
+    false
+}
+
+fn sema_expect_ty(mut a: ast.Ast, s: Sema, exp_ty: i64, act_ty: i64, act_nid: i64, line: i64, msg: Ptr<u8>) with ffi {
+    if !sema_types_compat(a, s, exp_ty, act_ty, act_nid) {
+        ast.ast_err(mut a, line, "E0201".as_ptr(), msg)
+    }
+}
+
+fn stmt_diverges(a: ast.Ast, nid: i64) -> bool with ffi {
+    if nid < 0 { return false }
+    let k = rt.ibuf_get(a.nk, nid)
+    if k == ast.nk_return() || k == ast.nk_break() || k == ast.nk_continue() || k == ast.nk_become() { return true }
+    if k == ast.nk_block() {
+        let tail = rt.ibuf_get(a.nc, nid)
+        if tail >= 0 { return stmt_diverges(a, tail) }
+        let sstart = rt.ibuf_get(a.na, nid)
+        let slen = rt.ibuf_get(a.nb, nid)
+        if slen > 0 { return stmt_diverges(a, rt.ibuf_get(a.list_items, sstart + slen - 1)) }
+        return false
+    }
+    if k == ast.nk_if() {
+        let en = rt.ibuf_get(a.nc, nid)
+        if en >= 0 { return stmt_diverges(a, rt.ibuf_get(a.nb, nid)) && stmt_diverges(a, en) }
+    }
+    false
+}
+
+fn check_call_args(mut a: ast.Ast, s: Sema, pstart: i64, plen: i64, astart: i64, alen: i64, line: i64) with ffi {
+    if alen != plen {
+        ast.ast_err(mut a, line, "E0201".as_ptr(), "wrong argument count".as_ptr())
+    }
+    let lim = if alen < plen { alen } else { plen }
+    var i: i64 = 0
+    while i < lim {
+        let pty = rt.ibuf_get(a.param_items, pstart + i * 3 + 1)
+        let arg_e = rt.ibuf_get(a.list_items, astart + i * 2 + 1)
+        let arg_ty = rt.ibuf_get(a.ntype, arg_e)
+        sema_expect_ty(mut a, s, pty, arg_ty, arg_e, line, "mismatched call argument type".as_ptr())
+        i = i + 1
+    }
+}
+
+fn check_resolved_call_args(mut a: ast.Ast, s: Sema, nid: i64, astart: i64, alen: i64, line: i64) with ffi {
+    let ck = rt.ibuf_get(a.nd, nid)
+    if ck == ast.ck_fn() {
+        let fid = rt.ibuf_get(a.na, nid)
+        check_call_args(mut a, s, rt.ibuf_get(a.fn_pstart, fid), rt.ibuf_get(a.fn_plen, fid), astart, alen, line)
+    } else if ck == ast.ck_extern() {
+        let eid = rt.ibuf_get(a.na, nid)
+        check_call_args(mut a, s, rt.ibuf_get(a.ex_pstart, eid), rt.ibuf_get(a.ex_plen, eid), astart, alen, line)
+    } else if ck == ast.ck_str_len() {
+        if alen != 1 {
+            ast.ast_err(mut a, line, "E0201".as_ptr(), "str_len expects 1 argument".as_ptr())
+        } else {
+            let arg_e = rt.ibuf_get(a.list_items, astart + 1)
+            let arg_ty = rt.ibuf_get(a.ntype, arg_e)
+            if arg_ty != ast.ty_str() && !(ast.ty_is_ptr(a, arg_ty) && rt.ibuf_get(a.ty_elem, arg_ty) == ast.ty_u8()) {
+                ast.ast_err(mut a, line, "E0201".as_ptr(), "str_len argument must be str or Ptr<u8>".as_ptr())
+            }
+        }
+    }
+}
+
 fn sema_node(mut a: ast.Ast, mut s: Sema, nid: i64) -> i64 with ffi {
     if nid < 0 { return ast.ty_void() }
     let k = rt.ibuf_get(a.nk, nid)
@@ -246,7 +407,9 @@ fn sema_node(mut a: ast.Ast, mut s: Sema, nid: i64) -> i64 with ffi {
         }
         out_ty = ast.ty_str()
     } else if k == ast.nk_assert() {
-        let _ = sema_node(mut a, mut s, rt.ibuf_get(a.na, nid))
+        let cond = rt.ibuf_get(a.na, nid)
+        let cty = sema_node(mut a, mut s, cond)
+        sema_expect_ty(mut a, s, ast.ty_bool(), cty, cond, line, "assert condition must be bool".as_ptr())
         out_ty = ast.ty_void()
     } else if k == ast.nk_shared() {
         let sname = rt.ibuf_get(a.na, nid)
@@ -262,7 +425,6 @@ fn sema_node(mut a: ast.Ast, mut s: Sema, nid: i64) -> i64 with ffi {
             if eid >= 0 && eid < a.en_name.len {
                 let ename = rt.ibuf_get(a.en_name, eid)
                 let vlen = rt.ibuf_get(a.en_vlen, eid)
-                // Result::Ok is variant 0; Option::Some is variant 1
                 var ok_pty = ast.ty_i64()
                 if tok.str_eq_cstr(a.pool, ename, "Option".as_ptr()) && vlen >= 2 {
                     let pt = ast.ast_enum_var_payload_ty(a, eid, 1)
@@ -307,15 +469,19 @@ fn sema_node(mut a: ast.Ast, mut s: Sema, nid: i64) -> i64 with ffi {
         let idx2 = rt.ibuf_get(a.nc, nid)
         let is_2d = rt.ibuf_get(a.nd, nid)
         let obj_ty = sema_node(mut a, mut s, obj)
-        let _ = sema_node(mut a, mut s, idx)
+        let idx_ty = sema_node(mut a, mut s, idx)
         if is_2d != 0 {
-            let _ = sema_node(mut a, mut s, idx2)
+            let idx2_ty = sema_node(mut a, mut s, idx2)
+            if !ast.ty_is_int(idx2_ty) { ast.ast_err(mut a, line, "E0201".as_ptr(), "index must be integer".as_ptr()) }
         }
         if ast.ty_is_vec(a, obj_ty) || ast.ty_is_slice(a, obj_ty) || ast.ty_is_ptr(a, obj_ty) {
+            if !ast.ty_is_int(idx_ty) { ast.ast_err(mut a, line, "E0201".as_ptr(), "index must be integer".as_ptr()) }
             out_ty = rt.ibuf_get(a.ty_elem, obj_ty)
         } else if obj_ty == ast.ty_str() {
+            if !ast.ty_is_int(idx_ty) { ast.ast_err(mut a, line, "E0201".as_ptr(), "index must be integer".as_ptr()) }
             out_ty = ast.ty_u8()
         } else if ast.ty_is_map(a, obj_ty) {
+            sema_expect_ty(mut a, s, rt.ibuf_get(a.ty_elem, obj_ty), idx_ty, idx, line, "mismatched map key type".as_ptr())
             out_ty = rt.ibuf_get(a.ty_aux, obj_ty)
         } else {
             ast.ast_err(mut a, line, "E0206".as_ptr(), "indexing requires Vec, Slice, Ptr, str, or Map".as_ptr())
@@ -326,8 +492,11 @@ fn sema_node(mut a: ast.Ast, mut s: Sema, nid: i64) -> i64 with ffi {
         let lo = rt.ibuf_get(a.nb, nid)
         let hi = rt.ibuf_get(a.nc, nid)
         let obj_ty = sema_node(mut a, mut s, obj)
-        let _ = sema_node(mut a, mut s, lo)
-        let _ = sema_node(mut a, mut s, hi)
+        let lo_ty = sema_node(mut a, mut s, lo)
+        let hi_ty = sema_node(mut a, mut s, hi)
+        if !ast.ty_is_int(lo_ty) || !ast.ty_is_int(hi_ty) {
+            ast.ast_err(mut a, line, "E0201".as_ptr(), "slice bounds must be integer".as_ptr())
+        }
         if ast.ty_is_vec(a, obj_ty) || ast.ty_is_slice(a, obj_ty) || ast.ty_is_ptr(a, obj_ty) {
             let elem = rt.ibuf_get(a.ty_elem, obj_ty)
             out_ty = ast.ast_intern_slice(mut a, elem)
@@ -357,20 +526,64 @@ fn sema_node(mut a: ast.Ast, mut s: Sema, nid: i64) -> i64 with ffi {
         }
     } else if k == ast.nk_unary() {
         let op = rt.ibuf_get(a.na, nid)
-        let sub_ty = sema_node(mut a, mut s, rt.ibuf_get(a.nb, nid))
-        out_ty = if op == ast.uop_not() { ast.ty_bool() } else { sub_ty }
+        let sub_nid = rt.ibuf_get(a.nb, nid)
+        let sub_ty = sema_node(mut a, mut s, sub_nid)
+        if op == ast.uop_not() {
+            sema_expect_ty(mut a, s, ast.ty_bool(), sub_ty, sub_nid, line, "logical not requires bool".as_ptr())
+            out_ty = ast.ty_bool()
+        } else if op == ast.uop_neg() {
+            if !ast.ty_is_int(sub_ty) && !ast.ty_is_float(sub_ty) {
+                ast.ast_err(mut a, line, "E0201".as_ptr(), "unary minus requires numeric operand".as_ptr())
+            }
+            out_ty = sub_ty
+        } else {
+            if !ast.ty_is_int(sub_ty) {
+                ast.ast_err(mut a, line, "E0201".as_ptr(), "bitwise not requires integer operand".as_ptr())
+            }
+            out_ty = sub_ty
+        }
     } else if k == ast.nk_binary() {
         let op = rt.ibuf_get(a.na, nid)
-        let lt = sema_node(mut a, mut s, rt.ibuf_get(a.nb, nid))
-        let rt_ty = sema_node(mut a, mut s, rt.ibuf_get(a.nc, nid))
-        if op == ast.bop_eq() || op == ast.bop_ne() || op == ast.bop_lt() || op == ast.bop_le()
-            || op == ast.bop_gt() || op == ast.bop_ge() || op == ast.bop_and() || op == ast.bop_or() {
+        let l_nid = rt.ibuf_get(a.nb, nid)
+        let r_nid = rt.ibuf_get(a.nc, nid)
+        let lt = sema_node(mut a, mut s, l_nid)
+        let rt_ty = sema_node(mut a, mut s, r_nid)
+        if op == ast.bop_and() || op == ast.bop_or() {
+            sema_expect_ty(mut a, s, ast.ty_bool(), lt, l_nid, line, "logical operator requires bool".as_ptr())
+            sema_expect_ty(mut a, s, ast.ty_bool(), rt_ty, r_nid, line, "logical operator requires bool".as_ptr())
             out_ty = ast.ty_bool()
-        } else {
-            if (lt == ast.ty_str()) != (rt_ty == ast.ty_str()) {
-                ast.ast_err(mut a, line, "E0201".as_ptr(), "mismatched operand types (str vs non-str)".as_ptr())
+        } else if op == ast.bop_eq() || op == ast.bop_ne() {
+            if !sema_types_compat(a, s, lt, rt_ty, r_nid) && !sema_types_compat(a, s, rt_ty, lt, l_nid) {
+                ast.ast_err(mut a, line, "E0201".as_ptr(), "mismatched operand types in equality".as_ptr())
+            }
+            out_ty = ast.ty_bool()
+        } else if op == ast.bop_lt() || op == ast.bop_le() || op == ast.bop_gt() || op == ast.bop_ge() {
+            let ln = ast.ty_is_int(lt) || ast.ty_is_float(lt)
+            let rn = ast.ty_is_int(rt_ty) || ast.ty_is_float(rt_ty)
+            if !ln || !rn || (!sema_types_compat(a, s, lt, rt_ty, r_nid) && !sema_types_compat(a, s, rt_ty, lt, l_nid)) {
+                ast.ast_err(mut a, line, "E0201".as_ptr(), "mismatched operand types in comparison".as_ptr())
+            }
+            out_ty = ast.ty_bool()
+        } else if op == ast.bop_shl() || op == ast.bop_shr() {
+            if !ast.ty_is_int(lt) || !ast.ty_is_int(rt_ty) {
+                ast.ast_err(mut a, line, "E0201".as_ptr(), "shift operator requires integer operands".as_ptr())
             }
             out_ty = lt
+        } else if op == ast.bop_bitand() || op == ast.bop_bitor() || op == ast.bop_bitxor() {
+            let both_ok = (ast.ty_is_int(lt) && ast.ty_is_int(rt_ty)) || (lt == ast.ty_bool() && rt_ty == ast.ty_bool())
+            if !both_ok || (!sema_types_compat(a, s, lt, rt_ty, r_nid) && !sema_types_compat(a, s, rt_ty, lt, l_nid)) {
+                ast.ast_err(mut a, line, "E0201".as_ptr(), "mismatched operand types in bitwise op".as_ptr())
+            }
+            out_ty = if expr_is_int_lit(a, l_nid) && ast.ty_is_int(rt_ty) { rt_ty } else { lt }
+        } else if op == ast.bop_add() && lt == ast.ty_str() && rt_ty == ast.ty_str() {
+            out_ty = ast.ty_str()
+        } else {
+            let ln = ast.ty_is_int(lt) || ast.ty_is_float(lt)
+            let rn = ast.ty_is_int(rt_ty) || ast.ty_is_float(rt_ty)
+            if !ln || !rn || (!sema_types_compat(a, s, lt, rt_ty, r_nid) && !sema_types_compat(a, s, rt_ty, lt, l_nid)) {
+                ast.ast_err(mut a, line, "E0201".as_ptr(), "mismatched operand types".as_ptr())
+            }
+            out_ty = if (expr_is_int_lit(a, l_nid) && ast.ty_is_int(rt_ty)) || (expr_is_float_lit(a, l_nid) && ast.ty_is_float(rt_ty)) { rt_ty } else { lt }
         }
     } else if k == ast.nk_cast() {
         let _ = sema_node(mut a, mut s, rt.ibuf_get(a.na, nid))
@@ -408,10 +621,21 @@ fn sema_node(mut a: ast.Ast, mut s: Sema, nid: i64) -> i64 with ffi {
             out_ty = ast.ty_i64()
         } else {
             rt.ibuf_set(mut a.nd, nid, st_id)
+            let is_conc = rt.ibuf_get(a.st_tparam_len, st_id) == 0
             var i: i64 = 0
             while i < flen {
+                let f_sid = rt.ibuf_get(a.list_items, fstart + i * 2)
                 let val_expr = rt.ibuf_get(a.list_items, fstart + i * 2 + 1)
-                let _ = sema_node(mut a, mut s, val_expr)
+                let vty = sema_node(mut a, mut s, val_expr)
+                if is_conc {
+                    let fidx = ast.ast_find_struct_field(a, st_id, f_sid)
+                    if fidx < 0 {
+                        ast.ast_err(mut a, line, "E0205".as_ptr(), "unknown struct field".as_ptr())
+                    } else {
+                        let fty = ast.ast_struct_field_ty(a, st_id, fidx)
+                        sema_expect_ty(mut a, s, fty, vty, val_expr, line, "mismatched struct field type".as_ptr())
+                    }
+                }
                 i = i + 1
             }
             out_ty = ast.ast_intern_struct_ty(mut a, nsid)
@@ -421,11 +645,21 @@ fn sema_node(mut a: ast.Ast, mut s: Sema, nid: i64) -> i64 with ffi {
         let ptr_ty = rt.ibuf_get(a.na, nid)
         let op = rt.ibuf_get(a.nb, nid)
         let arg = rt.ibuf_get(a.nc, nid)
+        var arg_ty = ast.ty_void()
         if arg >= 0 {
-            let _ = sema_node(mut a, mut s, arg)
+            arg_ty = sema_node(mut a, mut s, arg)
         }
         if op == ast.pso_from_addr() && s.cur_ffi == 0 {
             ast.ast_err(mut a, line, "E0401".as_ptr(), "Ptr::from_addr requires `with ffi`".as_ptr())
+        }
+        if op == ast.pso_from_addr() || op == ast.pso_vec_with_cap() || op == ast.pso_vec_zeroed() || op == ast.pso_map_with_cap() {
+            if arg < 0 || !ast.ty_is_int(arg_ty) {
+                ast.ast_err(mut a, line, "E0201".as_ptr(), "static constructor expects integer argument".as_ptr())
+            }
+        } else if op == ast.pso_cast() {
+            if arg < 0 || !ast.ty_is_ptr(a, arg_ty) {
+                ast.ast_err(mut a, line, "E0201".as_ptr(), "Ptr::cast expects pointer argument".as_ptr())
+            }
         }
         if op == ast.pso_size() || op == ast.pso_align() {
             out_ty = ast.ty_u64()
@@ -454,7 +688,17 @@ fn sema_node(mut a: ast.Ast, mut s: Sema, nid: i64) -> i64 with ffi {
                 ast.ast_err(mut a, line, "E0209".as_ptr(), "unknown enum variant".as_ptr())
             }
             if payload >= 0 {
-                let _ = sema_node(mut a, mut s, payload)
+                let pty_act = sema_node(mut a, mut s, payload)
+                if vidx >= 0 && rt.ibuf_get(a.en_tparam_len, en_id) == 0 {
+                    let pty_exp = ast.ast_enum_var_payload_ty(a, en_id, vidx)
+                    if pty_exp < 0 {
+                        ast.ast_err(mut a, line, "E0201".as_ptr(), "enum variant takes no payload".as_ptr())
+                    } else {
+                        sema_expect_ty(mut a, s, pty_exp, pty_act, payload, line, "mismatched enum payload type".as_ptr())
+                    }
+                }
+            } else if vidx >= 0 && rt.ibuf_get(a.en_tparam_len, en_id) == 0 && ast.ast_enum_var_payload_ty(a, en_id, vidx) >= 0 {
+                ast.ast_err(mut a, line, "E0201".as_ptr(), "enum variant requires payload".as_ptr())
             }
             rt.ibuf_set(mut a.nd, nid, en_id)
             out_ty = ast.ast_intern_enum_ty(mut a, resolved_en_name)
@@ -557,6 +801,7 @@ fn sema_node(mut a: ast.Ast, mut s: Sema, nid: i64) -> i64 with ffi {
         }
         let cp = s.cur_prefix
         let _ = resolve_callee_id(mut a, mut s, nid, callee_sid, cp, line)
+        check_resolved_call_args(mut a, s, nid, astart, alen, line)
         out_ty = ast.ty_void()
     } else if k == ast.nk_call() {
         let callee_sid = rt.ibuf_get(a.na, nid)
@@ -574,6 +819,7 @@ fn sema_node(mut a: ast.Ast, mut s: Sema, nid: i64) -> i64 with ffi {
         } else {
             let cp = s.cur_prefix
             out_ty = resolve_callee_id(mut a, mut s, nid, callee_sid, cp, line)
+            check_resolved_call_args(mut a, s, nid, astart, alen, line)
         }
     } else if k == ast.nk_method_call() {
         let recv = rt.ibuf_get(a.na, nid)
@@ -581,7 +827,6 @@ fn sema_node(mut a: ast.Ast, mut s: Sema, nid: i64) -> i64 with ffi {
         let astart = rt.ibuf_get(a.nc, nid)
         let alen = rt.ibuf_get(a.nd, nid)
 
-        // Check if recv is a module alias
         var is_mod_call = false
         if rt.ibuf_get(a.nk, recv) == ast.nk_var() {
             let rname = rt.ibuf_get(a.na, recv)
@@ -599,6 +844,7 @@ fn sema_node(mut a: ast.Ast, mut s: Sema, nid: i64) -> i64 with ffi {
                     rt.ibuf_set(mut a.nb, nid, astart)
                     rt.ibuf_set(mut a.nc, nid, alen)
                     out_ty = resolve_callee_id(mut a, mut s, nid, msid, prefix_sid, line)
+                    check_resolved_call_args(mut a, s, nid, astart, alen, line)
                 }
             }
         }
@@ -613,22 +859,49 @@ fn sema_node(mut a: ast.Ast, mut s: Sema, nid: i64) -> i64 with ffi {
 
             if ast.ty_is_vec(a, recv_ty) {
                 let elem = rt.ibuf_get(a.ty_elem, recv_ty)
-                if tok.str_eq_cstr(a.pool, msid, "push".as_ptr()) || tok.str_eq_cstr(a.pool, msid, "set".as_ptr())
-                    || tok.str_eq_cstr(a.pool, msid, "clear".as_ptr()) || tok.str_eq_cstr(a.pool, msid, "set_len".as_ptr())
-                    || tok.str_eq_cstr(a.pool, msid, "reserve".as_ptr())
-                    || tok.str_eq_cstr(a.pool, msid, "drop".as_ptr()) {
+                if tok.str_eq_cstr(a.pool, msid, "push".as_ptr()) {
+                    if alen != 1 { ast.ast_err(mut a, line, "E0201".as_ptr(), "Vec.push expects 1 argument".as_ptr()) }
+                    else { let ae = rt.ibuf_get(a.list_items, astart + 1); sema_expect_ty(mut a, s, elem, rt.ibuf_get(a.ntype, ae), ae, line, "mismatched Vec.push element type".as_ptr()) }
                     out_ty = ast.ty_void()
-                } else if tok.str_eq_cstr(a.pool, msid, "pop".as_ptr()) || tok.str_eq_cstr(a.pool, msid, "get".as_ptr()) {
+                } else if tok.str_eq_cstr(a.pool, msid, "set".as_ptr()) {
+                    if alen != 2 { ast.ast_err(mut a, line, "E0201".as_ptr(), "Vec.set expects 2 arguments".as_ptr()) }
+                    else {
+                        let ie = rt.ibuf_get(a.list_items, astart + 1)
+                        let ve = rt.ibuf_get(a.list_items, astart + 3)
+                        if !ast.ty_is_int(rt.ibuf_get(a.ntype, ie)) { ast.ast_err(mut a, line, "E0201".as_ptr(), "Vec.set index must be integer".as_ptr()) }
+                        sema_expect_ty(mut a, s, elem, rt.ibuf_get(a.ntype, ve), ve, line, "mismatched Vec.set value type".as_ptr())
+                    }
+                    out_ty = ast.ty_void()
+                } else if tok.str_eq_cstr(a.pool, msid, "set_len".as_ptr()) || tok.str_eq_cstr(a.pool, msid, "reserve".as_ptr()) {
+                    if alen != 1 || !ast.ty_is_int(rt.ibuf_get(a.ntype, rt.ibuf_get(a.list_items, astart + 1))) {
+                        ast.ast_err(mut a, line, "E0201".as_ptr(), "method expects 1 integer argument".as_ptr())
+                    }
+                    out_ty = ast.ty_void()
+                } else if tok.str_eq_cstr(a.pool, msid, "clear".as_ptr()) || tok.str_eq_cstr(a.pool, msid, "drop".as_ptr()) {
+                    if alen != 0 { ast.ast_err(mut a, line, "E0201".as_ptr(), "method expects 0 arguments".as_ptr()) }
+                    out_ty = ast.ty_void()
+                } else if tok.str_eq_cstr(a.pool, msid, "pop".as_ptr()) {
+                    if alen != 0 { ast.ast_err(mut a, line, "E0201".as_ptr(), "Vec.pop expects 0 arguments".as_ptr()) }
+                    out_ty = elem
+                } else if tok.str_eq_cstr(a.pool, msid, "get".as_ptr()) {
+                    if alen != 1 || !ast.ty_is_int(rt.ibuf_get(a.ntype, rt.ibuf_get(a.list_items, astart + 1))) {
+                        ast.ast_err(mut a, line, "E0201".as_ptr(), "Vec.get expects 1 integer argument".as_ptr())
+                    }
                     out_ty = elem
                 } else if tok.str_eq_cstr(a.pool, msid, "len".as_ptr()) || tok.str_eq_cstr(a.pool, msid, "cap".as_ptr()) {
+                    if alen != 0 { ast.ast_err(mut a, line, "E0201".as_ptr(), "method expects 0 arguments".as_ptr()) }
                     out_ty = ast.ty_i64()
                 } else if tok.str_eq_cstr(a.pool, msid, "is_empty".as_ptr()) {
+                    if alen != 0 { ast.ast_err(mut a, line, "E0201".as_ptr(), "method expects 0 arguments".as_ptr()) }
                     out_ty = ast.ty_bool()
                 } else if tok.str_eq_cstr(a.pool, msid, "as_ptr".as_ptr()) {
+                    if alen != 0 { ast.ast_err(mut a, line, "E0201".as_ptr(), "method expects 0 arguments".as_ptr()) }
                     out_ty = ast.ast_intern_ptr(mut a, elem, false)
                 } else if tok.str_eq_cstr(a.pool, msid, "as_mut_ptr".as_ptr()) {
+                    if alen != 0 { ast.ast_err(mut a, line, "E0201".as_ptr(), "method expects 0 arguments".as_ptr()) }
                     out_ty = ast.ast_intern_ptr(mut a, elem, true)
                 } else if tok.str_eq_cstr(a.pool, msid, "as_slice".as_ptr()) {
+                    if alen != 0 { ast.ast_err(mut a, line, "E0201".as_ptr(), "method expects 0 arguments".as_ptr()) }
                     out_ty = ast.ast_intern_slice(mut a, elem)
                 } else {
                     ast.ast_err(mut a, line, "E0207".as_ptr(), "unknown Vec method".as_ptr())
@@ -636,59 +909,112 @@ fn sema_node(mut a: ast.Ast, mut s: Sema, nid: i64) -> i64 with ffi {
                 }
             } else if ast.ty_is_slice(a, recv_ty) {
                 let elem = rt.ibuf_get(a.ty_elem, recv_ty)
-                if tok.str_eq_cstr(a.pool, msid, "len".as_ptr()) { out_ty = ast.ty_i64() }
-                else if tok.str_eq_cstr(a.pool, msid, "is_empty".as_ptr()) { out_ty = ast.ty_bool() }
-                else if tok.str_eq_cstr(a.pool, msid, "get".as_ptr()) { out_ty = elem }
-                else if tok.str_eq_cstr(a.pool, msid, "as_ptr".as_ptr()) { out_ty = ast.ast_intern_ptr(mut a, elem, false) }
-                else if tok.str_eq_cstr(a.pool, msid, "as_mut_ptr".as_ptr()) { out_ty = ast.ast_intern_ptr(mut a, elem, true) }
+                if tok.str_eq_cstr(a.pool, msid, "len".as_ptr()) { if alen != 0 { ast.ast_err(mut a, line, "E0201".as_ptr(), "method expects 0 arguments".as_ptr()) }; out_ty = ast.ty_i64() }
+                else if tok.str_eq_cstr(a.pool, msid, "is_empty".as_ptr()) { if alen != 0 { ast.ast_err(mut a, line, "E0201".as_ptr(), "method expects 0 arguments".as_ptr()) }; out_ty = ast.ty_bool() }
+                else if tok.str_eq_cstr(a.pool, msid, "get".as_ptr()) {
+                    if alen != 1 || !ast.ty_is_int(rt.ibuf_get(a.ntype, rt.ibuf_get(a.list_items, astart + 1))) {
+                        ast.ast_err(mut a, line, "E0201".as_ptr(), "Slice.get expects 1 integer argument".as_ptr())
+                    }
+                    out_ty = elem
+                }
+                else if tok.str_eq_cstr(a.pool, msid, "as_ptr".as_ptr()) { if alen != 0 { ast.ast_err(mut a, line, "E0201".as_ptr(), "method expects 0 arguments".as_ptr()) }; out_ty = ast.ast_intern_ptr(mut a, elem, false) }
+                else if tok.str_eq_cstr(a.pool, msid, "as_mut_ptr".as_ptr()) { if alen != 0 { ast.ast_err(mut a, line, "E0201".as_ptr(), "method expects 0 arguments".as_ptr()) }; out_ty = ast.ast_intern_ptr(mut a, elem, true) }
                 else {
                     ast.ast_err(mut a, line, "E0207".as_ptr(), "unknown Slice method".as_ptr())
                     out_ty = ast.ty_i64()
                 }
             } else if ast.ty_is_map(a, recv_ty) {
+                let kt = rt.ibuf_get(a.ty_elem, recv_ty)
                 let vt = rt.ibuf_get(a.ty_aux, recv_ty)
-                if tok.str_eq_cstr(a.pool, msid, "insert".as_ptr())
-                    || tok.str_eq_cstr(a.pool, msid, "clear".as_ptr()) || tok.str_eq_cstr(a.pool, msid, "drop".as_ptr()) {
+                if tok.str_eq_cstr(a.pool, msid, "insert".as_ptr()) {
+                    if alen != 2 { ast.ast_err(mut a, line, "E0201".as_ptr(), "Map.insert expects 2 arguments".as_ptr()) }
+                    else {
+                        let ke = rt.ibuf_get(a.list_items, astart + 1)
+                        let ve = rt.ibuf_get(a.list_items, astart + 3)
+                        sema_expect_ty(mut a, s, kt, rt.ibuf_get(a.ntype, ke), ke, line, "mismatched Map key type".as_ptr())
+                        sema_expect_ty(mut a, s, vt, rt.ibuf_get(a.ntype, ve), ve, line, "mismatched Map value type".as_ptr())
+                    }
                     out_ty = ast.ty_void()
-                } else if tok.str_eq_cstr(a.pool, msid, "get".as_ptr()) || tok.str_eq_cstr(a.pool, msid, "get_or".as_ptr()) {
+                } else if tok.str_eq_cstr(a.pool, msid, "clear".as_ptr()) || tok.str_eq_cstr(a.pool, msid, "drop".as_ptr()) {
+                    if alen != 0 { ast.ast_err(mut a, line, "E0201".as_ptr(), "method expects 0 arguments".as_ptr()) }
+                    out_ty = ast.ty_void()
+                } else if tok.str_eq_cstr(a.pool, msid, "get".as_ptr()) {
+                    if alen != 1 { ast.ast_err(mut a, line, "E0201".as_ptr(), "Map.get expects 1 argument".as_ptr()) }
+                    else { let ke = rt.ibuf_get(a.list_items, astart + 1); sema_expect_ty(mut a, s, kt, rt.ibuf_get(a.ntype, ke), ke, line, "mismatched Map key type".as_ptr()) }
                     out_ty = vt
-                } else if tok.str_eq_cstr(a.pool, msid, "contains".as_ptr()) || tok.str_eq_cstr(a.pool, msid, "remove".as_ptr())
-                    || tok.str_eq_cstr(a.pool, msid, "is_empty".as_ptr()) {
+                } else if tok.str_eq_cstr(a.pool, msid, "get_or".as_ptr()) {
+                    if alen != 2 { ast.ast_err(mut a, line, "E0201".as_ptr(), "Map.get_or expects 2 arguments".as_ptr()) }
+                    else {
+                        let ke = rt.ibuf_get(a.list_items, astart + 1)
+                        let de = rt.ibuf_get(a.list_items, astart + 3)
+                        sema_expect_ty(mut a, s, kt, rt.ibuf_get(a.ntype, ke), ke, line, "mismatched Map key type".as_ptr())
+                        sema_expect_ty(mut a, s, vt, rt.ibuf_get(a.ntype, de), de, line, "mismatched Map default value type".as_ptr())
+                    }
+                    out_ty = vt
+                } else if tok.str_eq_cstr(a.pool, msid, "contains".as_ptr()) || tok.str_eq_cstr(a.pool, msid, "remove".as_ptr()) {
+                    if alen != 1 { ast.ast_err(mut a, line, "E0201".as_ptr(), "Map method expects 1 argument".as_ptr()) }
+                    else { let ke = rt.ibuf_get(a.list_items, astart + 1); sema_expect_ty(mut a, s, kt, rt.ibuf_get(a.ntype, ke), ke, line, "mismatched Map key type".as_ptr()) }
+                    out_ty = ast.ty_bool()
+                } else if tok.str_eq_cstr(a.pool, msid, "is_empty".as_ptr()) {
+                    if alen != 0 { ast.ast_err(mut a, line, "E0201".as_ptr(), "method expects 0 arguments".as_ptr()) }
                     out_ty = ast.ty_bool()
                 } else if tok.str_eq_cstr(a.pool, msid, "len".as_ptr()) {
+                    if alen != 0 { ast.ast_err(mut a, line, "E0201".as_ptr(), "method expects 0 arguments".as_ptr()) }
                     out_ty = ast.ty_i64()
                 } else {
                     ast.ast_err(mut a, line, "E0207".as_ptr(), "unknown Map method".as_ptr())
                     out_ty = ast.ty_i64()
                 }
             } else if recv_ty == ast.ty_str() && tok.str_eq_cstr(a.pool, msid, "len".as_ptr()) {
+                if alen != 0 { ast.ast_err(mut a, line, "E0201".as_ptr(), "str.len expects 0 arguments".as_ptr()) }
                 out_ty = ast.ty_i64()
             } else if recv_ty == ast.ty_str() && tok.str_eq_cstr(a.pool, msid, "is_empty".as_ptr()) {
+                if alen != 0 { ast.ast_err(mut a, line, "E0201".as_ptr(), "str.is_empty expects 0 arguments".as_ptr()) }
                 out_ty = ast.ty_bool()
             } else if recv_ty == ast.ty_str() && tok.str_eq_cstr(a.pool, msid, "eq".as_ptr()) {
+                if alen != 1 { ast.ast_err(mut a, line, "E0201".as_ptr(), "str.eq expects 1 argument".as_ptr()) }
+                else { let oe = rt.ibuf_get(a.list_items, astart + 1); sema_expect_ty(mut a, s, ast.ty_str(), rt.ibuf_get(a.ntype, oe), oe, line, "str.eq argument must be str".as_ptr()) }
                 out_ty = ast.ty_bool()
-            } else if tok.str_eq_cstr(a.pool, msid, "as_ptr".as_ptr()) {
+            } else if (recv_ty == ast.ty_str() || ast.ty_is_ptr(a, recv_ty)) && tok.str_eq_cstr(a.pool, msid, "as_ptr".as_ptr()) {
+                if alen != 0 { ast.ast_err(mut a, line, "E0201".as_ptr(), "as_ptr expects 0 arguments".as_ptr()) }
                 out_ty = ast.ast_intern_ptr(mut a, ast.ty_u8(), false)
-            } else if tok.str_eq_cstr(a.pool, msid, "is_null".as_ptr()) {
+            } else if ast.ty_is_ptr(a, recv_ty) && tok.str_eq_cstr(a.pool, msid, "is_null".as_ptr()) {
+                if alen != 0 { ast.ast_err(mut a, line, "E0201".as_ptr(), "is_null expects 0 arguments".as_ptr()) }
                 out_ty = ast.ty_bool()
-            } else if tok.str_eq_cstr(a.pool, msid, "addr".as_ptr()) {
+            } else if ast.ty_is_ptr(a, recv_ty) && tok.str_eq_cstr(a.pool, msid, "addr".as_ptr()) {
+                if alen != 0 { ast.ast_err(mut a, line, "E0201".as_ptr(), "addr expects 0 arguments".as_ptr()) }
                 out_ty = ast.ty_u64()
-            } else if tok.str_eq_cstr(a.pool, msid, "as_const".as_ptr()) {
-                let elem = if ast.ty_is_ptr(a, recv_ty) { rt.ibuf_get(a.ty_elem, recv_ty) } else { ast.ty_u8() }
+            } else if ast.ty_is_ptr(a, recv_ty) && tok.str_eq_cstr(a.pool, msid, "as_const".as_ptr()) {
+                if alen != 0 { ast.ast_err(mut a, line, "E0201".as_ptr(), "as_const expects 0 arguments".as_ptr()) }
+                let elem = rt.ibuf_get(a.ty_elem, recv_ty)
                 out_ty = ast.ast_intern_ptr(mut a, elem, false)
-            } else if tok.str_eq_cstr(a.pool, msid, "offset".as_ptr()) {
+            } else if ast.ty_is_ptr(a, recv_ty) && tok.str_eq_cstr(a.pool, msid, "offset".as_ptr()) {
+                if alen != 1 || !ast.ty_is_int(rt.ibuf_get(a.ntype, rt.ibuf_get(a.list_items, astart + 1))) {
+                    ast.ast_err(mut a, line, "E0201".as_ptr(), "Ptr.offset expects 1 integer argument".as_ptr())
+                }
                 out_ty = recv_ty
-            } else if tok.str_eq_cstr(a.pool, msid, "read".as_ptr()) {
+            } else if ast.ty_is_ptr(a, recv_ty) && tok.str_eq_cstr(a.pool, msid, "read".as_ptr()) {
                 if s.cur_ffi == 0 {
                     ast.ast_err(mut a, line, "E0401".as_ptr(), "Ptr.read requires `with ffi`".as_ptr())
                 }
-                out_ty = if ast.ty_is_ptr(a, recv_ty) { rt.ibuf_get(a.ty_elem, recv_ty) } else { ast.ty_u8() }
-            } else if tok.str_eq_cstr(a.pool, msid, "write".as_ptr()) {
+                if alen != 1 || !ast.ty_is_int(rt.ibuf_get(a.ntype, rt.ibuf_get(a.list_items, astart + 1))) {
+                    ast.ast_err(mut a, line, "E0201".as_ptr(), "Ptr.read expects 1 integer argument".as_ptr())
+                }
+                out_ty = rt.ibuf_get(a.ty_elem, recv_ty)
+            } else if ast.ty_is_ptr(a, recv_ty) && tok.str_eq_cstr(a.pool, msid, "write".as_ptr()) {
                 if s.cur_ffi == 0 {
                     ast.ast_err(mut a, line, "E0401".as_ptr(), "MutPtr.write requires `with ffi`".as_ptr())
                 }
                 if !ast.ty_is_mut_ptr(a, recv_ty) {
                     ast.ast_err(mut a, line, "E0204".as_ptr(), "cannot call .write() on immutable Ptr<T>".as_ptr())
+                }
+                if alen != 2 {
+                    ast.ast_err(mut a, line, "E0201".as_ptr(), "MutPtr.write expects 2 arguments".as_ptr())
+                } else {
+                    let ie = rt.ibuf_get(a.list_items, astart + 1)
+                    let ve = rt.ibuf_get(a.list_items, astart + 3)
+                    if !ast.ty_is_int(rt.ibuf_get(a.ntype, ie)) { ast.ast_err(mut a, line, "E0201".as_ptr(), "MutPtr.write offset must be integer".as_ptr()) }
+                    sema_expect_ty(mut a, s, rt.ibuf_get(a.ty_elem, recv_ty), rt.ibuf_get(a.ntype, ve), ve, line, "mismatched MutPtr.write value type".as_ptr())
                 }
                 out_ty = ast.ty_void()
             } else if ast.ty_is_struct(a, recv_ty) || ast.ty_is_enum(a, recv_ty) {
@@ -696,7 +1022,6 @@ fn sema_node(mut a: ast.Ast, mut s: Sema, nid: i64) -> i64 with ffi {
                 let mfn_sid = sema_concat_method(mut a, type_sid, msid)
                 let fid = ast.ast_find_fn(a, mfn_sid)
                 if fid >= 0 {
-                    // Rewrite nk_method_call -> nk_call with `recv` prepended as arg 0
                     var new_args = rt.ibuf_new((alen + 1) * 2)
                     let pstart = rt.ibuf_get(a.fn_pstart, fid)
                     let p0_mut = if rt.ibuf_get(a.fn_plen, fid) > 0 { rt.ibuf_get(a.param_items, pstart + 2) } else { 0 }
@@ -715,6 +1040,7 @@ fn sema_node(mut a: ast.Ast, mut s: Sema, nid: i64) -> i64 with ffi {
                     rt.ibuf_set(mut a.nb, nid, nstart)
                     rt.ibuf_set(mut a.nc, nid, alen + 1)
                     rt.ibuf_set(mut a.nd, nid, ast.ck_fn())
+                    check_call_args(mut a, s, pstart, rt.ibuf_get(a.fn_plen, fid), nstart, alen + 1, line)
                     out_ty = rt.ibuf_get(a.fn_ret, fid)
                 } else {
                     ast.ast_err(mut a, line, "E0207".as_ptr(), "unknown method call".as_ptr())
@@ -743,44 +1069,102 @@ fn sema_node(mut a: ast.Ast, mut s: Sema, nid: i64) -> i64 with ffi {
         }
         sema_pop_scope(mut s)
     } else if k == ast.nk_if() {
-        let _ = sema_node(mut a, mut s, rt.ibuf_get(a.na, nid))
-        let tt = sema_node(mut a, mut s, rt.ibuf_get(a.nb, nid))
+        let cond = rt.ibuf_get(a.na, nid)
+        let cond_ty = sema_node(mut a, mut s, cond)
+        sema_expect_ty(mut a, s, ast.ty_bool(), cond_ty, cond, line, "if condition must be bool".as_ptr())
+        let then_nid = rt.ibuf_get(a.nb, nid)
+        let tt = sema_node(mut a, mut s, then_nid)
         let en = rt.ibuf_get(a.nc, nid)
         if en >= 0 {
-            let _ = sema_node(mut a, mut s, en)
-            out_ty = tt
+            let et = sema_node(mut a, mut s, en)
+            if tt != ast.ty_void() && et != ast.ty_void() {
+                if sema_types_compat(a, s, et, tt, then_nid) {
+                    out_ty = if expr_is_int_lit(a, then_nid) || expr_is_float_lit(a, then_nid) { et } else { tt }
+                } else if sema_types_compat(a, s, tt, et, en) {
+                    out_ty = tt
+                } else {
+                    ast.ast_err(mut a, line, "E0201".as_ptr(), "mismatched types in if/else branches".as_ptr())
+                    out_ty = tt
+                }
+            } else if tt == ast.ty_void() && stmt_diverges(a, then_nid) {
+                out_ty = et
+            } else if et == ast.ty_void() && stmt_diverges(a, en) {
+                out_ty = tt
+            } else {
+                out_ty = ast.ty_void()
+            }
         } else {
             out_ty = ast.ty_void()
         }
     } else if k == ast.nk_let() {
         let name = rt.ibuf_get(a.na, nid)
         let ann_ty = rt.ibuf_get(a.nb, nid)
-        let init_ty = sema_node(mut a, mut s, rt.ibuf_get(a.nc, nid))
+        let init_nid = rt.ibuf_get(a.nc, nid)
+        let init_ty = sema_node(mut a, mut s, init_nid)
         let is_var = rt.ibuf_get(a.nd, nid)
+        if init_ty == ast.ty_void() {
+            ast.ast_err(mut a, line, "E0201".as_ptr(), "cannot bind void expression".as_ptr())
+        } else if ann_ty != ast.ty_unknown() {
+            sema_expect_ty(mut a, s, ann_ty, init_ty, init_nid, line, "type mismatch in variable declaration".as_ptr())
+            if ast.ty_is_enum(a, ann_ty) && init_nid >= 0 && rt.ibuf_get(a.nk, init_nid) == ast.nk_enum_val() {
+                let ann_en_id = rt.ibuf_get(a.ty_elem, ann_ty)
+                let cur_en_id = rt.ibuf_get(a.nd, init_nid)
+                if cur_en_id >= 0 && cur_en_id < a.en_name.len && ann_en_id >= 0 && ann_en_id < a.en_name.len
+                    && rt.ibuf_get(a.en_tparam_len, cur_en_id) > 0
+                    && enum_name_matches_mono(a, rt.ibuf_get(a.en_name, cur_en_id), rt.ibuf_get(a.en_name, ann_en_id)) {
+                    rt.ibuf_set(mut a.nd, init_nid, ann_en_id)
+                    rt.ibuf_set(mut a.ntype, init_nid, ann_ty)
+                    let vidx = ast.ast_find_enum_variant(a, ann_en_id, rt.ibuf_get(a.nb, init_nid))
+                    let payload = rt.ibuf_get(a.nc, init_nid)
+                    if payload >= 0 && vidx >= 0 {
+                        let pty_exp = ast.ast_enum_var_payload_ty(a, ann_en_id, vidx)
+                        if pty_exp >= 0 { sema_expect_ty(mut a, s, pty_exp, rt.ibuf_get(a.ntype, payload), payload, line, "mismatched enum payload type".as_ptr()) }
+                    }
+                }
+            }
+        }
         let eff_ty = if ann_ty != ast.ty_unknown() { ann_ty } else { init_ty }
         rt.ibuf_set(mut a.nb, nid, eff_ty)
         sema_add_local(mut s, name, eff_ty, is_var)
         out_ty = ast.ty_void()
     } else if k == ast.nk_assign() {
         let target = rt.ibuf_get(a.na, nid)
-        let _ = sema_node(mut a, mut s, target)
-        let _ = sema_node(mut a, mut s, rt.ibuf_get(a.nb, nid))
+        let rhs_nid = rt.ibuf_get(a.nb, nid)
+        let aop = rt.ibuf_get(a.nc, nid)
+        let lhs_ty = sema_node(mut a, mut s, target)
+        let rhs_ty = sema_node(mut a, mut s, rhs_nid)
+        sema_expect_ty(mut a, s, lhs_ty, rhs_ty, rhs_nid, line, "type mismatch in assignment".as_ptr())
+        if aop != ast.aop_eq() && !(ast.ty_is_int(lhs_ty) || ast.ty_is_float(lhs_ty) || (aop == ast.aop_add_eq() && lhs_ty == ast.ty_str())) {
+            ast.ast_err(mut a, line, "E0201".as_ptr(), "invalid compound assignment target type".as_ptr())
+        }
         check_assign_target_mut(mut a, s, target, line)
         out_ty = ast.ty_void()
     } else if k == ast.nk_return() {
         let val = rt.ibuf_get(a.na, nid)
         if val >= 0 {
-            let _ = sema_node(mut a, mut s, val)
+            let vty = sema_node(mut a, mut s, val)
+            if s.cur_ret == ast.ty_void() {
+                ast.ast_err(mut a, line, "E0201".as_ptr(), "cannot return value from void function".as_ptr())
+            } else {
+                sema_expect_ty(mut a, s, s.cur_ret, vty, val, line, "mismatched return type".as_ptr())
+            }
+        } else if s.cur_ret != ast.ty_void() {
+            ast.ast_err(mut a, line, "E0201".as_ptr(), "missing return value".as_ptr())
         }
         out_ty = ast.ty_void()
     } else if k == ast.nk_while() {
-        let _ = sema_node(mut a, mut s, rt.ibuf_get(a.na, nid))
+        let cond = rt.ibuf_get(a.na, nid)
+        let cty = sema_node(mut a, mut s, cond)
+        sema_expect_ty(mut a, s, ast.ty_bool(), cty, cond, line, "while condition must be bool".as_ptr())
         let _ = sema_node(mut a, mut s, rt.ibuf_get(a.nb, nid))
         out_ty = ast.ty_void()
     } else if k == ast.nk_for() || k == ast.nk_par_for() {
         let vname = rt.ibuf_get(a.na, nid)
-        let _ = sema_node(mut a, mut s, rt.ibuf_get(a.nb, nid))
-        let _ = sema_node(mut a, mut s, rt.ibuf_get(a.nc, nid))
+        let lo_ty = sema_node(mut a, mut s, rt.ibuf_get(a.nb, nid))
+        let hi_ty = sema_node(mut a, mut s, rt.ibuf_get(a.nc, nid))
+        if !ast.ty_is_int(lo_ty) || !ast.ty_is_int(hi_ty) {
+            ast.ast_err(mut a, line, "E0201".as_ptr(), "for range bounds must be integer".as_ptr())
+        }
         sema_push_scope(mut s)
         sema_add_local(mut s, vname, ast.ty_i64(), 0)
         let _ = sema_node(mut a, mut s, rt.ibuf_get(a.nd, nid))
@@ -800,21 +1184,24 @@ fn sema_check_from(mut a: ast.Ast, fn_start: i64, cn_start: i64) with ffi {
 
     var s = sema_new()
 
-    // Check const initializers
     var ci = cn_start
     while ci < a.cn_name.len {
         s.cur_mod = rt.ibuf_get(a.cn_mod, ci)
         a.cur_diag_mod = s.cur_mod
         s.cur_prefix = rt.ibuf_get(a.mod_prefix, s.cur_mod)
         s.cur_ffi = 0
-        let expr_ty = sema_node(mut a, mut s, rt.ibuf_get(a.cn_expr, ci))
-        if rt.ibuf_get(a.cn_ty, ci) == ast.ty_unknown() {
+        s.cur_trusted_rt = 0
+        let cn_expr = rt.ibuf_get(a.cn_expr, ci)
+        let expr_ty = sema_node(mut a, mut s, cn_expr)
+        let cty = rt.ibuf_get(a.cn_ty, ci)
+        if cty == ast.ty_unknown() {
             rt.ibuf_set(mut a.cn_ty, ci, expr_ty)
+        } else {
+            sema_expect_ty(mut a, s, cty, expr_ty, cn_expr, rt.ibuf_get(a.nline, cn_expr), "mismatched const initializer type".as_ptr())
         }
         ci = ci + 1
     }
 
-    // Check all non-template functions
     var fi = fn_start
     while fi < a.fn_name.len {
         if rt.ibuf_get(a.fn_tparam_len, fi) > 0 {
@@ -829,7 +1216,8 @@ fn sema_check_from(mut a: ast.Ast, fn_start: i64, cn_start: i64) with ffi {
         s.cur_mod = rt.ibuf_get(a.fn_mod, fi)
         a.cur_diag_mod = s.cur_mod
         s.cur_prefix = rt.ibuf_get(a.mod_prefix, s.cur_mod)
-        s.cur_ffi = if rt.ibuf_get(a.fn_ffi, fi) != 0 || rt.ibuf_get(a.fn_trusted_rt, fi) != 0 { 1 } else { 0 }
+        s.cur_trusted_rt = if rt.ibuf_get(a.fn_trusted_rt, fi) != 0 { 1 } else { 0 }
+        s.cur_ffi = if rt.ibuf_get(a.fn_ffi, fi) != 0 || s.cur_trusted_rt != 0 { 1 } else { 0 }
         s.cur_ret = rt.ibuf_get(a.fn_ret, fi)
 
         let pstart = rt.ibuf_get(a.fn_pstart, fi)
@@ -846,7 +1234,9 @@ fn sema_check_from(mut a: ast.Ast, fn_start: i64, cn_start: i64) with ffi {
         let req_len = rt.ibuf_get(a.fn_req_len, fi)
         var ri: i64 = 0
         while ri < req_len {
-            let _ = sema_node(mut a, mut s, rt.ibuf_get(a.req_exprs, req_start + ri))
+            let req_e = rt.ibuf_get(a.req_exprs, req_start + ri)
+            let req_ty = sema_node(mut a, mut s, req_e)
+            sema_expect_ty(mut a, s, ast.ty_bool(), req_ty, req_e, rt.ibuf_get(a.nline, req_e), "requires clause must be bool".as_ptr())
             ri = ri + 1
         }
         let ens_start = rt.ibuf_get(a.fn_ens_start, fi)
@@ -858,13 +1248,23 @@ fn sema_check_from(mut a: ast.Ast, fn_start: i64, cn_start: i64) with ffi {
             sema_add_local(mut s, res_sid, cr, 0)
             var ei: i64 = 0
             while ei < ens_len {
-                let _ = sema_node(mut a, mut s, rt.ibuf_get(a.ens_exprs, ens_start + ei))
+                let ens_e = rt.ibuf_get(a.ens_exprs, ens_start + ei)
+                let ens_ty = sema_node(mut a, mut s, ens_e)
+                sema_expect_ty(mut a, s, ast.ty_bool(), ens_ty, ens_e, rt.ibuf_get(a.nline, ens_e), "ensures clause must be bool".as_ptr())
                 ei = ei + 1
             }
             sema_pop_scope(mut s)
         }
         let body = rt.ibuf_get(a.fn_body, fi)
         let _ = sema_node(mut a, mut s, body)
+        if s.cur_ret != ast.ty_void() && body >= 0 && rt.ibuf_get(a.nk, body) == ast.nk_block() {
+            let tail = rt.ibuf_get(a.nc, body)
+            if tail >= 0 {
+                let tty = rt.ibuf_get(a.ntype, tail)
+                let tline = rt.ibuf_get(a.nline, tail)
+                sema_expect_ty(mut a, s, s.cur_ret, tty, tail, tline, "mismatched return type".as_ptr())
+            }
+        }
         fi = fi + 1
     }
 

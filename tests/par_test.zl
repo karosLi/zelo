@@ -1,5 +1,3 @@
-// tests/par_test.zl — Multicore work-stealing `par for` via dispatch_apply_f
-// Run: ./build/zeloc test tests/par_test.zl
 
 @trusted_rt
 fn write_slot(p: MutPtr<i64>, i: i64, v: i64) {
@@ -7,7 +5,6 @@ fn write_slot(p: MutPtr<i64>, i: i64, v: i64) {
 }
 
 fn test_par_for_small_and_large() {
-    // Below threshold (< 2048) runs sequential fallback cleanly
     var sum_small_box = Vec<i64>::zeroed(1)
     let sum_small_p = sum_small_box.as_mut_ptr()
     par for i in 0..500 {
@@ -17,7 +14,6 @@ fn test_par_for_small_and_large() {
     for i in 0..500 { exp_small = exp_small + i }
     assert(sum_small_box[0] == exp_small)
 
-    // Large parallel atomic reduction
     var sum_big_box = Vec<i64>::zeroed(1)
     let sum_big_p = sum_big_box.as_mut_ptr()
     let m: i64 = 200000
@@ -28,7 +24,6 @@ fn test_par_for_small_and_large() {
     for i in 0..m { exp_big = exp_big + (i & 63) + 1 }
     assert(sum_big_box[0] == exp_big)
 
-    // Large parallel write into disjoint slice slots (zero locks needed)
     let n: i64 = 100000
     var arr = Vec<i64>::zeroed(n)
     let p = arr.as_mut_ptr()

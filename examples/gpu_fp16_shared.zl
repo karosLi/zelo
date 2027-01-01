@@ -1,14 +1,8 @@
-// examples/gpu_fp16_shared.zl
-// Showcases Zelo v0.4 Direction B on Apple Silicon Metal 4:
-//   1. First-class `f16` type (`Vec<f16>`) + M5 Pro Metal 4 Neural Accelerator `gpu_matmul_f16` (12.8+ TFLOP/s!)
-//   2. User-programmable on-chip `shared tile: [i64; 18, 18]` + `gpu_local_r/c()` + `gpu_barrier()`
-//      implementing a custom 2D 5-point stencil in threadgroup SRAM!
 
 fn main() -> i64 with io, env, clock {
     let n: i64 = if arg_count() > 1 { arg_i64(1) } else { 1024 }
     let elems = n * n
 
-    // Part 1: FP16 x FP16 -> FP32 Tensor-class GEMM on Apple M5 Pro Metal 4 Neural Accelerator
     var a = Vec<f16>::zeroed(elems)
     var b = Vec<f16>::zeroed(elems)
     var c = Vec<f32>::zeroed(elems)
@@ -28,7 +22,6 @@ fn main() -> i64 with io, env, clock {
         c[i] as i64
     }
 
-    // Part 2: User-written 2D shared-memory tiled 5-point Gaussian blur (`18x18` halo tile in SRAM!)
     let g: i64 = 128
     let g_elems = g * g
     var src = Vec<i64>::zeroed(g_elems)

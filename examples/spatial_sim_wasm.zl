@@ -1,15 +1,3 @@
-// examples/spatial_sim_wasm.zl — 100,000-Unit Real-Time Spatial Simulation (Direct Wasm32).
-// Compile: ./build/zeloc build --target wasm32 examples/spatial_sim_wasm.zl -o /tmp/zelo_spatial_sim.wasm
-// Arena layout inside 8 MiB linear memory (128 Wasm pages):
-//   0x008000 (32768):   stats[8] (i32: n, tick, best_idx, best_d2, visited_cells, scanned_units, checksum, mode)
-//   0x010000 (65536):   512x512 RGBA framebuffer (1 MiB)
-//   0x110000 (1114112): pos_x[100000] (Q16.8: 0..131071)
-//   0x180000 (1572864): pos_y[100000] (Q16.8: 0..131071)
-//   0x1F0000 (2031616): vel_x[100000]
-//   0x260000 (2490368): vel_y[100000]
-//   0x2D0000 (2949120): team[100000] (u8: 0=Cyan, 1=Amber)
-//   0x300000 (3145728): grid_head[8192] (64x64 cells x 2 teams)
-//   0x310000 (3211264): grid_next[100000] (intrusive O(1) linked list)
 
 fn stats_base() -> i32 { 32768 }
 fn fb_base() -> i32 { 65536 }
@@ -92,8 +80,8 @@ fn sim_init(n_in: i32, seed_in: i32) -> i32 with ffi {
         rng = xorshift32(rng)
         let r4 = (rng & 255) - 128
 
-        let base_x = if t == 0 { 160 } else { 352 }
-        let base_y = if t == 0 { 256 } else { 256 }
+        let base_x: i32 = if t == 0 { 160 } else { 352 }
+        let base_y: i32 = if t == 0 { 256 } else { 256 }
         let ox = ((r1 * 220) >> 15) - 110
         let oy = ((r2 * 280) >> 15) - 140
         var x = (base_x + ox) << 8
@@ -105,7 +93,7 @@ fn sim_init(n_in: i32, seed_in: i32) -> i32 with ffi {
 
         px.write(i as i64, x)
         py.write(i as i64, y)
-        let swirl = if t == 0 { 1 } else { -1 }
+        let swirl: i32 = if t == 0 { 1 } else { -1 }
         vx.write(i as i64, ((0 - oy) * swirl) + r3)
         vy.write(i as i64, (ox * swirl) + r4)
         tm.write(i as i64, t as u8)
@@ -139,7 +127,7 @@ fn sim_step(cursor_x: i32, cursor_y: i32, mode: i32) -> i32 with ffi {
 
     let cx_q = cursor_x << 8
     let cy_q = cursor_y << 8
-    let center = 256 << 8
+    let center: i32 = 256 << 8
     var chk: i32 = 0
 
     var i: i32 = 0
@@ -150,7 +138,6 @@ fn sim_step(cursor_x: i32, cursor_y: i32, mode: i32) -> i32 with ffi {
         var dvy = vy.read(i as i64)
         let t = (tm.read(i as i64) as i32) & 1
 
-        // Gentle orbital centering around canvas midpoint
         let rx = center - x
         let ry = center - y
         dvx = dvx + (rx >> 12)
@@ -163,7 +150,6 @@ fn sim_step(cursor_x: i32, cursor_y: i32, mode: i32) -> i32 with ffi {
             dvy = dvy - (rx >> 11)
         }
 
-        // Interactive cursor modes: 1 = vortex attractor, 2 = shockwave blast
         if mode == 1 || mode == 2 {
             let mdx = (cx_q - x) >> 8
             let mdy = (cy_q - y) >> 8
@@ -179,7 +165,6 @@ fn sim_step(cursor_x: i32, cursor_y: i32, mode: i32) -> i32 with ffi {
             }
         }
 
-        // Soft damping (31/32) and velocity clamp
         dvx = dvx - (dvx >> 5)
         dvy = dvy - (dvy >> 5)
         if dvx > 640 { dvx = 640 }
@@ -261,9 +246,8 @@ fn sim_query_nearest(qx: i32, qy: i32, enemy_team: i32) -> i32 with ffi {
 
     var r: i32 = 0
     while r <= 63 {
-        // Exact lower-bound pruning on Chebyshev ring r
         if st.read(2) >= 0 && r > 0 {
-            var min_d = 2147483647
+            var min_d: i32 = 2147483647
             if cx - r >= 0 {
                 let hi = ((cx - r + 1) << 3) - 1
                 let d = if qx > hi { qx - hi } else { 0 }
@@ -336,8 +320,8 @@ fn draw_line(fb: MutPtr<i32>, x0_in: i32, y0_in: i32, x1: i32, y1: i32, color: i
     var dy = y1 - y0
     if dx < 0 { dx = 0 - dx }
     if dy < 0 { dy = 0 - dy }
-    let sx = if x0 < x1 { 1 } else { -1 }
-    let sy = if y0 < y1 { 1 } else { -1 }
+    let sx: i32 = if x0 < x1 { 1 } else { -1 }
+    let sy: i32 = if y0 < y1 { 1 } else { -1 }
     var err = dx - dy
     var steps: i32 = 0
     while steps < 768 {
@@ -360,7 +344,6 @@ fn sim_render(qx: i32, qy: i32, hit_idx: i32) -> i32 with ffi {
     let py = Ptr<i32>::from_addr(py_base() as i64)
     let tm = Ptr<u8>::from_addr(team_base() as i64)
 
-    // Fast phosphor trail fade (3/4 decay + dark navy floor)
     var p: i32 = 0
     while p < 262144 {
         let c = fb.read(p as i64)
@@ -372,7 +355,6 @@ fn sim_render(qx: i32, qy: i32, hit_idx: i32) -> i32 with ffi {
         p = p + 1
     }
 
-    // Additive-style unit splat
     var i: i32 = 0
     while i < n {
         let sx = px.read(i as i64) >> 8
@@ -401,7 +383,6 @@ fn sim_render(qx: i32, qy: i32, hit_idx: i32) -> i32 with ffi {
         i = i + 1
     }
 
-    // Draw target-lock laser & reticle to exact nearest unit
     if hit_idx >= 0 && hit_idx < n {
         let hx = px.read(hit_idx as i64) >> 8
         let hy = py.read(hit_idx as i64) >> 8

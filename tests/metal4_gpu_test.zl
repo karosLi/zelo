@@ -1,5 +1,3 @@
-// tests/metal4_gpu_test.zl — macOS Apple Silicon Metal 4 GPU Integration Test.
-// Automatically skipped on Linux by `zeloc test`.
 
 use std.metal
 

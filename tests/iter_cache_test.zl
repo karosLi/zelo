@@ -1,4 +1,3 @@
-// Iteration Engine, Large-Struct Const-Ptr ABI, RAII, and Octagon Verification Tests
 
 struct Big8 {
     a: i64,
@@ -39,7 +38,6 @@ fn sum_big32(s: Big32) -> i64 {
 fn mutate_and_read(mut dst: Big8, snap: Big8) -> i64 {
     dst.a = 999
     dst.h = 888
-    // `snap` must preserve the caller's value before mutation!
 
     snap.a + snap.h + dst.a + dst.h
 }
@@ -54,7 +52,6 @@ fn make_big8(base: i64) -> Big8 {
 fn test_large_struct_const_ptr_and_rvalue() {
     let s8 = make_big8(10)
     assert(sum_big8(s8) == 116)
-    // Rvalue struct literal / return value passed to const-ptr param
 
     assert(sum_big8(make_big8(0)) == 36)
     assert(sum_big8(Big8 { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8 }) == 36)
@@ -72,7 +69,6 @@ fn test_large_struct_const_ptr_and_rvalue() {
         var x = make_big8(0) // a=1, h=8
 
         let r = mutate_and_read(mut x, x)
-        // snap.a(1) + snap.h(8) + dst.a(999) + dst.h(888) = 1896
 
         assert(r == 1896)
         assert(x.a == 999)

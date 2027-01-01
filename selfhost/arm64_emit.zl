@@ -2,33 +2,22 @@ use std.rt as rt
 use ./tok as tok
 use ./ast as ast
 
-// Pure-Zelo Zero-LLVM Direct ARM64 Machine-Code Emitter + Apple Silicon MAP_JIT Runner.
-// Strictly inside the `no-c-runtime` subset (no Vec/Map/Slice/f-str/for).
-// Returns -999999 sentinel when a program uses features outside the fast scalar/ptr/str subset
-// so `--backend auto` falls back seamlessly to LLVMOrcLLJIT.
 
 struct A64Emit {
     code: RtByteBuf,
-    // Per-function entry byte offsets inside `code`
     fn_off: RtI64Buf,
-    // Branch/BL relocations: (patch_byte_off, target_fn_idx)
     bl_off: RtI64Buf,
     bl_fn: RtI64Buf,
-    // Local variable slots (byte offset downward from x29)
     loc_name: RtI64Buf,
     loc_off: RtI64Buf,
     loc_depth: RtI64Buf,
     next_off: i64,
     depth: i64,
-    // Loop stacks (each entry is a dynamic RtI64Buf address stored as i64)
     loop_break: RtI64Buf,
     loop_cont: RtI64Buf,
-    // Return epilogue patch offsets for current function
     ret_patches: RtI64Buf,
-    // Owned string literal buffers (Zelo header { magic, len, bytes\0 })
     str_ptrs: RtI64Buf,
     str_sids: RtI64Buf,
-    // Builtin callback addresses resolved via rt.jit_dlsym
     fn_print_i64: u64,
     fn_println_i64: u64,
     fn_print_str: u64,
@@ -123,7 +112,6 @@ fn a64_node_ok(a: ast.Ast, nid: i64) -> bool with ffi {
     if k == ast.nk_call() {
         if fc > 8 { return false }
         if fd == ast.ck_str_len() {
-            // handled directly via rt.jit_str_len
         } else if fd == ast.ck_fn() {
             if fa < 0 || fa >= a.fn_name.len { return false }
             if rt.ibuf_get(a.fn_tparam_len, fa) != 0 { return false }
@@ -187,7 +175,6 @@ fn a64_emit_imm64(mut e: A64Emit, rd: i64, val: i64) with ffi {
     let w1 = ((uv >> (16 as u64)) & (65535 as u64)) as i64
     let w2 = ((uv >> (32 as u64)) & (65535 as u64)) as i64
     let w3 = ((uv >> (48 as u64)) & (65535 as u64)) as i64
-    // movz xD, #w0
     a64_emit_u32(mut e, 3531603968 | (w0 << 5) | rd)
     if w1 != 0 { a64_emit_u32(mut e, 4070572032 | (w1 << 5) | rd) }
     if w2 != 0 { a64_emit_u32(mut e, 4072669184 | (w2 << 5) | rd) }
@@ -195,13 +182,11 @@ fn a64_emit_imm64(mut e: A64Emit, rd: i64, val: i64) with ffi {
 }
 
 fn a64_emit_push_x0(mut e: A64Emit) with ffi {
-    // sub sp, sp, #16 ; str x0, [sp]
     a64_emit_u32(mut e, 3506455551)
     a64_emit_u32(mut e, 4177527776)
 }
 
 fn a64_emit_pop_reg(mut e: A64Emit, rd: i64) with ffi {
-    // ldr xD, [sp] ; add sp, sp, #16
     a64_emit_u32(mut e, 4181722080 | rd)
     a64_emit_u32(mut e, 2432713727)
 }
@@ -226,28 +211,22 @@ fn a64_emit_sub_imm(mut e: A64Emit, rd: i64, rn: i64, imm: i64) with ffi {
 
 fn a64_emit_load_slot(mut e: A64Emit, rd: i64, off: i64) with ffi {
     if off <= 255 {
-        // ldur xD, [x29, #-off]
         let imm9 = (0 - off) & 511
         a64_emit_u32(mut e, 4164944800 | (imm9 << 12) | rd)
     } else {
         a64_emit_imm64(mut e, 16, off)
-        // sub x16, x29, x16
         a64_emit_u32(mut e, 3406824368)
-        // ldr xD, [x16]
         a64_emit_u32(mut e, 4181721600 | rd)
     }
 }
 
 fn a64_emit_store_slot(mut e: A64Emit, rs: i64, off: i64) with ffi {
     if off <= 255 {
-        // stur xS, [x29, #-off]
         let imm9 = (0 - off) & 511
         a64_emit_u32(mut e, 4160750496 | (imm9 << 12) | rs)
     } else {
         a64_emit_imm64(mut e, 16, off)
-        // sub x16, x29, x16
         a64_emit_u32(mut e, 3406824368)
-        // str xS, [x16]
         a64_emit_u32(mut e, 4177527296 | rs)
     }
 }
@@ -286,7 +265,6 @@ fn a64_patch_cbnz_x0(mut e: A64Emit, at_off: i64, target_off: i64) with ffi {
 }
 
 fn a64_emit_cset_x0(mut e: A64Emit, cond: i64) with ffi {
-    // csinc x0, xzr, xzr, invert(cond)
     let inv = cond ^ 1
     a64_emit_u32(mut e, 2594113504 | (inv << 12))
 }
@@ -349,7 +327,6 @@ fn a64_intern_str(mut e: A64Emit, a: ast.Ast, sid: i64) -> i64 with ffi {
 
 fn a64_emit_call_abs(mut e: A64Emit, addr: u64) with ffi {
     a64_emit_imm64(mut e, 16, addr as i64)
-    // blr x16
     a64_emit_u32(mut e, 3594453504)
 }
 
@@ -382,17 +359,13 @@ fn a64_emit_expr(mut e: A64Emit, a: ast.Ast, nid: i64) with ffi {
         a64_emit_expr(mut e, a, rt.ibuf_get(a.na, nid))
         let tgt = rt.ibuf_get(a.nb, nid)
         if tgt == ast.ty_bool() {
-            // cmp x0, #0 ; cset x0, ne
             a64_emit_u32(mut e, 4043309087)
             a64_emit_cset_x0(mut e, 1)
         } else if tgt == ast.ty_u8() {
-            // and x0, x0, #0xff
             a64_emit_u32(mut e, 2453675008)
         } else if tgt == ast.ty_i32() {
-            // sxtw x0, w0
             a64_emit_u32(mut e, 2470468608)
         } else if tgt == ast.ty_u32() {
-            // mov w0, w0 (zero-extends to x0)
             a64_emit_u32(mut e, 704644064)
         }
         return
@@ -401,14 +374,11 @@ fn a64_emit_expr(mut e: A64Emit, a: ast.Ast, nid: i64) with ffi {
         let op = rt.ibuf_get(a.na, nid)
         a64_emit_expr(mut e, a, rt.ibuf_get(a.nb, nid))
         if op == ast.uop_neg() {
-            // sub x0, xzr, x0
             a64_emit_u32(mut e, 3405775840)
         } else if op == ast.uop_not() {
-            // cmp x0, #0 ; cset x0, eq
             a64_emit_u32(mut e, 4043309087)
             a64_emit_cset_x0(mut e, 0)
         } else if op == ast.uop_bitnot() {
-            // orn x0, xzr, x0
             a64_emit_u32(mut e, 2854224864)
         }
         return
@@ -444,7 +414,6 @@ fn a64_emit_expr(mut e: A64Emit, a: ast.Ast, nid: i64) with ffi {
         a64_emit_expr(mut e, a, lhs)
         a64_emit_push_x0(mut e)
         a64_emit_expr(mut e, a, rhs)
-        // mov x2, x0 ; pop x1
         a64_emit_u32(mut e, 2852127714)
         a64_emit_pop_reg(mut e, 1)
         let is_uns = ast.ty_is_unsigned(rt.ibuf_get(a.ntype, lhs))
@@ -470,7 +439,6 @@ fn a64_emit_expr(mut e: A64Emit, a: ast.Ast, nid: i64) with ffi {
         } else if op == ast.bop_shr() {
             a64_emit_u32(mut e, if is_uns { 2596414496 } else { 2596415520 }) // lsrv/asrv x0, x1, x2
         } else {
-            // cmp x1, x2
             a64_emit_u32(mut e, 3942776895)
             var cond: i64 = 0
             if op == ast.bop_eq() { cond = 0 }
@@ -530,13 +498,11 @@ fn a64_emit_expr(mut e: A64Emit, a: ast.Ast, nid: i64) with ffi {
             i = i - 1
         }
         if rt.ibuf_get(a.nd, nid) == ast.ck_str_len() {
-            // Zelo string literal header stores exact byte length at [x0, #-8]
             a64_emit_u32(mut e, 4167008256) // ldur x0, [x0, #-8]
             return
         }
         let bi = a64_is_builtin_cstr(a, rt.ibuf_get(a.fn_name, fi))
         if bi == 1 || bi == 2 {
-            // Convert signed i64 in x0 to decimal on stack (32B aligned), call write(1, ptr, len)
             a64_emit_u32(mut e, 2852127713) // mov x1, x0
             a64_emit_u32(mut e, 3506471935) // sub sp, sp, #32
             a64_emit_u32(mut e, 2432730082) // add x2, sp, #32
@@ -571,7 +537,6 @@ fn a64_emit_expr(mut e: A64Emit, a: ast.Ast, nid: i64) with ffi {
             a64_emit_u32(mut e, 956301383)  // strb w7, [x2]
             let after_minus = e.code.len
             a64_patch_u32(mut e, p_done_neg, 3019898884 | ((((after_minus - p_done_neg) >> 2) & 524287) << 5))
-            // x1 = x2 (buf ptr), x2 = (sp+32) - x2 (len), x0 = 1
             a64_emit_u32(mut e, 2432730083) // add x3, sp, #32
             a64_emit_u32(mut e, 2852258785) // mov x1, x2 (orr x1, xzr, x2)
             a64_emit_u32(mut e, 3405906018) // sub x2, x3, x2
@@ -795,7 +760,6 @@ fn a64_compile_module(mut e: A64Emit, a: ast.Ast) -> bool with ffi {
         let body = rt.ibuf_get(a.fn_body, fi)
         let n_slots = plen + a64_count_locals(a, body) + 4
         let frame_bytes = ((n_slots * 8) + 15) & (-16)
-        // stp x29, x30, [sp, #-16]! ; mov x29, sp ; sub sp, sp, #frame_bytes
         a64_emit_u32(mut e, 2847898621)
         a64_emit_u32(mut e, 2432697341)
         a64_emit_sub_sp(mut e, frame_bytes)
@@ -816,7 +780,6 @@ fn a64_compile_module(mut e: A64Emit, a: ast.Ast) -> bool with ffi {
             a64_patch_b(mut e, rt.ibuf_get(e.ret_patches, ri), epi_off)
             ri = ri + 1
         }
-        // mov sp, x29 ; ldp x29, x30, [sp], #16 ; ret
         a64_emit_u32(mut e, 2432697279)
         a64_emit_u32(mut e, 2831252477)
         a64_emit_u32(mut e, 3596551104)
@@ -839,7 +802,6 @@ fn a64_compile_module(mut e: A64Emit, a: ast.Ast) -> bool with ffi {
 fn a64_new_emitter() -> A64Emit with ffi {
     let exit_addr = rt.jit_dlsym("exit".as_ptr())
     if exit_addr == (1 as u64) {
-        // Runtime-opaque anchor so globaldce/O3 never strips JIT callback symbols
         rt.jit_print_i64(0)
         rt.jit_println_i64(0)
         rt.jit_print_str("".as_ptr())

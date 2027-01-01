@@ -3,8 +3,6 @@ use ./tok as tok
 use ./ast as ast
 use ./ir_builder as irb
 
-// selfhost/ir_loop_match.zl — Pure AST pattern matchers for loop optimizations.
-// Strictly acyclic: depends only on `std.rt`, `tok`, and `ast` (never `ir_emit`).
 
 fn expr_is_pure_trapfree_scalar(a: ast.Ast, nid: i64, depth: i64) -> bool with ffi {
     if nid < 0 || nid >= a.nk.len || depth > 24 { return false }
@@ -349,7 +347,6 @@ fn emit_f64_escape_step_pair(
     let v_nzr = emit_v2f64_expr(mut e, a, rt.ibuf_get(a.nb, ws4), vnames, vals)
     rt.ibuf_free(mut vals)
 
-    // Monotone latch mask: inactive lanes can never re-activate, so store directly without select!
     rt.buf_push_str(mut e.body, "  store <2 x i64> ")
     irb.push_tval(mut e.body, v_nact)
     rt.buf_push_str(mut e.body, ", ptr ")
@@ -392,7 +389,6 @@ fn is_pure_f64_vec_expr(a: ast.Ast, nid: i64, vnames: RtI64Buf, depth: i64) -> b
     false
 }
 
-// Conservative AST reference check used for lexical last-use early Vec<T> drop.
 fn node_uses_var(a: ast.Ast, nid: i64, vsid: i64, depth: i64) -> bool with ffi {
     if nid < 0 || nid >= a.nk.len || vsid < 0 { return false }
     if depth > 64 { return true }

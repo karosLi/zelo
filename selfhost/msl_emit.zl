@@ -2,8 +2,6 @@ use std.rt as rt
 use ./tok as tok
 use ./ast as ast
 
-// Stage 2 Self-Hosting Pure-Zelo MSL Compute Kernel Emitter (`gpu for` 1D & 2D -> Metal Shading Language).
-// Strictly inside the closed Stage 0 `--no-c-runtime` subset.
 
 fn msl_emit_indent(mut dst: RtByteBuf, depth: i64) with ffi {
     var i: i64 = 0

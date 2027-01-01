@@ -1,7 +1,4 @@
-// std/csv.zl — 100% Pure-Zelo 64-Byte NEON RFC 4180 CSV Parser & Builder.
 use std.fs as fs
-// Uses @__zl_hw_cfg_scan64 (pmull64 quote parity mask) so commas and newlines
-// inside "quoted, \"fields\"" are ignored in hardware with zero per-cell malloc.
 
 struct CsvDoc {
     view: Slice<u8>,

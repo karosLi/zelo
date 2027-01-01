@@ -1,5 +1,3 @@
-// std/cfg_core.zl — Shared zero-copy byte, UTF-8, FNV-1a, IEEE-754, and hash helpers
-// for `std/toml.zl` and `std/yaml.zl` (zero C runtime, zero per-node malloc).
 
 @trusted_rt
 fn __cfg_u8(rp: Ptr<u8>, p: i64) -> i64 { (rp.read(p) as i64) & 255 }
@@ -171,8 +169,6 @@ fn __cfg_fast_dq_arr_64(rp: Ptr<u8>, vp: i64, le: i64, blk_start: i64, quote_mas
     -1
 }
 
-// --- Unified flat-node arena DOM (shared by `std/toml.zl` and `std/yaml.zl`) ---
-// Node kinds: 0=null, 1=bool, 2=int, 3=float, 4=str, 6=datetime(toml), 7=array, 8=table/map.
 
 struct CfgDom {
     rp: Ptr<u8>,

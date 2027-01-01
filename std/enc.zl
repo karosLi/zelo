@@ -1,6 +1,3 @@
-// ============================================================================
-// 7. Strict RFC 4648 Base64 Encode/Decode
-// ============================================================================
 
 @trusted_rt
 fn __zl_b64_dec_byte(c: i64) -> i64 {
@@ -105,8 +102,6 @@ fn __rt_base64_decode_slice(data: Slice<u8>) -> Vec<u8> {
     out
 }
 
-// Pure-Zelo Encoding Standard Library (externalized from zelo-syntax/src/stdlib.rs).
-// Dispatches Base64 encoding/decoding to the ARM64 NEON runtime helpers.
 
 fn std_enc__base64_encode(data: Slice<u8>) -> Vec<u8> {
     __rt_base64_encode_slice(data)

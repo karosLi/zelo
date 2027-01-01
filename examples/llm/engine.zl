@@ -1,6 +1,3 @@
-// examples/llm/engine.zl
-// Unified Pure-Zelo Apple Silicon Metal 4 LLM Inference Engine (GGUF v2/v3 + Safetensors).
-// Shared by `examples/llm/qwen_metal4.zl` (CLI) and `examples/llm/openai_server.zl` (HTTP/SSE).
 
 use ./safetensors as st
 use ./tokenizer as tok
@@ -9,7 +6,6 @@ use std.gguf
 use std.metal
 use std.str
 
-// --- GGUF Helpers (absorbed from examples/llm/gguf.zl) ---
 
 fn is_gguf_file(path: str) -> bool with fs.Read {
     if fs.file_size(path) < 24 { return false }
@@ -40,7 +36,6 @@ fn gguf_type_bit(t: i64) -> i64 {
     if t >= 0 && t < 62 { 1 << t } else { 0 }
 }
 
-// --- Shared GPU Preprocessing Kernels ---
 
 fn embed_lookup(mut dst: Vec<f32>, embed_f16: Vec<f16>, token_ids: Vec<i64>, seq_len: i64, d_model: i64) {
     gpu for (pos, c) in 0..seq_len, 0..d_model {
@@ -301,7 +296,6 @@ fn sample_token(logits: Vec<f32>, n: i64, temp_milli: i64, top_p_milli: i64, ste
     cand_id[0]
 }
 
-// --- Unified Engine State ---
 
 struct LlmEngine {
     is_gguf: bool,

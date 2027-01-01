@@ -1,10 +1,7 @@
 use std.rt as rt
 use ./tok as tok
 
-// Stage 2 Self-Hosting Compiler — SoA AST & Type Tables (v0.3.0).
-// Zero zelo_rt.c dependencies — uses only std.rt and tok.StrPool.
 
-// Primitive Type IDs (pre-registered as indices 0..11)
 fn ty_void() -> i64 { 0 }
 fn ty_bool() -> i64 { 1 }
 fn ty_u8() -> i64 { 2 }
@@ -19,7 +16,6 @@ fn ty_unknown() -> i64 { 10 }
 fn ty_f16() -> i64 { 11 }
 fn ty_first_dyn() -> i64 { 12 }
 
-// Type kinds
 fn tyk_prim() -> i64 { 0 }
 fn tyk_ptr() -> i64 { 11 }
 fn tyk_mut_ptr() -> i64 { 12 }
@@ -30,26 +26,22 @@ fn tyk_slice() -> i64 { 16 }
 fn tyk_map() -> i64 { 17 }
 fn tyk_type_param() -> i64 { 18 }
 
-// Capability bitmasks
 fn cap_ffi() -> i64 { 1 }
 fn cap_io() -> i64 { 2 }
 fn cap_fs() -> i64 { 4 }
 fn cap_net() -> i64 { 8 }
 
-// Proof bitmasks (stored in Ast.nproved)
 fn proof_div0() -> i64 { 1 }
 fn proof_nonneg() -> i64 { 2 }
 fn proof_bounds() -> i64 { 4 }
 fn proof_u31() -> i64 { 8 }
 fn proof_i32() -> i64 { 16 }
 
-// Match pattern kinds
 fn pat_wild() -> i64 { 0 }
 fn pat_int() -> i64 { 1 }
 fn pat_bool() -> i64 { 2 }
 fn pat_enum() -> i64 { 3 }
 
-// Node kinds: Statements
 fn nk_let() -> i64 { 1 }
 fn nk_assign() -> i64 { 2 }
 fn nk_return() -> i64 { 3 }
@@ -61,7 +53,6 @@ fn nk_expr_stmt() -> i64 { 8 }
 fn nk_become() -> i64 { 9 }
 fn nk_par_for() -> i64 { 10 }
 
-// Node kinds: Expressions
 fn nk_block() -> i64 { 20 }
 fn nk_if() -> i64 { 21 }
 fn nk_int() -> i64 { 22 }
@@ -88,12 +79,10 @@ fn nk_try() -> i64 { 42 }
 fn nk_shared() -> i64 { 43 }
 fn nk_handle() -> i64 { 44 }
 
-// Unary op codes
 fn uop_neg() -> i64 { 1 }
 fn uop_not() -> i64 { 2 }
 fn uop_bitnot() -> i64 { 3 }
 
-// Binary op codes
 fn bop_add() -> i64 { 1 }
 fn bop_sub() -> i64 { 2 }
 fn bop_mul() -> i64 { 3 }
@@ -113,7 +102,6 @@ fn bop_bitxor() -> i64 { 16 }
 fn bop_shl() -> i64 { 17 }
 fn bop_shr() -> i64 { 18 }
 
-// Ptr static ops
 fn pso_null() -> i64 { 1 }
 fn pso_from_addr() -> i64 { 2 }
 fn pso_cast() -> i64 { 3 }
@@ -125,14 +113,12 @@ fn pso_vec_zeroed() -> i64 { 8 }
 fn pso_map_new() -> i64 { 9 }
 fn pso_map_with_cap() -> i64 { 10 }
 
-// Assign ops
 fn aop_eq() -> i64 { 0 }
 fn aop_add_eq() -> i64 { 1 }
 fn aop_sub_eq() -> i64 { 2 }
 fn aop_mul_eq() -> i64 { 3 }
 fn aop_div_eq() -> i64 { 4 }
 
-// Resolved call kinds (stored in nk_call.nd)
 fn ck_unresolved() -> i64 { 0 }
 fn ck_fn() -> i64 { 1 }
 fn ck_extern() -> i64 { 2 }
@@ -144,16 +130,13 @@ fn ck_gpu_local_c() -> i64 { 7 }
 fn ck_gpu_barrier() -> i64 { 8 }
 
 struct Ast {
-    // Interned strings
     pool: tok.StrPool,
 
-    // Types
     ty_kind: RtI64Buf,
     ty_elem: RtI64Buf,   // inner ty for Ptr/MutPtr/Vec/Slice; K for Map; struct_id/enum_id after sema
     ty_aux: RtI64Buf,    // V for Map<K, V>
     ty_name: RtI64Buf,   // name sid for Struct/Enum/TypeParam
 
-    // Nodes (SoA)
     nk: RtI64Buf,
     na: RtI64Buf,
     nb: RtI64Buf,
@@ -167,16 +150,13 @@ struct Ast {
     list_items: RtI64Buf,
     targs_items: RtI64Buf,
 
-    // Generic template parameter names (shared pool)
     tparam_sids: RtI64Buf,
 
-    // Generic type reference table (for monomorphization)
     gty_tmpl_sid: RtI64Buf,
     gty_tstart: RtI64Buf,
     gty_tlen: RtI64Buf,
     gty_ty_id: RtI64Buf,
 
-    // Struct definitions
     st_name: RtI64Buf,
     st_fstart: RtI64Buf,
     st_flen: RtI64Buf,
@@ -184,7 +164,6 @@ struct Ast {
     st_tparam_len: RtI64Buf,
     st_field_items: RtI64Buf, // pairs: (name_sid, ty_id)
 
-    // Enum definitions
     en_name: RtI64Buf,
     en_vstart: RtI64Buf,
     en_vlen: RtI64Buf,
@@ -192,13 +171,11 @@ struct Ast {
     en_tparam_len: RtI64Buf,
     en_var_items: RtI64Buf,   // triples: (var_name_sid, payload_ty_or_neg1, tag_val)
 
-    // Const definitions
     cn_name: RtI64Buf,
     cn_ty: RtI64Buf,
     cn_expr: RtI64Buf,
     cn_mod: RtI64Buf,
 
-    // Extern C function declarations
     ex_name: RtI64Buf,
     ex_csym: RtI64Buf,
     ex_link: RtI64Buf,
@@ -206,7 +183,6 @@ struct Ast {
     ex_plen: RtI64Buf,
     ex_ret: RtI64Buf,
 
-    // Function definitions
     fn_name: RtI64Buf,
     fn_orig: RtI64Buf,
     fn_mod: RtI64Buf,
@@ -227,31 +203,25 @@ struct Ast {
     req_exprs: RtI64Buf,
     ens_exprs: RtI64Buf,
 
-    // Shared parameter triples: (name_sid, ty_id, is_mut)
     param_items: RtI64Buf,
 
-    // Module table & per-module import aliases
     mod_prefix: RtI64Buf,
     mod_path: RtI64Buf,
     alias_mod: RtI64Buf,
     alias_name: RtI64Buf,
     alias_prefix: RtI64Buf,
 
-    // Unique @link("...") libraries
     link_libs: RtI64Buf,
 
-    // v0.3.0 feature flags & paths
     needs_std_runtime: i64,
     needs_metal: i64,
     uses_std_rt: i64,
     is_lib: i64,
     exe_path: i64,
 
-    // Target platform (os: 0=macos, 1=linux, -1=portable; arch: 0=arm64, 1=x86_64)
     target_os: i64,
     target_arch: i64,
 
-    // LSP diagnostic capture & live buffer override
     diag_mode: i64,
     cur_diag_mod: i64,
     diag_mod: RtI64Buf,
@@ -262,18 +232,15 @@ struct Ast {
     ovr_path: i64,
     ovr_buf: RtByteBuf,
 
-    // Verification proof counters
     proved_div0: i64,
     proved_nonneg_div: i64,
     proved_bounds: i64,
 
-    // Reachability & O(1) function lookup index
     fn_reach: RtI64Buf,
     fn_hash_keys: RtI64Buf,
     fn_hash_vals: RtI64Buf,
     fn_hash_indexed: i64,
 
-    // Error counter
     err_count: i64,
 }
 
@@ -403,7 +370,6 @@ fn ast_new() -> Ast with ffi {
         err_count: 0,
     }
 
-    // Pre-register generic Option<T> { None, Some(T) } and Result<T, E> { Ok(T), Err(E) }
     let sid_t = tok.str_intern_cstr(mut a.pool, "T".as_ptr())
     let sid_e = tok.str_intern_cstr(mut a.pool, "E".as_ptr())
     let ty_t = ast_intern_tparam(mut a, sid_t)

@@ -2,14 +2,6 @@ use std.rt as rt
 use ./tok as tok
 use ./ast as ast
 
-// Stage 2 Pure-Zelo Direct WebAssembly 1.0 Binary Emitter.
-// Emits valid `.wasm` binaries directly via bytes (no LLVM/clang/wasm-ld required).
-// Supports:
-// - Linear memory export `"memory"` (min 16 pages = 1 MiB)
-// - Interned string/data segment starting at offset 16
-// - `extern "C"` imports from module `"env"`
-// - `Ptr<u8>`/`MutPtr<u8>`/`Ptr<i32>`/`MutPtr<i32>`/`Ptr<i64>`/`MutPtr<i64>` load/store
-// - Functions, locals, `if`/`else`, `while`, `for`, `break`/`continue`, `enum`/`match`, `become`
 
 fn w_i32() -> i64 { 0x7f }
 fn w_i64() -> i64 { 0x7e }
@@ -84,7 +76,6 @@ fn wasm_valtype(a: ast.Ast, ty: i64) -> i64 with ffi {
     if ty == ast.ty_i64() || ty == ast.ty_u64() { return w_i64() }
     if ty == ast.ty_f32() { return w_f32() }
     if ty == ast.ty_f64() { return w_f64() }
-    // i32, u32, bool, u8, str, Ptr, MutPtr, enum, struct -> i32
     w_i32()
 }
 
@@ -97,7 +88,6 @@ struct WasmState {
     str_sids: RtI64Buf,
     str_offs: RtI64Buf,
 
-    // Current function locals
     loc_name: RtI64Buf,
     loc_idx: RtI64Buf,
     loc_wty: RtI64Buf,
@@ -107,7 +97,6 @@ struct WasmState {
     num_params: i64,
     depth: i64,
 
-    // Control nesting depth for break/continue targets
     ctl_depth: i64,
     loop_break_depth: RtI64Buf,
     loop_cont_depth: RtI64Buf,
@@ -161,7 +150,6 @@ fn ws_intern_str(mut s: WasmState, a: ast.Ast, sid: i64) -> i64 with ffi {
         }
         i = i + 1
     }
-    // Align to 4 bytes and store a u32 byte length prefix immediately before the string data.
     while (s.data_buf.len & 3) != 0 {
         rt.buf_push_u8(mut s.data_buf, 0 as u8)
     }
@@ -262,8 +250,6 @@ fn emit_zero_w(mut code: RtByteBuf, wty: i64) with ffi {
     }
 }
 
-// Pre-scan AST subtree to collect locals before emitting code body (actually we append to extra_locals_wty as we go,
-// because Wasm code section header writes locals AFTER emitting the body bytes!).
 fn emit_expr_w(mut s: WasmState, a: ast.Ast, mut code: RtByteBuf, nid: i64, want_wty: i64) with ffi {
     if nid < 0 {
         if want_wty != w_void() { emit_zero_w(mut code, want_wty) }
@@ -479,7 +465,6 @@ fn emit_expr_w(mut s: WasmState, a: ast.Ast, mut code: RtByteBuf, nid: i64, want
             else { 1 }
         let idx_e = rt.ibuf_get(a.list_items, astart + 1)
 
-        // Address computation: recv + idx * elem_sz
         emit_expr_w(mut s, a, mut code, recv, w_i32())
         emit_expr_w(mut s, a, mut code, idx_e, w_i32())
         if elem_sz > 1 {
@@ -505,7 +490,6 @@ fn emit_expr_w(mut s: WasmState, a: ast.Ast, mut code: RtByteBuf, nid: i64, want
             }
             return
         }
-        // write(idx, val)
         let val_e = rt.ibuf_get(a.list_items, astart + 3)
         if elem_sz == 1 {
             emit_expr_w(mut s, a, mut code, val_e, w_i32())
@@ -852,7 +836,6 @@ fn emit_func_type(mut b: RtByteBuf, a: ast.Ast, pstart: i64, plen: i64, ret_ty: 
 }
 
 fn emit_module_wasm(a: ast.Ast, mut out: RtByteBuf) with ffi {
-    // WebAssembly 1.0 Header: \0asm + version 1
     emit_u8(mut out, 0x00)
     emit_u8(mut out, 0x61)
     emit_u8(mut out, 0x73)
@@ -866,7 +849,6 @@ fn emit_module_wasm(a: ast.Ast, mut out: RtByteBuf) with ffi {
     let n_fn = a.fn_name.len
     var s = ws_new(n_ex)
 
-    // 1. Type Section (one entry per import + one per defined function for simplicity & determinism)
     var sec_type = rt.buf_new(512)
     emit_uleb128(mut sec_type, n_ex + n_fn)
     var ei: i64 = 0
@@ -882,7 +864,6 @@ fn emit_module_wasm(a: ast.Ast, mut out: RtByteBuf) with ffi {
     emit_section(mut out, 1, sec_type)
     rt.buf_free(mut sec_type)
 
-    // 2. Import Section (extern "C" functions imported from "env")
     if n_ex > 0 {
         var sec_imp = rt.buf_new(256)
         emit_uleb128(mut sec_imp, n_ex)
@@ -899,7 +880,6 @@ fn emit_module_wasm(a: ast.Ast, mut out: RtByteBuf) with ffi {
         rt.buf_free(mut sec_imp)
     }
 
-    // 3. Function Section
     if n_fn > 0 {
         var sec_fn = rt.buf_new(128)
         emit_uleb128(mut sec_fn, n_fn)
@@ -912,7 +892,6 @@ fn emit_module_wasm(a: ast.Ast, mut out: RtByteBuf) with ffi {
         rt.buf_free(mut sec_fn)
     }
 
-    // 5. Memory Section (1 memory, min 128 pages = 8 MiB)
     var sec_mem = rt.buf_new(16)
     emit_uleb128(mut sec_mem, 1)
     emit_u8(mut sec_mem, 0x00) // flags: no max
@@ -920,7 +899,6 @@ fn emit_module_wasm(a: ast.Ast, mut out: RtByteBuf) with ffi {
     emit_section(mut out, 5, sec_mem)
     rt.buf_free(mut sec_mem)
 
-    // 7. Export Section ("memory" + all defined functions)
     var sec_exp = rt.buf_new(256)
     emit_uleb128(mut sec_exp, 1 + n_fn)
     emit_name_cstr(mut sec_exp, "memory".as_ptr())
@@ -937,7 +915,6 @@ fn emit_module_wasm(a: ast.Ast, mut out: RtByteBuf) with ffi {
     emit_section(mut out, 7, sec_exp)
     rt.buf_free(mut sec_exp)
 
-    // 10. Code Section (also populates s.data_buf with interned string literals)
     if n_fn > 0 {
         var sec_code = rt.buf_new(4096)
         emit_uleb128(mut sec_code, n_fn)
@@ -994,7 +971,6 @@ fn emit_module_wasm(a: ast.Ast, mut out: RtByteBuf) with ffi {
         rt.buf_free(mut sec_code)
     }
 
-    // 11. Data Section (active segment at offset 16)
     if s.data_buf.len > 0 {
         var sec_data = rt.buf_new(s.data_buf.len + 32)
         emit_uleb128(mut sec_data, 1)

@@ -1,9 +1,4 @@
-// examples/gpu_gemm_2d.zl
 use std.metal
-// Showcases Zelo v0.3 Apple Silicon Metal 4 GPU compute:
-//   1. First-class 2D GPU grid: `gpu for (r, c) in 0..N, 0..N` (16x16 Metal tiles + Octagon 2D bounds proof!)
-//   2. Hardware `simdgroup_float8x8` 64x64 tiled shared-memory GEMM: `gpu_matmul_f32(C, A, B, N, N, N)`
-//   3. Zero-copy Unified Memory + persistent `MTLBinaryArchive` disk cache + GPU tree reduction.
 
 fn init_matrices(mut a: Vec<f32>, mut b: Vec<f32>, n: i64)
     requires n > 0 && a.len() >= n * n && b.len() >= n * n
@@ -25,7 +20,6 @@ fn main() -> i64 with io, env, clock {
     gpu_matmul_f32(c, a, b, n, n, n)
     gpu_sync()
 
-    // Steady-state hardware `simdgroup_float8x8` GEMM timing
     let t0 = clock_ns()
     gpu_matmul_f32(c, a, b, n, n, n)
     gpu_sync()

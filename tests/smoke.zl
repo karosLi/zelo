@@ -1,5 +1,3 @@
-// tests/smoke.zl
-// Native `zelo test` smoke suite (runs via sub-millisecond Direct ARM64 Mach-O, zero LLVM).
 
 use ./math_helpers as mh
 use std.str

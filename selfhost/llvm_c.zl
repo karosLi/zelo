@@ -1,8 +1,5 @@
 use std.rt as rt
 
-// Stage 2 Self-Hosting Compiler — Direct LLVM 22 C-API Bindings via libLLVM.dylib / libLLVM.so.
-// Zero llc/opt/clang forks; runs LLVM 22 New Pass Manager (`default<O3>` / `default<O0>`)
-// and emits native ARM64 Mach-O or Linux x86-64/ARM64 ELF64 object files completely in-process.
 
 @link("LLVM")
 @link_name("LLVMInitializeAArch64TargetInfo")
@@ -339,7 +336,6 @@ fn compile_ir_to_obj_worker(
     }
     let target = pp_tgt.read(0)
 
-    // reloc = LLVMRelocPIC (2), model = LLVMCodeModelDefault (0)
     let tm = llvm_create_target_machine(
         target,
         triple.as_const(),
@@ -370,7 +366,6 @@ fn compile_ir_to_obj_worker(
     }
 
     pp_err.write(0, MutPtr<u8>::null())
-    // codegen = LLVMObjectFile (1)
     let erc = llvm_emit_to_file(tm, module, obj_path, 1 as u32, pp_err)
 
     llvm_dispose_target_machine(tm)
@@ -553,7 +548,6 @@ fn compile_slices_parallel(
         z = z + 1
     }
 
-    // Use 2048 ticks per job so dispatch_apply_f always fans out across cores
     let total_ticks = n_jobs * 2048
     par for tick in 0..total_ticks {
         if (tick & 2047) == 0 {

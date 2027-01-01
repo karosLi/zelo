@@ -1,13 +1,6 @@
-// examples/wasm_ui_showcase.zl — Zero-HTML-string Wasm32 Binary-DOM/CSSOM/SVG/Canvas UI Showcase.
-// Compile with: zelo build examples/wasm_ui_showcase.zl --target wasm32 -o /tmp/ui_showcase.wasm
 
 extern "C" fn ui_flush(cmd_ptr: i32, cmd_words: i32)
 
-// Linear memory arena layout (1 MiB = 16 Wasm pages):
-//   0x0100..0x3FFF: interned static string data segment
-//   0x4000..0x7FFF: 32-bit binary UI command buffer
-//   0x8000..0x80FF: app state words ([0]=clicks, [1]=frame, [2]=canvas_id, [3]=label_id)
-//   0x10000..0x1FFFF: 64x64 RGBA pixel framebuffer (16384 bytes)
 fn cmd_base() -> i32 { 16384 }
 fn state_base() -> i32 { 32768 }
 fn fb_base() -> i32 { 65536 }
@@ -69,12 +62,10 @@ fn ui_mount() -> i32 with ffi {
     cmd.write(0, 2 as i32)
     cmd.write(1, 1 as i32)
 
-    // CSSOM binary rule registration (selector + style declarations, zero HTML markup)
     let sel = ".zelo-card"
     let decl = "display:flex;gap:12px;padding:16px"
     emit_cmd5(6, sel.as_ptr().addr() as i32, str_len(sel) as i32, decl.as_ptr().addr() as i32, str_len(decl) as i32)
 
-    // Root container + label + action button + SVG icon + 60 FPS canvas
     let root_id: i32 = 1
     let label_id: i32 = 2
     let btn_id: i32 = 3
@@ -97,10 +88,8 @@ fn ui_mount() -> i32 with ffi {
     let btn_txt = "Increment"
     emit_cmd4(4, btn_id, btn_txt.as_ptr().addr() as i32, str_len(btn_txt) as i32)
 
-    // Event binding: click on button -> handler_id 1
     emit_cmd4(7, btn_id, 1, 1)
 
-    // Initial plasma framebuffer blit
     render_plasma(0)
     emit_cmd5(8, canvas_id, fb_base(), fb_width(), fb_height())
     cmd.write(cmd.read(0) as i64, 14 as i32)

@@ -1,8 +1,5 @@
 use std.rt as rt
 
-// selfhost/arch.zl — Mechanical Architecture Gate (`zeloc arch [--enforce]`).
-// Checks zero foreign source files, LOC/byte budgets, anti-code-golf line metrics,
-// `std/runtime.zl` domain boundary, dead MSL kernels, and `selfhost/` reachability.
 
 fn arch_has_suffix(p: Ptr<u8>, n: i64, suf: Ptr<u8>) -> bool with ffi {
     let sn = rt.cstr_len(suf)
@@ -98,8 +95,6 @@ fn arch_count_lines_and_max(b: RtByteBuf, is_msl: bool, mut max_line_out: RtI64B
 }
 
 fn arch_scan_dir(dir_path: Ptr<u8>, mut stats: RtI64Buf, mut max_line_out: RtI64Buf) with ffi {
-    // stats: [0]=zl_files, [1]=zl_lines, [2]=zl_bytes, [3]=foreign_files,
-    //        [4]=max_file_lines, [5]=runtime_lines, [6]=metal_msl_bytes
     let dp = rt.opendir_raw(dir_path)
     if dp.is_null() { return }
     var dir_len = rt.cstr_len(dir_path)
@@ -192,7 +187,6 @@ fn arch_check_msl_dead_kernels(enforce: bool) -> i64 with ffi {
                     rt.buf_push_u8(mut kname, ch as u8)
                     k = k + 1
                 }
-                // Skip macro-concatenated prefixes ending in '_' followed by '##'
                 let is_macro_pfx = k + 1 < msl.len && ((rt.buf_get_u8(msl, k) as i64) & 255) == 35
                 if !is_macro_pfx && kname.len > 3 {
                     rt.buf_push_u8(mut kname, 0 as u8)
@@ -242,8 +236,6 @@ fn arch_check_msl_missing_kernels(enforce: bool) -> i64 with ffi {
             }
             let closed = k < metal.len && ((rt.buf_get_u8(metal, k) as i64) & 255) == 34
             let last_ch = if kname.len > 0 { (rt.buf_get_u8(kname, kname.len - 1) as i64) & 255 } else { 0 }
-            // Skip prefix strings ending in '_' used by __zl_mtl_str_starts,
-            // macro-expanded `zl_fused_mpp_*` names, and prefix `"zl_simdgroup_gemm"`.
             let is_macro_fmpp = kname.len >= 13
                 && ((rt.buf_get_u8(kname, 0) as i64) & 255) == 122
                 && ((rt.buf_get_u8(kname, 3) as i64) & 255) == 102
@@ -327,7 +319,6 @@ fn arch_check_selfhost_dag(enforce: bool) -> i64 with ffi {
         rt.buf_push_u8(mut fp, 0 as u8)
         var fb = rt.buf_new(4096)
         if rt.read_file_into(fp.data.as_const(), mut fb) >= 0 {
-            // Check line-by-line for `use ./<dep>` and illegal `use std.<non-rt>`
             var li: i64 = 0
             while li < fb.len {
                 if ((rt.buf_get_u8(fb, li) as i64) & 255) == 117

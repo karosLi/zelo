@@ -1,24 +1,15 @@
-// examples/llm/safetensors.zl
-// Pure-Zelo HuggingFace Safetensors binary weight loader (`with fs.Read`).
-// Wire format:
-//   [0..8)                u64_le header_len
-//   [8..8 + header_len)   UTF-8 JSON header mapping tensor names -> {dtype, shape, data_offsets:[start, end]}
-//   [8 + header_len..EOF) raw little-endian binary tensor payload (loaded into 16 KiB page-aligned Unified Memory!)
 
 use std.fs
 use std.str
 
-/// Reads the 64-bit little-endian JSON header byte length from a Safetensors file.
 fn st_header_len(path: str) -> i64 with fs.Read {
     fs.read_u64_le(path, 0)
 }
 
-/// Reads the raw UTF-8 JSON header string from a Safetensors file.
 fn st_read_header(path: str, header_len: i64) -> str with fs.Read {
     fs.read_str_range(path, 8, header_len)
 }
 
-/// Extracts an integer value stored under `__metadata__` (as a JSON string, per Safetensors spec).
 fn st_meta_i64(header: str, key: str) -> i64 {
     let pat = f"\"{key}\""
     let kpos = str.find(header, pat, 0)
@@ -40,7 +31,6 @@ fn st_meta_i64(header: str, key: str) -> i64 {
     str.to_i64(header[(q1 + 1)..q2])
 }
 
-/// Returns the relative start byte offset (`data_offsets[0]`) for tensor `name`.
 fn st_tensor_start(header: str, name: str) -> i64 {
     let pat = f"\"{name}\""
     let pos = str.find(header, pat, 0)
@@ -59,7 +49,6 @@ fn st_tensor_start(header: str, name: str) -> i64 {
     str.to_i64(header[(lb + 1)..comma])
 }
 
-/// Returns the relative end byte offset (`data_offsets[1]`) for tensor `name`.
 fn st_tensor_end(header: str, name: str) -> i64 {
     let pat = f"\"{name}\""
     let pos = str.find(header, pat, 0)
@@ -79,7 +68,6 @@ fn st_tensor_end(header: str, name: str) -> i64 {
     str.to_i64(header[(comma + 1)..rb])
 }
 
-/// Loads an FP16 tensor directly into 16 KiB page-aligned Unified Memory `Vec<f16>` (zero-copy Metal 4 ready).
 fn st_load_f16(path: str, data_base: i64, header: str, name: str) -> Vec<f16> with fs.Read {
     let s = st_tensor_start(header, name)
     let e = st_tensor_end(header, name)
@@ -87,7 +75,6 @@ fn st_load_f16(path: str, data_base: i64, header: str, name: str) -> Vec<f16> wi
     fs.read_f16_slice(path, data_base + s, count)
 }
 
-/// Loads an FP32 tensor directly into 16 KiB page-aligned Unified Memory `Vec<f32>`.
 fn st_load_f32(path: str, data_base: i64, header: str, name: str) -> Vec<f32> with fs.Read {
     let s = st_tensor_start(header, name)
     let e = st_tensor_end(header, name)
@@ -95,7 +82,6 @@ fn st_load_f32(path: str, data_base: i64, header: str, name: str) -> Vec<f32> wi
     fs.read_f32_slice(path, data_base + s, count)
 }
 
-/// Streams an FP16 tensor from Safetensors directly into a slice of a pre-allocated multi-layer `Vec<f16>`.
 fn st_load_f16_into(
     mut dst: Vec<f16>,
     dst_off: i64,
@@ -113,13 +99,11 @@ fn st_load_f16_into(
     fs.read_f16_into(mut dst, dst_off, path, data_base + s, count)
 }
 
-/// Returns `true` if tensor `name` exists in the Safetensors JSON header.
 fn st_has_tensor(header: str, name: str) -> bool {
     let pat = f"\"{name}\""
     str.find(header, pat, 0) >= 0
 }
 
-/// Streams a raw `u8` / `int8` quantized tensor from Safetensors into a pre-allocated multi-layer `Vec<u8>`.
 fn st_load_u8_into(
     mut dst: Vec<u8>,
     dst_off: i64,
@@ -137,7 +121,6 @@ fn st_load_u8_into(
     fs.read_u8_into(mut dst, dst_off, path, data_base + s, count)
 }
 
-/// Loads a raw `u8` / `int8` quantized tensor directly into 16 KiB page-aligned Unified Memory `Vec<u8>`.
 fn st_load_u8(path: str, data_base: i64, header: str, name: str) -> Vec<u8> with fs.Read {
     let s = st_tensor_start(header, name)
     let e = st_tensor_end(header, name)
@@ -145,7 +128,6 @@ fn st_load_u8(path: str, data_base: i64, header: str, name: str) -> Vec<u8> with
     fs.read_u8_slice(path, data_base + s, count)
 }
 
-/// Streams an FP32 tensor from Safetensors directly into a slice of a pre-allocated multi-layer `Vec<f32>`.
 fn st_load_f32_into(
     mut dst: Vec<f32>,
     dst_off: i64,

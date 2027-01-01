@@ -467,7 +467,6 @@ fn __zl_j_parse_node(raw: Slice<u8>, p0: i64, n: i64, mut tape: Vec<i64>) -> i64
         }
         return -1
     }
-    // Strict RFC 8259 Number
     let end = __zl_j_skip_num_strict_ptr(rp, p, n)
     if end <= p { return -1 }
     tape.push((7 << 56) | p)
@@ -490,7 +489,6 @@ fn __zl_j_try_parse_flat_array_simd(rp: Ptr<u8>, p0: i64, n: i64, mut tape: Vec<
     var prev_atom: i64 = 0
     var stack_obj: i64 = 0
     var depth: i64 = 1
-    // state: 0=ARR_VAL_OR_END, 1=ARR_VAL, 2=AFTER_VAL, 3=OBJ_KEY_OR_END, 4=OBJ_KEY, 5=OBJ_COLON
     var state: i64 = 0
     var elem_start: i64 = -1
     var cnt: i64 = 0
@@ -532,7 +530,6 @@ fn __zl_j_try_parse_flat_array_simd(rp: Ptr<u8>, p0: i64, n: i64, mut tape: Vec<
                     cur_e = 0
                     let ec = (rp.read(idx + b) as i64) & 255
                     if ec == 34 || ec == 92 || ec == 47 || ec == 98 || ec == 102 || ec == 110 || ec == 114 || ec == 116 {
-                        // ok
                     } else if ec == 117 {
                         let ep = idx + b
                         if ep + 4 >= n { __zl_c_free(raw_m); return -1 }
@@ -737,7 +734,6 @@ fn __zl_j_parse_simd_general(rp: Ptr<u8>, p0: i64, n: i64, mut tape: Vec<i64>) -
     var prev_atom: i64 = 0
     var stack_obj: i64 = 0
     var depth: i64 = 0
-    // state: 0=ARR_VAL_OR_END, 1=ARR_VAL, 2=AFTER_VAL, 3=OBJ_KEY_OR_END, 4=OBJ_KEY, 5=OBJ_COLON, 6=ROOT_START, 7=DONE
     var state: i64 = 6
     var idx = p
     var end_pos: i64 = -1
@@ -1332,10 +1328,8 @@ fn json_get_i64(json: str, key: str, def: i64) -> i64 {
 
 @trusted_rt
 fn __rt_ndjson_find_key_val(rp: Ptr<u8>, ls: i64, le: i64, kp: Ptr<u8>, kn: i64) -> i64 {
-    // Returns start offset right after ':' (skipping whitespace) for top-level `"key": value` in [ls..le), or -1.
     var p = ls
     while p < le {
-        // Find opening quote of key using memchr64 if span is large
         var q: i64 = -1
         while p + 64 <= le {
             let m = __zl_hw_memchr64(rp.offset(p), 34)
@@ -1350,7 +1344,6 @@ fn __rt_ndjson_find_key_val(rp: Ptr<u8>, ls: i64, le: i64, kp: Ptr<u8>, kn: i64)
         }
         if q < 0 { return -1 }
         let ks = q + 1
-        // Match key if exact length fits before closing quote
         if ks + kn < le && ((rp.read(ks + kn) as i64) & 255) == 34
             && (kn == 0 || __zl_c_memcmp(rp.offset(ks), kp, kn as u64) == (0 as i32)) {
             var cp = ks + kn + 1
@@ -1367,7 +1360,6 @@ fn __rt_ndjson_find_key_val(rp: Ptr<u8>, ls: i64, le: i64, kp: Ptr<u8>, kn: i64)
                 return cp
             }
         }
-        // Advance past closing quote of this string (respecting \" escapes)
         p = ks
         while p < le {
             let b = (rp.read(p) as i64) & 255

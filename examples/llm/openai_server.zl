@@ -1,13 +1,3 @@
-// examples/llm/openai_server.zl
-// Pure-Zelo OpenAI-Compatible Local Metal 4 LLM HTTP/SSE Server (`with io, env, clock, fs.Read, net.Listen`).
-// Thin HTTP frontend over `examples/llm/engine.zl`.
-//
-// Endpoints:
-//   GET  /                     -> Self-contained dark-mode streaming SSE Web Chat UI
-//   GET  /health               -> {"status":"ok","engine":"zelo-metal4",...}
-//   POST /v1/cache/clear       -> Reset Prefix KV-Cache
-//   POST /v1/completions       -> OpenAI text_completion JSON / SSE response
-//   POST /v1/chat/completions  -> OpenAI chat.completion JSON / SSE response (multi-turn + prefix cache)
 
 use ./engine as eng
 use ./safetensors as st

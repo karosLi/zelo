@@ -1,9 +1,3 @@
-// examples/direct_vec_struct_neon.zl
-// Compiles DIRECTLY to signed ARM64 Mach-O or Apple Silicon MAP_JIT in < 1 ms with ZERO LLVM!
-// Exercises:
-//   - Generic monomorphized `struct Pair<A, B>` (unboxed stack layout + pass-by-ptr)
-//   - Dynamic `Vec<i64>::new()` with `.push()` crossing zero-libc SYS_mmap growth boundaries
-//   - Auto-vectorized 128-bit ARM64 NEON (`V.4S` & `V.2D`) directly over `Vec<f32>` & `Vec<f64>` loops!
 
 struct Pair<A, B> {
     first: A,
@@ -27,7 +21,6 @@ fn dot_scale_f32(mut a: Vec<f32>, b: Vec<f32>, s: f32) -> f64 {
 }
 
 fn main() -> i64 with io {
-    // 1. Dynamic Vec<i64>::new() + .push() crossing capacity 0 -> 8 -> 16 -> 32 -> 64
     var dyn_v = Vec<i64>::new()
     for i in 0..50 {
         dyn_v.push(i * 2 + 1)
@@ -37,12 +30,10 @@ fn main() -> i64 with io {
         sum_push += dyn_v[i]
     }
 
-    // 2. Monomorphized struct Pair<i64, i64> literal, mutation, and pass-by-ptr
     var p = Pair<i64, i64> { first: 100, second: 200 }
     p.first = p.first + sum_push
     let p_total = pair_sum(p)
 
-    // 3. Auto-NEON V.4S on Vec<f32> with odd length (tests vector loop + scalar tail)
     let n: i64 = 1003
     var va = Vec<f32>::zeroed(n)
     var vb = Vec<f32>::zeroed(n)
@@ -52,7 +43,6 @@ fn main() -> i64 with io {
     }
     let neon_sum = dot_scale_f32(mut va, vb, 3.0) as i64
 
-    // Expected: sum_push = 2500, p_total = 2800, neon_sum = 1003 * 7 = 7021 -> 9821
     println_i64(p_total + neon_sum)
     0
 }

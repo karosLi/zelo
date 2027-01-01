@@ -1,8 +1,3 @@
-// std/spatial.zl — 100% Pure-Zelo Exact 2D Uniform-Grid Spatial Index.
-// Provides mathematically exact nearest-neighbor (`argmin` distance^2 with
-// deterministic smallest-index tie-breaking) across arbitrary dynamic inputs,
-// supporting both compact 16/16/8/8 packed `i64` rows and arbitrary `i64` SoA
-// coordinates, plus an O(1)-update intrusive `DynamicGrid2D` for moving units.
 
 struct SpatialHit {
     idx: i64,

@@ -1,7 +1,5 @@
 use std.rt as rt
 
-// Stage 2 Self-Hosting Lexer, Token Constants & Interned String Pool.
-// Zero zelo_rt.c dependencies — uses only std.rt.
 
 fn tok_eof() -> i64 { 0 }
 fn tok_ident() -> i64 { 1 }
@@ -459,8 +457,6 @@ fn parse_int_span(src: RtByteBuf, start: i64, len: i64) -> i64 with ffi {
     acc
 }
 
-// Interned string pool with open-chaining FNV-1a hash table.
-// Every interned string is stored with a trailing NUL byte so str_ptr() is a valid C string.
 struct StrPool {
     bytes: RtByteBuf,
     offs: RtI64Buf,
@@ -486,7 +482,6 @@ fn str_pool_new() -> StrPool with ffi {
         buckets: buckets,
         nbuckets: nb,
     }
-    // Reserve sid 0 for empty string ""
     let _ = str_intern_bytes(mut pool, "".as_ptr(), 0)
     pool
 }
@@ -562,8 +557,6 @@ fn str_intern_buf(mut p: StrPool, b: RtByteBuf) -> i64 with ffi {
     str_intern_bytes(mut p, b.data.as_const(), b.len)
 }
 
-// Unescape a quoted Zelo string literal (src[start..start+len] includes surrounding quotes)
-// and intern the decoded bytes.
 fn str_intern_escaped_lit(mut p: StrPool, src: RtByteBuf, start: i64, len: i64) -> i64 with ffi {
     var tmp = rt.buf_new(len + 16)
     var i: i64 = start + 1

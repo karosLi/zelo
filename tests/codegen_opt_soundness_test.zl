@@ -1,6 +1,3 @@
-// Soundness & correctness tests for general stdlib and compiler optimizations:
-// Base64 ld3/ld4, SwissTable high-load/tombstones, radix sort, strict SIMD JSON,
-// lexical last-use Vec early drop, and branchless += / -= assign.
 
 use std.enc
 use std.sort
@@ -24,7 +21,6 @@ fn test_base64_ld3_ld4_strict() -> i64 {
     if d2.len() != 257 { return 5 }
     for i in 0..257 { if d2[i] != src[i] { return 6 } }
 
-    // Invalid char rejection in every lane of a 64-byte SIMD block
     var bad = Vec<u8>::zeroed(64)
     for i in 0..64 { bad[i] = 65 as u8 }
     for pos in 0..64 {
@@ -136,7 +132,6 @@ fn test_tls_vcache_multithread_par_for() -> i64 {
 }
 
 fn test_linear_hex_and_json_string_builders() -> i64 {
-    // 1. O(N) hex_encode / hex_decode roundtrip on 4096 bytes (8192 hex chars)
     let n: i64 = 4096
     var src = Vec<u8>::zeroed(n)
     for i in 0..n { src[i] = ((i * 73 + 19) & 255) as u8 }
@@ -146,7 +141,6 @@ fn test_linear_hex_and_json_string_builders() -> i64 {
     if dec.len() != n { return 2 }
     for i in 0..n { if dec[i] != src[i] { return 3 } }
 
-    // 2. O(N) json_escape on 4096-byte string with special characters
     var raw = Vec<u8>::zeroed(n + 1)
     for i in 0..n {
         let m = i & 3
@@ -160,22 +154,19 @@ fn test_linear_hex_and_json_string_builders() -> i64 {
     let esc = json.escape(s_raw)
     if str_len(esc) != n * 2 { return 4 }
 
-    // 3. O(N) json unescape & stringify roundtrip with escaped quotes/newlines
     let payload = "{\"msg\":\"a\\\"b\\nc\\u0041\",\"n\":42,\"arr\":[true,false,null,\"hi\"]}"
     let doc = json.parse(payload)
     if !doc.is_valid() { return 5 }
-    if doc.get_str("msg") != "a\"b\ncA" { return 6 }
+    if doc.get_str("msg", "") != "a\"b\ncA" { return 6 }
     let ser = doc.stringify()
     let reparsed = json.parse(ser)
-    if !reparsed.is_valid() || reparsed.get_str("msg") != "a\"b\ncA" || reparsed.get_i64("n") != 42 { return 7 }
+    if !reparsed.is_valid() || reparsed.get_str("msg", "") != "a\"b\ncA" || reparsed.get_i64("n", 0) != 42 { return 7 }
 
-    // 4. Raw C-string str_from_ptr + 64B SIMD str_find across chunk boundary
     var hay = Vec<u8>::zeroed(200)
     for i in 0..199 { hay[i] = 97 as u8 }
     hay[131] = 120 as u8; hay[132] = 121 as u8; hay[133] = 122 as u8; hay[199] = 0 as u8
     let hs = str_from_ptr(hay.as_ptr())
     if str_len(hs) != 199 || str_find(hs, "xyz", 0) != 131 || str_find(hs, "x", 64) != 131 || str_find(hs, "zz", 0) != -1 { return 8 }
-    // 5. Large JSON object hash index (dup keys + miss) & nested array jump table
     var bo = "{"
     for i in 0..64 { if i > 0 { bo = bo + "," }; bo = bo + f"\"k{i}\":{i}" }
     let d_obj = json.parse(bo + ",\"k0\":999}")

@@ -10,6 +10,19 @@ Zelo follows clean `0.x` milestone versioning while evolving before `1.0`. Earli
 
 ---
 
+## [0.5.4] - 2027-01-01
+
+### Strict Static Type Checking in `sema.zl` and `Vec`/`Slice` Method/Slice Bounds Traps
+
+- **Complete Static Type Enforcement (`selfhost/sema.zl`)**:
+  - Enforced static type compatibility across `let`/`var` annotations, `=` and compound assignments, `return` statements and function tail expressions, `const` initializers, `requires`/`ensures` clauses, `if`/`while`/`assert` conditions and `if`/`else` branch types, function/extern/method call arity and argument types, unary/binary/bitwise/shift operators, container indexing/slicing bounds, struct literal fields, and enum variant payloads.
+  - Preserved ergonomic unsuffixed integer/float literals, `MutPtr<T>` -> `Ptr<T>` coercion, `str` -> `Ptr<u8>` read-only passing, and `@trusted_rt`-only `Ptr<u8>`/`MutPtr<u8>` -> `str` construction.
+- **Bounds Traps on `Vec.get`, `Vec.set`, `Slice.get`, and Sub-Slicing (`selfhost/ir_emit.zl`)**:
+  - Extracted shared `emit_bounds_trap_if_uge` and `emit_slice_bounds_trap` helpers.
+  - Added unsigned runtime bounds traps to `Vec.get`, `Vec.set`, newly lowered `Slice.get`, and non-`@trusted_rt` `Vec`/`Slice` sub-slicing (`v[lo..hi]`).
+
+---
+
 ## [0.5.3] - 2027-01-01
 
 ### Sound Bounds Proofs & Runtime Traps, Bare `PATH` Stdlib Discovery, `std.io` Buffered Line Reader, `std.fs.remove`, and `std.regex` Lazy-DFA `(?:...)`

@@ -1,8 +1,3 @@
-// examples/llm/gen_tiny_model.zl — 100% Pure-Zelo Tiny LLM Fixture Generator (Zero Python).
-// Emits a deterministic tiny FP16 Safetensors Transformer model + tokenizer.txt for end-to-end
-// Metal 4 inference verification with `examples/llm/qwen_metal4.zl`.
-//
-// Usage: ./build/zeloc run --release examples/llm/gen_tiny_model.zl
 
 use std.fs as fs
 
@@ -55,7 +50,6 @@ fn main() -> i64 with io, fs.Write, env, ffi {
     let out_model = if arg_count() > 1 { arg_str(1) } else { "/tmp/zelo_tiny.safetensors" }
     let out_tok = if arg_count() > 2 { arg_str(2) } else { "/tmp/zelo_tiny_tok.txt" }
 
-    // Tiny Qwen/Llama-style config: d_model=64, n_layers=1, n_heads=2, n_kv_heads=2, head_dim=32, d_ff=128, vocab=64
     let d_model: i64 = 64
     let n_layers: i64 = 1
     let d_ff: i64 = 128
@@ -122,7 +116,6 @@ fn main() -> i64 with io, fs.Write, env, ffi {
     append_f16_tensor(mut payload, d_model * vocab, 909)
 
     let _w = fs.write_bytes(out_model, Vec<i64>::zeroed(0))
-    // Write raw bytes directly via POSIX creat/write
     let fd = __zl_c_creat(out_model.as_ptr(), 420 as u32)
     if fd < (0 as i32) {
         println_str("error: failed to create output safetensors")
@@ -138,7 +131,6 @@ fn main() -> i64 with io, fs.Write, env, ffi {
     }
     let _cl = __zl_c_close(fd)
 
-    // Write tiny tokenizer.txt in exact `V <id> <hex_utf8>` format (vocab=64, single-byte ASCII/hex tokens)
     let hex_chars = "0123456789abcdef"
     var tk = ""
     for i in 0..64 {

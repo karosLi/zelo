@@ -6,7 +6,6 @@ use ./mono as mono
 use ./sema as sema
 use ./verify as verify
 
-// Pure-Zelo LSP 3.17 stdio server (`zeloc lsp`).
 
 fn lsp_cstr_eq(a: Ptr<u8>, b: Ptr<u8>) -> bool with ffi {
     let na = rt.cstr_len(a)
@@ -138,7 +137,6 @@ fn lsp_json_find_key(src: RtByteBuf, start: i64, end: i64, key: Ptr<u8>) -> i64 
                     return p
                 }
             }
-            // Skip quoted string content cleanly
             i = i + 1
             while i < end {
                 let sc = (rt.buf_get_u8(src, i) as i64) & 255

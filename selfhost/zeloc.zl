@@ -13,7 +13,6 @@ use ./tools as tools
 use ./arch as arch
 use ./lsp as lsp
 
-// Stage 2 Pure-Zelo Self-Hosting Compiler CLI (zeloc v0.5.2).
 
 fn cstr_eq(a: Ptr<u8>, b: Ptr<u8>) -> bool with ffi {
     let na = rt.cstr_len(a)
@@ -82,7 +81,7 @@ fn link_object_files_multi(
                     && ((lib_ptr.read(3) as i64) & 255) == 77 {
                     var lp = rt.buf_new(128)
                     if llvm_c.resolve_llvm_lib_path(mut lp) {
-                        rt.ibuf_push(mut flags_store, lp.data.addr())
+                        rt.ibuf_push(mut flags_store, lp.data.addr() as i64)
                         argv_push(mut argv_buf, lp.data.as_const())
                     } else {
                         rt.buf_free(mut lp)
@@ -100,7 +99,7 @@ fn link_object_files_multi(
                     rt.buf_push_str(mut flag, "-l")
                     rt.buf_push_cstr(mut flag, lib_ptr)
                     rt.buf_push_u8(mut flag, 0 as u8)
-                    rt.ibuf_push(mut flags_store, flag.data.addr())
+                    rt.ibuf_push(mut flags_store, flag.data.addr() as i64)
                     argv_push(mut argv_buf, flag.data.as_const())
                 }
             }
@@ -163,7 +162,7 @@ fn link_object_files_multi(
                 && ((lib_ptr.read(3) as i64) & 255) == 77 {
                 var lp = rt.buf_new(128)
                 if llvm_c.resolve_llvm_lib_path(mut lp) {
-                    rt.ibuf_push(mut flags_store, lp.data.addr())
+                    rt.ibuf_push(mut flags_store, lp.data.addr() as i64)
                     argv_push(mut argv_buf, lp.data.as_const())
                 } else {
                     rt.buf_free(mut lp)
@@ -188,7 +187,7 @@ fn link_object_files_multi(
                 rt.buf_push_str(mut flag, "-l")
                 rt.buf_push_cstr(mut flag, lib_ptr)
                 rt.buf_push_u8(mut flag, 0 as u8)
-                rt.ibuf_push(mut flags_store, flag.data.addr())
+                rt.ibuf_push(mut flags_store, flag.data.addr() as i64)
                 argv_push(mut argv_buf, flag.data.as_const())
             }
         }
@@ -213,7 +212,7 @@ fn link_object_files_multi(
 
 fn link_object_file(a: ast.Ast, obj_path: Ptr<u8>, out_path: Ptr<u8>) -> i64 with ffi {
     var one = rt.ibuf_new(2)
-    rt.ibuf_push(mut one, obj_path.addr())
+    rt.ibuf_push(mut one, obj_path.addr() as i64)
     let rc = link_object_files_multi(a, one, out_path)
     rt.ibuf_free(mut one)
     rc
@@ -249,7 +248,7 @@ fn is_env_no_cache() -> bool with ffi {
 
 fn hash_compiler_fingerprint(st4: MutPtr<u64>, mode_tag: i64) with ffi {
     rt.hash256_init(st4)
-    let ver = "zeloc-v0.5.3-bounds-io".as_ptr()
+    let ver = "zeloc-v0.5.4-strict-types".as_ptr()
     rt.hash256_update(st4, ver, rt.cstr_len(ver))
     rt.hash256_u64(st4, mode_tag as u64)
     var st_info = rt.buf_new(32)
@@ -302,8 +301,6 @@ fn parse_i64_span(buf: RtByteBuf, start: i64, end: i64) -> i64 with ffi {
     if neg { 0 - acc } else { acc }
 }
 
-// Checks Tier-0 stat manifest. Returns true if every recorded transitive file still matches (size, mtime_sec, mtime_nsec).
-// If `do_dlopen` is true, also dlopens every recorded `@link(...)` library.
 fn check_stat_manifest(
     man_path: Ptr<u8>,
     mut out_art_hex: RtByteBuf,
@@ -345,7 +342,6 @@ fn check_stat_manifest(
         if eol > pos + 2 {
             let tag = (rt.buf_get_u8(man, pos) as i64) & 255
             if tag == 76 {
-                // "L\t<lib>"
                 if do_dlopen {
                     let lib_len = eol - (pos + 2)
                     var lb = rt.buf_new(lib_len + 2)
@@ -359,7 +355,6 @@ fn check_stat_manifest(
                     rt.buf_free(mut lb)
                 }
             } else if tag == 70 {
-                // "F\t<size>\t<msec>\t<mnsec>\t<path>"
                 var t1 = pos + 2
                 while t1 < eol && ((rt.buf_get_u8(man, t1) as i64) & 255) != 9 { t1 = t1 + 1 }
                 var t2 = t1 + 1
@@ -796,7 +791,7 @@ fn main() -> i64 with ffi {
     }
     let cmd = rt.argv_cstr(1)
     if cstr_eq(cmd, "--version".as_ptr()) || cstr_eq(cmd, "-V".as_ptr()) {
-        rt.println_s("zeloc 0.5.3 (stage2 pure-zelo 5-ring clean-arch, cabi-lib, zelo-toml, lsp-3.17, linux-x64-arm64, std-spatial-2d, arm64-map-jit, lazy-dfa-regex, strict-ieee754-simd, metal4-q8_1-msl, octagon-dbm, llvm-22, wasm32)")
+        rt.println_s("zeloc 0.5.4 (stage2 pure-zelo 5-ring clean-arch, cabi-lib, zelo-toml, lsp-3.17, linux-x64-arm64, std-spatial-2d, arm64-map-jit, lazy-dfa-regex, strict-ieee754-simd, metal4-q8_1-msl, octagon-dbm, llvm-22, wasm32)")
         return 0
     }
     if cstr_eq(cmd, "arch".as_ptr()) {
@@ -870,16 +865,16 @@ fn main() -> i64 with ffi {
                 else { backend_mode = 0 }
                 ti = ti + 1
             } else {
-                rt.ibuf_push(mut target_ptrs, arg.addr())
+                rt.ibuf_push(mut target_ptrs, arg.addr() as i64)
             }
             ti = ti + 1
         }
         var man_t = tools.tool_load_manifest("zelo.toml".as_ptr())
         if target_ptrs.len == 0 {
             if man_t.found {
-                rt.ibuf_push(mut target_ptrs, man_t.test_dir.data.addr())
+                rt.ibuf_push(mut target_ptrs, man_t.test_dir.data.addr() as i64)
             } else if rt.is_dir("tests".as_ptr()) {
-                rt.ibuf_push(mut target_ptrs, "tests".as_ptr().addr())
+                rt.ibuf_push(mut target_ptrs, "tests".as_ptr().addr() as i64)
             } else {
                 tools.tool_manifest_free(mut man_t)
                 rt.ibuf_free(mut target_ptrs)
@@ -1161,7 +1156,6 @@ fn main() -> i64 with ffi {
         var man_path = rt.buf_new(160)
         var art_hex = rt.buf_new(72)
 
-        // Tier-0 Stat-Manifest Fast Path (< 2 ms warm build / ~3 ms warm JIT run!)
         if !is_wasm && !emit_obj && !no_cache && emit_header_path.is_null() && emit_csharp_path.is_null() {
             build_manifest_key_hex(input_path, mode_tag, mut mkey_hex)
             build_cache_path(if is_run { "man_r_" } else { "man_b_" }, mkey_hex, ".txt", mut man_path)
@@ -1282,7 +1276,6 @@ fn main() -> i64 with ffi {
             return 0
         }
 
-        // Tier-1 Content-Hash Artifact Cache Check
         if !no_cache {
             art_hex.len = 0
             compute_program_content_hash(a, mode_tag, mut art_hex)
@@ -1371,7 +1364,6 @@ fn main() -> i64 with ffi {
             return rrc
         }
 
-        // Tier-2 Build: Parallel Per-Module Incremental Codegen for multi-module projects
         var lrc: i64 = 1
         if !single_tu && a.mod_path.len >= 3 {
             var all_obj_ptrs = rt.ibuf_new(a.mod_path.len + 1)
@@ -1407,17 +1399,17 @@ fn main() -> i64 with ffi {
                     rt.buf_push_i64_dec(mut opath, mi)
                     rt.buf_push_str(mut opath, ".o")
                     rt.buf_push_u8(mut opath, 0 as u8)
-                    rt.ibuf_push(mut tmp_objs_to_unlink, opath.data.addr())
+                    rt.ibuf_push(mut tmp_objs_to_unlink, opath.data.addr() as i64)
                 }
-                rt.ibuf_push(mut all_obj_ptrs, opath.data.addr())
-                rt.ibuf_push(mut owned_str_ptrs, opath.data.addr())
+                rt.ibuf_push(mut all_obj_ptrs, opath.data.addr() as i64)
+                rt.ibuf_push(mut owned_str_ptrs, opath.data.addr() as i64)
 
                 if !no_cache && rt.file_exists(opath.data.as_const()) {
                     rt.buf_free(mut slice_ir)
                 } else {
-                    rt.ibuf_push(mut miss_ir_ptrs, slice_ir.data.addr())
+                    rt.ibuf_push(mut miss_ir_ptrs, slice_ir.data.addr() as i64)
                     rt.ibuf_push(mut miss_ir_lens, slice_ir.len)
-                    rt.ibuf_push(mut miss_obj_ptrs, opath.data.addr())
+                    rt.ibuf_push(mut miss_obj_ptrs, opath.data.addr() as i64)
                 }
                 mi = mi + 1
             }

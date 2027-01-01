@@ -1,7 +1,3 @@
-// tests/c_abi_lib_test.zl
-// End-to-end test for `zeloc build --lib --emit-header --emit-csharp`.
-// Verifies shared library symbols, generated C99 header & C# P/Invoke bindings,
-// and compiles+runs a temporary C99 host in /tmp against the generated .h & .dylib/.so.
 
 use std.str
 

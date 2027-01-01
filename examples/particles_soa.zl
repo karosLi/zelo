@@ -1,5 +1,3 @@
-// Example 1: First-Class `table` (64B-aligned SoA) + 15-Core NEON `par for` & `par reduce`
-// + Octagon/DBM zero-bounds-check proof elision.
 
 table Particles {
     x: f64,
@@ -15,7 +13,6 @@ fn main() -> i64 with io {
     let n: i64 = 1_000_000
     var p = Particles::zeroed(n)
 
-    // Initialize 1,000,000 particles in parallel across all cores
     par for i in 0..n {
         let fi = i as f64
         p.x[i] = fi * 0.001

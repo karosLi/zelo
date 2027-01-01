@@ -2,10 +2,6 @@ use std.rt as rt
 use ./tok as tok
 use ./ast as ast
 
-// Stage 2 Self-Hosting Pure-Zelo Developer Tools:
-// 1. `zeloc fmt [--check] <file.zl>` canonical formatter
-// 2. `zeloc test <file.zl>` test harness (`fn test_*()` discovery & runner)
-// Strictly inside the closed Stage 0 `--no-c-runtime` subset.
 
 fn fmt_is_ws(b: i64) -> bool {
     b == 32 || b == 9 || b == 13
@@ -37,7 +33,6 @@ fn fmt_source(src: RtByteBuf, mut out: RtByteBuf) with ffi {
     var blank_run: i64 = 0
 
     while i < n {
-        // Skip leading whitespace on line
         while i < n && fmt_is_ws((rt.buf_get_u8(src, i) as i64) & 255) {
             i = i + 1
         }
@@ -54,14 +49,12 @@ fn fmt_source(src: RtByteBuf, mut out: RtByteBuf) with ffi {
         }
         blank_run = 0
 
-        // Dedent before writing line if it begins with '}'
         if first == 125 && depth > 0 {
             depth = depth - 1
         }
 
         fmt_push_indent(mut out, depth)
 
-        // Copy line while tracking braces outside strings and '//' comments
         var in_str = false
         var esc = false
         var open_delta: i64 = 0
@@ -89,7 +82,6 @@ fn fmt_source(src: RtByteBuf, mut out: RtByteBuf) with ffi {
                 continue
             }
             if c == 47 && i + 1 < n && ((rt.buf_get_u8(src, i + 1) as i64) & 255) == 47 {
-                // Line comment: copy verbatim to EOL
                 while i < n {
                     let cc = (rt.buf_get_u8(src, i) as i64) & 255
                     if cc == 10 { break }
@@ -116,10 +108,8 @@ fn fmt_source(src: RtByteBuf, mut out: RtByteBuf) with ffi {
             rt.buf_push_u8(mut out, c as u8)
             i = i + 1
         }
-        // Adjust depth accurately for lines with leading '}'
         if first == 125 {
             depth = depth + open_delta + 1
-            // Compensate the initial dedent for leading '}'
             if depth > 0 { depth = depth - 1 }
         } else {
             depth = depth + open_delta
@@ -234,7 +224,6 @@ fn tool_test_emit_harness(
     has_ret: RtI64Buf,
     mut harness: RtByteBuf,
 ) with ffi {
-    // Emit original source plus a generated main() that runs each discovered test_*()
     var i: i64 = 0
     while i < src.len {
         rt.buf_push_u8(mut harness, rt.buf_get_u8(src, i))
@@ -303,8 +292,6 @@ fn cstr_cmp_n(a: Ptr<u8>, na: i64, b: Ptr<u8>, nb: i64) -> i64 with ffi {
     0
 }
 
-// Expands a directory path into sorted `<dir>/<name>.zl` entries stored as null-terminated
-// slices inside `out_bytes`, with start offsets in `out_offs`.
 fn tool_list_dir_zl(dir_path: Ptr<u8>, mut out_bytes: RtByteBuf, mut out_offs: RtI64Buf) -> i64 with ffi {
     let dp = rt.opendir_raw(dir_path)
     if dp.is_null() {
@@ -337,7 +324,6 @@ fn tool_list_dir_zl(dir_path: Ptr<u8>, mut out_bytes: RtByteBuf, mut out_offs: R
     }
     rt.closedir_raw(dp)
 
-    // Simple insertion sort of name indices for deterministic test order
     let nf = names_offs.len
     var order = rt.ibuf_new(nf + 1)
     var i: i64 = 0
@@ -397,9 +383,6 @@ fn tool_list_dir_zl(dir_path: Ptr<u8>, mut out_bytes: RtByteBuf, mut out_offs: R
     nf
 }
 
-// ============================================================
-// C ABI Header (.h) & C# P/Invoke (.cs) Binding Emitters
-// ============================================================
 
 fn tool_cabi_ty_needs_drop(a: ast.Ast, ty: i64) -> bool with ffi {
     if ast.ty_is_vec(a, ty) || ast.ty_is_map(a, ty) { return true }
@@ -490,7 +473,6 @@ fn tool_emit_c_header(a: ast.Ast, mut out: RtByteBuf) with ffi {
     rt.buf_push_str(mut out, "typedef struct ZeloSlice_f32 { const float* data; int64_t len; } ZeloSlice_f32;\n")
     rt.buf_push_str(mut out, "typedef struct ZeloSlice_f64 { const double* data; int64_t len; } ZeloSlice_f64;\n\n")
 
-    // Emit user structs & tables (those with non-generic fields)
     var si: i64 = 0
     while si < a.st_name.len {
         if rt.ibuf_get(a.st_tparam_len, si) > 0 { si = si + 1; continue }
@@ -502,7 +484,6 @@ fn tool_emit_c_header(a: ast.Ast, mut out: RtByteBuf) with ffi {
         let is_table = tok.str_eq_cstr(a.pool, f0_name, "__len".as_ptr())
         let s0 = tok.str_ptr(a.pool, sname)
         let sn = tok.str_len(a.pool, sname)
-        // Skip internal stdlib structs starting with 'Rt' or '__'
         if sn >= 2 && ((((s0.read(0) as i64) & 255) == 82 && ((s0.read(1) as i64) & 255) == 116)
             || (((s0.read(0) as i64) & 255) == 95 && ((s0.read(1) as i64) & 255) == 95)) {
             si = si + 1; continue
@@ -706,9 +687,6 @@ fn tool_emit_csharp_bindings(a: ast.Ast, lib_path: Ptr<u8>, mut out: RtByteBuf) 
     rt.buf_free(mut stem)
 }
 
-// ============================================================
-// Zero-Config Project Workflow (`zelo.toml` + `zeloc init`)
-// ============================================================
 
 struct ProjectManifest {
     found: bool,

@@ -1,6 +1,3 @@
-// ============================================================================
-// 9. File System Functions (required by `std/fs.zl`, annotated `with fs`)
-// ============================================================================
 
 @trusted_rt
 fn fs_exists(path: str) -> bool with fs.Read {

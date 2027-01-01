@@ -1,5 +1,3 @@
-// Example 5: Zero-Copy Unified-Memory Apple Silicon Metal 4 GPU Compute (`gpu for` & `gpu reduce`)
-// 4,000,000 particles x 50 simulation steps piped inside ONE Metal CommandBuffer + GPU tree reduction!
 
 table Particles {
     x: f32,

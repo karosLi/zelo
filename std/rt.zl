@@ -376,7 +376,6 @@ fn std_rt__read_file_into(path: Ptr<u8>, mut dst: RtByteBuf) -> i64 with ffi {
 }
 
 fn std_rt__write_file_buf(path: Ptr<u8>, src: RtByteBuf) -> i64 with ffi {
-    // macOS/Darwin: O_WRONLY (0x1) | O_CREAT (0x200) | O_TRUNC (0x400) = 0x601 (1537)
     let fd = __zl_rt_creat(path, 420 as u32)
     if fd < (0 as i32) {
         return -1
@@ -470,7 +469,6 @@ fn std_rt__write_stderr(p: Ptr<u8>, len: i64) with ffi {
 }
 
 fn std_rt__write_file(path: Ptr<u8>, data: Ptr<u8>, len: i64) -> i64 with ffi {
-    // macOS/Darwin: O_WRONLY (0x1) | O_CREAT (0x200) | O_TRUNC (0x400) = 0x601 (1537)
     let fd = __zl_rt_creat(path, 420 as u32)
     if fd < (0 as i32) {
         return -1

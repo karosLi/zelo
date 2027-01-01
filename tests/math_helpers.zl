@@ -1,5 +1,3 @@
-// tests/math_helpers.zl
-// Local module imported by `tests/smoke.zl` via `use ./math_helpers as mh`.
 
 struct Vec2 {
     x: i64,

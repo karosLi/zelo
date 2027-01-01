@@ -3,8 +3,6 @@ use ./tok as tok
 use ./ast as ast
 use ./simd_ir as simd_ir
 
-// selfhost/ir_builder.zl — Acyclic Ring-1 LLVM 22 IR Emitter State & Typed Builders.
-// Strictly depends only on `std.rt`, `tok`, and `ast` (never `ir_emit`).
 
 struct Emitter {
     globals: RtByteBuf,
@@ -15,14 +13,11 @@ struct Emitter {
     next_bb: i64,
     terminated: bool,
 
-    // Interned string literal sids emitted as @.str.<idx>
     str_lits: RtI64Buf,
 
-    // Loop break/continue target basic block IDs
     loop_break: RtI64Buf,
     loop_cont: RtI64Buf,
 
-    // Current function local variable table (name_sid, alloca_id, ty, is_mut_param)
     loc_name: RtI64Buf,
     loc_slot: RtI64Buf,
     loc_ty: RtI64Buf,
@@ -321,7 +316,6 @@ fn ty_pass_by_const_ptr(a: ast.Ast, ty: i64) -> bool with ffi {
     rt.ibuf_get(a.st_flen, st_id) > 2
 }
 
-// --- Typed LLVM IR Instruction Builders ---
 
 fn em_bin(mut e: Emitter, a: ast.Ast, op: Ptr<u8>, ty: i64, lhs: i64, rhs: i64) -> i64 with ffi {
     let r = fresh_tmp(mut e)
@@ -921,5 +915,3 @@ fn fn_can_inline_across_mod(a: ast.Ast, fi: i64) -> bool with ffi {
     fn_count_nodes(a, rt.ibuf_get(a.fn_body, fi), 28) <= 28
 }
 
-// Emits a single module's LLVM IR slice for parallel incremental compilation.
-// Returns the number of owned functions emitted in `slice_mod`.

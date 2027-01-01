@@ -5,9 +5,6 @@ use ./msl_emit as msl_emit
 use ./ir_loop_match as ilm
 use ./ir_builder as irb
 
-// Stage 2 Self-Hosting LLVM 22 IR Emitter.
-// Emits clean opaque-ptr LLVM 22 IR with entry-block allocas, `noalias` mut params,
-// short-circuit `&&`/`||`, `Ptr<T>`/`MutPtr<T>` builtins, and `@main` trampoline.
 
 
 fn maybe_move_zero_var(mut e: irb.Emitter, a: ast.Ast, expr_nid: i64) with ffi {
@@ -237,6 +234,66 @@ fn emit_coerce(mut e: irb.Emitter, a: ast.Ast, val_t: i64, from_ty: i64, to_ty: 
     r
 }
 
+fn emit_bounds_trap_if_uge(mut e: irb.Emitter, idx_v: i64, len_v: i64) with ffi {
+    let oob = irb.fresh_tmp(mut e)
+    rt.buf_push_str(mut e.body, "  ")
+    irb.push_tval(mut e.body, oob)
+    rt.buf_push_str(mut e.body, " = icmp uge i64 ")
+    irb.push_tval(mut e.body, idx_v)
+    rt.buf_push_str(mut e.body, ", ")
+    irb.push_tval(mut e.body, len_v)
+    rt.buf_push_str(mut e.body, "\n")
+    let trap_bb = irb.fresh_bb(mut e)
+    let ok_bb = irb.fresh_bb(mut e)
+    rt.buf_push_str(mut e.body, "  br i1 ")
+    irb.push_tval(mut e.body, oob)
+    rt.buf_push_str(mut e.body, ", label %")
+    irb.push_bb_label(mut e.body, trap_bb)
+    rt.buf_push_str(mut e.body, ", label %")
+    irb.push_bb_label(mut e.body, ok_bb)
+    rt.buf_push_str(mut e.body, "\n")
+    irb.emit_bb(mut e, trap_bb)
+    rt.buf_push_str(mut e.body, "  call void @llvm.trap()\n  unreachable\n")
+    irb.emit_bb(mut e, ok_bb)
+}
+
+fn emit_slice_bounds_trap(mut e: irb.Emitter, lo_v: i64, hi_v: i64, len_v: i64) with ffi {
+    let bad_order = irb.fresh_tmp(mut e)
+    let bad_hi = irb.fresh_tmp(mut e)
+    let oob = irb.fresh_tmp(mut e)
+    rt.buf_push_str(mut e.body, "  ")
+    irb.push_tval(mut e.body, bad_order)
+    rt.buf_push_str(mut e.body, " = icmp ugt i64 ")
+    irb.push_tval(mut e.body, lo_v)
+    rt.buf_push_str(mut e.body, ", ")
+    irb.push_tval(mut e.body, hi_v)
+    rt.buf_push_str(mut e.body, "\n  ")
+    irb.push_tval(mut e.body, bad_hi)
+    rt.buf_push_str(mut e.body, " = icmp ugt i64 ")
+    irb.push_tval(mut e.body, hi_v)
+    rt.buf_push_str(mut e.body, ", ")
+    irb.push_tval(mut e.body, len_v)
+    rt.buf_push_str(mut e.body, "\n  ")
+    irb.push_tval(mut e.body, oob)
+    rt.buf_push_str(mut e.body, " = or i1 ")
+    irb.push_tval(mut e.body, bad_order)
+    rt.buf_push_str(mut e.body, ", ")
+    irb.push_tval(mut e.body, bad_hi)
+    rt.buf_push_str(mut e.body, "\n")
+    let trap_bb = irb.fresh_bb(mut e)
+    let ok_bb = irb.fresh_bb(mut e)
+    rt.buf_push_str(mut e.body, "  br i1 ")
+    irb.push_tval(mut e.body, oob)
+    rt.buf_push_str(mut e.body, ", label %")
+    irb.push_bb_label(mut e.body, trap_bb)
+    rt.buf_push_str(mut e.body, ", label %")
+    irb.push_bb_label(mut e.body, ok_bb)
+    rt.buf_push_str(mut e.body, "\n")
+    irb.emit_bb(mut e, trap_bb)
+    rt.buf_push_str(mut e.body, "  call void @llvm.trap()\n  unreachable\n")
+    irb.emit_bb(mut e, ok_bb)
+}
+
 fn emit_lval_addr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
     let k = rt.ibuf_get(a.nk, nid)
     if k == ast.nk_var() {
@@ -269,26 +326,7 @@ fn emit_lval_addr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
             if !e.in_trusted_rt && (rt.ibuf_get(a.nproved, nid) & ast.proof_bounds()) == 0 {
                 let lp = irb.em_fld_ptr(mut e, agg_ty, addr, 1)
                 let vlen = irb.emit_load_val(mut e, a, ast.ty_i64(), lp)
-                let oob = irb.fresh_tmp(mut e)
-                rt.buf_push_str(mut e.body, "  ")
-                irb.push_tval(mut e.body, oob)
-                rt.buf_push_str(mut e.body, " = icmp uge i64 ")
-                irb.push_tval(mut e.body, iv)
-                rt.buf_push_str(mut e.body, ", ")
-                irb.push_tval(mut e.body, vlen)
-                rt.buf_push_str(mut e.body, "\n")
-                let trap_bb = irb.fresh_bb(mut e)
-                let ok_bb = irb.fresh_bb(mut e)
-                rt.buf_push_str(mut e.body, "  br i1 ")
-                irb.push_tval(mut e.body, oob)
-                rt.buf_push_str(mut e.body, ", label %")
-                irb.push_bb_label(mut e.body, trap_bb)
-                rt.buf_push_str(mut e.body, ", label %")
-                irb.push_bb_label(mut e.body, ok_bb)
-                rt.buf_push_str(mut e.body, "\n")
-                irb.emit_bb(mut e, trap_bb)
-                rt.buf_push_str(mut e.body, "  call void @llvm.trap()\n  unreachable\n")
-                irb.emit_bb(mut e, ok_bb)
+                emit_bounds_trap_if_uge(mut e, iv, vlen)
             }
             let dp = irb.em_fld_ptr(mut e, agg_ty, addr, 0)
             data_ptr = irb.emit_load_val(mut e, a, ast.ty_str(), dp)
@@ -807,23 +845,33 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
                 return s1
             }
             if tok.str_eq_cstr(a.pool, msid, "get".as_ptr()) {
-                let dp_a = irb.em_fld_ptr(mut e, "{ ptr, i64, i64 }".as_ptr(), vaddr, 0)
-                let dp = irb.emit_load_val(mut e, a, ast.ty_str(), dp_a)
                 let ie = rt.ibuf_get(a.list_items, astart + 1)
                 let iv0 = emit_expr(mut e, a, ie)
                 let iv = emit_coerce(mut e, a, iv0, rt.ibuf_get(a.ntype, ie), ast.ty_i64())
+                if !e.in_trusted_rt && (rt.ibuf_get(a.nproved, nid) & ast.proof_bounds()) == 0 {
+                    let lp = irb.em_fld_ptr(mut e, "{ ptr, i64, i64 }".as_ptr(), vaddr, 1)
+                    let vlen = irb.emit_load_val(mut e, a, ast.ty_i64(), lp)
+                    emit_bounds_trap_if_uge(mut e, iv, vlen)
+                }
+                let dp_a = irb.em_fld_ptr(mut e, "{ ptr, i64, i64 }".as_ptr(), vaddr, 0)
+                let dp = irb.emit_load_val(mut e, a, ast.ty_str(), dp_a)
                 let gp = irb.em_gep_inbounds_ty(mut e, a, elem_ty, dp, iv)
                 return irb.emit_load_val(mut e, a, elem_ty, gp)
             }
             if tok.str_eq_cstr(a.pool, msid, "set".as_ptr()) {
-                let dp_a = irb.em_fld_ptr(mut e, "{ ptr, i64, i64 }".as_ptr(), vaddr, 0)
-                let dp = irb.emit_load_val(mut e, a, ast.ty_str(), dp_a)
                 let ie = rt.ibuf_get(a.list_items, astart + 1)
                 let iv0 = emit_expr(mut e, a, ie)
                 let iv = emit_coerce(mut e, a, iv0, rt.ibuf_get(a.ntype, ie), ast.ty_i64())
                 let ve = rt.ibuf_get(a.list_items, astart + 3)
                 let vv0 = emit_expr(mut e, a, ve)
                 let vv = emit_coerce(mut e, a, vv0, rt.ibuf_get(a.ntype, ve), elem_ty)
+                if !e.in_trusted_rt && (rt.ibuf_get(a.nproved, nid) & ast.proof_bounds()) == 0 {
+                    let lp = irb.em_fld_ptr(mut e, "{ ptr, i64, i64 }".as_ptr(), vaddr, 1)
+                    let vlen = irb.emit_load_val(mut e, a, ast.ty_i64(), lp)
+                    emit_bounds_trap_if_uge(mut e, iv, vlen)
+                }
+                let dp_a = irb.em_fld_ptr(mut e, "{ ptr, i64, i64 }".as_ptr(), vaddr, 0)
+                let dp = irb.emit_load_val(mut e, a, ast.ty_str(), dp_a)
                 let gp = irb.em_gep_inbounds_ty(mut e, a, elem_ty, dp, iv)
                 irb.emit_store_val(mut e, a, elem_ty, vv, gp)
                 return 0
@@ -1039,7 +1087,6 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
                 rt.buf_push_str(mut e.body, ")\n")
                 return r
             }
-            // get(k) / get_or(k, def)
             var dv = 0
             if alen >= 2 {
                 let de = rt.ibuf_get(a.list_items, astart + 3)
@@ -1141,6 +1188,19 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
                 let r = irb.em_extract_val(mut e, "{ ptr, i64 }".as_ptr(), rv, 0)
                 return r
             }
+            if tok.str_eq_cstr(a.pool, msid, "get".as_ptr()) {
+                let elem_ty = rt.ibuf_get(a.ty_elem, recv_ty)
+                let ie = rt.ibuf_get(a.list_items, astart + 1)
+                let iv0 = emit_expr(mut e, a, ie)
+                let iv = emit_coerce(mut e, a, iv0, rt.ibuf_get(a.ntype, ie), ast.ty_i64())
+                if !e.in_trusted_rt && (rt.ibuf_get(a.nproved, nid) & ast.proof_bounds()) == 0 {
+                    let slen = irb.em_extract_val(mut e, "{ ptr, i64 }".as_ptr(), rv, 1)
+                    emit_bounds_trap_if_uge(mut e, iv, slen)
+                }
+                let dp = irb.em_extract_val(mut e, "{ ptr, i64 }".as_ptr(), rv, 0)
+                let gp = irb.em_gep_inbounds_ty(mut e, a, elem_ty, dp, iv)
+                return irb.emit_load_val(mut e, a, elem_ty, gp)
+            }
         }
         if tok.str_eq_cstr(a.pool, msid, "as_ptr".as_ptr()) || tok.str_eq_cstr(a.pool, msid, "as_const".as_ptr()) {
             return rv
@@ -1174,7 +1234,6 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
         if tok.str_eq_cstr(a.pool, msid, "read".as_ptr()) {
             return irb.emit_load_val(mut e, a, elem_ty, gp)
         }
-        // write(idx, val)
         let val_e = rt.ibuf_get(a.list_items, astart + 3)
         let vv0 = emit_expr(mut e, a, val_e)
         let vv = emit_coerce(mut e, a, vv0, rt.ibuf_get(a.ntype, val_e), elem_ty)
@@ -1548,10 +1607,20 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
         var base_ptr: i64 = 0
         if ast.ty_is_vec(a, obj_ty) {
             let vaddr = emit_lval_addr(mut e, a, obj)
+            if !e.in_trusted_rt {
+                let lp = irb.em_fld_ptr(mut e, "{ ptr, i64, i64 }".as_ptr(), vaddr, 1)
+                let vlen = irb.emit_load_val(mut e, a, ast.ty_i64(), lp)
+                emit_slice_bounds_trap(mut e, lv, hv, vlen)
+            }
             let dp = irb.em_fld_ptr(mut e, "{ ptr, i64, i64 }".as_ptr(), vaddr, 0)
             base_ptr = irb.emit_load_val(mut e, a, ast.ty_str(), dp)
         } else if ast.ty_is_slice(a, obj_ty) {
             let saddr = emit_lval_addr(mut e, a, obj)
+            if !e.in_trusted_rt {
+                let lp = irb.em_fld_ptr(mut e, "{ ptr, i64 }".as_ptr(), saddr, 1)
+                let vlen = irb.emit_load_val(mut e, a, ast.ty_i64(), lp)
+                emit_slice_bounds_trap(mut e, lv, hv, vlen)
+            }
             let dp = irb.em_fld_ptr(mut e, "{ ptr, i64 }".as_ptr(), saddr, 0)
             base_ptr = irb.emit_load_val(mut e, a, ast.ty_str(), dp)
         } else {
@@ -1955,9 +2024,6 @@ fn try_emit_for_argmin_i64(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> bool wit
     if rt.ibuf_get(e.loc_ty, bv_li) != ast.ty_i64() || rt.ibuf_get(e.loc_ty, bi_li) != ast.ty_i64() { return false }
     let bv_slot = rt.ibuf_get(e.loc_slot, bv_li)
 
-    // 100% general 32-wide block-filter SIMD argmin:
-    //   outer loop steps by 32; inner loop is a branch-free 32-iter vector scan
-    //   checking if ANY lane beats snap_best; scalar refine only runs on winning blocks (~0.4%)!
     e.used_argmin_loop_md = true
     let sv = emit_expr(mut e, a, start_e)
     let ev = emit_expr(mut e, a, end_e)
@@ -2008,7 +2074,6 @@ fn try_emit_for_argmin_i64(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> bool wit
     irb.push_bb_label(mut e.body, scan_loop_bb)
     rt.buf_push_str(mut e.body, "\n")
 
-    // Vectorizable 32-iteration filter scan
     irb.emit_bb(mut e, scan_loop_bb)
     let u_cur = irb.emit_load_val(mut e, a, ast.ty_i64(), u_slot)
     let iu = irb.em_bin_c(mut e, "add".as_ptr(), "i64".as_ptr(), cur_i, u_cur)
@@ -2107,7 +2172,6 @@ fn try_emit_for_argmin_i64(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> bool wit
     irb.push_bb_label(mut e.body, outer_step_bb)
     rt.buf_push_str(mut e.body, "\n")
 
-    // Exact 64-bit scalar refinement on winning blocks only
     irb.emit_bb(mut e, ref_cond_bb)
     let ru_cur = irb.emit_load_val(mut e, a, ast.ty_i64(), u_slot)
     let ru_more = irb.fresh_tmp(mut e)
@@ -2147,7 +2211,6 @@ fn try_emit_for_argmin_i64(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> bool wit
     irb.emit_store_val(mut e, a, ast.ty_i64(), cur_p32, iv_slot)
     irb.em_br_raw(mut e, outer_cond_bb)
 
-    // Scalar tail loop for remaining 0..31 elements
     irb.emit_bb(mut e, tail_cond_bb)
     let t_cur = irb.emit_load_val(mut e, a, ast.ty_i64(), iv_slot)
     let t_cmp = irb.fresh_tmp(mut e)
@@ -2298,8 +2361,6 @@ fn try_emit_for_simd_f64_escape(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> boo
     if !ilm.is_pure_f64_vec_expr(a, rt.ibuf_get(a.nb, ws3), vnames, 0) { rt.ibuf_free(mut vnames); return false }
     if !ilm.is_pure_f64_vec_expr(a, rt.ibuf_get(a.nb, ws4), vnames, 0) { rt.ibuf_free(mut vnames); return false }
 
-    // 8-pixel (4 x <2 x double>) NEON vectorized escape-time with monotone latch mask
-    // and check-every-4 early exit — strict IEEE-754 (no fast/contract flags)!
     let acc_slot = rt.ibuf_get(e.loc_slot, acc_li)
     let sv = emit_expr(mut e, a, start_e)
     let ev = emit_expr(mut e, a, end_e)
@@ -2545,7 +2606,6 @@ fn try_emit_for_vec_fill(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> bool with 
     var has_call = false
     var has_outer_assign = false
 
-    // Scan trailing push statements (1..4)
     var idx = total_n - 1
     while idx >= 0 && push_n < 4 {
         var st = rt.ibuf_get(stmts, idx)
@@ -3020,10 +3080,10 @@ fn emit_stmt(mut e: irb.Emitter, a: ast.Ast, nid: i64) with ffi {
             rt.buf_push_str(mut e.body, "  ")
             irb.push_tval(mut e.body, z)
             rt.buf_push_str(mut e.body, " = add i64 0, 0\n")
-            return z
+            return
         }
         if ckind == ast.ck_gpu_barrier() {
-            return 0
+            return
         }
         let pstart = if ckind == ast.ck_extern() { rt.ibuf_get(a.ex_pstart, rid) } else { rt.ibuf_get(a.fn_pstart, rid) }
         let ret_ty = if ckind == ast.ck_extern() { rt.ibuf_get(a.ex_ret, rid) } else { rt.ibuf_get(a.fn_ret, rid) }
@@ -3196,7 +3256,6 @@ fn emit_stmt(mut e: irb.Emitter, a: ast.Ast, nid: i64) with ffi {
         irb.push_bb_label(mut e.body, seq_bb)
         rt.buf_push_str(mut e.body, "\n")
 
-        // Parallel branch via Darwin dispatch_apply_f
         irb.emit_bb(mut e, par_bb)
         let ctx_slot = irb.fresh_tmp(mut e)
         if n_locs > 0 {
@@ -3321,7 +3380,6 @@ fn emit_stmt(mut e: irb.Emitter, a: ast.Ast, nid: i64) with ffi {
         irb.push_bb_label(mut e.body, done_bb)
         rt.buf_push_str(mut e.body, "\n")
 
-        // Emit worker function @__zl_par_w_<pid>(ptr %hdr, i64 %cid) #0
         var saved_entry = e.entry
         var saved_body = e.body
         let saved_next_tmp = e.next_tmp
@@ -3497,7 +3555,6 @@ fn emit_stmt(mut e: irb.Emitter, a: ast.Ast, nid: i64) with ffi {
         rt.buf_free(mut e.entry)
         rt.buf_free(mut e.body)
 
-        // Restore outer function emitter state
         e.entry = saved_entry
         e.body = saved_body
         e.next_tmp = saved_next_tmp
@@ -3525,7 +3582,6 @@ fn emit_stmt(mut e: irb.Emitter, a: ast.Ast, nid: i64) with ffi {
         rt.ibuf_free(mut saved_lm)
         rt.ibuf_free(mut saved_ld)
 
-        // Sequential fallback branch
         irb.emit_bb(mut e, seq_bb)
         let iv_slot = irb.emit_alloca(mut e, a, ast.ty_i64())
         irb.emit_store_val(mut e, a, ast.ty_i64(), sv, iv_slot)
@@ -3884,7 +3940,6 @@ fn emit_stmt(mut e: irb.Emitter, a: ast.Ast, nid: i64) with ffi {
         if a.needs_metal != 0 {
             rt.buf_push_str(mut e.body, "  call void @zl_gpu_sync()\n")
         }
-        // Fallback scalar loop when kernel is not dispatched to Metal 4.
         if is_2d == 0 {
             let vname = rt.ibuf_get(a.list_items, mstart)
             let lo = rt.ibuf_get(a.list_items, mstart + 1)
@@ -4026,7 +4081,6 @@ fn emit_block(mut e: irb.Emitter, a: ast.Ast, blk: i64) -> i64 with ffi {
     while i < slen {
         let cur_st = rt.ibuf_get(a.list_items, sstart + i)
         emit_stmt(mut e, a, cur_st)
-        // Lexical last-use early drop for non-escaping local Vec<Prim> (outside loops).
         if !e.terminated && e.loop_break.len == 0 && !ilm.stmt_may_borrow_vec(a, cur_st) {
             var li: i64 = 0
             while li < e.loc_name.len {

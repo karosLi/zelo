@@ -1,4 +1,3 @@
-// tests/lsp_test.zl — End-to-end verification of pure-Zelo `zeloc lsp --batch`.
 
 @link_name("posix_spawn")
 extern "C" fn lsp_t_spawn(

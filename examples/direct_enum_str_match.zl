@@ -1,9 +1,3 @@
-// examples/direct_enum_str_match.zl
-// Compiles DIRECTLY to signed ARM64 Mach-O or Apple Silicon MAP_JIT in < 0.5 ms with ZERO LLVM!
-// Exercises ALL of Zelo v0.4 Direction C:
-//   - Parametric generic `enum Option<T>` and concrete multi-payload `enum Shape`
-//   - Exhaustive `match` with destructuring, returning enums from functions, and integer/wildcard match
-//   - `f"..."` string interpolation, `s[a..b]` slicing, `s.len()`, `+` concat, `==` eq, and `println_str`
 
 enum Option<T> {
     Some(T),

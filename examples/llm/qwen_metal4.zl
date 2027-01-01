@@ -1,10 +1,3 @@
-// examples/llm/qwen_metal4.zl
-// Thin CLI frontend over the unified Metal 4 LLM engine (`examples/llm/engine.zl`).
-//
-// Usage:
-//   zelo build --release examples/llm/qwen_metal4.zl -o /tmp/zelo_llm
-//   /tmp/zelo_llm <model.gguf> <prompt> [max_new] [temp_milli] [top_p_milli] [stream] [chat_mode]
-//   /tmp/zelo_llm <model.safetensors> <tokenizer.txt> <prompt> [max_new] [temp_milli] [top_p_milli] [stream] [chat_mode]
 
 use ./engine as eng
 use ./tokenizer as tok

@@ -1,5 +1,3 @@
-// std/gguf.zl — Pure-Zelo GGUF v2/v3 Binary Loader (mmap, zero C runtime).
-// Note: Zelo `i64 >> k` is arithmetic shift; all unsigned shifts mask explicitly.
 
 @link_name("mmap")
 extern "C" fn __zl_g_mmap(addr: MutPtr<u8>, len: u64, prot: i32, flags: i32, fd: i32, offset: i64) -> MutPtr<u8>
@@ -151,10 +149,6 @@ fn __zl_g_type_block_info(ttype: i64, mut out_bs: MutPtr<i64>, mut out_bb: MutPt
     out_bs.write(0, 1); out_bb.write(0, 0)
 }
 
-// KV entry layout: 6 i64 words (48 bytes):
-// [0]=key_off, [1]=key_len, [2]=vtype, [3]=val_off, [4]=i64_or_count, [5]=unused
-// Tensor entry layout: 10 i64 words (80 bytes):
-// [0]=name_off, [1]=name_len, [2]=n_dims, [3]=d0, [4]=d1, [5]=d2, [6]=d3, [7]=ttype, [8]=data_rel_off, [9]=byte_size
 
 @trusted_rt
 fn gguf_open(path: str) -> i64 {
@@ -624,7 +618,6 @@ fn gguf_load_embed_f16_into(dst: Vec<f16>, dst_off: i64, h: i64, name: str) -> i
         return ne
     }
     if ttype == 12 {
-        // Q4_K (256 elems / 144 bytes)
         let nb = ne / 256
         var b: i64 = 0
         while b < nb {
@@ -673,7 +666,6 @@ fn gguf_load_embed_f16_into(dst: Vec<f16>, dst_off: i64, h: i64, name: str) -> i
         return ne
     }
     if ttype == 14 {
-        // Q6_K (256 elems / 210 bytes)
         let nb = ne / 256
         var b: i64 = 0
         while b < nb {

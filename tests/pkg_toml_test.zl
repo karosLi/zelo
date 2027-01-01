@@ -1,5 +1,3 @@
-// tests/pkg_toml_test.zl
-// End-to-end test for `zelo.toml` zero-config project workflow (`init`, `check`, `test`, `build`, `run`).
 
 use std.str
 

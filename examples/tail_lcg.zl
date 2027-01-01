@@ -1,5 +1,3 @@
-// Example 4: Direct ARM64 Mach-O & In-Process MAP_JIT Tail-Call Benchmark
-// Compiles in < 0.5 ms with ZERO clang, ZERO ld, ZERO codesign!
 
 fn tail_lcg(steps: i64, state: i64) -> i64 {
     if steps <= 0 {
