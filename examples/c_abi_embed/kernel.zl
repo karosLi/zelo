@@ -1,39 +1,35 @@
-
 table Particles {
-    x: f32,
-    y: f32,
-    vx: f32,
-    vy: f32,
+  x: f32,
+  y: f32,
+  vx: f32,
+  vy: f32,
 }
-
 pub fn step_particles_cpu(mut p: Particles, dt: f32) -> i64 {
-    let n = p.len()
-    for i in 0..n {
-        p.x[i] += p.vx[i] * dt
-        p.y[i] += p.vy[i] * dt
-    }
-    n
+  let n = p.len()
+  for i in 0..n {
+    p.x[i] += p.vx[i] * dt
+    p.y[i] += p.vy[i] * dt
+  }
+  n
 }
-
 pub fn saxpy_gpu(mut y: Slice<f32>, x: Slice<f32>, alpha: f32, n: i64) -> i64
-    requires n >= 0 && n <= y.len() && n <= x.len()
+  requires n >= 0 && n <= y.len() && n <= x.len()
 {
-    if n > 0 {
-        gpu for i in 0..n {
-            y[i] = alpha * x[i] + y[i]
-        }
+  if n > 0 {
+    gpu for i in 0..n {
+      y[i] = alpha * x[i] + y[i]
     }
-    gpu_sync()
-    n
+  }
+  gpu_sync()
+  n
 }
-
 pub fn dot_slice_cpu(a: Slice<f32>, b: Slice<f32>) -> f32
-    requires a.len() == b.len()
+  requires a.len() == b.len()
 {
-    let n = a.len()
-    var acc: f32 = 0.0
-    for i in 0..n {
-        acc += a[i] * b[i]
-    }
-    acc
+  let n = a.len()
+  var acc: f32 = 0.0
+  for i in 0..n {
+    acc += a[i] * b[i]
+  }
+  acc
 }

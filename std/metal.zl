@@ -490,7 +490,6 @@ fn __zl_mtl_dispatch_3buf(
     __zl_mtl_dispatch_tg(st, gx, gy, 1, tx, ty, 1)
     true
 }
-
 @trusted_rt
 fn __zl_mtl_dispatch_tg(st: MutPtr<i64>, gx: i64, gy: i64, gz: i64, tx: i64, ty: i64, tz: i64) {
     let gs_raw = MutPtr<u8>::from_addr(st.read(25) as u64)
@@ -500,7 +499,6 @@ fn __zl_mtl_dispatch_tg(st: MutPtr<i64>, gx: i64, gy: i64, gz: i64, tx: i64, ty:
     let enc = Ptr<u8>::from_addr(st.read(3) as u64)
     __zl_msg_dispatch(enc, Ptr<u8>::from_addr(st.read(19) as u64), Ptr<MtlSize>::cast(gs_raw), Ptr<MtlSize>::cast(gs_raw.offset(24)))
 }
-
 @trusted_rt
 fn __zl_mtl_dispatch_threads(st: MutPtr<i64>, gx: i64, gy: i64, gz: i64, tx: i64, ty: i64, tz: i64) {
     let gs_raw = MutPtr<u8>::from_addr(st.read(25) as u64)
@@ -510,7 +508,6 @@ fn __zl_mtl_dispatch_threads(st: MutPtr<i64>, gx: i64, gy: i64, gz: i64, tx: i64
     let enc = Ptr<u8>::from_addr(st.read(3) as u64)
     __zl_msg_dispatch(enc, Ptr<u8>::from_addr(st.read(20) as u64), Ptr<MtlSize>::cast(gs_raw), Ptr<MtlSize>::cast(gs_raw.offset(24)))
 }
-
 @trusted_rt
 fn gpu_sync() {
     let st = __zl_mtl_get_state()
@@ -518,7 +515,6 @@ fn gpu_sync() {
     let n_st = st.read(9)
     let n_in = st.read(11)
     if cb_i == 0 && n_st == 0 && n_in == 0 { return }
-
     let pool = __zl_autorelease_push()
     let enc_i = st.read(3)
     if enc_i != 0 {
@@ -551,7 +547,6 @@ fn gpu_sync() {
         }
         i = i + 1
     }
-
     let infl = MutPtr<i64>::from_addr(st.read(10) as u64)
     i = 0
     while i < n_in {
@@ -562,7 +557,6 @@ fn gpu_sync() {
     st.write(11, 0)
     __zl_autorelease_pop(pool)
 }
-
 @trusted_rt
 fn __zl_gpu_launch_1d(
     msl_src: Ptr<u8>,
@@ -580,7 +574,6 @@ fn __zl_gpu_launch_1d(
     if !__zl_mtl_has_device(st) { return -1 }
     let pso = __zl_mtl_get_pso_ex(st, msl_src, kname, 0)
     if pso.is_null() { return -1 }
-
     let pool = __zl_autorelease_push()
     __zl_mtl_ensure_enc(st)
     __zl_mtl_enc_set_pso(st, pso.as_const())
@@ -602,7 +595,6 @@ fn __zl_gpu_launch_1d(
     __zl_autorelease_pop(pool)
     0
 }
-
 @trusted_rt
 fn __zl_gpu_launch_2d(
     msl_src: Ptr<u8>,
@@ -621,7 +613,6 @@ fn __zl_gpu_launch_2d(
     if !__zl_mtl_has_device(st) { return -1 }
     let pso = __zl_mtl_get_pso_ex(st, msl_src, kname, 0)
     if pso.is_null() { return -1 }
-
     let pool = __zl_autorelease_push()
     __zl_mtl_ensure_enc(st)
     __zl_mtl_enc_set_pso(st, pso.as_const())
@@ -646,8 +637,6 @@ fn __zl_gpu_launch_2d(
     __zl_autorelease_pop(pool)
     0
 }
-
-
 @trusted_rt
 fn gpu_matmul_f32(c: Vec<f32>, a: Vec<f32>, b: Vec<f32>, m: i64, n: i64, k: i64) {
     if m <= 0 || n <= 0 || k <= 0 { return }
@@ -660,7 +649,6 @@ fn gpu_matmul_f32(c: Vec<f32>, a: Vec<f32>, b: Vec<f32>, m: i64, n: i64, k: i64)
     let dims_raw = __zl_mtl_malloc(16 as u64)
     let d = MutPtr<u32>::cast(dims_raw)
     d.write(0, m as u32); d.write(1, n as u32); d.write(2, k as u32); d.write(3, 0 as u32)
-
     if m >= 64 && n >= 64 && k >= 32 {
         let pso = __zl_mtl_get_pso_ex(st, __zl_msl_mpp_gemm(), "zl_mpp_gemm_f32_64".as_ptr(), 1)
         if !pso.is_null() {
@@ -687,7 +675,6 @@ fn gpu_matmul_f32(c: Vec<f32>, a: Vec<f32>, b: Vec<f32>, m: i64, n: i64, k: i64)
     __zl_mtl_free(dims_raw)
     __zl_autorelease_pop(pool)
 }
-
 @trusted_rt
 fn gpu_matmul_f16_off(
     c: Vec<f32>, c_off: i64,
@@ -707,7 +694,6 @@ fn gpu_matmul_f16_off(
     d.write(0, m as u32); d.write(1, n as u32); d.write(2, k as u32)
     d.write(3, c_off as u32); d.write(4, a_off as u32); d.write(5, b_off as u32)
     d.write(6, 0 as u32); d.write(7, 0 as u32)
-
     if m == 1 && (n & 3) == 0 && (c_off & 3) == 0 && (b_off & 3) == 0 {
         let use_sk = n <= 4096 && k >= 256
         let kname = if use_sk { "zl_gemv_f16_sk32".as_ptr() } else { "zl_gemv_f16_vec4".as_ptr() }
@@ -722,7 +708,6 @@ fn gpu_matmul_f16_off(
         __zl_autorelease_pop(pool)
         return
     }
-
     if m >= 2 {
         let use128 = m >= 128 && n >= 128
         let kname = if use128 { "zl_mpp_gemm_f16_128".as_ptr() } else { "zl_mpp_gemm_f16_64".as_ptr() }
@@ -744,7 +729,6 @@ fn gpu_matmul_f16_off(
             return
         }
     }
-
     let _ = __zl_mtl_begin(st, __zl_msl_gemm(), "zl_gemm_f16_general".as_ptr(), 0)
     __zl_mtl_enc_set_buf(st, ba.as_const(), 0)
     __zl_mtl_enc_set_buf(st, bb.as_const(), 1)
@@ -756,12 +740,10 @@ fn gpu_matmul_f16_off(
     __zl_mtl_free(dims_raw)
     __zl_autorelease_pop(pool)
 }
-
 @trusted_rt
 fn gpu_matmul_f16(c: Vec<f32>, a: Vec<f16>, b: Vec<f16>, m: i64, n: i64, k: i64) {
     gpu_matmul_f16_off(c, 0, a, 0, b, 0, m, n, k)
 }
-
 @trusted_rt
 fn __zl_gpu_matmul_qblock_off(
     c: Vec<f32>, c_off: i64,
@@ -783,7 +765,6 @@ fn __zl_gpu_matmul_qblock_off(
     let d = MutPtr<u32>::cast(dims_raw)
     d.write(0, m as u32); d.write(1, n as u32); d.write(2, k as u32)
     d.write(3, c_off as u32); d.write(4, a_off as u32); d.write(5, q_off as u32); d.write(6, s_off as u32); d.write(7, 0 as u32)
-
     if m >= 16 && (k * n) <= 67108864 {
         let bb16 = __zl_mtl_get_dequant_f16_buf(st, k * n * 2)
         if !bb16.is_null() {
@@ -797,7 +778,6 @@ fn __zl_gpu_matmul_qblock_off(
                 let tgx = if cols8 >= 32 { 32 } else if cols8 >= 16 { 16 } else if cols8 >= 8 { 8 } else { 4 }
                 let tgy = 256 / tgx
                 __zl_mtl_dispatch_tg(st, (cols8 + tgx - 1) / tgx, (k + tgy - 1) / tgy, 1, tgx, tgy, 1)
-
                 let use128 = m >= 128 && n >= 128
                 let mk = if use128 { "zl_mpp_gemm_f16_128".as_ptr() } else { "zl_mpp_gemm_f16_64".as_ptr() }
                 if __zl_mtl_begin(st, __zl_msl_mpp_gemm(), mk, 1) {
@@ -818,7 +798,6 @@ fn __zl_gpu_matmul_qblock_off(
             }
         }
     }
-
     let use_sk = m == 1 && n <= 4096 && k >= 256
     let kname = if is_q4 {
         if m == 1 {
@@ -857,7 +836,6 @@ fn __zl_gpu_matmul_qblock_off(
     __zl_mtl_free(dims_raw)
     __zl_autorelease_pop(pool)
 }
-
 @trusted_rt
 fn gpu_matmul_q8_off(
     c: Vec<f32>, c_off: i64,
@@ -868,7 +846,6 @@ fn gpu_matmul_q8_off(
 ) {
     __zl_gpu_matmul_qblock_off(c, c_off, a, a_off, q, q_off, s, s_off, m, n, k, false)
 }
-
 @trusted_rt
 fn gpu_matmul_q4_off(
     c: Vec<f32>, c_off: i64,
@@ -879,7 +856,6 @@ fn gpu_matmul_q4_off(
 ) {
     __zl_gpu_matmul_qblock_off(c, c_off, a, a_off, q, q_off, s, s_off, m, n, k, true)
 }
-
 @trusted_rt
 fn __zl_gguf_set(
     mut out_bs: MutPtr<i64>, mut out_bb: MutPtr<i64>,
@@ -895,7 +871,6 @@ fn __zl_gguf_set(
     out_64x128.write(0, f64_128); out_32x64.write(0, f32_64)
     true
 }
-
 @trusted_rt
 fn __zl_gguf_type_info(
     ggml_type: i64,
@@ -917,7 +892,6 @@ fn __zl_gguf_type_info(
     if ggml_type == 30 { return __zl_gguf_set(mut out_bs, mut out_bb, mut out_dq, mut out_gemv, mut out_nr4, mut out_128x128, mut out_128x64, mut out_64x128, mut out_32x64, 1, 2, "zl_dequant_gguf_bf16_to_f16".as_ptr(), "zl_gemv_gguf_bf16".as_ptr(), nul, "zl_fused_mpp_bf16_128x128".as_ptr(), "zl_fused_mpp_bf16_128x64".as_ptr(), "zl_fused_mpp_bf16_64x128".as_ptr(), "zl_fused_mpp_bf16_32x64".as_ptr()) }
     false
 }
-
 @trusted_rt
 fn gpu_matmul_gguf_off(
     c: Vec<f32>, c_off: i64,
@@ -954,19 +928,16 @@ fn gpu_matmul_gguf_off(
     let fmpp_64x128 = f64_128_p.read(0)
     let fmpp_32x64 = f32_64_p.read(0)
     if !ok { return }
-
     let bpr = k / blk_sz
     let row_bytes = bpr * blk_bytes
     let ba = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(a.as_ptr()), a.len() * 2, 0)
     let bw = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(w.as_ptr()), w.len(), 0)
     let bc = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(c.as_ptr()), c.len() * 4, 1)
-
     let p_raw = __zl_mtl_params_ptr(st)
     MutPtr<u64>::cast(p_raw).write(0, w_byte_off as u64)
     let pu = MutPtr<u32>::cast(p_raw.offset(8))
     pu.write(0, k as u32); pu.write(1, bpr as u32); pu.write(2, n as u32)
     pu.write(3, c_off as u32); pu.write(4, a_off as u32); pu.write(5, row_bytes as u32)
-
     if m == 1 {
         if k >= 1024 && (k & 31) == 0 && n >= 1024 && (ggml_type == 2 || ggml_type == 8 || ggml_type == 12 || ggml_type == 14) {
             let use_kq_nr2 = (ggml_type == 12 || ggml_type == 14) && n <= 2048
@@ -990,7 +961,6 @@ fn gpu_matmul_gguf_off(
         let _ = __zl_mtl_dispatch_3buf(st, __zl_msl_gguf(), pick_gemv, 0, ba.as_const(), bw.as_const(), bc.as_const(), p_raw.as_const(), 32, (n - 1) / rows_per_tg + 1, 1, tg_threads, 1)
         return
     }
-
     if ggml_type == 1 {
         let nt_raw = p_raw.offset(64)
         let nt = MutPtr<u32>::cast(nt_raw)
@@ -1018,7 +988,6 @@ fn gpu_matmul_gguf_off(
         }
         return
     }
-
     if m >= 8 && (k & 63) == 0 && !fmpp_32x64.is_null() {
         let tg_128x64 = ((n + 63) / 64) * ((m + 127) / 128)
         let is_kq = ggml_type == 12 || ggml_type == 13 || ggml_type == 14
@@ -1052,7 +1021,6 @@ fn gpu_matmul_gguf_off(
             return
         }
     }
-
     if !dq_name.is_null() {
         let cap_elems: i64 = 67108864
         var max_rows = ((cap_elems / k) / 128) * 128
@@ -1078,7 +1046,6 @@ fn gpu_matmul_gguf_off(
                 __zl_mtl_enc_set_bytes(st, p_raw.as_const(), 32, 2)
                 let groups_dq = (nc * bpr + 255) / 256
                 __zl_mtl_dispatch_tg(st, groups_dq, 1, 1, 256, 1, 1)
-
                 nt.write(0, m as u32); nt.write(1, nc as u32); nt.write(2, k as u32)
                 nt.write(3, (c_off + n0) as u32); nt.write(4, a_off as u32); nt.write(5, 0 as u32)
                 nt.write(6, 0 as u32); nt.write(7, n as u32)
@@ -1093,7 +1060,6 @@ fn gpu_matmul_gguf_off(
         }
     }
 }
-
 @trusted_rt
 fn __zl_gguf_blk_info(ggml_type: i64, mut out_bs: MutPtr<i64>, mut out_bb: MutPtr<i64>) -> bool {
     if ggml_type == 1 { out_bs.write(0, 1); out_bb.write(0, 2); return true }
@@ -1108,7 +1074,6 @@ fn __zl_gguf_blk_info(ggml_type: i64, mut out_bs: MutPtr<i64>, mut out_bb: MutPt
     if ggml_type == 30 { out_bs.write(0, 1); out_bb.write(0, 2); return true }
     false
 }
-
 @trusted_rt
 fn __zl_gpu_matmul_gguf_multi3(
     c: Vec<f32>, c_off: i64,
@@ -1126,7 +1091,6 @@ fn __zl_gpu_matmul_gguf_multi3(
     let ef_w2 = if n_segs == 3 { w2_off } else { w1_off }
     let ef_t2 = if n_segs == 3 { t2 } else { t1 }
     let ef_n2 = if n_segs == 3 { n2 } else { 0 }
-
     let aligned = ((w0_off & 15) == 0) && ((w1_off & 15) == 0) && ((ef_w2 & 15) == 0)
     if aligned {
         let st_zm = __zl_mtl_get_state()
@@ -1139,7 +1103,6 @@ fn __zl_gpu_matmul_gguf_multi3(
         let bs1 = bs_p.read(0); let bb1 = bb_p.read(0)
         let ok2 = __zl_gguf_blk_info(ef_t2, mut bs_p, mut bb_p)
         let bs2 = bs_p.read(0); let bb2 = bb_p.read(0)
-
         if ok0 && ok1 && ok2 && (k % bs0) == 0 && (k % bs1) == 0 && (k % bs2) == 0 {
             let bpr0 = k / bs0; let rb0 = bpr0 * bb0
             let bpr1 = k / bs1; let rb1 = bpr1 * bb1
@@ -1149,10 +1112,8 @@ fn __zl_gpu_matmul_gguf_multi3(
             let all_q4_k = t0 == 12 && t1 == 12 && ef_t2 == 12
             let all_kq = (t0 == 12 || t0 == 14 || t0 == 6 || t0 == 8) && (t1 == 12 || t1 == 14 || t1 == 6 || t1 == 8) && (ef_t2 == 12 || ef_t2 == 14 || ef_t2 == 6 || ef_t2 == 8)
             let all_pf_mix = all_kq
-
             let st = __zl_mtl_get_state()
             if !__zl_mtl_has_device(st) { return }
-
             if m == 1 && (all_q4_0 || all_q8_0 || all_kq) && (n0 & 3) == 0 && (n1 & 3) == 0 && (ef_n2 & 3) == 0 {
                 let kname = if all_q4_0 { "zl_gemv_gguf_multi3_q4_0_nr4".as_ptr() }
                     else if all_q8_0 { "zl_gemv_gguf_multi3_q8_0_nr4".as_ptr() }
@@ -1182,7 +1143,6 @@ fn __zl_gpu_matmul_gguf_multi3(
                     return
                 }
             }
-
             if m >= 8 && (k & 63) == 0 && (n0 & 63) == 0 && (n1 & 63) == 0 && (all_q4_0 || all_q8_0 || all_q4_k || all_pf_mix) {
                 let tg_128x64 = ((total_n + 63) / 64) * ((m + 127) / 128)
                 let use_32x64 = m < 160 && tg_128x64 < 20
@@ -1227,7 +1187,6 @@ fn __zl_gpu_matmul_gguf_multi3(
             }
         }
     }
-
     if m == 1 {
         gpu_matmul_gguf_off(c, c_off, a, a_off, w, w0_off, t0, 1, n0, k)
         gpu_matmul_gguf_off(c, c_off + n0, a, a_off, w, w1_off, t1, 1, n1, k)
@@ -1258,7 +1217,6 @@ fn __zl_gpu_matmul_gguf_multi3(
         s = s + 1
     }
 }
-
 @trusted_rt
 fn gpu_matmul_gguf_qkv_off(
     c: Vec<f32>, c_off: i64,
@@ -1271,7 +1229,6 @@ fn gpu_matmul_gguf_qkv_off(
 ) {
     __zl_gpu_matmul_gguf_multi3(c, c_off, a, a_off, w, wq_off, tq, nq, wk_off, tk, nk, wv_off, tv, nv, 3, m, k)
 }
-
 @trusted_rt
 fn gpu_matmul_gguf_qkv_rope_f16(
     q_out: Vec<f32>, k_cache: Vec<f16>, v_cache: Vec<f16>,
@@ -1389,7 +1346,6 @@ fn gpu_matmul_gguf_qkv_rope_f16(
     }
     gpu_qkv_rope_cache_f16(q_out, k_cache, v_cache, qkv_scratch, bq, bk, bv, cos_t, sin_t, layer, has_bias, layer_base, pos, 1, d_model, kv_dim, head_dim, rope_neox)
 }
-
 @trusted_rt
 fn gpu_matmul_gguf_gu_swiglu_f16(
     dst: Vec<f16>, dst_off: i64,
@@ -1444,7 +1400,6 @@ fn gpu_matmul_gguf_gu_swiglu_f16(
     gpu_matmul_gguf_gu_off(gu_scratch, 0, a, a_off, w, wg_off, tg, d_ff, wu_off, tu, d_ff, 1, k)
     gpu_swiglu_f16(dst, gu_scratch, 1, d_ff)
 }
-
 @trusted_rt
 fn gpu_matmul_gguf_gu_off(
     c: Vec<f32>, c_off: i64,
@@ -1456,7 +1411,6 @@ fn gpu_matmul_gguf_gu_off(
 ) {
     __zl_gpu_matmul_gguf_multi3(c, c_off, a, a_off, w, wg_off, tg, ng, wu_off, tu, nu, wu_off, tu, 0, 2, m, k)
 }
-
 @trusted_rt
 fn __zl_gpu_flash_attn_impl(
     is_f16: i64,
@@ -1501,7 +1455,6 @@ fn __zl_gpu_flash_attn_impl(
     }
     __zl_mtl_dispatch_tg(st, seq_len * n_heads, 1, 1, fa_tg, 1, 1)
 }
-
 @trusted_rt
 fn gpu_flash_attn_f16kv(
     out_f16: Vec<f16>, out_off: i64,
@@ -1512,7 +1465,6 @@ fn gpu_flash_attn_f16kv(
 ) {
     __zl_gpu_flash_attn_impl(1, out_f16, out_off, q, q_off, Ptr<u8>::cast(k.as_ptr()), k.len() * 2, Ptr<u8>::cast(v.as_ptr()), v.len() * 2, kv_layer_off, seq_len, kv_len, pos_offset, n_heads, n_kv_heads, head_dim)
 }
-
 @trusted_rt
 fn gpu_flash_attn_f32kv(
     out_f16: Vec<f16>, out_off: i64,
@@ -1523,7 +1475,6 @@ fn gpu_flash_attn_f32kv(
 ) {
     __zl_gpu_flash_attn_impl(0, out_f16, out_off, q, q_off, Ptr<u8>::cast(k.as_ptr()), k.len() * 4, Ptr<u8>::cast(v.as_ptr()), v.len() * 4, kv_layer_off, seq_len, kv_len, pos_offset, n_heads, n_kv_heads, head_dim)
 }
-
 @trusted_rt
 fn gpu_rms_norm_f16(
     dst: Vec<f16>, dst_row_off: i64,
@@ -1550,7 +1501,6 @@ fn gpu_rms_norm_f16(
     let tg = if d_model < 1024 { 128 } else { 256 }
     __zl_mtl_dispatch_tg(st, rows, 1, 1, tg, 1, 1)
 }
-
 @trusted_rt
 fn gpu_residual_rms_norm_f16_off(
     dst: Vec<f16>, dst_row_off: i64,
@@ -1579,7 +1529,6 @@ fn gpu_residual_rms_norm_f16_off(
     let tg = if d_model < 1024 { 128 } else { 256 }
     __zl_mtl_dispatch_tg(st, rows, 1, 1, tg, 1, 1)
 }
-
 @trusted_rt
 fn gpu_residual_rms_norm_f16(
     dst: Vec<f16>, x: Vec<f32>, delta: Vec<f32>,
@@ -1588,7 +1537,6 @@ fn gpu_residual_rms_norm_f16(
 ) {
     gpu_residual_rms_norm_f16_off(dst, 0, x, 0, delta, gamma, gamma_off, rows, d_model, rms_eps)
 }
-
 @trusted_rt
 fn gpu_argmax_f32(out_i64: Vec<i64>, logits: Vec<f32>, n: i64) {
     if n <= 0 { return }
@@ -1631,7 +1579,6 @@ fn gpu_argmax_f32(out_i64: Vec<i64>, logits: Vec<f32>, n: i64) {
     __zl_mtl_enc_set_bytes(st, nr.as_const(), 4, 2)
     __zl_mtl_dispatch_tg(st, 1, 1, 1, 256, 1, 1)
 }
-
 @trusted_rt
 fn gpu_qkv_rope_cache_f16(
     q_out: Vec<f32>, k_cache: Vec<f16>, v_cache: Vec<f16>, qkv: Vec<f32>,
@@ -1672,7 +1619,6 @@ fn gpu_qkv_rope_cache_f16(
     let tgx = if pairs < 128 { pairs } else { 128 }
     __zl_mtl_dispatch_threads(st, pairs, seq_len, 1, tgx, 1, 1)
 }
-
 @trusted_rt
 fn gpu_swiglu_f16(dst: Vec<f16>, gu: Vec<f32>, rows: i64, d_ff: i64) {
     if rows <= 0 || d_ff <= 0 { return }
@@ -1691,7 +1637,6 @@ fn gpu_swiglu_f16(dst: Vec<f16>, gu: Vec<f32>, rows: i64, d_ff: i64) {
     let tg = if nt < 256 { nt } else { 256 }
     __zl_mtl_dispatch_threads(st, nt, 1, 1, tg, 1, 1)
 }
-
 @trusted_rt
 fn gpu_embed_rms_norm_f16(
     dst: Vec<f16>, x_out: Vec<f32>,

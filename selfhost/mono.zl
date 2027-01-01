@@ -1,8 +1,6 @@
 use std.rt as rt
 use ./tok as tok
 use ./ast as ast
-
-
 fn has_any_generic_activity(a: ast.Ast) -> bool with ffi {
     if a.gty_ty_id.len > 0 { return true }
     var si: i64 = 0
@@ -22,7 +20,6 @@ fn has_any_generic_activity(a: ast.Ast) -> bool with ffi {
     }
     false
 }
-
 fn find_tparam_idx(a: ast.Ast, tp_start: i64, tp_len: i64, name_sid: i64) -> i64 with ffi {
     var i: i64 = 0
     while i < tp_len {
@@ -33,7 +30,6 @@ fn find_tparam_idx(a: ast.Ast, tp_start: i64, tp_len: i64, name_sid: i64) -> i64
     }
     -1
 }
-
 fn subst_ty(mut a: ast.Ast, ty: i64, tp_start: i64, tp_len: i64, targs: RtI64Buf) -> i64 with ffi {
     if tp_len <= 0 || ty < ast.ty_first_dyn() || ty >= a.ty_kind.len {
         return ty
@@ -108,7 +104,6 @@ fn subst_ty(mut a: ast.Ast, ty: i64, tp_start: i64, tp_len: i64, targs: RtI64Buf
     }
     ty
 }
-
 fn starts_with_prefix_dunder(a: ast.Ast, full_sid: i64, prefix_sid: i64) -> i64 with ffi {
     let fp = tok.str_ptr(a.pool, full_sid)
     let fn_len = tok.str_len(a.pool, full_sid)
@@ -125,7 +120,6 @@ fn starts_with_prefix_dunder(a: ast.Ast, full_sid: i64, prefix_sid: i64) -> i64 
     }
     pn + 2
 }
-
 fn concat_mangled_method(mut a: ast.Ast, msid: i64, full_sid: i64, suffix_off: i64) -> i64 with ffi {
     var b = rt.buf_new(64)
     tok.buf_push_sid(mut b, a.pool, msid)
@@ -141,7 +135,6 @@ fn concat_mangled_method(mut a: ast.Ast, msid: i64, full_sid: i64, suffix_off: i
     rt.buf_free(mut b)
     sid
 }
-
 fn instantiate_struct(mut a: ast.Ast, tmpl_st_id: i64, msid: i64, targs: RtI64Buf) -> i64 with ffi {
     let existing = ast.ast_find_struct(a, msid)
     if existing >= 0 { return existing }
@@ -166,7 +159,6 @@ fn instantiate_struct(mut a: ast.Ast, tmpl_st_id: i64, msid: i64, targs: RtI64Bu
     rt.ibuf_push(mut a.st_flen, flen)
     rt.ibuf_push(mut a.st_tparam_start, 0)
     rt.ibuf_push(mut a.st_tparam_len, 0)
-
     let n_fns = a.fn_name.len
     var fi: i64 = 0
     while fi < n_fns {
@@ -182,7 +174,6 @@ fn instantiate_struct(mut a: ast.Ast, tmpl_st_id: i64, msid: i64, targs: RtI64Bu
     }
     st_id
 }
-
 fn instantiate_enum(mut a: ast.Ast, tmpl_en_id: i64, msid: i64, targs: RtI64Buf) -> i64 with ffi {
     let existing = ast.ast_find_enum(a, msid)
     if existing >= 0 { return existing }
@@ -210,7 +201,6 @@ fn instantiate_enum(mut a: ast.Ast, tmpl_en_id: i64, msid: i64, targs: RtI64Buf)
     rt.ibuf_push(mut a.en_tparam_len, 0)
     en_id
 }
-
 fn clone_node(mut a: ast.Ast, nid: i64, tp_start: i64, tp_len: i64, targs: RtI64Buf) -> i64 with ffi {
     if nid < 0 { return -1 }
     let k = rt.ibuf_get(a.nk, nid)
@@ -221,7 +211,6 @@ fn clone_node(mut a: ast.Ast, nid: i64, tp_start: i64, tp_len: i64, targs: RtI64
     let line = rt.ibuf_get(a.nline, nid)
     let ts = rt.ibuf_get(a.node_tstart, nid)
     let tl = rt.ibuf_get(a.node_tlen, nid)
-
     if k == ast.nk_int() || k == ast.nk_float() || k == ast.nk_bool() || k == ast.nk_str()
         || k == ast.nk_var() || k == ast.nk_break() || k == ast.nk_continue() {
         return ast.ast_add_node(mut a, k, fa, fb, fc, fd, line)
@@ -409,7 +398,6 @@ fn clone_node(mut a: ast.Ast, nid: i64, tp_start: i64, tp_len: i64, targs: RtI64
     }
     ast.ast_add_node(mut a, k, fa, fb, fc, fd, line)
 }
-
 fn instantiate_fn(mut a: ast.Ast, tmpl_fi: i64, msid: i64, targs: RtI64Buf) -> i64 with ffi {
     let existing = ast.ast_find_fn(a, msid)
     if existing >= 0 { return existing }
@@ -432,7 +420,6 @@ fn instantiate_fn(mut a: ast.Ast, tmpl_fi: i64, msid: i64, targs: RtI64Buf) -> i
     let old_ret = rt.ibuf_get(a.fn_ret, tmpl_fi)
     let new_ret = subst_ty(mut a, old_ret, tp_start, tp_len, targs)
     let new_body = clone_node(mut a, rt.ibuf_get(a.fn_body, tmpl_fi), tp_start, tp_len, targs)
-
     let fid = a.fn_name.len
     rt.ibuf_push(mut a.fn_name, msid)
     rt.ibuf_push(mut a.fn_orig, msid)
@@ -453,7 +440,6 @@ fn instantiate_fn(mut a: ast.Ast, tmpl_fi: i64, msid: i64, targs: RtI64Buf) -> i
     rt.ibuf_push(mut a.fn_ens_len, 0)
     fid
 }
-
 fn subst_eff_calls_in_node(mut a: ast.Ast, nid: i64, arms_start: i64, arms_count: i64, empty_targs: RtI64Buf) with ffi {
     if nid < 0 || nid >= a.nk.len { return }
     let k = rt.ibuf_get(a.nk, nid)
@@ -462,7 +448,6 @@ fn subst_eff_calls_in_node(mut a: ast.Ast, nid: i64, arms_start: i64, arms_count
     let fc = rt.ibuf_get(a.nc, nid)
     let fd = rt.ibuf_get(a.nd, nid)
     let line = rt.ibuf_get(a.nline, nid)
-
     if k == ast.nk_call() {
         var ai: i64 = 0
         while ai < arms_count {
@@ -557,11 +542,9 @@ fn subst_eff_calls_in_node(mut a: ast.Ast, nid: i64, arms_start: i64, arms_count
         return
     }
 }
-
 fn monomorphize(mut a: ast.Ast) with ffi {
     monomorphize_from(mut a, 0, 0, 0)
 }
-
 fn rewrite_handles_in_node(mut a: ast.Ast, nid: i64, empty_targs: RtI64Buf) with ffi {
     if nid < 0 || nid >= a.nk.len { return }
     let k = rt.ibuf_get(a.nk, nid)
@@ -570,7 +553,6 @@ fn rewrite_handles_in_node(mut a: ast.Ast, nid: i64, empty_targs: RtI64Buf) with
     let fc = rt.ibuf_get(a.nc, nid)
     let fd = rt.ibuf_get(a.nd, nid)
     let line = rt.ibuf_get(a.nline, nid)
-
     if k == ast.nk_handle() {
         let hblk = fa
         let arms_start = fb
@@ -680,11 +662,9 @@ fn rewrite_handles_in_node(mut a: ast.Ast, nid: i64, empty_targs: RtI64Buf) with
         return
     }
 }
-
 fn monomorphize(mut a: ast.Ast) with ffi {
     monomorphize_from(mut a, 0, 0, 0)
 }
-
 fn specialize_handles(mut a: ast.Ast) with ffi {
     var empty_targs = rt.ibuf_new(1)
     let n_fn = a.fn_name.len
@@ -696,8 +676,6 @@ fn specialize_handles(mut a: ast.Ast) with ffi {
     }
     rt.ibuf_free(mut empty_targs)
 }
-
-
 fn vf_is_pure_expr(a: ast.Ast, nid: i64, forbid_v: i64, depth: i64) -> bool with ffi {
     if nid < 0 { return true }
     if depth > 64 { return false }
@@ -731,7 +709,6 @@ fn vf_is_pure_expr(a: ast.Ast, nid: i64, forbid_v: i64, depth: i64) -> bool with
     }
     false
 }
-
 fn vf_node_uses_var(a: ast.Ast, nid: i64, vsid: i64, depth: i64) -> bool with ffi {
     if nid < 0 || vsid < 0 { return false }
     if depth > 96 { return true }
@@ -833,7 +810,6 @@ fn vf_node_uses_var(a: ast.Ast, nid: i64, vsid: i64, depth: i64) -> bool with ff
     }
     true
 }
-
 fn vf_is_vec_init_call(a: ast.Ast, nid: i64) -> bool with ffi {
     if nid < 0 || rt.ibuf_get(a.nk, nid) != ast.nk_ptr_static() { return false }
     let op = rt.ibuf_get(a.nb, nid)
@@ -844,22 +820,18 @@ fn vf_is_vec_init_call(a: ast.Ast, nid: i64) -> bool with ffi {
     }
     false
 }
-
 fn vf_is_var_named(a: ast.Ast, nid: i64, vsid: i64) -> bool with ffi {
     nid >= 0 && rt.ibuf_get(a.nk, nid) == ast.nk_var() && rt.ibuf_get(a.na, nid) == vsid
 }
-
 fn vf_is_vec_len_call(a: ast.Ast, nid: i64, vsid: i64, len_sid: i64) -> bool with ffi {
     if nid < 0 || rt.ibuf_get(a.nk, nid) != ast.nk_method_call() { return false }
     if !vf_is_var_named(a, rt.ibuf_get(a.na, nid), vsid) { return false }
     if rt.ibuf_get(a.nb, nid) != len_sid { return false }
     rt.ibuf_get(a.nd, nid) == 0
 }
-
 fn vf_is_int_zero(a: ast.Ast, nid: i64) -> bool with ffi {
     nid >= 0 && rt.ibuf_get(a.nk, nid) == ast.nk_int() && rt.ibuf_get(a.na, nid) == 0
 }
-
 fn vf_check_consumer(
     a: ast.Ast,
     nid: i64,
@@ -955,7 +927,6 @@ fn vf_check_consumer(
     }
     false
 }
-
 fn vf_rewrite_v_idx(mut a: ast.Ast, nid: i64, vsid: i64, c_var: i64, val_sid: i64, depth: i64) with ffi {
     if nid < 0 || depth > 96 { return }
     let k = rt.ibuf_get(a.nk, nid)
@@ -1021,11 +992,9 @@ fn vf_rewrite_v_idx(mut a: ast.Ast, nid: i64, vsid: i64, c_var: i64, val_sid: i6
         vf_rewrite_v_idx(mut a, rt.ibuf_get(a.nd, nid), vsid, c_var, val_sid, depth + 1)
     }
 }
-
 fn monomorphize(mut a: ast.Ast) with ffi {
     monomorphize_from(mut a, 0, 0, 0)
 }
-
 fn vf_fuse_block(mut a: ast.Ast, blk_id: i64, push_sid: i64, len_sid: i64, mut uid: RtI64Buf, depth: i64) with ffi {
     if blk_id < 0 || depth > 64 { return }
     let bk = rt.ibuf_get(a.nk, blk_id)
@@ -1043,7 +1012,6 @@ fn vf_fuse_block(mut a: ast.Ast, blk_id: i64, push_sid: i64, len_sid: i64, mut u
     let ss = rt.ibuf_get(a.na, blk_id)
     let sl = rt.ibuf_get(a.nb, blk_id)
     let tail = rt.ibuf_get(a.nc, blk_id)
-
     var ri: i64 = 0
     while ri < sl {
         let st = rt.ibuf_get(a.list_items, ss + ri)
@@ -1053,7 +1021,6 @@ fn vf_fuse_block(mut a: ast.Ast, blk_id: i64, push_sid: i64, len_sid: i64, mut u
         }
         ri = ri + 1
     }
-
     if sl < 3 { return }
     var changed = false
     var out_stmts = rt.ibuf_new(sl + 4)
@@ -1139,15 +1106,12 @@ fn vf_fuse_block(mut a: ast.Ast, blk_id: i64, push_sid: i64, len_sid: i64, mut u
                                             rt.buf_push_i64_dec(mut vbuf, cur_uid)
                                             let val_sid = tok.str_intern_buf(mut a.pool, vbuf)
                                             rt.buf_free(mut vbuf)
-
                                             var hj = k + 2
                                             while hj < c {
                                                 rt.ibuf_push(mut out_stmts, rt.ibuf_get(a.list_items, ss + hj))
                                                 hj = hj + 1
                                             }
-
                                             vf_rewrite_v_idx(mut a, c_body, vsid, c_var, val_sid, 0)
-
                                             let line = rt.ibuf_get(a.nline, s1)
                                             let let_val = ast.ast_add_node(mut a, ast.nk_let(), val_sid, ast.ty_unknown(), prod_expr, 0, line)
                                             let p_ref = ast.ast_add_node(mut a, ast.nk_var(), p_var, 0, 0, 0, line)
@@ -1157,7 +1121,6 @@ fn vf_fuse_block(mut a: ast.Ast, blk_id: i64, push_sid: i64, len_sid: i64, mut u
                                                 ast.ast_add_node(mut a, ast.nk_binary(), ast.bop_sub(), p_ref, lo, 0, line)
                                             }
                                             let let_c = ast.ast_add_node(mut a, ast.nk_let(), c_var, ast.ty_unknown(), c_init, 0, line)
-
                                             let new_bstart = a.list_items.len
                                             rt.ibuf_push(mut a.list_items, let_val)
                                             rt.ibuf_push(mut a.list_items, let_c)
@@ -1177,7 +1140,6 @@ fn vf_fuse_block(mut a: ast.Ast, blk_id: i64, push_sid: i64, len_sid: i64, mut u
                                             let fused_body = ast.ast_add_node(mut a, ast.nk_block(), new_bstart, new_blen, -1, 0, line)
                                             let fused_for = ast.ast_add_node(mut a, ast.nk_for(), p_var, lo, hi, fused_body, line)
                                             rt.ibuf_push(mut out_stmts, fused_for)
-
                                             k = c + 1
                                             fused = true
                                             changed = true
@@ -1207,7 +1169,6 @@ fn vf_fuse_block(mut a: ast.Ast, blk_id: i64, push_sid: i64, len_sid: i64, mut u
     }
     rt.ibuf_free(mut out_stmts)
 }
-
 fn fuse_local_vecs_from(mut a: ast.Ast, fn_start: i64) with ffi {
     let push_sid = tok.str_intern_cstr(mut a.pool, "push".as_ptr())
     let len_sid = tok.str_intern_cstr(mut a.pool, "len".as_ptr())
@@ -1225,7 +1186,6 @@ fn fuse_local_vecs_from(mut a: ast.Ast, fn_start: i64) with ffi {
     }
     rt.ibuf_free(mut uid)
 }
-
 fn monomorphize_from(mut a: ast.Ast, gty_start: i64, nk_start: i64, fn_start: i64) with ffi {
     specialize_handles(mut a)
     fuse_local_vecs_from(mut a, fn_start)
@@ -1237,7 +1197,6 @@ fn monomorphize_from(mut a: ast.Ast, gty_start: i64, nk_start: i64, fn_start: i6
     while changed && round < 16 {
         changed = false
         round = round + 1
-
         let n_gty = a.gty_ty_id.len
         var gi = gty_start
         while gi < n_gty {
@@ -1279,7 +1238,6 @@ fn monomorphize_from(mut a: ast.Ast, gty_start: i64, nk_start: i64, fn_start: i6
             rt.ibuf_free(mut targs)
             gi = gi + 1
         }
-
         let n_nodes = a.nk.len
         var ni = nk_start
         while ni < n_nodes {
@@ -1350,7 +1308,6 @@ fn monomorphize_from(mut a: ast.Ast, gty_start: i64, nk_start: i64, fn_start: i6
         }
     }
 }
-
 fn monomorphize(mut a: ast.Ast) with ffi {
     monomorphize_from(mut a, 0, 0, 0)
 }

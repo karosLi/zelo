@@ -1,9 +1,7 @@
-
 @trusted_rt
 fn fs_exists(path: str) -> bool with fs.Read {
     __zl_c_access(path.as_ptr(), 0 as i32) == (0 as i32)
 }
-
 @trusted_rt
 fn fs_file_size(path: str) -> i64 with fs.Read {
     let fd = __zl_c_open(path.as_ptr(), 0 as i32)
@@ -12,7 +10,6 @@ fn fs_file_size(path: str) -> i64 with fs.Read {
     let _ = __zl_c_close(fd)
     sz
 }
-
 @trusted_rt
 fn fs_read_str(path: str) -> str with fs.Read {
     let fd = __zl_c_open(path.as_ptr(), 0 as i32)
@@ -34,7 +31,6 @@ fn fs_read_str(path: str) -> str with fs.Read {
     let _ = __zl_c_close(fd)
     out
 }
-
 @trusted_rt
 fn fs_read_str_range(path: str, offset: i64, len: i64) -> str with fs.Read {
     if len <= 0 || offset < 0 { return "" }
@@ -52,7 +48,6 @@ fn fs_read_str_range(path: str, offset: i64, len: i64) -> str with fs.Read {
     let _ = __zl_c_close(fd)
     out
 }
-
 @trusted_rt
 fn fs_read_u64_le(path: str, offset: i64) -> i64 with fs.Read {
     let fd = __zl_c_open(path.as_ptr(), 0 as i32)
@@ -66,7 +61,6 @@ fn fs_read_u64_le(path: str, offset: i64) -> i64 with fs.Read {
     let _ = __zl_c_close(fd)
     v
 }
-
 @trusted_rt
 fn fs_read_bytes(path: str) -> Vec<i64> with fs.Read {
     let sz = fs_file_size(path)
@@ -90,7 +84,6 @@ fn fs_read_bytes(path: str) -> Vec<i64> with fs.Read {
     __zl_vec_drop(tmp)
     out
 }
-
 @trusted_rt
 fn fs_read_u8_all(path: str) -> Vec<u8> with fs.Read {
     let fd = __zl_c_open(path.as_ptr(), 0 as i32)
@@ -127,7 +120,6 @@ fn fs_read_u8_all(path: str) -> Vec<u8> with fs.Read {
     let _ = __zl_c_close(fd)
     out
 }
-
 @trusted_rt
 fn fs_mmap_ro_u8(path: str) -> Vec<u8> with fs.Read {
     let fd = __zl_c_open(path.as_ptr(), 0 as i32)
@@ -152,7 +144,6 @@ fn fs_mmap_ro_u8(path: str) -> Vec<u8> with fs.Read {
     let _ = __zl_c_close(fd)
     fs_read_u8_all(path)
 }
-
 @trusted_rt
 fn fs_read_u8_slice(path: str, byte_offset: i64, count: i64) -> Vec<u8> with fs.Read {
     if count <= 0 || byte_offset < 0 { return Vec<u8>::new() }
@@ -188,7 +179,6 @@ fn fs_read_u8_slice(path: str, byte_offset: i64, count: i64) -> Vec<u8> with fs.
     let _ = __zl_c_close(fd)
     out
 }
-
 @trusted_rt
 fn fs_read_u8_into(mut dst: Vec<u8>, dst_offset: i64, path: str, byte_offset: i64, count: i64) -> i64 with fs.Read {
     if count <= 0 || dst_offset < 0 || byte_offset < 0 { return 0 }
@@ -205,7 +195,6 @@ fn fs_read_u8_into(mut dst: Vec<u8>, dst_offset: i64, path: str, byte_offset: i6
     let _ = __zl_c_close(fd)
     off
 }
-
 @trusted_rt
 fn fs_read_f16_slice(path: str, byte_offset: i64, count: i64) -> Vec<f16> with fs.Read {
     if count <= 0 || byte_offset < 0 { return Vec<f16>::new() }
@@ -224,7 +213,6 @@ fn fs_read_f16_slice(path: str, byte_offset: i64, count: i64) -> Vec<f16> with f
     let _ = __zl_c_close(fd)
     out
 }
-
 @trusted_rt
 fn fs_read_f32_slice(path: str, byte_offset: i64, count: i64) -> Vec<f32> with fs.Read {
     if count <= 0 || byte_offset < 0 { return Vec<f32>::new() }
@@ -243,7 +231,6 @@ fn fs_read_f32_slice(path: str, byte_offset: i64, count: i64) -> Vec<f32> with f
     let _ = __zl_c_close(fd)
     out
 }
-
 @trusted_rt
 fn fs_read_f16_into(mut dst: Vec<f16>, dst_offset: i64, path: str, byte_offset: i64, count: i64) -> i64 with fs.Read {
     if count <= 0 || dst_offset < 0 || byte_offset < 0 { return 0 }
@@ -262,7 +249,6 @@ fn fs_read_f16_into(mut dst: Vec<f16>, dst_offset: i64, path: str, byte_offset: 
     let _ = __zl_c_close(fd)
     off / 2
 }
-
 @trusted_rt
 fn fs_read_f32_into(mut dst: Vec<f32>, dst_offset: i64, path: str, byte_offset: i64, count: i64) -> i64 with fs.Read {
     if count <= 0 || dst_offset < 0 || byte_offset < 0 { return 0 }
@@ -281,8 +267,6 @@ fn fs_read_f32_into(mut dst: Vec<f32>, dst_offset: i64, path: str, byte_offset: 
     let _ = __zl_c_close(fd)
     off / 4
 }
-
-
 @trusted_rt
 fn fs_write_str(path: str, content: str) -> i64 with fs.Write {
     let fd = __zl_c_creat(path.as_ptr(), 420 as u32)
@@ -301,7 +285,6 @@ fn fs_write_str(path: str, content: str) -> i64 with fs.Write {
     let _ = __zl_c_close(fd)
     off
 }
-
 @trusted_rt
 fn fs_write_bytes(path: str, data: Vec<i64>) -> i64 with fs.Write {
     let fd = __zl_c_creat(path.as_ptr(), 420 as u32)
@@ -327,7 +310,6 @@ fn fs_write_bytes(path: str, data: Vec<i64>) -> i64 with fs.Write {
     let _ = __zl_c_close(fd)
     off
 }
-
 @trusted_rt
 fn fs_write_f16_vec(path: str, data: Vec<f16>) -> i64 with fs.Write {
     let fd = __zl_c_creat(path.as_ptr(), 420 as u32)
@@ -346,7 +328,6 @@ fn fs_write_f16_vec(path: str, data: Vec<f16>) -> i64 with fs.Write {
     let _ = __zl_c_close(fd)
     off / 2
 }
-
 @trusted_rt
 fn fs_write_f32_vec(path: str, data: Vec<f32>) -> i64 with fs.Write {
     let fd = __zl_c_creat(path.as_ptr(), 420 as u32)
@@ -365,7 +346,6 @@ fn fs_write_f32_vec(path: str, data: Vec<f32>) -> i64 with fs.Write {
     let _ = __zl_c_close(fd)
     off / 4
 }
-
 fn std_fs__exists(path: str) -> bool with fs.Read { fs_exists(path) }
 fn std_fs__file_size(path: str) -> i64 with fs.Read { fs_file_size(path) }
 fn std_fs__read_str(path: str) -> str with fs.Read { fs_read_str(path) }

@@ -1,8 +1,6 @@
 use std.rt as rt
 use ./tok as tok
 use ./ast as ast
-
-
 fn msl_emit_indent(mut dst: RtByteBuf, depth: i64) with ffi {
     var i: i64 = 0
     while i < depth {
@@ -10,7 +8,6 @@ fn msl_emit_indent(mut dst: RtByteBuf, depth: i64) with ffi {
         i = i + 1
     }
 }
-
 fn msl_emit_ty(mut dst: RtByteBuf, a: ast.Ast, ty: i64) with ffi {
     if ty == ast.ty_void() { rt.buf_push_str(mut dst, "void"); return }
     if ty == ast.ty_bool() { rt.buf_push_str(mut dst, "bool"); return }
@@ -25,7 +22,6 @@ fn msl_emit_ty(mut dst: RtByteBuf, a: ast.Ast, ty: i64) with ffi {
     let _ = a
     rt.buf_push_str(mut dst, "long")
 }
-
 fn msl_emit_bop(mut dst: RtByteBuf, op: i64) with ffi {
     if op == ast.bop_add() { rt.buf_push_str(mut dst, " + "); return }
     if op == ast.bop_sub() { rt.buf_push_str(mut dst, " - "); return }
@@ -47,7 +43,6 @@ fn msl_emit_bop(mut dst: RtByteBuf, op: i64) with ffi {
     if op == ast.bop_shr() { rt.buf_push_str(mut dst, " >> "); return }
     rt.buf_push_str(mut dst, " + ")
 }
-
 fn msl_find_shared_dim1(sh_names: RtI64Buf, sh_dim1s: RtI64Buf, name_sid: i64) -> i64 with ffi {
     var i: i64 = sh_names.len - 1
     while i >= 0 {
@@ -58,7 +53,6 @@ fn msl_find_shared_dim1(sh_names: RtI64Buf, sh_dim1s: RtI64Buf, name_sid: i64) -
     }
     -1
 }
-
 fn msl_emit_expr(mut dst: RtByteBuf, a: ast.Ast, id: i64, sh_names: RtI64Buf, sh_dim1s: RtI64Buf) with ffi {
     if id < 0 || id >= a.nk.len {
         rt.buf_push_str(mut dst, "0")
@@ -69,7 +63,6 @@ fn msl_emit_expr(mut dst: RtByteBuf, a: ast.Ast, id: i64, sh_names: RtI64Buf, sh
     let fb = rt.ibuf_get(a.nb, id)
     let fc = rt.ibuf_get(a.nc, id)
     let fd = rt.ibuf_get(a.nd, id)
-
     if k == ast.nk_int() {
         rt.buf_push_i64_dec(mut dst, fa)
         return
@@ -171,7 +164,6 @@ fn msl_emit_expr(mut dst: RtByteBuf, a: ast.Ast, id: i64, sh_names: RtI64Buf, sh
     }
     rt.buf_push_str(mut dst, "0")
 }
-
 fn msl_emit_stmt(mut dst: RtByteBuf, a: ast.Ast, id: i64, depth: i64, mut sh_names: RtI64Buf, mut sh_dim1s: RtI64Buf) with ffi {
     if id < 0 || id >= a.nk.len { return }
     let k = rt.ibuf_get(a.nk, id)
@@ -179,7 +171,6 @@ fn msl_emit_stmt(mut dst: RtByteBuf, a: ast.Ast, id: i64, depth: i64, mut sh_nam
     let fb = rt.ibuf_get(a.nb, id)
     let fc = rt.ibuf_get(a.nc, id)
     let fd = rt.ibuf_get(a.nd, id)
-
     if k == ast.nk_block() {
         var i: i64 = 0
         while i < fb {
@@ -300,7 +291,6 @@ fn msl_emit_stmt(mut dst: RtByteBuf, a: ast.Ast, id: i64, depth: i64, mut sh_nam
         return
     }
 }
-
 fn emit_msl_gpu_for_1d(
     mut dst: RtByteBuf,
     a: ast.Ast,
@@ -346,7 +336,6 @@ fn emit_msl_gpu_for_1d(
     rt.ibuf_free(mut sh_names)
     rt.ibuf_free(mut sh_dim1s)
 }
-
 fn emit_msl_gpu_for_2d(
     mut dst: RtByteBuf,
     a: ast.Ast,

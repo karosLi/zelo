@@ -1,385 +1,359 @@
-
 use std.toml as toml
 use std.yaml as yaml
 use std.json as json
-
 fn test_toml_full_spec() {
-    let src = "# Zelo TOML v1.0 test\n" +
-        "title = \"Zelo \\\"v2.5\\\"\\n\\t\\u0041\"\n" +
-        "literal = 'C:\\Users\\zelo\\raw'\n" +
-        "ml_basic = \"\"\"\nHello \\\n   World!\"\"\"\n" +
-        "ml_lit = '''\nline1\nline2'''\n" +
-        "int_dec = 1_000_000\n" +
-        "int_neg = -42\n" +
-        "int_hex = 0xdead_beef\n" +
-        "int_oct = 0o755\n" +
-        "int_bin = 0b1101_0110\n" +
-        "flt = 3.14159\n" +
-        "flag_t = true\n" +
-        "flag_f = false\n" +
-        "created = 2026-12-31T01:00:00Z\n" +
-        "pinf = inf\n" +
-        "ninf = -inf\n" +
-        "qnan = nan\n" +
-        "a.b.c = 99\n" +
-        "a.b.d = \"dotted\"\n" +
-        "inline_tbl = { host = \"localhost\", port = 8080, nested = { ok = true } }\n" +
-        "nums = [\n  10,\n  20, # inline comment\n  30,\n]\n" +
-        "\n[database]\n" +
-        "enabled = true\n" +
-        "ports = [8000, 8001, 8002]\n" +
-        "\"special.key\" = \"quoted\"\n" +
-        "\n[database.pool]\n" +
-        "max_conns = 64\n" +
-        "\n[[products]]\n" +
-        "name = \"Hammer\"\n" +
-        "sku = 738594937\n" +
-        "\n[[products]]\n" +
-        "name = \"Nail\"\n" +
-        "sku = 284758393\n" +
-        "color = \"gray\"\n"
-
-    let doc = toml.parse(src)
-    assert(doc.is_valid())
-    assert(doc.has_key("title"))
-    assert(!doc.has_key("nonexistent"))
-    assert(doc.get_str("title") == "Zelo \"v2.5\"\n\tA")
-    assert(doc.get_str("literal") == "C:\\Users\\zelo\\raw")
-    assert(doc.get_str("ml_basic") == "Hello World!")
-    assert(doc.get_str("ml_lit") == "line1\nline2")
-    assert(doc.get_i64("int_dec", 0) == 1000000)
-    assert(doc.get_i64("int_neg", 0) == -42)
-    assert(doc.get_i64("int_hex", 0) == 3735928559)
-    assert(doc.get_i64("int_oct", 0) == 493)
-    assert(doc.get_i64("int_bin", 0) == 214)
-    let fv = doc.get_f64("flt", 0.0)
-    assert(fv > 3.14 && fv < 3.15)
-    assert(doc.get_bool("flag_t", false))
-    assert(!doc.get_bool("flag_f", true))
-    assert(doc.get_str("created") == "2026-12-31T01:00:00Z")
-    assert(doc.get_f64("pinf", 0.0) > 1.0e300)
-    assert(doc.get_f64("ninf", 0.0) < -1.0e300)
-    let nv = doc.get_f64("qnan", 0.0)
-    assert(!(nv == nv))
-
-    assert(doc.get_path_i64("a.b.c", 0) == 99)
-    assert(doc.get_path_str("a.b.d") == "dotted")
-    assert(doc.get_path_str("inline_tbl.host") == "localhost")
-    assert(doc.get_path_i64("inline_tbl.port", 0) == 8080)
-    assert(doc.get_path_bool("inline_tbl.nested.ok", false))
-    assert(doc.path_len("nums") == 3)
-    assert(doc.get_path_i64("nums.0", 0) == 10)
-    assert(doc.get_path_i64("nums.2", 0) == 30)
-
-    assert(doc.get_path_bool("database.enabled", false))
-    assert(doc.get_path_i64("database.ports.1", 0) == 8001)
-    assert(doc.get_path_i64("database.pool.max_conns", 0) == 64)
-    assert(doc.path_len("products") == 2)
-    assert(doc.get_path_str("products.0.name") == "Hammer")
-    assert(doc.get_path_i64("products.0.sku", 0) == 738594937)
-    assert(doc.get_path_str("products.1.name") == "Nail")
-    assert(doc.get_path_str("products.1.color") == "gray")
-
-    let j = doc.to_json()
-    let jdoc = json.parse(j)
-    assert(jdoc.is_valid())
-
-    assert(!toml.validate("a = 1\na = 2\n"))
-    assert(!toml.validate("[t]\na = 1\n[t]\nb = 2\n"))
-    assert(!toml.validate("a = 01\n"))
-    assert(!toml.validate("a = \"unterminated\n"))
-    assert(!toml.validate("a = { x = 1 }\na.y = 2\n"))
-    assert(!toml.validate("bad = \"\"\"hello \"\"\"\"\"\"\"\n"))
+  let src = "# Zelo TOML v1.0 test\n" +
+    "title = \"Zelo \\\"v2.5\\\"\\n\\t\\u0041\"\n" +
+    "literal = 'C:\\Users\\zelo\\raw'\n" +
+    "ml_basic = \"\"\"\nHello \\\n   World!\"\"\"\n" +
+    "ml_lit = '''\nline1\nline2'''\n" +
+    "int_dec = 1_000_000\n" +
+    "int_neg = -42\n" +
+    "int_hex = 0xdead_beef\n" +
+    "int_oct = 0o755\n" +
+    "int_bin = 0b1101_0110\n" +
+    "flt = 3.14159\n" +
+    "flag_t = true\n" +
+    "flag_f = false\n" +
+    "created = 2026-12-31T01:00:00Z\n" +
+    "pinf = inf\n" +
+    "ninf = -inf\n" +
+    "qnan = nan\n" +
+    "a.b.c = 99\n" +
+    "a.b.d = \"dotted\"\n" +
+    "inline_tbl = { host = \"localhost\", port = 8080, nested = { ok = true } }\n" +
+    "nums = [\n  10,\n  20, # inline comment\n  30,\n]\n" +
+    "\n[database]\n" +
+    "enabled = true\n" +
+    "ports = [8000, 8001, 8002]\n" +
+    "\"special.key\" = \"quoted\"\n" +
+    "\n[database.pool]\n" +
+    "max_conns = 64\n" +
+    "\n[[products]]\n" +
+    "name = \"Hammer\"\n" +
+    "sku = 738594937\n" +
+    "\n[[products]]\n" +
+    "name = \"Nail\"\n" +
+    "sku = 284758393\n" +
+    "color = \"gray\"\n"
+  let doc = toml.parse(src)
+  assert(doc.is_valid())
+  assert(doc.has_key("title"))
+  assert(!doc.has_key("nonexistent"))
+  assert(doc.get_str("title") == "Zelo \"v2.5\"\n\tA")
+  assert(doc.get_str("literal") == "C:\\Users\\zelo\\raw")
+  assert(doc.get_str("ml_basic") == "Hello World!")
+  assert(doc.get_str("ml_lit") == "line1\nline2")
+  assert(doc.get_i64("int_dec", 0) == 1000000)
+  assert(doc.get_i64("int_neg", 0) == -42)
+  assert(doc.get_i64("int_hex", 0) == 3735928559)
+  assert(doc.get_i64("int_oct", 0) == 493)
+  assert(doc.get_i64("int_bin", 0) == 214)
+  let fv = doc.get_f64("flt", 0.0)
+  assert(fv > 3.14 && fv < 3.15)
+  assert(doc.get_bool("flag_t", false))
+  assert(!doc.get_bool("flag_f", true))
+  assert(doc.get_str("created") == "2026-12-31T01:00:00Z")
+  assert(doc.get_f64("pinf", 0.0) > 1.0e300)
+  assert(doc.get_f64("ninf", 0.0) < -1.0e300)
+  let nv = doc.get_f64("qnan", 0.0)
+  assert(!(nv == nv))
+  assert(doc.get_path_i64("a.b.c", 0) == 99)
+  assert(doc.get_path_str("a.b.d") == "dotted")
+  assert(doc.get_path_str("inline_tbl.host") == "localhost")
+  assert(doc.get_path_i64("inline_tbl.port", 0) == 8080)
+  assert(doc.get_path_bool("inline_tbl.nested.ok", false))
+  assert(doc.path_len("nums") == 3)
+  assert(doc.get_path_i64("nums.0", 0) == 10)
+  assert(doc.get_path_i64("nums.2", 0) == 30)
+  assert(doc.get_path_bool("database.enabled", false))
+  assert(doc.get_path_i64("database.ports.1", 0) == 8001)
+  assert(doc.get_path_i64("database.pool.max_conns", 0) == 64)
+  assert(doc.path_len("products") == 2)
+  assert(doc.get_path_str("products.0.name") == "Hammer")
+  assert(doc.get_path_i64("products.0.sku", 0) == 738594937)
+  assert(doc.get_path_str("products.1.name") == "Nail")
+  assert(doc.get_path_str("products.1.color") == "gray")
+  let j = doc.to_json()
+  let jdoc = json.parse(j)
+  assert(jdoc.is_valid())
+  assert(!toml.validate("a = 1\na = 2\n"))
+  assert(!toml.validate("[t]\na = 1\n[t]\nb = 2\n"))
+  assert(!toml.validate("a = 01\n"))
+  assert(!toml.validate("a = \"unterminated\n"))
+  assert(!toml.validate("a = { x = 1 }\na.y = 2\n"))
+  assert(!toml.validate("bad = \"\"\"hello \"\"\"\"\"\"\"\n"))
 }
-
 fn test_toml_builder_and_2000_keys() {
-    var tb = toml.builder()
-    tb.comment("Generated by Zelo")
-    tb.kv_str("name", "zelo")
-    tb.kv_i64("edition", 2026)
-    tb.kv_bool("zero_gc", true)
-    var ports = Vec<i64>::with_capacity(3)
-    ports.push(80)
-    ports.push(443)
-    ports.push(8080)
-    tb.kv_i64_array("ports", ports)
-    tb.table("server")
-    tb.kv_str("host", "127.0.0.1")
-    tb.kv_f64("timeout", 2.5)
-    tb.array_table("routes")
-    tb.kv_str("path", "/health")
-    tb.array_table("routes")
-    tb.kv_str("path", "/api")
-    let out = tb.finish()
-
-    let doc = toml.parse(out)
-    assert(doc.is_valid())
-    assert(doc.get_str("name") == "zelo")
-    assert(doc.get_i64("edition", 0) == 2026)
-    assert(doc.get_bool("zero_gc", false))
-    assert(doc.get_path_i64("ports.2", 0) == 8080)
-    assert(doc.get_path_str("server.host") == "127.0.0.1")
-    let to = doc.get_path_f64("server.timeout", 0.0)
-    assert(to > 2.4 && to < 2.6)
-    assert(doc.get_path_str("routes.0.path") == "/health")
-    assert(doc.get_path_str("routes.1.path") == "/api")
-
-    var big_s = ""
-    var i: i64 = 0
-    while i < 2000 {
-        big_s = big_s + f"key_{i} = {i * 7 + 3}\n"
-        i = i + 1
-    }
-    let big = toml.parse(big_s)
-    assert(big.is_valid())
-    assert(big.len() == 2000)
-    assert(big.get_i64("key_0", 0) == 3)
-    assert(big.get_i64("key_999", 0) == 6996)
-    assert(big.get_i64("key_1999", 0) == 13996)
+  var tb = toml.builder()
+  tb.comment("Generated by Zelo")
+  tb.kv_str("name", "zelo")
+  tb.kv_i64("edition", 2026)
+  tb.kv_bool("zero_gc", true)
+  var ports = Vec<i64>::with_capacity(3)
+  ports.push(80)
+  ports.push(443)
+  ports.push(8080)
+  tb.kv_i64_array("ports", ports)
+  tb.table("server")
+  tb.kv_str("host", "127.0.0.1")
+  tb.kv_f64("timeout", 2.5)
+  tb.array_table("routes")
+  tb.kv_str("path", "/health")
+  tb.array_table("routes")
+  tb.kv_str("path", "/api")
+  let out = tb.finish()
+  let doc = toml.parse(out)
+  assert(doc.is_valid())
+  assert(doc.get_str("name") == "zelo")
+  assert(doc.get_i64("edition", 0) == 2026)
+  assert(doc.get_bool("zero_gc", false))
+  assert(doc.get_path_i64("ports.2", 0) == 8080)
+  assert(doc.get_path_str("server.host") == "127.0.0.1")
+  let to = doc.get_path_f64("server.timeout", 0.0)
+  assert(to > 2.4 && to < 2.6)
+  assert(doc.get_path_str("routes.0.path") == "/health")
+  assert(doc.get_path_str("routes.1.path") == "/api")
+  var big_s = ""
+  var i: i64 = 0
+  while i < 2000 {
+    big_s = big_s + f"key_{i} = {i * 7 + 3}\n"
+    i = i + 1
+  }
+  let big = toml.parse(big_s)
+  assert(big.is_valid())
+  assert(big.len() == 2000)
+  assert(big.get_i64("key_0", 0) == 3)
+  assert(big.get_i64("key_999", 0) == 6996)
+  assert(big.get_i64("key_1999", 0) == 13996)
 }
-
 fn test_toml_tier1_neon_and_anticheat() {
-    var src = ""
-    var i: i64 = 0
-    while i < 200 {
-        let en = if (i & 1) == 0 { "true" } else { "false" }
-        src = src + f"[[services]]\nname = \"svc-{i}\"\nport = {8000 + i}\nenabled = {en}\nweight = 1.25\ntags = [\"prod\", \"z\"]\n\n"
-        i = i + 1
-    }
-    let doc = toml.parse(src)
-    assert(doc.is_valid())
-    assert(doc.mode == 1)
-    assert(doc.path_len("services") == 200)
-    assert(doc.at_get_i64(0, "port", 0) == 8000)
-    assert(doc.at_get_i64(199, "port", 0) == 8199)
-    assert(doc.at_get_bool(100, "enabled", false))
-    assert(!doc.at_get_bool(101, "enabled", true))
-    assert(doc.at_get_str(42, "name") == "svc-42")
-    let w = doc.at_get_f64(10, "weight", 0.0)
-    assert(w > 1.24 && w < 1.26)
-
-    assert(!toml.validate(src + "[[services]]\nport = 8000\nport = 8001\n"))
-    assert(!toml.validate(src + "[[services]]\nport = 0123\n"))
-    assert(!toml.validate(src + "[[services]]\nname = \"unclosed\n"))
-    assert(!toml.validate(src + "[[services]]\nname = \"ok\"\n" + str_from_byte(7) + "\n"))
+  var src = ""
+  var i: i64 = 0
+  while i < 200 {
+    let en = if (i & 1) == 0 { "true" } else { "false" }
+    src = src + f"[[services]]\nname = \"svc-{i}\"\nport = {8000 + i}\nenabled = {en}\nweight = 1.25\ntags = [\"prod\", \"z\"]\n\n"
+    i = i + 1
+  }
+  let doc = toml.parse(src)
+  assert(doc.is_valid())
+  assert(doc.mode == 1)
+  assert(doc.path_len("services") == 200)
+  assert(doc.at_get_i64(0, "port", 0) == 8000)
+  assert(doc.at_get_i64(199, "port", 0) == 8199)
+  assert(doc.at_get_bool(100, "enabled", false))
+  assert(!doc.at_get_bool(101, "enabled", true))
+  assert(doc.at_get_str(42, "name") == "svc-42")
+  let w = doc.at_get_f64(10, "weight", 0.0)
+  assert(w > 1.24 && w < 1.26)
+  assert(!toml.validate(src + "[[services]]\nport = 8000\nport = 8001\n"))
+  assert(!toml.validate(src + "[[services]]\nport = 0123\n"))
+  assert(!toml.validate(src + "[[services]]\nname = \"unclosed\n"))
+  assert(!toml.validate(src + "[[services]]\nname = \"ok\"\n" + str_from_byte(7) + "\n"))
 }
-
 fn test_yaml_full_spec() {
-    let src = "%YAML 1.2\n---\n" +
-        "# Kubernetes-style YAML 1.2 test\n" +
-        "apiVersion: apps/v1\n" +
-        "kind: Deployment\n" +
-        "defaults: &base\n" +
-        "  retries: 3\n" +
-        "  timeout: 1.5\n" +
-        "  enabled: true\n" +
-        "  empty: null\n" +
-        "  tilde: ~\n" +
-        "service:\n" +
-        "  <<: *base\n" +
-        "  name: \"zelo-api\\n\"\n" +
-        "  quote_sq: 'it''s fast'\n" +
-        "  retries: 5\n" +
-        "  hex_val: 0xff\n" +
-        "  oct_val: 0o77\n" +
-        "  flow_arr: [10, 20, { k: \"v\", flag: false }]\n" +
-        "  literal: |\n" +
-        "    line one\n" +
-        "    line two\n" +
-        "  stripped: |-\n" +
-        "    no trailing nl\n" +
-        "  folded: >-\n" +
-        "    hello\n" +
-        "    world\n" +
-        "containers:\n" +
-        "- name: web\n" +
-        "  port: 8080\n" +
-        "  tags:\n" +
-        "  - prod\n" +
-        "  - fast\n" +
-        "- name: worker\n" +
-        "  port: 9090\n" +
-        "...\n"
-
-    let doc = yaml.parse(src)
-    assert(doc.is_valid())
-    assert(doc.get_str("apiVersion") == "apps/v1")
-    assert(doc.get_str("kind") == "Deployment")
-    assert(doc.get_path_i64("service.retries", 0) == 5)
-    assert(doc.get_path_bool("service.enabled", false))
-    let to = doc.get_path_f64("service.timeout", 0.0)
-    assert(to > 1.49 && to < 1.51)
-    assert(doc.get_path_str("service.name") == "zelo-api\n")
-    assert(doc.get_path_str("service.quote_sq") == "it's fast")
-    assert(doc.get_path_i64("service.hex_val", 0) == 255)
-    assert(doc.get_path_i64("service.oct_val", 0) == 63)
-    assert(doc.path_len("service.flow_arr") == 3)
-    assert(doc.get_path_i64("service.flow_arr.1", 0) == 20)
-    assert(doc.get_path_str("service.flow_arr.2.k") == "v")
-    assert(!doc.get_path_bool("service.flow_arr.2.flag", true))
-    assert(doc.get_path_str("service.literal") == "line one\nline two\n")
-    assert(doc.get_path_str("service.stripped") == "no trailing nl")
-    assert(doc.get_path_str("service.folded") == "hello world")
-    assert(doc.path_len("containers") == 2)
-    assert(doc.get_path_str("containers.0.name") == "web")
-    assert(doc.get_path_i64("containers.0.port", 0) == 8080)
-    assert(doc.get_path_str("containers.0.tags.1") == "fast")
-    assert(doc.get_path_str("containers.1.name") == "worker")
-    assert(doc.get_path_i64("containers.1.port", 0) == 9090)
-
-    let j = doc.to_json()
-    let jdoc = json.parse(j)
-    assert(jdoc.is_valid())
-
-    let empty = yaml.parse("")
-    assert(empty.is_valid())
+  let src = "%YAML 1.2\n---\n" +
+    "# Kubernetes-style YAML 1.2 test\n" +
+    "apiVersion: apps/v1\n" +
+    "kind: Deployment\n" +
+    "defaults: &base\n" +
+    "  retries: 3\n" +
+    "  timeout: 1.5\n" +
+    "  enabled: true\n" +
+    "  empty: null\n" +
+    "  tilde: ~\n" +
+    "service:\n" +
+    "  <<: *base\n" +
+    "  name: \"zelo-api\\n\"\n" +
+    "  quote_sq: 'it''s fast'\n" +
+    "  retries: 5\n" +
+    "  hex_val: 0xff\n" +
+    "  oct_val: 0o77\n" +
+    "  flow_arr: [10, 20, { k: \"v\", flag: false }]\n" +
+    "  literal: |\n" +
+    "    line one\n" +
+    "    line two\n" +
+    "  stripped: |-\n" +
+    "    no trailing nl\n" +
+    "  folded: >-\n" +
+    "    hello\n" +
+    "    world\n" +
+    "containers:\n" +
+    "- name: web\n" +
+    "  port: 8080\n" +
+    "  tags:\n" +
+    "  - prod\n" +
+    "  - fast\n" +
+    "- name: worker\n" +
+    "  port: 9090\n" +
+    "...\n"
+  let doc = yaml.parse(src)
+  assert(doc.is_valid())
+  assert(doc.get_str("apiVersion") == "apps/v1")
+  assert(doc.get_str("kind") == "Deployment")
+  assert(doc.get_path_i64("service.retries", 0) == 5)
+  assert(doc.get_path_bool("service.enabled", false))
+  let to = doc.get_path_f64("service.timeout", 0.0)
+  assert(to > 1.49 && to < 1.51)
+  assert(doc.get_path_str("service.name") == "zelo-api\n")
+  assert(doc.get_path_str("service.quote_sq") == "it's fast")
+  assert(doc.get_path_i64("service.hex_val", 0) == 255)
+  assert(doc.get_path_i64("service.oct_val", 0) == 63)
+  assert(doc.path_len("service.flow_arr") == 3)
+  assert(doc.get_path_i64("service.flow_arr.1", 0) == 20)
+  assert(doc.get_path_str("service.flow_arr.2.k") == "v")
+  assert(!doc.get_path_bool("service.flow_arr.2.flag", true))
+  assert(doc.get_path_str("service.literal") == "line one\nline two\n")
+  assert(doc.get_path_str("service.stripped") == "no trailing nl")
+  assert(doc.get_path_str("service.folded") == "hello world")
+  assert(doc.path_len("containers") == 2)
+  assert(doc.get_path_str("containers.0.name") == "web")
+  assert(doc.get_path_i64("containers.0.port", 0) == 8080)
+  assert(doc.get_path_str("containers.0.tags.1") == "fast")
+  assert(doc.get_path_str("containers.1.name") == "worker")
+  assert(doc.get_path_i64("containers.1.port", 0) == 9090)
+  let j = doc.to_json()
+  let jdoc = json.parse(j)
+  assert(jdoc.is_valid())
+  let empty = yaml.parse("")
+  assert(empty.is_valid())
 }
-
 fn test_yaml_builder_merges_and_tier1() {
-    let msrc = "a1: &a1\n" +
-        "  x: 1\n" +
-        "  y: 2\n" +
-        "a2: &a2\n" +
-        "  y: 20\n" +
-        "  z: 30\n" +
-        "merged:\n" +
-        "  <<: [*a1, *a2]\n" +
-        "  z: 300\n" +
-        "\"quoted:key\": \"val\\x41\\u0042\"\n" +
-        "'sq''key': 55\n" +
-        "pinf: .inf\n" +
-        "ninf: -.inf\n" +
-        "qnan: .nan\n"
-    let mdoc = yaml.parse(msrc)
-    assert(mdoc.is_valid())
-    assert(mdoc.get_path_i64("merged.x", 0) == 1)
-    assert(mdoc.get_path_i64("merged.y", 0) == 2)
-    assert(mdoc.get_path_i64("merged.z", 0) == 300)
-    assert(mdoc.get_str("quoted:key") == "valAB")
-    assert(mdoc.get_i64("sq'key", 0) == 55)
-    assert(mdoc.get_f64("pinf", 0.0) > 1.0e300)
-    assert(mdoc.get_f64("ninf", 0.0) < -1.0e300)
-    let yn = mdoc.get_f64("qnan", 0.0)
-    assert(!(yn == yn))
-
-    var yb = yaml.builder()
-    yb.comment("Zelo YAML builder")
-    yb.kv_str("app", "zelo")
-    yb.kv_i64("port", 3000)
-    yb.kv_bool("tls", true)
-    yb.kv_str("note", "true")
-    yb.kv_str("colon_val", "a: b")
-    yb.begin_seq("items")
-    yb.item_str("one")
-    yb.item_i64(2)
-    yb.item_bool(false)
-    yb.end_seq()
-    yb.begin_map("db")
-    yb.kv_str("host", "127.0.0.1")
-    yb.kv_null("password")
-    yb.end_map()
-    let ydoc = yaml.parse(yb.finish())
-    assert(ydoc.is_valid())
-    assert(ydoc.get_str("app") == "zelo")
-    assert(ydoc.get_i64("port", 0) == 3000)
-    assert(ydoc.get_bool("tls", false))
-    assert(ydoc.path_kind("note") == 4)
-    assert(ydoc.get_str("note") == "true")
-    assert(ydoc.get_str("colon_val") == "a: b")
-    assert(ydoc.get_path_str("items.0") == "one")
-    assert(ydoc.get_path_i64("items.1", 0) == 2)
-    assert(!ydoc.get_path_bool("items.2", true))
-    assert(ydoc.get_path_str("db.host") == "127.0.0.1")
-    assert(ydoc.path_kind("db.password") == 0)
-
-    var src = "services:\n"
-    var i: i64 = 0
-    while i < 200 {
-        let en = if (i & 1) == 0 { "true" } else { "false" }
-        src = src + f"  - name: svc-{i}\n    port: {8000 + i}\n    enabled: {en}\n    weight: 2.5\n"
-        i = i + 1
-    }
-    let tdoc = yaml.parse(src)
-    assert(tdoc.is_valid())
-    assert(tdoc.mode == 1)
-    assert(tdoc.path_len("services") == 200)
-    assert(tdoc.at_get_i64(0, "port", 0) == 8000)
-    assert(tdoc.at_get_i64(199, "port", 0) == 8199)
-    assert(tdoc.at_get_bool(10, "enabled", false))
-    assert(!tdoc.at_get_bool(11, "enabled", true))
-    assert(tdoc.at_get_str(55, "name") == "svc-55")
-    assert(!yaml.validate(src + "  - name: bad\n    port: 1\n    port: 2\n"))
-    assert(!yaml.validate(src + "  - name: bad\n   port: 1\n"))
-    assert(!yaml.validate(src + "  - name: bad\n" + str_from_byte(7) + "\n"))
+  let msrc = "a1: &a1\n" +
+    "  x: 1\n" +
+    "  y: 2\n" +
+    "a2: &a2\n" +
+    "  y: 20\n" +
+    "  z: 30\n" +
+    "merged:\n" +
+    "  <<: [*a1, *a2]\n" +
+    "  z: 300\n" +
+    "\"quoted:key\": \"val\\x41\\u0042\"\n" +
+    "'sq''key': 55\n" +
+    "pinf: .inf\n" +
+    "ninf: -.inf\n" +
+    "qnan: .nan\n"
+  let mdoc = yaml.parse(msrc)
+  assert(mdoc.is_valid())
+  assert(mdoc.get_path_i64("merged.x", 0) == 1)
+  assert(mdoc.get_path_i64("merged.y", 0) == 2)
+  assert(mdoc.get_path_i64("merged.z", 0) == 300)
+  assert(mdoc.get_str("quoted:key") == "valAB")
+  assert(mdoc.get_i64("sq'key", 0) == 55)
+  assert(mdoc.get_f64("pinf", 0.0) > 1.0e300)
+  assert(mdoc.get_f64("ninf", 0.0) < -1.0e300)
+  let yn = mdoc.get_f64("qnan", 0.0)
+  assert(!(yn == yn))
+  var yb = yaml.builder()
+  yb.comment("Zelo YAML builder")
+  yb.kv_str("app", "zelo")
+  yb.kv_i64("port", 3000)
+  yb.kv_bool("tls", true)
+  yb.kv_str("note", "true")
+  yb.kv_str("colon_val", "a: b")
+  yb.begin_seq("items")
+  yb.item_str("one")
+  yb.item_i64(2)
+  yb.item_bool(false)
+  yb.end_seq()
+  yb.begin_map("db")
+  yb.kv_str("host", "127.0.0.1")
+  yb.kv_null("password")
+  yb.end_map()
+  let ydoc = yaml.parse(yb.finish())
+  assert(ydoc.is_valid())
+  assert(ydoc.get_str("app") == "zelo")
+  assert(ydoc.get_i64("port", 0) == 3000)
+  assert(ydoc.get_bool("tls", false))
+  assert(ydoc.path_kind("note") == 4)
+  assert(ydoc.get_str("note") == "true")
+  assert(ydoc.get_str("colon_val") == "a: b")
+  assert(ydoc.get_path_str("items.0") == "one")
+  assert(ydoc.get_path_i64("items.1", 0) == 2)
+  assert(!ydoc.get_path_bool("items.2", true))
+  assert(ydoc.get_path_str("db.host") == "127.0.0.1")
+  assert(ydoc.path_kind("db.password") == 0)
+  var src = "services:\n"
+  var i: i64 = 0
+  while i < 200 {
+    let en = if (i & 1) == 0 { "true" } else { "false" }
+    src = src + f"  - name: svc-{i}\n    port: {8000 + i}\n    enabled: {en}\n    weight: 2.5\n"
+    i = i + 1
+  }
+  let tdoc = yaml.parse(src)
+  assert(tdoc.is_valid())
+  assert(tdoc.mode == 1)
+  assert(tdoc.path_len("services") == 200)
+  assert(tdoc.at_get_i64(0, "port", 0) == 8000)
+  assert(tdoc.at_get_i64(199, "port", 0) == 8199)
+  assert(tdoc.at_get_bool(10, "enabled", false))
+  assert(!tdoc.at_get_bool(11, "enabled", true))
+  assert(tdoc.at_get_str(55, "name") == "svc-55")
+  assert(!yaml.validate(src + "  - name: bad\n    port: 1\n    port: 2\n"))
+  assert(!yaml.validate(src + "  - name: bad\n   port: 1\n"))
+  assert(!yaml.validate(src + "  - name: bad\n" + str_from_byte(7) + "\n"))
 }
-
 fn test_toml_and_yaml_edge_cases() {
-    let bom = str_from_byte(0xEF) + str_from_byte(0xBB) + str_from_byte(0xBF)
-    var long_key = ""
-    var ki: i64 = 0
-    while ki < 270 {
-        long_key = long_key + str_from_byte(97 + (ki % 26))
-        ki = ki + 1
-    }
-
-    let tsrc = bom +
-        "emoji = \"\\U0001F600\"\n" +
-        "\"esc\\tkey\" = 77\n" +
-        long_key + " = 4242\n" +
-        "ml_quotes = \"\"\"hello \"\"world\"\"\"\"\"\n" +
-        "ml_lit_q = '''it's ''quoted'''''\n" +
-        "dt_space = 2026-12-28 12:34:56\n"
-    let tdoc = toml.parse(tsrc)
-    assert(tdoc.is_valid())
-    assert(tdoc.get_i64("esc\tkey", 0) == 77)
-    assert(tdoc.get_i64(long_key, 0) == 4242)
-    assert(tdoc.get_str("emoji").len() == 4)
-    assert(tdoc.get_str("ml_quotes") == "hello \"\"world\"\"")
-    assert(tdoc.get_str("ml_lit_q") == "it's ''quoted''")
-    assert(tdoc.get_str("dt_space") == "2026-12-28 12:34:56")
-    let ks = tdoc.keys()
-    assert(ks.len() == 6)
-
-    var tb = toml.builder()
-    var sarr = Vec<str>::with_capacity(2)
-    sarr.push("alpha")
-    sarr.push("b\"c")
-    tb.kv_str_array("names", sarr)
-    let bdoc = toml.parse(tb.finish())
-    assert(bdoc.is_valid())
-    assert(bdoc.get_path_str("names.1") == "b\"c")
-
-    let ysrc = bom +
-        "keep: |+\n" +
-        "  alpha\n" +
-        "\n" +
-        "explicit: |2\n" +
-        "    indented\n"
-    let ydoc = yaml.parse(ysrc)
-    assert(ydoc.is_valid())
-    assert(ydoc.get_str("keep") == "alpha\n\n")
-    assert(ydoc.get_str("explicit") == "  indented\n")
-
-    let seq = yaml.parse("- alpha\n- beta\n- 42\n")
-    assert(seq.is_valid())
-    assert(seq.len() == 3)
-    assert(seq.at_str(0) == "alpha")
-    assert(seq.at_i64(2, 0) == 42)
-
-    let scalar_doc = yaml.parse("--- 42\n")
-    assert(scalar_doc.is_valid())
-    assert(scalar_doc.root_kind() == 2)
-
-    var ybig = ""
-    var yi: i64 = 0
-    while yi < 2000 {
-        ybig = ybig + f"k_{yi}: {yi * 11 + 1}\n"
-        yi = yi + 1
-    }
-    let ybig_doc = yaml.parse(ybig)
-    assert(ybig_doc.is_valid())
-    assert(ybig_doc.len() == 2000)
-    assert(ybig_doc.get_i64("k_0", 0) == 1)
-    assert(ybig_doc.get_i64("k_1234", 0) == 13575)
-    assert(ybig_doc.get_i64("k_1999", 0) == 21990)
+  let bom = str_from_byte(0xEF) + str_from_byte(0xBB) + str_from_byte(0xBF)
+  var long_key = ""
+  var ki: i64 = 0
+  while ki < 270 {
+    long_key = long_key + str_from_byte(97 + (ki % 26))
+    ki = ki + 1
+  }
+  let tsrc = bom +
+    "emoji = \"\\U0001F600\"\n" +
+    "\"esc\\tkey\" = 77\n" +
+    long_key + " = 4242\n" +
+    "ml_quotes = \"\"\"hello \"\"world\"\"\"\"\"\n" +
+    "ml_lit_q = '''it's ''quoted'''''\n" +
+    "dt_space = 2026-12-28 12:34:56\n"
+  let tdoc = toml.parse(tsrc)
+  assert(tdoc.is_valid())
+  assert(tdoc.get_i64("esc\tkey", 0) == 77)
+  assert(tdoc.get_i64(long_key, 0) == 4242)
+  assert(tdoc.get_str("emoji").len() == 4)
+  assert(tdoc.get_str("ml_quotes") == "hello \"\"world\"\"")
+  assert(tdoc.get_str("ml_lit_q") == "it's ''quoted''")
+  assert(tdoc.get_str("dt_space") == "2026-12-28 12:34:56")
+  let ks = tdoc.keys()
+  assert(ks.len() == 6)
+  var tb = toml.builder()
+  var sarr = Vec<str>::with_capacity(2)
+  sarr.push("alpha")
+  sarr.push("b\"c")
+  tb.kv_str_array("names", sarr)
+  let bdoc = toml.parse(tb.finish())
+  assert(bdoc.is_valid())
+  assert(bdoc.get_path_str("names.1") == "b\"c")
+  let ysrc = bom +
+    "keep: |+\n" +
+    "  alpha\n" +
+    "\n" +
+    "explicit: |2\n" +
+    "    indented\n"
+  let ydoc = yaml.parse(ysrc)
+  assert(ydoc.is_valid())
+  assert(ydoc.get_str("keep") == "alpha\n\n")
+  assert(ydoc.get_str("explicit") == "  indented\n")
+  let seq = yaml.parse("- alpha\n- beta\n- 42\n")
+  assert(seq.is_valid())
+  assert(seq.len() == 3)
+  assert(seq.at_str(0) == "alpha")
+  assert(seq.at_i64(2, 0) == 42)
+  let scalar_doc = yaml.parse("--- 42\n")
+  assert(scalar_doc.is_valid())
+  assert(scalar_doc.root_kind() == 2)
+  var ybig = ""
+  var yi: i64 = 0
+  while yi < 2000 {
+    ybig = ybig + f"k_{yi}: {yi * 11 + 1}\n"
+    yi = yi + 1
+  }
+  let ybig_doc = yaml.parse(ybig)
+  assert(ybig_doc.is_valid())
+  assert(ybig_doc.len() == 2000)
+  assert(ybig_doc.get_i64("k_0", 0) == 1)
+  assert(ybig_doc.get_i64("k_1234", 0) == 13575)
+  assert(ybig_doc.get_i64("k_1999", 0) == 21990)
 }

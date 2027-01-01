@@ -1,102 +1,84 @@
-
 struct Big8 {
-    a: i64,
-    b: i64,
-    c: i64,
-    d: i64,
-    e: i64,
-    f: i64,
-    g: i64,
-    h: i64,
+  a: i64,
+  b: i64,
+  c: i64,
+  d: i64,
+  e: i64,
+  f: i64,
+  g: i64,
+  h: i64,
 }
-
 struct Big32 {
-    x0: i64, x1: i64, x2: i64, x3: i64,
-    x4: i64, x5: i64, x6: i64, x7: i64,
-    x8: i64, x9: i64, x10: i64, x11: i64,
-    x12: i64, x13: i64, x14: i64, x15: i64,
-    x16: i64, x17: i64, x18: i64, x19: i64,
-    x20: i64, x21: i64, x22: i64, x23: i64,
-    x24: i64, x25: i64, x26: i64, x27: i64,
-    x28: i64, x29: i64, x30: i64, x31: i64,
+  x0: i64, x1: i64, x2: i64, x3: i64,
+  x4: i64, x5: i64, x6: i64, x7: i64,
+  x8: i64, x9: i64, x10: i64, x11: i64,
+  x12: i64, x13: i64, x14: i64, x15: i64,
+  x16: i64, x17: i64, x18: i64, x19: i64,
+  x20: i64, x21: i64, x22: i64, x23: i64,
+  x24: i64, x25: i64, x26: i64, x27: i64,
+  x28: i64, x29: i64, x30: i64, x31: i64,
 }
-
 struct RaiiBox {
-    id: i64,
-    tag: i64,
-    data: Vec<i64>,
+  id: i64,
+  tag: i64,
+  data: Vec<i64>,
 }
-
 fn sum_big8(s: Big8) -> i64 {
-    s.a + s.b + s.c + s.d + s.e + s.f + s.g + s.h
+  s.a + s.b + s.c + s.d + s.e + s.f + s.g + s.h
 }
-
 fn sum_big32(s: Big32) -> i64 {
-    s.x0 + s.x7 + s.x15 + s.x23 + s.x31
+  s.x0 + s.x7 + s.x15 + s.x23 + s.x31
 }
-
 fn mutate_and_read(mut dst: Big8, snap: Big8) -> i64 {
-    dst.a = 999
-    dst.h = 888
-
-    snap.a + snap.h + dst.a + dst.h
+  dst.a = 999
+  dst.h = 888
+  snap.a + snap.h + dst.a + dst.h
 }
-
 fn make_big8(base: i64) -> Big8 {
-    Big8 {
-        a: base + 1, b: base + 2, c: base + 3, d: base + 4,
-        e: base + 5, f: base + 6, g: base + 7, h: base + 8,
-    }
+  Big8 {
+    a: base + 1, b: base + 2, c: base + 3, d: base + 4,
+    e: base + 5, f: base + 6, g: base + 7, h: base + 8,
+  }
 }
-
 fn test_large_struct_const_ptr_and_rvalue() {
-    let s8 = make_big8(10)
-    assert(sum_big8(s8) == 116)
-
-    assert(sum_big8(make_big8(0)) == 36)
-    assert(sum_big8(Big8 { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8 }) == 36)
-
-        let s32 = Big32 {
-            x0: 1, x1: 0, x2: 0, x3: 0, x4: 0, x5: 0, x6: 0, x7: 10,
-            x8: 0, x9: 0, x10: 0, x11: 0, x12: 0, x13: 0, x14: 0, x15: 100,
-            x16: 0, x17: 0, x18: 0, x19: 0, x20: 0, x21: 0, x22: 0, x23: 1000,
-            x24: 0, x25: 0, x26: 0, x27: 0, x28: 0, x29: 0, x30: 0, x31: 10000,
-        }
-        assert(sum_big32(s32) == 11111)
+  let s8 = make_big8(10)
+  assert(sum_big8(s8) == 116)
+  assert(sum_big8(make_big8(0)) == 36)
+  assert(sum_big8(Big8 { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8 }) == 36)
+    let s32 = Big32 {
+      x0: 1, x1: 0, x2: 0, x3: 0, x4: 0, x5: 0, x6: 0, x7: 10,
+      x8: 0, x9: 0, x10: 0, x11: 0, x12: 0, x13: 0, x14: 0, x15: 100,
+      x16: 0, x17: 0, x18: 0, x19: 0, x20: 0, x21: 0, x22: 0, x23: 1000,
+      x24: 0, x25: 0, x26: 0, x27: 0, x28: 0, x29: 0, x30: 0, x31: 10000,
     }
-
-    fn test_aliased_mut_and_immut_struct_snapshot() {
-        var x = make_big8(0) // a=1, h=8
-
-        let r = mutate_and_read(mut x, x)
-
-        assert(r == 1896)
-        assert(x.a == 999)
-        assert(x.h == 888)
+    assert(sum_big32(s32) == 11111)
+  }
+  fn test_aliased_mut_and_immut_struct_snapshot() {
+    var x = make_big8(0) // a=1, h=8
+    let r = mutate_and_read(mut x, x)
+    assert(r == 1896)
+    assert(x.a == 999)
+    assert(x.h == 888)
+  }
+  fn sum_raii_box(b: RaiiBox) -> i64 {
+    b.id + b.tag + b.data.len()
+  }
+  fn test_raii_struct_still_safe() {
+    var v = Vec<i64>::new()
+    v.push(11)
+    v.push(22)
+    v.push(33)
+    let box = RaiiBox { id: 7, tag: 5, data: v }
+      assert(sum_raii_box(box) == 15)
     }
-
-    fn sum_raii_box(b: RaiiBox) -> i64 {
-        b.id + b.tag + b.data.len()
+    fn oct_safe_div(x: i64, y: i64) -> i64
+    requires x >= 0
+    requires y > 0
+    ensures result >= 0
+    {
+      x / y
     }
-
-    fn test_raii_struct_still_safe() {
-        var v = Vec<i64>::new()
-        v.push(11)
-        v.push(22)
-        v.push(33)
-        let box = RaiiBox { id: 7, tag: 5, data: v }
-            assert(sum_raii_box(box) == 15)
-        }
-
-        fn oct_safe_div(x: i64, y: i64) -> i64
-        requires x >= 0
-        requires y > 0
-        ensures result >= 0
-        {
-            x / y
-        }
-
-        fn test_octagon_contracts_preserved() {
-            assert(oct_safe_div(100, 4) == 25)
-            assert(oct_safe_div(0, 7) == 0)
-        }
+    fn test_octagon_contracts_preserved() {
+      assert(oct_safe_div(100, 4) == 25)
+      assert(oct_safe_div(0, 7) == 0)
+    }

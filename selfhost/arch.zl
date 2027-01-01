@@ -1,6 +1,4 @@
 use std.rt as rt
-
-
 fn arch_has_suffix(p: Ptr<u8>, n: i64, suf: Ptr<u8>) -> bool with ffi {
     let sn = rt.cstr_len(suf)
     if n < sn { return false }
@@ -13,13 +11,11 @@ fn arch_has_suffix(p: Ptr<u8>, n: i64, suf: Ptr<u8>) -> bool with ffi {
     }
     true
 }
-
 fn arch_is_dot_or_dotdot(p: Ptr<u8>, n: i64) -> bool with ffi {
     if n == 1 && ((p.read(0) as i64) & 255) == 46 { return true }
     if n == 2 && ((p.read(0) as i64) & 255) == 46 && ((p.read(1) as i64) & 255) == 46 { return true }
     false
 }
-
 fn arch_is_foreign(p: Ptr<u8>, n: i64) -> bool with ffi {
     arch_has_suffix(p, n, ".rs".as_ptr())
         || arch_has_suffix(p, n, ".c".as_ptr())
@@ -33,7 +29,6 @@ fn arch_is_foreign(p: Ptr<u8>, n: i64) -> bool with ffi {
         || arch_has_suffix(p, n, ".js".as_ptr())
         || arch_has_suffix(p, n, ".metal".as_ptr())
 }
-
 fn arch_buf_contains(b: RtByteBuf, needle: Ptr<u8>) -> bool with ffi {
     let nn = rt.cstr_len(needle)
     if nn <= 0 { return true }
@@ -58,7 +53,6 @@ fn arch_buf_contains(b: RtByteBuf, needle: Ptr<u8>) -> bool with ffi {
     }
     false
 }
-
 fn arch_cstr_eq(a: Ptr<u8>, na: i64, b: Ptr<u8>) -> bool with ffi {
     let nb = rt.cstr_len(b)
     if na != nb { return false }
@@ -69,7 +63,6 @@ fn arch_cstr_eq(a: Ptr<u8>, na: i64, b: Ptr<u8>) -> bool with ffi {
     }
     true
 }
-
 fn arch_count_lines_and_max(b: RtByteBuf, is_msl: bool, mut max_line_out: RtI64Buf) -> i64 with ffi {
     var lines: i64 = 0
     var cur: i64 = 0
@@ -93,7 +86,6 @@ fn arch_count_lines_and_max(b: RtByteBuf, is_msl: bool, mut max_line_out: RtI64B
     rt.ibuf_set(mut max_line_out, 0, mx)
     lines
 }
-
 fn arch_scan_dir(dir_path: Ptr<u8>, mut stats: RtI64Buf, mut max_line_out: RtI64Buf) with ffi {
     let dp = rt.opendir_raw(dir_path)
     if dp.is_null() { return }
@@ -148,7 +140,6 @@ fn arch_scan_dir(dir_path: Ptr<u8>, mut stats: RtI64Buf, mut max_line_out: RtI64
     }
     rt.closedir_raw(dp)
 }
-
 fn arch_check_msl_dead_kernels(enforce: bool) -> i64 with ffi {
     var msl = rt.buf_new(16384)
     var metal = rt.buf_new(16384)
@@ -208,7 +199,6 @@ fn arch_check_msl_dead_kernels(enforce: bool) -> i64 with ffi {
     rt.buf_free(mut metal)
     dead
 }
-
 fn arch_check_msl_missing_kernels(enforce: bool) -> i64 with ffi {
     var msl = rt.buf_new(16384)
     var metal = rt.buf_new(16384)
@@ -264,7 +254,6 @@ fn arch_check_msl_missing_kernels(enforce: bool) -> i64 with ffi {
     rt.buf_free(mut metal)
     missing
 }
-
 fn arch_selfhost_rank(name: Ptr<u8>, n: i64) -> i64 with ffi {
     if arch_cstr_eq(name, n, "tok.zl".as_ptr()) { return 0 }
     if arch_cstr_eq(name, n, "ast.zl".as_ptr()) { return 1 }
@@ -286,7 +275,6 @@ fn arch_selfhost_rank(name: Ptr<u8>, n: i64) -> i64 with ffi {
     if arch_cstr_eq(name, n, "zeloc.zl".as_ptr()) { return 12 }
     -1
 }
-
 fn arch_check_selfhost_dag(enforce: bool) -> i64 with ffi {
     let dp = rt.opendir_raw("selfhost".as_ptr())
     if dp.is_null() { return 0 }
@@ -378,7 +366,6 @@ fn arch_check_selfhost_dag(enforce: bool) -> i64 with ffi {
     rt.closedir_raw(dp)
     violations
 }
-
 fn arch_check_runtime_boundaries() -> i64 with ffi {
     var rtb = rt.buf_new(16384)
     if rt.read_file_into("std/runtime.zl".as_ptr(), mut rtb) < 0 {
@@ -395,7 +382,6 @@ fn arch_check_runtime_boundaries() -> i64 with ffi {
     rt.buf_free(mut rtb)
     leaks
 }
-
 fn arch_check_selfhost_gguf() -> i64 with ffi {
     var p = rt.buf_new(4096)
     var hits: i64 = 0
@@ -409,7 +395,6 @@ fn arch_check_selfhost_gguf() -> i64 with ffi {
     rt.buf_free(mut p)
     hits
 }
-
 fn print_kv(label: Ptr<u8>, val: i64) with ffi {
     var b = rt.buf_new(96)
     rt.buf_push_str(mut b, "  ")
@@ -420,27 +405,23 @@ fn print_kv(label: Ptr<u8>, val: i64) with ffi {
     rt.write_stdout(b.data.as_const(), b.len)
     rt.buf_free(mut b)
 }
-
 fn run_arch_check(enforce: bool) -> i64 with ffi {
     var stats = rt.ibuf_new(8)
     var si: i64 = 0
     while si < 8 { rt.ibuf_push(mut stats, 0); si = si + 1 }
     var max_line = rt.ibuf_new(1)
     rt.ibuf_push(mut max_line, 0)
-
     arch_scan_dir("selfhost".as_ptr(), mut stats, mut max_line)
     arch_scan_dir("std".as_ptr(), mut stats, mut max_line)
     arch_scan_dir("bootstrap".as_ptr(), mut stats, mut max_line)
     arch_scan_dir("examples".as_ptr(), mut stats, mut max_line)
     arch_scan_dir("tests".as_ptr(), mut stats, mut max_line)
     arch_scan_dir("benches".as_ptr(), mut stats, mut max_line)
-
     let dead_kernels = arch_check_msl_dead_kernels(true)
     let missing_kernels = arch_check_msl_missing_kernels(enforce)
     let rt_leaks = arch_check_runtime_boundaries()
     let gguf_hooks = arch_check_selfhost_gguf()
     let dag_viols = arch_check_selfhost_dag(enforce)
-
     let zl_files = rt.ibuf_get(stats, 0)
     let zl_lines = rt.ibuf_get(stats, 1)
     let zl_bytes = rt.ibuf_get(stats, 2)
@@ -451,7 +432,6 @@ fn run_arch_check(enforce: bool) -> i64 with ffi {
     let max_lb = rt.ibuf_get(max_line, 0)
     let non_msl_lines = zl_lines - 32
     let avg_bpl = if non_msl_lines > 0 { (zl_bytes - msl_bytes) / non_msl_lines } else { 0 }
-
     rt.println_s("Zelo Architecture Report (zeloc arch):")
     print_kv("zl_files".as_ptr(), zl_files)
     print_kv("zl_lines".as_ptr(), zl_lines)
@@ -467,7 +447,6 @@ fn run_arch_check(enforce: bool) -> i64 with ffi {
     print_kv("runtime_domain_leaks".as_ptr(), rt_leaks)
     print_kv("selfhost_gguf_hooks".as_ptr(), gguf_hooks)
     print_kv("selfhost_arch_violations".as_ptr(), dag_viols)
-
     var fails: i64 = 0
     if foreign > 0 { fails = fails + 1 }
     if enforce {
@@ -483,7 +462,6 @@ fn run_arch_check(enforce: bool) -> i64 with ffi {
         if zl_lines > 45500 { fails = fails + 1 }
         if zl_bytes > 2000000 { fails = fails + 1 }
     }
-
     rt.ibuf_free(mut stats)
     rt.ibuf_free(mut max_line)
     if fails > 0 {

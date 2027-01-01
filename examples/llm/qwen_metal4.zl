@@ -1,101 +1,95 @@
-
 use ./engine as eng
 use ./tokenizer as tok
 use std.fs
 use std.str
-
 fn main() -> i64 with io, env, clock, fs.Read {
-    if arg_count() < 3 {
-        println_str("usage: qwen_metal4 <model.gguf> <prompt> [max_new] [temp_milli] [top_p_milli] [stream] [chat_mode]")
-        println_str("       qwen_metal4 <model.safetensors> <tokenizer.txt> <prompt> [max_new] [temp_milli] [top_p_milli] [stream] [chat_mode]")
-        return 1
-    }
-    let model_path = arg_str(1)
-    let is_gguf = eng.is_gguf_file(model_path)
-    var tok_path = "auto"
-    var prompt = ""
-    var opt_base: i64 = 4
-    if is_gguf {
-        let has_explicit_tok = arg_count() >= 4 && (arg_str(2) == "auto" || fs.exists(arg_str(2)))
-        if has_explicit_tok {
-            tok_path = arg_str(2)
-            prompt = arg_str(3)
-            opt_base = 4
-        } else {
-            prompt = arg_str(2)
-            opt_base = 3
-        }
+  if arg_count() < 3 {
+    println_str("usage: qwen_metal4 <model.gguf> <prompt> [max_new] [temp_milli] [top_p_milli] [stream] [chat_mode]")
+    println_str("       qwen_metal4 <model.safetensors> <tokenizer.txt> <prompt> [max_new] [temp_milli] [top_p_milli] [stream] [chat_mode]")
+    return 1
+  }
+  let model_path = arg_str(1)
+  let is_gguf = eng.is_gguf_file(model_path)
+  var tok_path = "auto"
+  var prompt = ""
+  var opt_base: i64 = 4
+  if is_gguf {
+    let has_explicit_tok = arg_count() >= 4 && (arg_str(2) == "auto" || fs.exists(arg_str(2)))
+    if has_explicit_tok {
+      tok_path = arg_str(2)
+      prompt = arg_str(3)
+      opt_base = 4
     } else {
-        if arg_count() < 4 {
-            println_str("usage: qwen_metal4 <model.safetensors> <tokenizer.txt> <prompt> [max_new] [temp_milli] [top_p_milli] [stream]")
-            return 1
-        }
-        tok_path = arg_str(2)
-        prompt = arg_str(3)
-        opt_base = 4
+      prompt = arg_str(2)
+      opt_base = 3
     }
-    let max_new: i64 = if arg_count() > opt_base { arg_i64(opt_base) } else { 16 }
-    let temp_milli: i64 = if arg_count() > opt_base + 1 { arg_i64(opt_base + 1) } else { 0 }
-    let top_p_milli: i64 = if arg_count() > opt_base + 2 { arg_i64(opt_base + 2) } else { 900 }
-    let stream: i64 = if arg_count() > opt_base + 3 { arg_i64(opt_base + 3) } else { 0 }
-    let chat_mode: i64 = if arg_count() > opt_base + 4 { arg_i64(opt_base + 4) } else { 0 }
-
-    match eng.engine_load(model_path, tok_path) {
-        Result::Err(err_msg) => {
-            println_str(f"error: {err_msg}")
-            return 1
-        }
-        Result::Ok(loaded_e) => {
-            var e = loaded_e
-            var all_ids = Vec<i64>::with_capacity(512 + max_new)
-            let prompt_len = eng.engine_encode(e, prompt, chat_mode == 1, mut all_ids)
-            let max_seq = prompt_len + max_new + 8
-            eng.engine_alloc_scratch(mut e, prompt_len, max_seq)
-            eng.engine_warmup(mut e, prompt_len, temp_milli <= 0)
-
-            let t_pf0 = clock_ns()
-            var next_tok = eng.engine_prefill(mut e, all_ids, prompt_len, temp_milli, top_p_milli)
-            let pf_us = (clock_ns() - t_pf0) / 1000
-            all_ids.push(next_tok)
-            if stream == 1 && next_tok >= 0 && next_tok < e.id_to_tok.len() && next_tok != e.eos_id {
-                print_str(e.id_to_tok[next_tok])
-            }
-
-            var generated: i64 = 1
-            let t_dec0 = clock_ns()
-            var step: i64 = 1
-            while step < max_new && next_tok != e.eos_id {
-                next_tok = eng.engine_decode_step(mut e, next_tok, prompt_len + step - 1, temp_milli, top_p_milli, step + 1)
-                all_ids.push(next_tok)
-                if stream == 1 && next_tok >= 0 && next_tok < e.id_to_tok.len() && next_tok != e.eos_id {
-                    print_str(e.id_to_tok[next_tok])
-                }
-                generated += 1
-                step += 1
-            }
-            if stream == 1 { println_str("") }
-            let dec_us = (clock_ns() - t_dec0) / 1000
-            let dec_steps = generated - 1
-            let dec_tps = if dec_us > 0 && dec_steps > 0 { (dec_steps * 1000000) / dec_us } else { 0 }
-            let pf_tps = if pf_us > 0 { (prompt_len * 1000000) / pf_us } else { 0 }
-
-            var p_str = ""
-            for i in 0..prompt_len {
-                if i > 0 { p_str = p_str + "," }
-                p_str = p_str + f"{all_ids[i]}"
-            }
-            var g_str = ""
-            for i in prompt_len..all_ids.len() {
-                if i > prompt_len { g_str = g_str + "," }
-                g_str = g_str + f"{all_ids[i]}"
-            }
-            let gen_text = tok.bpe_decode(all_ids, prompt_len, e.id_to_tok)
-            println_str(f"model: quant={e.qtag} bias={e.has_qkv_bias} tied={e.tie_emb} layers={e.n_layers} d={e.d_model} heads={e.n_heads}/{e.n_kv_heads} ff={e.d_ff} vocab={e.loaded_vocab} load={e.load_ms}ms")
-            println_str(f"prompt_ids=[{p_str}]")
-            println_str(f"gen_ids=[{g_str}]")
-            println_str(f"gen_text={gen_text}")
-            println_str(f"perf: prefill={prompt_len}tok in {pf_us}us ({pf_tps} tok/s), decode={dec_steps}tok in {dec_us}us ({dec_tps} tok/s)")
-        }
+  } else {
+    if arg_count() < 4 {
+      println_str("usage: qwen_metal4 <model.safetensors> <tokenizer.txt> <prompt> [max_new] [temp_milli] [top_p_milli] [stream]")
+      return 1
     }
-    0
+    tok_path = arg_str(2)
+    prompt = arg_str(3)
+    opt_base = 4
+  }
+  let max_new: i64 = if arg_count() > opt_base { arg_i64(opt_base) } else { 16 }
+  let temp_milli: i64 = if arg_count() > opt_base + 1 { arg_i64(opt_base + 1) } else { 0 }
+  let top_p_milli: i64 = if arg_count() > opt_base + 2 { arg_i64(opt_base + 2) } else { 900 }
+  let stream: i64 = if arg_count() > opt_base + 3 { arg_i64(opt_base + 3) } else { 0 }
+  let chat_mode: i64 = if arg_count() > opt_base + 4 { arg_i64(opt_base + 4) } else { 0 }
+  match eng.engine_load(model_path, tok_path) {
+    Result::Err(err_msg) => {
+      println_str(f"error: {err_msg}")
+      return 1
+    }
+    Result::Ok(loaded_e) => {
+      var e = loaded_e
+      var all_ids = Vec<i64>::with_capacity(512 + max_new)
+      let prompt_len = eng.engine_encode(e, prompt, chat_mode == 1, mut all_ids)
+      let max_seq = prompt_len + max_new + 8
+      eng.engine_alloc_scratch(mut e, prompt_len, max_seq)
+      eng.engine_warmup(mut e, prompt_len, temp_milli <= 0)
+      let t_pf0 = clock_ns()
+      var next_tok = eng.engine_prefill(mut e, all_ids, prompt_len, temp_milli, top_p_milli)
+      let pf_us = (clock_ns() - t_pf0) / 1000
+      all_ids.push(next_tok)
+      if stream == 1 && next_tok >= 0 && next_tok < e.id_to_tok.len() && next_tok != e.eos_id {
+        print_str(e.id_to_tok[next_tok])
+      }
+      var generated: i64 = 1
+      let t_dec0 = clock_ns()
+      var step: i64 = 1
+      while step < max_new && next_tok != e.eos_id {
+        next_tok = eng.engine_decode_step(mut e, next_tok, prompt_len + step - 1, temp_milli, top_p_milli, step + 1)
+        all_ids.push(next_tok)
+        if stream == 1 && next_tok >= 0 && next_tok < e.id_to_tok.len() && next_tok != e.eos_id {
+          print_str(e.id_to_tok[next_tok])
+        }
+        generated += 1
+        step += 1
+      }
+      if stream == 1 { println_str("") }
+      let dec_us = (clock_ns() - t_dec0) / 1000
+      let dec_steps = generated - 1
+      let dec_tps = if dec_us > 0 && dec_steps > 0 { (dec_steps * 1000000) / dec_us } else { 0 }
+      let pf_tps = if pf_us > 0 { (prompt_len * 1000000) / pf_us } else { 0 }
+      var p_str = ""
+      for i in 0..prompt_len {
+        if i > 0 { p_str = p_str + "," }
+        p_str = p_str + f"{all_ids[i]}"
+      }
+      var g_str = ""
+      for i in prompt_len..all_ids.len() {
+        if i > prompt_len { g_str = g_str + "," }
+        g_str = g_str + f"{all_ids[i]}"
+      }
+      let gen_text = tok.bpe_decode(all_ids, prompt_len, e.id_to_tok)
+      println_str(f"model: quant={e.qtag} bias={e.has_qkv_bias} tied={e.tie_emb} layers={e.n_layers} d={e.d_model} heads={e.n_heads}/{e.n_kv_heads} ff={e.d_ff} vocab={e.loaded_vocab} load={e.load_ms}ms")
+      println_str(f"prompt_ids=[{p_str}]")
+      println_str(f"gen_ids=[{g_str}]")
+      println_str(f"gen_text={gen_text}")
+      println_str(f"perf: prefill={prompt_len}tok in {pf_us}us ({pf_tps} tok/s), decode={dec_steps}tok in {dec_us}us ({dec_tps} tok/s)")
+    }
+  }
+  0
 }

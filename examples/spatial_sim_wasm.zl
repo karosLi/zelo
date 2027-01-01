@@ -1,4 +1,3 @@
-
 fn stats_base() -> i32 { 32768 }
 fn fb_base() -> i32 { 65536 }
 fn px_base() -> i32 { 1114112 }
@@ -8,404 +7,371 @@ fn vy_base() -> i32 { 2490368 }
 fn team_base() -> i32 { 2949120 }
 fn ghead_base() -> i32 { 3145728 }
 fn gnext_base() -> i32 { 3211264 }
-
 fn xorshift32(s: i32) -> i32 {
-    var x = s
-    if x == 0 { x = 246353424 }
-    x = x ^ (x << 13)
-    x = x ^ ((x >> 17) & 32767)
-    x = x ^ (x << 5)
-    x
+  var x = s
+  if x == 0 { x = 246353424 }
+  x = x ^ (x << 13)
+  x = x ^ ((x >> 17) & 32767)
+  x = x ^ (x << 5)
+  x
 }
-
 fn sim_clear_grid() with ffi {
-    let gh = MutPtr<i32>::from_addr(ghead_base() as i64)
-    var i: i32 = 0
-    while i < 8192 {
-        gh.write(i as i64, -1 as i32)
-        i = i + 1
-    }
+  let gh = MutPtr<i32>::from_addr(ghead_base() as i64)
+  var i: i32 = 0
+  while i < 8192 {
+    gh.write(i as i64, -1 as i32)
+    i = i + 1
+  }
 }
-
 fn sim_build_grid(n: i32) with ffi {
-    sim_clear_grid()
-    let px = Ptr<i32>::from_addr(px_base() as i64)
-    let py = Ptr<i32>::from_addr(py_base() as i64)
-    let tm = Ptr<u8>::from_addr(team_base() as i64)
-    let gh = MutPtr<i32>::from_addr(ghead_base() as i64)
-    let gn = MutPtr<i32>::from_addr(gnext_base() as i64)
-
-    var i: i32 = 0
-    while i < n {
-        let sx = px.read(i as i64) >> 8
-        let sy = py.read(i as i64) >> 8
-        var cx = sx >> 3
-        var cy = sy >> 3
-        if cx < 0 { cx = 0 }
-        if cx > 63 { cx = 63 }
-        if cy < 0 { cy = 0 }
-        if cy > 63 { cy = 63 }
-        let t = (tm.read(i as i64) as i32) & 1
-        let bucket = (t << 12) | (cy << 6) | cx
-        let prev = gh.read(bucket as i64)
-        gn.write(i as i64, prev)
-        gh.write(bucket as i64, i)
-        i = i + 1
-    }
-}
-
-fn sim_init(n_in: i32, seed_in: i32) -> i32 with ffi {
-    var n = n_in
-    if n < 1024 { n = 1024 }
-    if n > 100000 { n = 100000 }
-
-    let st = MutPtr<i32>::from_addr(stats_base() as i64)
-    let px = MutPtr<i32>::from_addr(px_base() as i64)
-    let py = MutPtr<i32>::from_addr(py_base() as i64)
-    let vx = MutPtr<i32>::from_addr(vx_base() as i64)
-    let vy = MutPtr<i32>::from_addr(vy_base() as i64)
-    let tm = MutPtr<u8>::from_addr(team_base() as i64)
-
-    var rng = seed_in
-    if rng == 0 { rng = 133742 }
-    var i: i32 = 0
-    while i < n {
-        let t = i & 1
-        rng = xorshift32(rng)
-        let r1 = (rng & 32767)
-        rng = xorshift32(rng)
-        let r2 = (rng & 32767)
-        rng = xorshift32(rng)
-        let r3 = (rng & 255) - 128
-        rng = xorshift32(rng)
-        let r4 = (rng & 255) - 128
-
-        let base_x: i32 = if t == 0 { 160 } else { 352 }
-        let base_y: i32 = if t == 0 { 256 } else { 256 }
-        let ox = ((r1 * 220) >> 15) - 110
-        let oy = ((r2 * 280) >> 15) - 140
-        var x = (base_x + ox) << 8
-        var y = (base_y + oy) << 8
-        if x < 0 { x = x + 131072 }
-        if x >= 131072 { x = x - 131072 }
-        if y < 0 { y = y + 131072 }
-        if y >= 131072 { y = y - 131072 }
-
-        px.write(i as i64, x)
-        py.write(i as i64, y)
-        let swirl: i32 = if t == 0 { 1 } else { -1 }
-        vx.write(i as i64, ((0 - oy) * swirl) + r3)
-        vy.write(i as i64, (ox * swirl) + r4)
-        tm.write(i as i64, t as u8)
-        i = i + 1
-    }
-
-    st.write(0, n)
-    st.write(1, 0 as i32)
-    st.write(2, 0 as i32)
-    st.write(3, 0 as i32)
-    st.write(4, 0 as i32)
-    st.write(5, 0 as i32)
-    st.write(6, 0 as i32)
-    st.write(7, 0 as i32)
-    sim_build_grid(n)
-    n
-}
-
-fn sim_step(cursor_x: i32, cursor_y: i32, mode: i32) -> i32 with ffi {
-    let st = MutPtr<i32>::from_addr(stats_base() as i64)
-    let n = st.read(0)
-    let tick = st.read(1) + 1
-    st.write(1, tick)
-    st.write(7, mode)
-
-    let px = MutPtr<i32>::from_addr(px_base() as i64)
-    let py = MutPtr<i32>::from_addr(py_base() as i64)
-    let vx = MutPtr<i32>::from_addr(vx_base() as i64)
-    let vy = MutPtr<i32>::from_addr(vy_base() as i64)
-    let tm = Ptr<u8>::from_addr(team_base() as i64)
-
-    let cx_q = cursor_x << 8
-    let cy_q = cursor_y << 8
-    let center: i32 = 256 << 8
-    var chk: i32 = 0
-
-    var i: i32 = 0
-    while i < n {
-        var x = px.read(i as i64)
-        var y = py.read(i as i64)
-        var dvx = vx.read(i as i64)
-        var dvy = vy.read(i as i64)
-        let t = (tm.read(i as i64) as i32) & 1
-
-        let rx = center - x
-        let ry = center - y
-        dvx = dvx + (rx >> 12)
-        dvy = dvy + (ry >> 12)
-        if t == 0 {
-            dvx = dvx - (ry >> 11)
-            dvy = dvy + (rx >> 11)
-        } else {
-            dvx = dvx + (ry >> 11)
-            dvy = dvy - (rx >> 11)
-        }
-
-        if mode == 1 || mode == 2 {
-            let mdx = (cx_q - x) >> 8
-            let mdy = (cy_q - y) >> 8
-            let md2 = mdx * mdx + mdy * mdy
-            if md2 > 16 && md2 < 22500 {
-                if mode == 1 {
-                    dvx = dvx + (mdx >> 2) - (mdy >> 3)
-                    dvy = dvy + (mdy >> 2) + (mdx >> 3)
-                } else {
-                    dvx = dvx - (mdx >> 1)
-                    dvy = dvy - (mdy >> 1)
-                }
-            }
-        }
-
-        dvx = dvx - (dvx >> 5)
-        dvy = dvy - (dvy >> 5)
-        if dvx > 640 { dvx = 640 }
-        if dvx < -640 { dvx = -640 }
-        if dvy > 640 { dvy = 640 }
-        if dvy < -640 { dvy = -640 }
-
-        x = x + dvx
-        y = y + dvy
-        if x < 0 { x = x + 131072 }
-        if x >= 131072 { x = x - 131072 }
-        if y < 0 { y = y + 131072 }
-        if y >= 131072 { y = y - 131072 }
-
-        px.write(i as i64, x)
-        py.write(i as i64, y)
-        vx.write(i as i64, dvx)
-        vy.write(i as i64, dvy)
-        chk = chk + ((x >> 11) ^ (y >> 11))
-        i = i + 1
-    }
-
-    sim_build_grid(n)
-    st.write(6, chk)
-    tick
-}
-
-fn scan_cell(
-    bucket: i32,
-    qx: i32,
-    qy: i32,
-    px: Ptr<i32>,
-    py: Ptr<i32>,
-    gh: Ptr<i32>,
-    gn: Ptr<i32>,
-    st: MutPtr<i32>,
-) with ffi {
-    var best_idx = st.read(2)
-    var best_d2 = st.read(3)
-    var scanned = st.read(5)
-    var cur = gh.read(bucket as i64)
-    while cur >= 0 {
-        scanned = scanned + 1
-        let ux = px.read(cur as i64) >> 8
-        let uy = py.read(cur as i64) >> 8
-        let dx = ux - qx
-        let dy = uy - qy
-        let d2 = dx * dx + dy * dy
-        if d2 < best_d2 || (d2 == best_d2 && (best_idx < 0 || cur < best_idx)) {
-            best_d2 = d2
-            best_idx = cur
-        }
-        cur = gn.read(cur as i64)
-    }
-    st.write(2, best_idx)
-    st.write(3, best_d2)
-    st.write(5, scanned)
-}
-
-fn sim_query_nearest(qx: i32, qy: i32, enemy_team: i32) -> i32 with ffi {
-    let st = MutPtr<i32>::from_addr(stats_base() as i64)
-    let px = Ptr<i32>::from_addr(px_base() as i64)
-    let py = Ptr<i32>::from_addr(py_base() as i64)
-    let gh = Ptr<i32>::from_addr(ghead_base() as i64)
-    let gn = Ptr<i32>::from_addr(gnext_base() as i64)
-
-    var cx = qx >> 3
-    var cy = qy >> 3
+  sim_clear_grid()
+  let px = Ptr<i32>::from_addr(px_base() as i64)
+  let py = Ptr<i32>::from_addr(py_base() as i64)
+  let tm = Ptr<u8>::from_addr(team_base() as i64)
+  let gh = MutPtr<i32>::from_addr(ghead_base() as i64)
+  let gn = MutPtr<i32>::from_addr(gnext_base() as i64)
+  var i: i32 = 0
+  while i < n {
+    let sx = px.read(i as i64) >> 8
+    let sy = py.read(i as i64) >> 8
+    var cx = sx >> 3
+    var cy = sy >> 3
     if cx < 0 { cx = 0 }
     if cx > 63 { cx = 63 }
     if cy < 0 { cy = 0 }
     if cy > 63 { cy = 63 }
-
-    let tbase = (enemy_team & 1) << 12
-    st.write(2, -1 as i32)
-    st.write(3, 2147483647 as i32)
-    st.write(4, 0 as i32)
-    st.write(5, 0 as i32)
-
-    var r: i32 = 0
-    while r <= 63 {
-        if st.read(2) >= 0 && r > 0 {
-            var min_d: i32 = 2147483647
-            if cx - r >= 0 {
-                let hi = ((cx - r + 1) << 3) - 1
-                let d = if qx > hi { qx - hi } else { 0 }
-                if d < min_d { min_d = d }
-            }
-            if cx + r <= 63 {
-                let lo = (cx + r) << 3
-                let d = if qx < lo { lo - qx } else { 0 }
-                if d < min_d { min_d = d }
-            }
-            if cy - r >= 0 {
-                let hi = ((cy - r + 1) << 3) - 1
-                let d = if qy > hi { qy - hi } else { 0 }
-                if d < min_d { min_d = d }
-            }
-            if cy + r <= 63 {
-                let lo = (cy + r) << 3
-                let d = if qy < lo { lo - qy } else { 0 }
-                if d < min_d { min_d = d }
-            }
-            if min_d * min_d > st.read(3) {
-                break
-            }
-        }
-
-        var visited = st.read(4)
-        var x0 = cx - r
-        var x1 = cx + r
-        var y0 = cy - r
-        var y1 = cy + r
-        if x0 < 0 { x0 = 0 }
-        if x1 > 63 { x1 = 63 }
-        if y0 < 0 { y0 = 0 }
-        if y1 > 63 { y1 = 63 }
-
-        var x = x0
-        while x <= x1 {
-            if y0 == cy - r {
-                visited = visited + 1
-                scan_cell(tbase | (y0 << 6) | x, qx, qy, px, py, gh, gn, st)
-            }
-            if y1 != y0 && y1 == cy + r {
-                visited = visited + 1
-                scan_cell(tbase | (y1 << 6) | x, qx, qy, px, py, gh, gn, st)
-            }
-            x = x + 1
-        }
-        var y = y0 + 1
-        while y < y1 {
-            if x0 == cx - r {
-                visited = visited + 1
-                scan_cell(tbase | (y << 6) | x0, qx, qy, px, py, gh, gn, st)
-            }
-            if x1 != x0 && x1 == cx + r {
-                visited = visited + 1
-                scan_cell(tbase | (y << 6) | x1, qx, qy, px, py, gh, gn, st)
-            }
-            y = y + 1
-        }
-        st.write(4, visited)
-        r = r + 1
-    }
-    st.read(2)
+    let t = (tm.read(i as i64) as i32) & 1
+    let bucket = (t << 12) | (cy << 6) | cx
+    let prev = gh.read(bucket as i64)
+    gn.write(i as i64, prev)
+    gh.write(bucket as i64, i)
+    i = i + 1
+  }
 }
-
+fn sim_init(n_in: i32, seed_in: i32) -> i32 with ffi {
+  var n = n_in
+  if n < 1024 { n = 1024 }
+  if n > 100000 { n = 100000 }
+  let st = MutPtr<i32>::from_addr(stats_base() as i64)
+  let px = MutPtr<i32>::from_addr(px_base() as i64)
+  let py = MutPtr<i32>::from_addr(py_base() as i64)
+  let vx = MutPtr<i32>::from_addr(vx_base() as i64)
+  let vy = MutPtr<i32>::from_addr(vy_base() as i64)
+  let tm = MutPtr<u8>::from_addr(team_base() as i64)
+  var rng = seed_in
+  if rng == 0 { rng = 133742 }
+  var i: i32 = 0
+  while i < n {
+    let t = i & 1
+    rng = xorshift32(rng)
+    let r1 = (rng & 32767)
+    rng = xorshift32(rng)
+    let r2 = (rng & 32767)
+    rng = xorshift32(rng)
+    let r3 = (rng & 255) - 128
+    rng = xorshift32(rng)
+    let r4 = (rng & 255) - 128
+    let base_x: i32 = if t == 0 { 160 } else { 352 }
+    let base_y: i32 = if t == 0 { 256 } else { 256 }
+    let ox = ((r1 * 220) >> 15) - 110
+    let oy = ((r2 * 280) >> 15) - 140
+    var x = (base_x + ox) << 8
+    var y = (base_y + oy) << 8
+    if x < 0 { x = x + 131072 }
+    if x >= 131072 { x = x - 131072 }
+    if y < 0 { y = y + 131072 }
+    if y >= 131072 { y = y - 131072 }
+    px.write(i as i64, x)
+    py.write(i as i64, y)
+    let swirl: i32 = if t == 0 { 1 } else { -1 }
+    vx.write(i as i64, ((0 - oy) * swirl) + r3)
+    vy.write(i as i64, (ox * swirl) + r4)
+    tm.write(i as i64, t as u8)
+    i = i + 1
+  }
+  st.write(0, n)
+  st.write(1, 0 as i32)
+  st.write(2, 0 as i32)
+  st.write(3, 0 as i32)
+  st.write(4, 0 as i32)
+  st.write(5, 0 as i32)
+  st.write(6, 0 as i32)
+  st.write(7, 0 as i32)
+  sim_build_grid(n)
+  n
+}
+fn sim_step(cursor_x: i32, cursor_y: i32, mode: i32) -> i32 with ffi {
+  let st = MutPtr<i32>::from_addr(stats_base() as i64)
+  let n = st.read(0)
+  let tick = st.read(1) + 1
+  st.write(1, tick)
+  st.write(7, mode)
+  let px = MutPtr<i32>::from_addr(px_base() as i64)
+  let py = MutPtr<i32>::from_addr(py_base() as i64)
+  let vx = MutPtr<i32>::from_addr(vx_base() as i64)
+  let vy = MutPtr<i32>::from_addr(vy_base() as i64)
+  let tm = Ptr<u8>::from_addr(team_base() as i64)
+  let cx_q = cursor_x << 8
+  let cy_q = cursor_y << 8
+  let center: i32 = 256 << 8
+  var chk: i32 = 0
+  var i: i32 = 0
+  while i < n {
+    var x = px.read(i as i64)
+    var y = py.read(i as i64)
+    var dvx = vx.read(i as i64)
+    var dvy = vy.read(i as i64)
+    let t = (tm.read(i as i64) as i32) & 1
+    let rx = center - x
+    let ry = center - y
+    dvx = dvx + (rx >> 12)
+    dvy = dvy + (ry >> 12)
+    if t == 0 {
+      dvx = dvx - (ry >> 11)
+      dvy = dvy + (rx >> 11)
+    } else {
+      dvx = dvx + (ry >> 11)
+      dvy = dvy - (rx >> 11)
+    }
+    if mode == 1 || mode == 2 {
+      let mdx = (cx_q - x) >> 8
+      let mdy = (cy_q - y) >> 8
+      let md2 = mdx * mdx + mdy * mdy
+      if md2 > 16 && md2 < 22500 {
+        if mode == 1 {
+          dvx = dvx + (mdx >> 2) - (mdy >> 3)
+          dvy = dvy + (mdy >> 2) + (mdx >> 3)
+        } else {
+          dvx = dvx - (mdx >> 1)
+          dvy = dvy - (mdy >> 1)
+        }
+      }
+    }
+    dvx = dvx - (dvx >> 5)
+    dvy = dvy - (dvy >> 5)
+    if dvx > 640 { dvx = 640 }
+    if dvx < -640 { dvx = -640 }
+    if dvy > 640 { dvy = 640 }
+    if dvy < -640 { dvy = -640 }
+    x = x + dvx
+    y = y + dvy
+    if x < 0 { x = x + 131072 }
+    if x >= 131072 { x = x - 131072 }
+    if y < 0 { y = y + 131072 }
+    if y >= 131072 { y = y - 131072 }
+    px.write(i as i64, x)
+    py.write(i as i64, y)
+    vx.write(i as i64, dvx)
+    vy.write(i as i64, dvy)
+    chk = chk + ((x >> 11) ^ (y >> 11))
+    i = i + 1
+  }
+  sim_build_grid(n)
+  st.write(6, chk)
+  tick
+}
+fn scan_cell(
+  bucket: i32,
+  qx: i32,
+  qy: i32,
+  px: Ptr<i32>,
+  py: Ptr<i32>,
+  gh: Ptr<i32>,
+  gn: Ptr<i32>,
+  st: MutPtr<i32>,
+) with ffi {
+  var best_idx = st.read(2)
+  var best_d2 = st.read(3)
+  var scanned = st.read(5)
+  var cur = gh.read(bucket as i64)
+  while cur >= 0 {
+    scanned = scanned + 1
+    let ux = px.read(cur as i64) >> 8
+    let uy = py.read(cur as i64) >> 8
+    let dx = ux - qx
+    let dy = uy - qy
+    let d2 = dx * dx + dy * dy
+    if d2 < best_d2 || (d2 == best_d2 && (best_idx < 0 || cur < best_idx)) {
+      best_d2 = d2
+      best_idx = cur
+    }
+    cur = gn.read(cur as i64)
+  }
+  st.write(2, best_idx)
+  st.write(3, best_d2)
+  st.write(5, scanned)
+}
+fn sim_query_nearest(qx: i32, qy: i32, enemy_team: i32) -> i32 with ffi {
+  let st = MutPtr<i32>::from_addr(stats_base() as i64)
+  let px = Ptr<i32>::from_addr(px_base() as i64)
+  let py = Ptr<i32>::from_addr(py_base() as i64)
+  let gh = Ptr<i32>::from_addr(ghead_base() as i64)
+  let gn = Ptr<i32>::from_addr(gnext_base() as i64)
+  var cx = qx >> 3
+  var cy = qy >> 3
+  if cx < 0 { cx = 0 }
+  if cx > 63 { cx = 63 }
+  if cy < 0 { cy = 0 }
+  if cy > 63 { cy = 63 }
+  let tbase = (enemy_team & 1) << 12
+  st.write(2, -1 as i32)
+  st.write(3, 2147483647 as i32)
+  st.write(4, 0 as i32)
+  st.write(5, 0 as i32)
+  var r: i32 = 0
+  while r <= 63 {
+    if st.read(2) >= 0 && r > 0 {
+      var min_d: i32 = 2147483647
+      if cx - r >= 0 {
+        let hi = ((cx - r + 1) << 3) - 1
+        let d = if qx > hi { qx - hi } else { 0 }
+        if d < min_d { min_d = d }
+      }
+      if cx + r <= 63 {
+        let lo = (cx + r) << 3
+        let d = if qx < lo { lo - qx } else { 0 }
+        if d < min_d { min_d = d }
+      }
+      if cy - r >= 0 {
+        let hi = ((cy - r + 1) << 3) - 1
+        let d = if qy > hi { qy - hi } else { 0 }
+        if d < min_d { min_d = d }
+      }
+      if cy + r <= 63 {
+        let lo = (cy + r) << 3
+        let d = if qy < lo { lo - qy } else { 0 }
+        if d < min_d { min_d = d }
+      }
+      if min_d * min_d > st.read(3) {
+        break
+      }
+    }
+    var visited = st.read(4)
+    var x0 = cx - r
+    var x1 = cx + r
+    var y0 = cy - r
+    var y1 = cy + r
+    if x0 < 0 { x0 = 0 }
+    if x1 > 63 { x1 = 63 }
+    if y0 < 0 { y0 = 0 }
+    if y1 > 63 { y1 = 63 }
+    var x = x0
+    while x <= x1 {
+      if y0 == cy - r {
+        visited = visited + 1
+        scan_cell(tbase | (y0 << 6) | x, qx, qy, px, py, gh, gn, st)
+      }
+      if y1 != y0 && y1 == cy + r {
+        visited = visited + 1
+        scan_cell(tbase | (y1 << 6) | x, qx, qy, px, py, gh, gn, st)
+      }
+      x = x + 1
+    }
+    var y = y0 + 1
+    while y < y1 {
+      if x0 == cx - r {
+        visited = visited + 1
+        scan_cell(tbase | (y << 6) | x0, qx, qy, px, py, gh, gn, st)
+      }
+      if x1 != x0 && x1 == cx + r {
+        visited = visited + 1
+        scan_cell(tbase | (y << 6) | x1, qx, qy, px, py, gh, gn, st)
+      }
+      y = y + 1
+    }
+    st.write(4, visited)
+    r = r + 1
+  }
+  st.read(2)
+}
 fn draw_line(fb: MutPtr<i32>, x0_in: i32, y0_in: i32, x1: i32, y1: i32, color: i32) with ffi {
-    var x0 = x0_in
-    var y0 = y0_in
-    var dx = x1 - x0
-    var dy = y1 - y0
-    if dx < 0 { dx = 0 - dx }
-    if dy < 0 { dy = 0 - dy }
-    let sx: i32 = if x0 < x1 { 1 } else { -1 }
-    let sy: i32 = if y0 < y1 { 1 } else { -1 }
-    var err = dx - dy
-    var steps: i32 = 0
-    while steps < 768 {
-        if x0 >= 0 && x0 < 512 && y0 >= 0 && y0 < 512 {
-            fb.write(((y0 << 9) + x0) as i64, color)
-        }
-        if x0 == x1 && y0 == y1 { break }
-        let e2 = err << 1
-        if e2 > 0 - dy { err = err - dy; x0 = x0 + sx }
-        if e2 < dx { err = err + dx; y0 = y0 + sy }
-        steps = steps + 1
+  var x0 = x0_in
+  var y0 = y0_in
+  var dx = x1 - x0
+  var dy = y1 - y0
+  if dx < 0 { dx = 0 - dx }
+  if dy < 0 { dy = 0 - dy }
+  let sx: i32 = if x0 < x1 { 1 } else { -1 }
+  let sy: i32 = if y0 < y1 { 1 } else { -1 }
+  var err = dx - dy
+  var steps: i32 = 0
+  while steps < 768 {
+    if x0 >= 0 && x0 < 512 && y0 >= 0 && y0 < 512 {
+      fb.write(((y0 << 9) + x0) as i64, color)
     }
+    if x0 == x1 && y0 == y1 { break }
+    let e2 = err << 1
+    if e2 > 0 - dy { err = err - dy; x0 = x0 + sx }
+    if e2 < dx { err = err + dx; y0 = y0 + sy }
+    steps = steps + 1
+  }
 }
-
 fn sim_render(qx: i32, qy: i32, hit_idx: i32) -> i32 with ffi {
-    let st = Ptr<i32>::from_addr(stats_base() as i64)
-    let n = st.read(0)
-    let fb = MutPtr<i32>::from_addr(fb_base() as i64)
-    let px = Ptr<i32>::from_addr(px_base() as i64)
-    let py = Ptr<i32>::from_addr(py_base() as i64)
-    let tm = Ptr<u8>::from_addr(team_base() as i64)
-
-    var p: i32 = 0
-    while p < 262144 {
-        let c = fb.read(p as i64)
-        let r = ((c & 255) * 3) >> 2
-        let g = (((c >> 8) & 255) * 3) >> 2
-        let b = (((c >> 16) & 255) * 3) >> 2
-        let bg = (255 << 24) | ((b + 6) << 16) | ((g + 3) << 8) | (r + 2)
-        fb.write(p as i64, bg)
-        p = p + 1
+  let st = Ptr<i32>::from_addr(stats_base() as i64)
+  let n = st.read(0)
+  let fb = MutPtr<i32>::from_addr(fb_base() as i64)
+  let px = Ptr<i32>::from_addr(px_base() as i64)
+  let py = Ptr<i32>::from_addr(py_base() as i64)
+  let tm = Ptr<u8>::from_addr(team_base() as i64)
+  var p: i32 = 0
+  while p < 262144 {
+    let c = fb.read(p as i64)
+    let r = ((c & 255) * 3) >> 2
+    let g = (((c >> 8) & 255) * 3) >> 2
+    let b = (((c >> 16) & 255) * 3) >> 2
+    let bg = (255 << 24) | ((b + 6) << 16) | ((g + 3) << 8) | (r + 2)
+    fb.write(p as i64, bg)
+    p = p + 1
+  }
+  var i: i32 = 0
+  while i < n {
+    let sx = px.read(i as i64) >> 8
+    let sy = py.read(i as i64) >> 8
+    if sx >= 0 && sx < 512 && sy >= 0 && sy < 512 {
+      let idx = (sy << 9) + sx
+      let t = (tm.read(i as i64) as i32) & 1
+      let old = fb.read(idx as i64)
+      var nr = old & 255
+      var ng = (old >> 8) & 255
+      var nb = (old >> 16) & 255
+      if t == 0 {
+        nr = nr + 18
+        ng = ng + 92
+        nb = nb + 128
+      } else {
+        nr = nr + 128
+        ng = ng + 74
+        nb = nb + 18
+      }
+      if nr > 255 { nr = 255 }
+      if ng > 255 { ng = 255 }
+      if nb > 255 { nb = 255 }
+      fb.write(idx as i64, (255 << 24) | (nb << 16) | (ng << 8) | nr)
     }
-
-    var i: i32 = 0
-    while i < n {
-        let sx = px.read(i as i64) >> 8
-        let sy = py.read(i as i64) >> 8
-        if sx >= 0 && sx < 512 && sy >= 0 && sy < 512 {
-            let idx = (sy << 9) + sx
-            let t = (tm.read(i as i64) as i32) & 1
-            let old = fb.read(idx as i64)
-            var nr = old & 255
-            var ng = (old >> 8) & 255
-            var nb = (old >> 16) & 255
-            if t == 0 {
-                nr = nr + 18
-                ng = ng + 92
-                nb = nb + 128
-            } else {
-                nr = nr + 128
-                ng = ng + 74
-                nb = nb + 18
-            }
-            if nr > 255 { nr = 255 }
-            if ng > 255 { ng = 255 }
-            if nb > 255 { nb = 255 }
-            fb.write(idx as i64, (255 << 24) | (nb << 16) | (ng << 8) | nr)
-        }
-        i = i + 1
+    i = i + 1
+  }
+  if hit_idx >= 0 && hit_idx < n {
+    let hx = px.read(hit_idx as i64) >> 8
+    let hy = py.read(hit_idx as i64) >> 8
+    draw_line(fb, qx, qy, hx, hy, (255 << 24) | (160 << 16) | (255 << 8) | 120)
+    var d: i32 = -5
+    while d <= 5 {
+      if hx + d >= 0 && hx + d < 512 && hy >= 0 && hy < 512 {
+        fb.write(((hy << 9) + hx + d) as i64, -1 as i32)
+      }
+      if hx >= 0 && hx < 512 && hy + d >= 0 && hy + d < 512 {
+        fb.write((((hy + d) << 9) + hx) as i64, -1 as i32)
+      }
+      d = d + 1
     }
-
-    if hit_idx >= 0 && hit_idx < n {
-        let hx = px.read(hit_idx as i64) >> 8
-        let hy = py.read(hit_idx as i64) >> 8
-        draw_line(fb, qx, qy, hx, hy, (255 << 24) | (160 << 16) | (255 << 8) | 120)
-        var d: i32 = -5
-        while d <= 5 {
-            if hx + d >= 0 && hx + d < 512 && hy >= 0 && hy < 512 {
-                fb.write(((hy << 9) + hx + d) as i64, -1 as i32)
-            }
-            if hx >= 0 && hx < 512 && hy + d >= 0 && hy + d < 512 {
-                fb.write((((hy + d) << 9) + hx) as i64, -1 as i32)
-            }
-            d = d + 1
-        }
-    }
-    n
+  }
+  n
 }
-
 fn sim_fb_ptr() -> i32 { fb_base() }
 fn sim_stats_ptr() -> i32 { stats_base() }
 fn sim_unit_x(idx: i32) -> i32 with ffi {
-    Ptr<i32>::from_addr(px_base() as i64).read(idx as i64) >> 8
+  Ptr<i32>::from_addr(px_base() as i64).read(idx as i64) >> 8
 }
 fn sim_unit_y(idx: i32) -> i32 with ffi {
-    Ptr<i32>::from_addr(py_base() as i64).read(idx as i64) >> 8
+  Ptr<i32>::from_addr(py_base() as i64).read(idx as i64) >> 8
 }

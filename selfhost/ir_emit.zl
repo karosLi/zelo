@@ -807,6 +807,91 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
                 rt.buf_push_str(mut e.body, "\n")
                 return 0
             }
+            if tok.str_eq_cstr(a.pool, msid, "reserve".as_ptr()) {
+                let arg0 = rt.ibuf_get(a.list_items, astart + 1)
+                let ev0 = emit_expr(mut e, a, arg0)
+                let ev = emit_coerce(mut e, a, ev0, rt.ibuf_get(a.ntype, arg0), ast.ty_i64())
+                let dp_a = irb.em_fld_ptr(mut e, "{ ptr, i64, i64 }".as_ptr(), vaddr, 0)
+                let lp_a = irb.em_fld_ptr(mut e, "{ ptr, i64, i64 }".as_ptr(), vaddr, 1)
+                let cp_a = irb.em_fld_ptr(mut e, "{ ptr, i64, i64 }".as_ptr(), vaddr, 2)
+                let lv = irb.emit_load_val(mut e, a, ast.ty_i64(), lp_a)
+                let cv = irb.emit_load_val(mut e, a, ast.ty_i64(), cp_a)
+                let pos = irb.em_icmp_imm(mut e, "sgt".as_ptr(), "i64".as_ptr(), ev, 0)
+                let add_v = irb.fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                irb.push_tval(mut e.body, add_v)
+                rt.buf_push_str(mut e.body, " = select i1 ")
+                irb.push_tval(mut e.body, pos)
+                rt.buf_push_str(mut e.body, ", i64 ")
+                irb.push_tval(mut e.body, ev)
+                rt.buf_push_str(mut e.body, ", i64 0\n")
+                let need_cap = irb.em_bin_c(mut e, "add".as_ptr(), "i64".as_ptr(), lv, add_v)
+                let need = irb.em_bin_c(mut e, "icmp ugt".as_ptr(), "i64".as_ptr(), need_cap, cv)
+                let grow_bb = irb.fresh_bb(mut e)
+                let done_bb = irb.fresh_bb(mut e)
+                irb.em_br_cond(mut e, need, grow_bb, done_bb)
+                irb.emit_bb(mut e, grow_bb)
+                let old_dp = irb.emit_load_val(mut e, a, ast.ty_str(), dp_a)
+                let is_small = irb.em_icmp_imm(mut e, "slt".as_ptr(), "i64".as_ptr(), cv, 8)
+                let dbl0 = irb.em_bin_imm(mut e, "mul".as_ptr(), "i64".as_ptr(), cv, 2)
+                let dbl = irb.fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                irb.push_tval(mut e.body, dbl)
+                rt.buf_push_str(mut e.body, " = select i1 ")
+                irb.push_tval(mut e.body, is_small)
+                rt.buf_push_str(mut e.body, ", i64 8, i64 ")
+                irb.push_tval(mut e.body, dbl0)
+                rt.buf_push_str(mut e.body, "\n")
+                let use_need = irb.em_bin_c(mut e, "icmp ugt".as_ptr(), "i64".as_ptr(), need_cap, dbl)
+                let ncap = irb.fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                irb.push_tval(mut e.body, ncap)
+                rt.buf_push_str(mut e.body, " = select i1 ")
+                irb.push_tval(mut e.body, use_need)
+                rt.buf_push_str(mut e.body, ", i64 ")
+                irb.push_tval(mut e.body, need_cap)
+                rt.buf_push_str(mut e.body, ", i64 ")
+                irb.push_tval(mut e.body, dbl)
+                rt.buf_push_str(mut e.body, "\n")
+                let old_b = irb.fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                irb.push_tval(mut e.body, old_b)
+                rt.buf_push_str(mut e.body, " = mul i64 ")
+                irb.push_tval(mut e.body, cv)
+                rt.buf_push_str(mut e.body, ", ")
+                rt.buf_push_i64_dec(mut e.body, esz)
+                rt.buf_push_str(mut e.body, "\n")
+                let new_b = irb.fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                irb.push_tval(mut e.body, new_b)
+                rt.buf_push_str(mut e.body, " = mul i64 ")
+                irb.push_tval(mut e.body, ncap)
+                rt.buf_push_str(mut e.body, ", ")
+                rt.buf_push_i64_dec(mut e.body, esz)
+                rt.buf_push_str(mut e.body, "\n")
+                let ndp = irb.fresh_tmp(mut e)
+                rt.buf_push_str(mut e.body, "  ")
+                irb.push_tval(mut e.body, ndp)
+                rt.buf_push_str(mut e.body, " = call ptr @zl___zl_vec_grow(ptr ")
+                irb.push_tval(mut e.body, old_dp)
+                rt.buf_push_str(mut e.body, ", i64 ")
+                irb.push_tval(mut e.body, old_b)
+                rt.buf_push_str(mut e.body, ", i64 ")
+                irb.push_tval(mut e.body, new_b)
+                rt.buf_push_str(mut e.body, ")\n  store ptr ")
+                irb.push_tval(mut e.body, ndp)
+                rt.buf_push_str(mut e.body, ", ptr ")
+                irb.push_tval(mut e.body, dp_a)
+                rt.buf_push_str(mut e.body, "\n  store i64 ")
+                irb.push_tval(mut e.body, ncap)
+                rt.buf_push_str(mut e.body, ", ptr ")
+                irb.push_tval(mut e.body, cp_a)
+                rt.buf_push_str(mut e.body, "\n  br label %")
+                irb.push_bb_label(mut e.body, done_bb)
+                rt.buf_push_str(mut e.body, "\n")
+                irb.emit_bb(mut e, done_bb)
+                return 0
+            }
             if tok.str_eq_cstr(a.pool, msid, "as_ptr".as_ptr()) || tok.str_eq_cstr(a.pool, msid, "as_mut_ptr".as_ptr()) {
                 let dp = irb.em_fld_ptr(mut e, "{ ptr, i64, i64 }".as_ptr(), vaddr, 0)
                 return irb.emit_load_val(mut e, a, ast.ty_str(), dp)
@@ -1354,6 +1439,8 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
             irb.em_ibuf_push_unique(mut e.ref_fns, rid)
         }
         var arg_vals = rt.ibuf_new(8)
+        var drop_slots = rt.ibuf_new(4)
+        var drop_tys = rt.ibuf_new(4)
         var i: i64 = 0
         while i < alen {
             let arg_e = rt.ibuf_get(a.list_items, astart + i * 2 + 1)
@@ -1376,6 +1463,12 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
             } else {
                 let v0 = emit_expr(mut e, a, arg_e)
                 let v = emit_coerce(mut e, a, v0, rt.ibuf_get(a.ntype, arg_e), p_ty)
+                if ckind == ast.ck_fn() && p_mut == 0 && irb.ty_needs_drop(a, p_ty) && ilm.expr_is_owned_rvalue(a, arg_e) && ilm.can_drop_call_rvalue_arg(a, rid, pstart, i, ret_ty) {
+                    let dslot = irb.emit_alloca(mut e, a, p_ty)
+                    irb.emit_store_val(mut e, a, p_ty, v, dslot)
+                    rt.ibuf_push(mut drop_slots, dslot)
+                    rt.ibuf_push(mut drop_tys, p_ty)
+                }
                 rt.ibuf_push(mut arg_vals, v)
             }
             i = i + 1
@@ -1434,6 +1527,13 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
             j = j + 1
         }
         rt.buf_push_str(mut e.body, ")\n")
+        var di: i64 = 0
+        while di < drop_slots.len {
+            emit_drop_slot(mut e, a, rt.ibuf_get(drop_tys, di), rt.ibuf_get(drop_slots, di))
+            di = di + 1
+        }
+        rt.ibuf_free(mut drop_slots)
+        rt.ibuf_free(mut drop_tys)
         rt.ibuf_free(mut arg_vals)
         return r
     }
@@ -1466,6 +1566,7 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
                 rt.buf_push_str(mut e.body, " = ptrtoint ptr getelementptr (")
                 irb.push_ty(mut e.body, a, p_ty)
                 rt.buf_push_str(mut e.body, ", ptr null, i32 1) to i64\n")
+                e.used_malloc = true
                 let hp = irb.fresh_tmp(mut e)
                 rt.buf_push_str(mut e.body, "  ")
                 irb.push_tval(mut e.body, hp)
@@ -3577,6 +3678,7 @@ fn emit_stmt(mut e: irb.Emitter, a: ast.Ast, nid: i64) with ffi {
         let fail_bb = irb.fresh_bb(mut e)
         irb.em_br_cond(mut e, cv, ok_bb, fail_bb)
         irb.emit_bb(mut e, fail_bb)
+        e.used_exit = true
         rt.buf_push_str(mut e.body, "  call void @exit(i32 1)\n  unreachable\n")
         irb.emit_bb(mut e, ok_bb)
         return
@@ -3939,7 +4041,13 @@ fn emit_stmt(mut e: irb.Emitter, a: ast.Ast, nid: i64) with ffi {
         irb.em_add_local(mut e, sname, dummy, ast.ty_i64(), 0)
         return
     }
-    let _ = emit_expr(mut e, a, nid)
+    let ev = emit_expr(mut e, a, nid)
+    let ety = rt.ibuf_get(a.ntype, nid)
+    if !e.terminated && irb.ty_needs_drop(a, ety) && ilm.expr_is_owned_rvalue(a, nid) {
+        let dslot = irb.emit_alloca(mut e, a, ety)
+        irb.emit_store_val(mut e, a, ety, ev, dslot)
+        emit_drop_slot(mut e, a, ety, dslot)
+    }
 }
 fn emit_block(mut e: irb.Emitter, a: ast.Ast, blk: i64) -> i64 with ffi {
     e.depth = e.depth + 1
@@ -4118,7 +4226,7 @@ fn emit_module_slice_ir(a: ast.Ast, slice_mod: i64, is_dev: bool, mut out: RtByt
     var owned = rt.ibuf_new(64)
     var fi: i64 = 0
     while fi < a.fn_name.len {
-        if rt.ibuf_get(a.fn_tparam_len, fi) == 0 && (!has_reach || rt.ibuf_get(a.fn_reach, fi) != 0) {
+        if rt.ibuf_get(a.fn_tparam_len, fi) == 0 && (is_dev || !has_reach || rt.ibuf_get(a.fn_reach, fi) != 0) {
             if rt.ibuf_get(a.fn_mod, fi) == slice_mod {
                 rt.ibuf_push(mut owned, fi)
             }
@@ -4130,7 +4238,7 @@ fn emit_module_slice_ir(a: ast.Ast, slice_mod: i64, is_dev: bool, mut out: RtByt
         irb.em_free(mut e)
         return 0
     }
-    irb.emit_ir_header_structs_externs(mut e, a, slice_mod == 0)
+    irb.emit_ir_header_base(mut e, a, slice_mod == 0)
     var oi: i64 = 0
     while oi < owned.len {
         emit_fn_def(mut e, a, rt.ibuf_get(owned, oi), "define ")
@@ -4214,6 +4322,7 @@ fn emit_module_slice_ir(a: ast.Ast, slice_mod: i64, is_dev: bool, mut out: RtByt
             hi = hi + 1
         }
     }
+    irb.emit_slice_types_and_externs(mut e, a)
     rt.buf_push_str(mut e.globals, "\n")
     if slice_mod == 0 {
         var main_in_other = false

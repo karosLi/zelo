@@ -6,37 +6,32 @@ use std.collections
 use std.str
 use std.json
 use std.io
-
 fn main() -> i64 with io {
-    let g = math.gcd(252, 105)
-    let q = math.isqrt(10000)
-    let bc = bits.popcnt(0xFFFF)
-    let p2 = bits.next_pow2(300)
-    let h = hash.fnv1a_i64(42) & 65535
-
-    var v = Vec<i64>::zeroed(16)
-    for i in 0..16 {
-        v[i] = i * 5
-    }
-    let idx = sort.binary_search(v, 35)
-    let sorted = sort.is_sorted(v)
-    let sum = collections.sum_i64(v)
-
-    let j = "{\"lang\":\"zelo\",\"gpu\":\"metal4\",\"dbm\":true}"
-    let j_ok = json.validate(j)
-    let j_keys = json.count_keys(j)
-    let slen = str.len("zelo")
-
-    assert g == 21
-    assert q == 100
-    assert bc == 16
-    assert p2 == 512
-    assert idx == 7
-    assert sorted
-    assert j_ok
-    assert j_keys == 3
-    assert slen == 7
-
-    io.println_i64(g + q + bc + p2 + idx + sum + j_keys + slen + (h & 255))
-    0
+  let g = math.gcd(252, 105)
+  let q = math.isqrt(10000)
+  let bc = bits.popcnt(0xFFFF)
+  let p2 = bits.next_pow2(300)
+  let h = hash.fnv1a_i64(42) & 65535
+  var v = Vec<i64>::zeroed(16)
+  for i in 0..16 {
+    v[i] = i * 5
+  }
+  let idx = sort.binary_search(v, 35)
+  let sorted = sort.is_sorted(v)
+  let sum = collections.sum_i64(v)
+  let j = "{\"lang\":\"zelo\",\"gpu\":\"metal4\",\"dbm\":true}"
+  let j_ok = json.validate(j)
+  let j_keys = json.count_keys(j)
+  let slen = str.len("zelo")
+  assert g == 21
+  assert q == 100
+  assert bc == 16
+  assert p2 == 512
+  assert idx == 7
+  assert sorted
+  assert j_ok
+  assert j_keys == 3
+  assert slen == 7
+  io.println_i64(g + q + bc + p2 + idx + sum + j_keys + slen + (h & 255))
+  0
 }

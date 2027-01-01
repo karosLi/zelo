@@ -1,14 +1,12 @@
-
 fn tail_lcg(steps: i64, state: i64) -> i64 {
-    if steps <= 0 {
-        return state
-    }
-    let next = (state * 1103515245 + 12345) & 2147483647
-    become tail_lcg(steps - 1, next)
+  if steps <= 0 {
+    return state
+  }
+  let next = (state * 1103515245 + 12345) & 2147483647
+  become tail_lcg(steps - 1, next)
 }
-
 fn main() -> i64 with io {
-    let res = tail_lcg(50_000_000, 42)
-    println_i64(res)
-    0
+  let res = tail_lcg(50_000_000, 42)
+  println_i64(res)
+  0
 }

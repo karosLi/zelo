@@ -1,63 +1,57 @@
-
 struct Pair<A, B> {
-    first: A,
-    second: B,
+  first: A,
+  second: B,
 }
-
 fn clamp<T>(x: T, lo: T, hi: T) -> T {
-    if x < lo { return lo }
-    if x > hi { return hi }
-    x
+  if x < lo { return lo }
+  if x > hi { return hi }
+  x
 }
-
 fn binary_search(arr: Vec<i64>, target: i64) -> i64 {
-    var lo: i64 = 0
-    var hi: i64 = arr.len()
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2
-        let v = arr[mid]
-        if v == target {
-            return mid
-        }
-        if v < target {
-            lo = mid + 1
-        } else {
-            hi = mid
-        }
+  var lo: i64 = 0
+  var hi: i64 = arr.len()
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    let v = arr[mid]
+    if v == target {
+      return mid
     }
-    -1
+    if v < target {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  -1
 }
-
 fn sliding_window_sum(arr: Vec<i64>) -> i64 {
-    let n = arr.len()
-    var total: i64 = 0
-    for i in 0..(n - 3) {
-        total += arr[i] + arr[i + 1] + arr[i + 2] + arr[i + 3]
-    }
-    total
+  let n = arr.len()
+  var total: i64 = 0
+  for i in 0..(n - 3) {
+    total += arr[i] + arr[i + 1] + arr[i + 2] + arr[i + 3]
+  }
+  total
 }
-
 fn matrix_trace_sum(grid: Vec<i64>, rows: i64, cols: i64) -> i64
-    requires rows > 0 && cols > 0 && grid.len() >= rows * cols
+  requires rows > 0 && cols > 0 && grid.len() >= rows * cols
 {
-    var acc: i64 = 0
-    for r in 0..rows {
-        for c in 0..cols {
-            acc += grid[r * cols + c]
-        }
+  var acc: i64 = 0
+  for r in 0..rows {
+    for c in 0..cols {
+      acc += grid[r * cols + c]
     }
-    acc
+  }
+  acc
 }
-
 fn main() -> i64 with io {
-    var v = Vec<i64>::zeroed(1024)
-    for i in 0..1024 {
-        v[i] = i * 3
-    }
-    let found = binary_search(v, 300)
-    let win = sliding_window_sum(v)
-    let p = Pair<i64, i64> { first: clamp<i64>(found, 0, 1000), second: win }
-    let mat = matrix_trace_sum(v, 32, 32)
-    println_i64(p.first + p.second + mat)
-    0
+  var v = Vec<i64>::zeroed(1024)
+  for i in 0..1024 {
+    v[i] = i * 3
+  }
+  let found = binary_search(v, 300)
+  let win = sliding_window_sum(v)
+  let p = Pair<i64, i64> { first: clamp<i64>(found, 0, 1000), second: win }
+  let mat = matrix_trace_sum(v, 32, 32)
+  println_i64(p.first + p.second + mat)
+  0
 }

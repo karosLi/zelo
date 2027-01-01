@@ -1,10 +1,8 @@
-
 @trusted_rt
 fn __zl_rotr32(x: i64, n: i64) -> i64 {
     let u = x & 0xffffffff
     ((u >> n) | ((u << (32 - n)) & 0xffffffff)) & 0xffffffff
 }
-
 @trusted_rt
 fn __zl_sha256_k(t: i64) -> i64 {
     if t < 16 {
@@ -78,7 +76,6 @@ fn __zl_sha256_k(t: i64) -> i64 {
     if t == 62 { return 0xbef9a3f7 }
     0xc67178f2
 }
-
 @trusted_rt
 fn __zl_sha256_sw_blocks(st: MutPtr<u32>, data: Ptr<u8>, nblocks: i64, ktab: Ptr<u32>) {
     let w_raw = __zl_c_malloc(256 as u64)
@@ -136,7 +133,6 @@ fn __zl_sha256_sw_blocks(st: MutPtr<u32>, data: Ptr<u8>, nblocks: i64, ktab: Ptr
     }
     __zl_c_free(w_raw)
 }
-
 @trusted_rt
 fn __zl_sha256_blocks(st: MutPtr<u32>, data: Ptr<u8>, nblocks: i64, ktab: Ptr<u32>) {
     if __zl_arch_id() == (0 as i32) {
@@ -145,7 +141,6 @@ fn __zl_sha256_blocks(st: MutPtr<u32>, data: Ptr<u8>, nblocks: i64, ktab: Ptr<u3
         __zl_sha256_sw_blocks(st, data, nblocks, ktab)
     }
 }
-
 @trusted_rt
 fn __rt_sha256_into(data: Slice<u8>, mut out32: Slice<u8>) -> i64 {
     if out32.len() < 32 { return -1 }
@@ -160,7 +155,6 @@ fn __rt_sha256_into(data: Slice<u8>, mut out32: Slice<u8>) -> i64 {
     st.write(5, 0x9b05688c as u32)
     st.write(6, 0x1f83d9ab as u32)
     st.write(7, 0x5be0cd19 as u32)
-
     let k_raw = __zl_c_malloc(256 as u64)
     let ktab = MutPtr<u32>::cast(k_raw)
     var ki: i64 = 0
@@ -168,7 +162,6 @@ fn __rt_sha256_into(data: Slice<u8>, mut out32: Slice<u8>) -> i64 {
         ktab.write(ki, __zl_sha256_k(ki) as u32)
         ki = ki + 1
     }
-
     let nblocks = msg_len / 64
     if nblocks > 0 {
         __zl_sha256_blocks(st, data.as_ptr(), nblocks, ktab.as_const())
@@ -190,7 +183,6 @@ fn __rt_sha256_into(data: Slice<u8>, mut out32: Slice<u8>) -> i64 {
     __zl_sha256_blocks(st, tail.as_const(), pad_blocks, ktab.as_const())
     __zl_c_free(tail)
     __zl_c_free(k_raw)
-
     var i: i64 = 0
     while i < 8 {
         let wd = st.read(i) as i64
@@ -203,7 +195,6 @@ fn __rt_sha256_into(data: Slice<u8>, mut out32: Slice<u8>) -> i64 {
     __zl_c_free(st_raw)
     32
 }
-
 @trusted_rt
 fn __rt_sha256_hex(data: Slice<u8>) -> str {
     var digest = Vec<u8>::zeroed(32)
@@ -220,7 +211,6 @@ fn __rt_sha256_hex(data: Slice<u8>) -> str {
     }
     out
 }
-
 fn std_crypto__rotr32(x: i64, n: i64) -> i64 {
     let u = x & 0xffffffff
     ((u >> n) | ((u << (32 - n)) & 0xffffffff)) & 0xffffffff

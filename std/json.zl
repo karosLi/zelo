@@ -9,18 +9,14 @@ fn __zl_j_ws_ptr(rp: Ptr<u8>, p0: i64, n: i64) -> i64 {
     }
     p
 }
-
-
 @trusted_rt
 fn __zl_j_is_hex(c: i64) -> bool {
     (c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70)
 }
-
 @trusted_rt
 fn __zl_j_is_delim(c: i64) -> bool {
     c == 32 || c == 9 || c == 10 || c == 13 || c == 44 || c == 93 || c == 125
 }
-
 @trusted_rt
 fn __zl_j_skip_str_ptr(rp: Ptr<u8>, p0: i64, n: i64) -> i64 {
     var p = p0 + 1
@@ -80,8 +76,6 @@ fn __zl_j_skip_str_ptr(rp: Ptr<u8>, p0: i64, n: i64) -> i64 {
     }
     -1
 }
-
-
 @trusted_rt
 fn __zl_j_skip_num_strict_ptr(rp: Ptr<u8>, p0: i64, n: i64) -> i64 {
     var p = p0
@@ -139,8 +133,6 @@ fn __zl_j_skip_num_strict_ptr(rp: Ptr<u8>, p0: i64, n: i64) -> i64 {
     }
     p
 }
-
-
 @trusted_rt
 fn __zl_j_skip_val_ptr(rp: Ptr<u8>, p0: i64, n: i64) -> i64 {
     var p = __zl_j_ws_ptr(rp, p0, n)
@@ -172,12 +164,10 @@ fn __zl_j_skip_val_ptr(rp: Ptr<u8>, p0: i64, n: i64) -> i64 {
     }
     p
 }
-
 @trusted_rt
 fn __zl_j_skip_val(raw: Slice<u8>, p0: i64, n: i64) -> i64 {
     __zl_j_skip_val_ptr(raw.as_ptr(), p0, n)
 }
-
 @trusted_rt
 fn __zl_j_validate_strict_ptr(rp: Ptr<u8>, p0: i64, n: i64) -> i64 {
     var p = __zl_j_ws_ptr(rp, p0, n)
@@ -285,7 +275,6 @@ fn __zl_j_validate_strict_ptr(rp: Ptr<u8>, p0: i64, n: i64) -> i64 {
     }
     __zl_j_skip_num_strict_ptr(rp, p, n)
 }
-
 @trusted_rt
 fn __zl_j_next_idx_vec(tape: Vec<i64>, idx: i64) -> i64 {
     if idx < 0 || idx >= tape.len() { return tape.len() }
@@ -359,7 +348,6 @@ fn __zl_j_finalize_obj(rp: Ptr<u8>, n: i64, mut tape: Vec<i64>, hidx: i64, cnt: 
     }
     tape[hidx] = (2 << 56) | ((tape.len() & 0x0fffffff) << 28) | (cnt & 0x0fffffff)
 }
-
 @trusted_rt
 fn __zl_j_parse_node(raw: Slice<u8>, p0: i64, n: i64, mut tape: Vec<i64>) -> i64 {
     let rp = raw.as_ptr()
@@ -472,7 +460,6 @@ fn __zl_j_parse_node(raw: Slice<u8>, p0: i64, n: i64, mut tape: Vec<i64>) -> i64
     tape.push((7 << 56) | p)
     end
 }
-
 @trusted_rt
 fn __zl_j_try_parse_flat_array_simd(rp: Ptr<u8>, p0: i64, n: i64, mut tape: Vec<i64>) -> i64 {
     var p = __zl_j_ws_ptr(rp, p0, n)
@@ -483,7 +470,6 @@ fn __zl_j_try_parse_flat_array_simd(rp: Ptr<u8>, p0: i64, n: i64, mut tape: Vec<
     let out4 = MutPtr<i64>::cast(raw_m)
     let pad64 = raw_m.offset(32)
     tape.push(0)
-
     var prev_in_str: i64 = 0
     var prev_esc: i64 = 0
     var prev_atom: i64 = 0
@@ -494,7 +480,6 @@ fn __zl_j_try_parse_flat_array_simd(rp: Ptr<u8>, p0: i64, n: i64, mut tape: Vec<
     var cnt: i64 = 0
     var idx = p
     var done = false
-
     while idx < n && !done {
         let rem = n - idx
         let chunk_len = if rem >= 64 { 64 } else { rem }
@@ -562,7 +547,6 @@ fn __zl_j_try_parse_flat_array_simd(rp: Ptr<u8>, p0: i64, n: i64, mut tape: Vec<
         let atom_m = outside & (wm ^ (-1)) & (sm ^ (-1))
         let atom_start = atom_m & (((atom_m << 1) | prev_atom) ^ (-1))
         prev_atom = (atom_m >> 63) & 1
-
         var tok_m = struct_m | open_q | atom_start
         while tok_m != 0 {
             let lsb = tok_m & (0 - tok_m)
@@ -716,7 +700,6 @@ fn __zl_j_try_parse_flat_array_simd(rp: Ptr<u8>, p0: i64, n: i64, mut tape: Vec<
     __zl_c_free(raw_m)
     return -1
 }
-
 @trusted_rt
 fn __zl_j_parse_simd_general(rp: Ptr<u8>, p0: i64, n: i64, mut tape: Vec<i64>) -> i64 {
     let p = __zl_j_ws_ptr(rp, p0, n)
@@ -728,7 +711,6 @@ fn __zl_j_parse_simd_general(rp: Ptr<u8>, p0: i64, n: i64, mut tape: Vec<i64>) -
     let pad64 = raw_m.offset(32)
     let stk_hdr = MutPtr<i64>::cast(raw_m.offset(96))
     let stk_cnt = MutPtr<i64>::cast(raw_m.offset(608))
-
     var prev_in_str: i64 = 0
     var prev_esc: i64 = 0
     var prev_atom: i64 = 0
@@ -737,7 +719,6 @@ fn __zl_j_parse_simd_general(rp: Ptr<u8>, p0: i64, n: i64, mut tape: Vec<i64>) -
     var state: i64 = 6
     var idx = p
     var end_pos: i64 = -1
-
     while idx < n && state != 7 {
         let rem = n - idx
         let chunk_len = if rem >= 64 { 64 } else { rem }
@@ -800,7 +781,6 @@ fn __zl_j_parse_simd_general(rp: Ptr<u8>, p0: i64, n: i64, mut tape: Vec<i64>) -
         let atom_m = outside & (wm ^ (-1)) & (sm ^ (-1))
         let atom_start = atom_m & (((atom_m << 1) | prev_atom) ^ (-1))
         prev_atom = (atom_m >> 63) & 1
-
         var tok_m = struct_m | open_q | atom_start
         while tok_m != 0 {
             let lsb = tok_m & (0 - tok_m)
@@ -902,7 +882,6 @@ fn __zl_j_parse_simd_general(rp: Ptr<u8>, p0: i64, n: i64, mut tape: Vec<i64>) -
     if state != 7 || prev_in_str != 0 { return -1 }
     end_pos
 }
-
 @trusted_rt
 fn __rt_json_parse_tape(data: Slice<u8>) -> Vec<i64> {
     let n = data.len()
@@ -938,7 +917,6 @@ fn __rt_json_parse_tape(data: Slice<u8>) -> Vec<i64> {
     }
     tape
 }
-
 @trusted_rt
 fn __zl_j_key_eq_ptr(rp: Ptr<u8>, n: i64, byte_off: i64, key: str) -> bool {
     if byte_off < 0 || byte_off >= n || ((rp.read(byte_off) as i64) & 255) != 34 {
@@ -958,7 +936,6 @@ fn __zl_j_key_eq_ptr(rp: Ptr<u8>, n: i64, byte_off: i64, key: str) -> bool {
     }
     false
 }
-
 @trusted_rt
 fn __rt_json_tape_key_eq(raw: Slice<u8>, byte_off: i64, key: str) -> bool {
     let n = raw.len()
@@ -980,7 +957,6 @@ fn __rt_json_tape_key_eq(raw: Slice<u8>, byte_off: i64, key: str) -> bool {
     }
     false
 }
-
 @trusted_rt
 fn __zl_j_hex_val(c: i64) -> i64 {
     if c >= 48 && c <= 57 { return c - 48 }
@@ -988,7 +964,6 @@ fn __zl_j_hex_val(c: i64) -> i64 {
     if c >= 65 && c <= 70 { return c - 55 }
     -1
 }
-
 @trusted_rt
 fn __rt_json_tape_unescape(raw: Slice<u8>, byte_off: i64) -> str {
     let n = raw.len()
@@ -1079,7 +1054,6 @@ fn __rt_json_tape_unescape(raw: Slice<u8>, byte_off: i64) -> str {
     __zl_c_free(buf)
     str_from_ptr(out.as_const())
 }
-
 @trusted_rt
 fn __rt_json_tape_str_len(raw: Slice<u8>, byte_off: i64, def: i64) -> i64 {
     let n = raw.len()
@@ -1130,7 +1104,6 @@ fn __rt_json_tape_str_len(raw: Slice<u8>, byte_off: i64, def: i64) -> i64 {
     }
     w
 }
-
 @trusted_rt
 fn __zl_j_i64_ptr(rp: Ptr<u8>, n: i64, byte_off: i64, def: i64) -> i64 {
     if byte_off < 0 || byte_off >= n { return def }
@@ -1152,12 +1125,10 @@ fn __zl_j_i64_ptr(rp: Ptr<u8>, n: i64, byte_off: i64, def: i64) -> i64 {
     if !seen { return def }
     if neg { 0 - acc } else { acc }
 }
-
 @trusted_rt
 fn __rt_json_tape_i64(raw: Slice<u8>, byte_off: i64, def: i64) -> i64 {
     __zl_j_i64_ptr(raw.as_ptr(), raw.len(), byte_off, def)
 }
-
 @trusted_rt
 fn __rt_json_tape_f64(raw: Slice<u8>, byte_off: i64, def: f64) -> f64 {
     let n = raw.len()
@@ -1175,7 +1146,6 @@ fn __rt_json_tape_f64(raw: Slice<u8>, byte_off: i64, def: f64) -> f64 {
     __zl_c_free(tmp)
     v
 }
-
 @trusted_rt
 fn __rt_json_lazy_obj_get_i64(raw: Slice<u8>, off: i64, span_len: i64, key: str, def: i64) -> i64 {
     let rp = raw.as_ptr()
@@ -1219,7 +1189,6 @@ fn __rt_json_lazy_obj_get_i64(raw: Slice<u8>, off: i64, span_len: i64, key: str,
     }
     def
 }
-
 @trusted_rt
 fn __zl_j_push_bytes(mut out: Vec<u8>, p: Ptr<u8>, len: i64) {
     var i: i64 = 0
@@ -1228,7 +1197,6 @@ fn __zl_j_push_bytes(mut out: Vec<u8>, p: Ptr<u8>, len: i64) {
         i = i + 1
     }
 }
-
 @trusted_rt
 fn __zl_j_stringify_into(tape: Slice<i64>, raw: Slice<u8>, idx: i64, mut out: Vec<u8>) {
     if idx < 0 || idx >= tape.len() { return }
@@ -1298,7 +1266,6 @@ fn __zl_j_stringify_into(tape: Slice<i64>, raw: Slice<u8>, idx: i64, mut out: Ve
         return
     }
 }
-
 @trusted_rt
 fn __rt_json_tape_stringify(tape: Slice<i64>, raw: Slice<u8>, idx: i64) -> str {
     let init_cap = if raw.len() > 64 { raw.len() } else { 64 }
@@ -1310,7 +1277,6 @@ fn __rt_json_tape_stringify(tape: Slice<i64>, raw: Slice<u8>, idx: i64) -> str {
     let _ = __zl_c_memcpy(s, out.as_ptr(), olen as u64)
     str_from_ptr(s.as_const())
 }
-
 @trusted_rt
 fn json_escape(s: str) -> str {
     let n = str_len(s)
@@ -1338,7 +1304,6 @@ fn json_escape(s: str) -> str {
     }
     str_from_ptr(out.as_const())
 }
-
 @trusted_rt
 fn json_get_str(json: str, key: str) -> str {
     let raw = __rt_str_to_u8_vec(json)
@@ -1366,7 +1331,6 @@ fn json_get_str(json: str, key: str) -> str {
     }
     ""
 }
-
 @trusted_rt
 fn json_get_i64(json: str, key: str, def: i64) -> i64 {
     let raw = __rt_str_to_u8_vec(json)
@@ -1394,7 +1358,6 @@ fn json_get_i64(json: str, key: str, def: i64) -> i64 {
     }
     def
 }
-
 @trusted_rt
 fn __rt_ndjson_find_key_val(rp: Ptr<u8>, ls: i64, le: i64, kp: Ptr<u8>, kn: i64) -> i64 {
     var p = ls
@@ -1439,7 +1402,6 @@ fn __rt_ndjson_find_key_val(rp: Ptr<u8>, ls: i64, le: i64, kp: Ptr<u8>, kn: i64)
     }
     -1
 }
-
 @trusted_rt
 fn __rt_ndjson_line_boundary(rp: Ptr<u8>, n: i64, hint: i64) -> i64 {
     if hint <= 0 { return 0 }
@@ -1456,7 +1418,6 @@ fn __rt_ndjson_line_boundary(rp: Ptr<u8>, n: i64, hint: i64) -> i64 {
     }
     n
 }
-
 @trusted_rt
 fn __rt_json_ndjson_range_filter_sum_i64(data: Slice<u8>, start_hint: i64, end_hint: i64, filter_key: str, filter_val: str, sum_key: str) -> i64 {
     let rp = data.as_ptr()
@@ -1523,12 +1484,10 @@ fn __rt_json_ndjson_range_filter_sum_i64(data: Slice<u8>, start_hint: i64, end_h
     }
     sum
 }
-
 @trusted_rt
 fn __rt_json_par_ndjson_filter_sum_i64(data: Slice<u8>, filter_key: str, filter_val: str, sum_key: str) -> i64 {
     __rt_json_ndjson_range_filter_sum_i64(data, 0, data.len(), filter_key, filter_val, sum_key)
 }
-
 fn std_json__raw_skip_ws(raw: Slice<u8>, start: i64, end: i64) -> i64 {
     __zl_j_ws_ptr(raw.as_ptr(), start, end)
 }

@@ -147,3 +147,92 @@ fn std_collections__sum_f64(arr: Vec<f64>) -> f64 {
     for i in 0..arr.len() { acc += arr[i] }
     acc
 }
+struct LruCache {
+    pos: Map<i64, i64>,
+    keys: Vec<i64>,
+    vals: Vec<i64>,
+    prev: Vec<i64>,
+    next: Vec<i64>,
+    head: i64,
+    tail: i64,
+    free_head: i64,
+    used: i64,
+    cap: i64,
+}
+fn std_collections__lru_new(cap: i64) -> LruCache {
+    let c = if cap > 0 { cap } else { 1 }
+    let mcap = if c * 2 > 16 { c * 2 } else { 16 }
+    LruCache {
+        pos: Map<i64, i64>::with_capacity(mcap),
+        keys: Vec<i64>::zeroed(c),
+        vals: Vec<i64>::zeroed(c),
+        prev: Vec<i64>::zeroed(c),
+        next: Vec<i64>::zeroed(c),
+        head: -1,
+        tail: -1,
+        free_head: -1,
+        used: 0,
+        cap: c,
+    }
+}
+impl LruCache {
+    fn len(self) -> i64 { self.pos.len() }
+    fn __move_to_tail(mut self, idx: i64) {
+        if idx == self.tail { return }
+        let pr = self.prev[idx]
+        let nx = self.next[idx]
+        if pr >= 0 { self.next[pr] = nx } else { self.head = nx }
+        if nx >= 0 { self.prev[nx] = pr }
+        self.prev[idx] = self.tail
+        self.next[idx] = -1
+        if self.tail >= 0 { self.next[self.tail] = idx }
+        self.tail = idx
+    }
+    fn get_or(mut self, key: i64, def: i64) -> i64 {
+        let idx = self.pos.get_or(key, -1)
+        if idx < 0 { return def }
+        self.__move_to_tail(idx)
+        self.vals[idx]
+    }
+    fn put(mut self, key: i64, val: i64) {
+        let idx = self.pos.get_or(key, -1)
+        if idx >= 0 {
+            self.vals[idx] = val
+            self.__move_to_tail(idx)
+            return
+        }
+        var slot: i64 = 0
+        if self.free_head >= 0 {
+            slot = self.free_head
+            self.free_head = self.next[slot]
+        } else if self.used < self.cap {
+            slot = self.used
+            self.used = self.used + 1
+        } else {
+            slot = self.head
+            let _ = self.pos.remove(self.keys[slot])
+            let nh = self.next[slot]
+            self.head = nh
+            if nh >= 0 { self.prev[nh] = -1 } else { self.tail = -1 }
+        }
+        self.keys[slot] = key
+        self.vals[slot] = val
+        self.pos.insert(key, slot)
+        self.prev[slot] = self.tail
+        self.next[slot] = -1
+        if self.tail >= 0 { self.next[self.tail] = slot } else { self.head = slot }
+        self.tail = slot
+    }
+    fn remove(mut self, key: i64) -> bool {
+        let idx = self.pos.get_or(key, -1)
+        if idx < 0 { return false }
+        let _ = self.pos.remove(key)
+        let pr = self.prev[idx]
+        let nx = self.next[idx]
+        if pr >= 0 { self.next[pr] = nx } else { self.head = nx }
+        if nx >= 0 { self.prev[nx] = pr } else { self.tail = pr }
+        self.next[idx] = self.free_head
+        self.free_head = idx
+        true
+    }
+}

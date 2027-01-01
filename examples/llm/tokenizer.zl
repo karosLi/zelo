@@ -1,271 +1,260 @@
-
 use std.fs
 use std.str
-
 fn hex_nibble(b: i64) -> i64 {
-    if b >= 48 && b <= 57 { return b - 48 }
-    if b >= 97 && b <= 102 { return b - 87 }
-    if b >= 65 && b <= 70 { return b - 55 }
-    0
+  if b >= 48 && b <= 57 { return b - 48 }
+  if b >= 97 && b <= 102 { return b - 87 }
+  if b >= 65 && b <= 70 { return b - 55 }
+  0
 }
-
 fn tok_parse_i64(content: str, start: i64, end: i64) -> i64 {
-    var acc: i64 = 0; var neg = false; var i = start
-    if i < end && str.byte_at(content, i) == 45 { neg = true; i += 1 }
-    while i < end {
-        let d = str.byte_at(content, i) - 48
-        if d < 0 || d > 9 { break }
-        acc = acc * 10 + d; i += 1
-    }
-    if neg { 0 - acc } else { acc }
+  var acc: i64 = 0; var neg = false; var i = start
+  if i < end && str.byte_at(content, i) == 45 { neg = true; i += 1 }
+  while i < end {
+    let d = str.byte_at(content, i) - 48
+    if d < 0 || d > 9 { break }
+    acc = acc * 10 + d; i += 1
+  }
+  if neg { 0 - acc } else { acc }
 }
-
 fn tok_load_str(
-    content: str, mut id_to_tok: Vec<str>, tok_to_id: Map<str, i64>,
-    merge_rank: Map<i64, i64>, merge_to: Map<i64, i64>,
+  content: str, mut id_to_tok: Vec<str>, tok_to_id: Map<str, i64>,
+  merge_rank: Map<i64, i64>, merge_to: Map<i64, i64>,
 ) -> i64 {
-    let total = content.len(); var pos: i64 = 0; var max_id: i64 = -1
-    var tmp_bytes = Vec<u8>::with_capacity(256)
-    while pos < total {
-        var nl = str.find(content, "\n", pos); if nl < 0 { nl = total }
-        if nl > pos {
-            let tag = str.byte_at(content, pos)
-            if tag == 86 {
-                let sp1 = str.find(content, " ", pos)
-                let sp2 = if sp1 >= 0 && sp1 < nl { str.find(content, " ", sp1 + 1) } else { -1 }
-                if sp1 > pos && sp2 > sp1 && sp2 < nl {
-                    let id = tok_parse_i64(content, sp1 + 1, sp2)
-                    tmp_bytes.set_len(0); var hp = sp2 + 1
-                    while hp + 1 < nl {
-                        tmp_bytes.push(((hex_nibble(str.byte_at(content, hp)) << 4) | hex_nibble(str.byte_at(content, hp + 1))) as u8)
-                        hp += 2
-                    }
-                    let piece = str.from_bytes(tmp_bytes[0..tmp_bytes.len()])
-                    while id_to_tok.len() <= id { id_to_tok.push("") }
-                    id_to_tok[id] = piece; tok_to_id.insert(piece, id)
-                    if id > max_id { max_id = id }
-                }
-            } else if tag == 77 {
-                let sp1 = str.find(content, " ", pos)
-                let sp2 = if sp1 >= 0 && sp1 < nl { str.find(content, " ", sp1 + 1) } else { -1 }
-                let sp3 = if sp2 >= 0 && sp2 < nl { str.find(content, " ", sp2 + 1) } else { -1 }
-                let sp4 = if sp3 >= 0 && sp3 < nl { str.find(content, " ", sp3 + 1) } else { -1 }
-                if sp1 > pos && sp2 > sp1 && sp3 > sp2 && sp4 > sp3 && sp4 < nl {
-                    let rank = tok_parse_i64(content, sp1 + 1, sp2)
-                    let key = (tok_parse_i64(content, sp2 + 1, sp3) << 32) | (tok_parse_i64(content, sp3 + 1, sp4) & 4294967295)
-                    merge_rank.insert(key, rank); merge_to.insert(key, tok_parse_i64(content, sp4 + 1, nl))
-                }
-            }
+  let total = content.len(); var pos: i64 = 0; var max_id: i64 = -1
+  var tmp_bytes = Vec<u8>::with_capacity(256)
+  while pos < total {
+    var nl = str.find(content, "\n", pos); if nl < 0 { nl = total }
+    if nl > pos {
+      let tag = str.byte_at(content, pos)
+      if tag == 86 {
+        let sp1 = str.find(content, " ", pos)
+        let sp2 = if sp1 >= 0 && sp1 < nl { str.find(content, " ", sp1 + 1) } else { -1 }
+        if sp1 > pos && sp2 > sp1 && sp2 < nl {
+          let id = tok_parse_i64(content, sp1 + 1, sp2)
+          tmp_bytes.set_len(0); var hp = sp2 + 1
+          while hp + 1 < nl {
+            tmp_bytes.push(((hex_nibble(str.byte_at(content, hp)) << 4) | hex_nibble(str.byte_at(content, hp + 1))) as u8)
+            hp += 2
+          }
+          let piece = str.from_bytes(tmp_bytes[0..tmp_bytes.len()])
+          while id_to_tok.len() <= id { id_to_tok.push("") }
+          id_to_tok[id] = piece; tok_to_id.insert(piece, id)
+          if id > max_id { max_id = id }
         }
-        pos = nl + 1
+      } else if tag == 77 {
+        let sp1 = str.find(content, " ", pos)
+        let sp2 = if sp1 >= 0 && sp1 < nl { str.find(content, " ", sp1 + 1) } else { -1 }
+        let sp3 = if sp2 >= 0 && sp2 < nl { str.find(content, " ", sp2 + 1) } else { -1 }
+        let sp4 = if sp3 >= 0 && sp3 < nl { str.find(content, " ", sp3 + 1) } else { -1 }
+        if sp1 > pos && sp2 > sp1 && sp3 > sp2 && sp4 > sp3 && sp4 < nl {
+          let rank = tok_parse_i64(content, sp1 + 1, sp2)
+          let key = (tok_parse_i64(content, sp2 + 1, sp3) << 32) | (tok_parse_i64(content, sp3 + 1, sp4) & 4294967295)
+          merge_rank.insert(key, rank); merge_to.insert(key, tok_parse_i64(content, sp4 + 1, nl))
+        }
+      }
     }
-    max_id + 1
+    pos = nl + 1
+  }
+  max_id + 1
 }
-
 fn tok_load(
-    path: str,
-    mut id_to_tok: Vec<str>,
-    tok_to_id: Map<str, i64>,
-    merge_rank: Map<i64, i64>,
-    merge_to: Map<i64, i64>,
+  path: str,
+  mut id_to_tok: Vec<str>,
+  tok_to_id: Map<str, i64>,
+  merge_rank: Map<i64, i64>,
+  merge_to: Map<i64, i64>,
 ) -> i64 with fs.Read {
-    tok_load_str(fs.read_str(path), mut id_to_tok, tok_to_id, merge_rank, merge_to)
+  tok_load_str(fs.read_str(path), mut id_to_tok, tok_to_id, merge_rank, merge_to)
 }
-
 fn bpe_heap_push(mut heap: Vec<i64>, val: i64) {
-    var idx = heap.len(); heap.push(val)
-    while idx > 0 {
-        let p = (idx - 1) >> 1; let pv = heap[p]
-        if val >= pv { break }
-        heap[idx] = pv; idx = p
-    }
-    heap[idx] = val
+  var idx = heap.len(); heap.push(val)
+  while idx > 0 {
+    let p = (idx - 1) >> 1; let pv = heap[p]
+    if val >= pv { break }
+    heap[idx] = pv; idx = p
+  }
+  heap[idx] = val
 }
 fn bpe_heap_pop(mut heap: Vec<i64>) -> i64 {
-    let top = heap[0]; let n = heap.len() - 1
-    if n <= 0 { heap.set_len(0); return top }
-    let last = heap[n]; heap.set_len(n); var idx: i64 = 0
-    while true {
-        let l = (idx << 1) + 1
-        if l >= n { break }
-        var best = l; var bv = heap[l]; let r = l + 1
-        if r < n && heap[r] < bv { best = r; bv = heap[r] }
-        if last <= bv { break }
-        heap[idx] = bv; idx = best
-    }
-    heap[idx] = last; top
+  let top = heap[0]; let n = heap.len() - 1
+  if n <= 0 { heap.set_len(0); return top }
+  let last = heap[n]; heap.set_len(n); var idx: i64 = 0
+  while true {
+    let l = (idx << 1) + 1
+    if l >= n { break }
+    var best = l; var bv = heap[l]; let r = l + 1
+    if r < n && heap[r] < bv { best = r; bv = heap[r] }
+    if last <= bv { break }
+    heap[idx] = bv; idx = best
+  }
+  heap[idx] = last; top
 }
 fn bpe_init_byte_ids(tok_to_id: Map<str, i64>, mut byte_id: Vec<i64>) {
-    byte_id.set_len(0)
-    for b in 0..256 { byte_id.push(tok_to_id.get_or(str.from_byte(b), 0)) }
+  byte_id.set_len(0)
+  for b in 0..256 { byte_id.push(tok_to_id.get_or(str.from_byte(b), 0)) }
 }
 fn bpe_encode_span(
-    text: str, start: i64, end: i64, byte_id: Vec<i64>,
-    merge_rank: Map<i64, i64>, merge_to: Map<i64, i64>,
-    mut sym: Vec<i64>, mut prv: Vec<i64>, mut nxt: Vec<i64>,
-    mut heap: Vec<i64>, mut out_ids: Vec<i64>,
+  text: str, start: i64, end: i64, byte_id: Vec<i64>,
+  merge_rank: Map<i64, i64>, merge_to: Map<i64, i64>,
+  mut sym: Vec<i64>, mut prv: Vec<i64>, mut nxt: Vec<i64>,
+  mut heap: Vec<i64>, mut out_ids: Vec<i64>,
 ) {
-    let slen = end - start
-    if slen <= 0 { return }
-    if slen == 1 { out_ids.push(byte_id[str.byte_at(text, start) & 255]); return }
-    sym.set_len(0); prv.set_len(0); nxt.set_len(0); heap.set_len(0)
-    for i in 0..slen { sym.push(byte_id[str.byte_at(text, start + i) & 255]); prv.push(i - 1); nxt.push(i + 1) }
-    for i in 0..(slen - 1) {
-        let r = merge_rank.get_or((sym[i] << 32) | (sym[i + 1] & 4294967295), -1)
-        if r >= 0 { bpe_heap_push(mut heap, (r << 28) | i) }
+  let slen = end - start
+  if slen <= 0 { return }
+  if slen == 1 { out_ids.push(byte_id[str.byte_at(text, start) & 255]); return }
+  sym.set_len(0); prv.set_len(0); nxt.set_len(0); heap.set_len(0)
+  for i in 0..slen { sym.push(byte_id[str.byte_at(text, start + i) & 255]); prv.push(i - 1); nxt.push(i + 1) }
+  for i in 0..(slen - 1) {
+    let r = merge_rank.get_or((sym[i] << 32) | (sym[i + 1] & 4294967295), -1)
+    if r >= 0 { bpe_heap_push(mut heap, (r << 28) | i) }
+  }
+  while heap.len() > 0 {
+    let entry = bpe_heap_pop(mut heap); let rank = entry >> 28; let pos = entry & 0x0fffffff
+    let a = sym[pos]; if a < 0 { continue }
+    let rpos = nxt[pos]; if rpos >= slen { continue }
+    let b = sym[rpos]; if b < 0 { continue }
+    let key = (a << 32) | (b & 4294967295)
+    if merge_rank.get_or(key, -1) != rank { continue }
+    let to_id = merge_to.get_or(key, -1); if to_id < 0 { continue }
+    sym[pos] = to_id; sym[rpos] = -1
+    let nr = nxt[rpos]; nxt[pos] = nr; if nr < slen { prv[nr] = pos }
+    let lp = prv[pos]
+    if lp >= 0 {
+      let lr = merge_rank.get_or((sym[lp] << 32) | (to_id & 4294967295), -1)
+      if lr >= 0 { bpe_heap_push(mut heap, (lr << 28) | lp) }
     }
-    while heap.len() > 0 {
-        let entry = bpe_heap_pop(mut heap); let rank = entry >> 28; let pos = entry & 0x0fffffff
-        let a = sym[pos]; if a < 0 { continue }
-        let rpos = nxt[pos]; if rpos >= slen { continue }
-        let b = sym[rpos]; if b < 0 { continue }
-        let key = (a << 32) | (b & 4294967295)
-        if merge_rank.get_or(key, -1) != rank { continue }
-        let to_id = merge_to.get_or(key, -1); if to_id < 0 { continue }
-        sym[pos] = to_id; sym[rpos] = -1
-        let nr = nxt[rpos]; nxt[pos] = nr; if nr < slen { prv[nr] = pos }
-        let lp = prv[pos]
-        if lp >= 0 {
-            let lr = merge_rank.get_or((sym[lp] << 32) | (to_id & 4294967295), -1)
-            if lr >= 0 { bpe_heap_push(mut heap, (lr << 28) | lp) }
-        }
-        if nr < slen {
-            let rr = merge_rank.get_or((to_id << 32) | (sym[nr] & 4294967295), -1)
-            if rr >= 0 { bpe_heap_push(mut heap, (rr << 28) | pos) }
-        }
+    if nr < slen {
+      let rr = merge_rank.get_or((to_id << 32) | (sym[nr] & 4294967295), -1)
+      if rr >= 0 { bpe_heap_push(mut heap, (rr << 28) | pos) }
     }
-    var cur: i64 = 0
-    while cur < slen { if sym[cur] >= 0 { out_ids.push(sym[cur]) }; cur = nxt[cur] }
+  }
+  var cur: i64 = 0
+  while cur < slen { if sym[cur] >= 0 { out_ids.push(sym[cur]) }; cur = nxt[cur] }
 }
-
 fn bpe_encode(
-    text: str,
-    tok_to_id: Map<str, i64>,
-    merge_rank: Map<i64, i64>,
-    merge_to: Map<i64, i64>,
-    bos_id: i64,
-    mut out_ids: Vec<i64>,
+  text: str,
+  tok_to_id: Map<str, i64>,
+  merge_rank: Map<i64, i64>,
+  merge_to: Map<i64, i64>,
+  bos_id: i64,
+  mut out_ids: Vec<i64>,
 ) -> i64 {
-    if bos_id >= 0 { out_ids.push(bos_id) }
-    var byte_id = Vec<i64>::with_capacity(256)
-    bpe_init_byte_ids(tok_to_id, mut byte_id)
-    var sym = Vec<i64>::with_capacity(text.len() + 4)
-    var prv = Vec<i64>::with_capacity(text.len() + 4)
-    var nxt = Vec<i64>::with_capacity(text.len() + 4)
-    var heap = Vec<i64>::with_capacity(text.len() + 4)
-    bpe_encode_span(text, 0, text.len(), byte_id, merge_rank, merge_to, mut sym, mut prv, mut nxt, mut heap, mut out_ids)
-    out_ids.len()
+  if bos_id >= 0 { out_ids.push(bos_id) }
+  var byte_id = Vec<i64>::with_capacity(256)
+  bpe_init_byte_ids(tok_to_id, mut byte_id)
+  var sym = Vec<i64>::with_capacity(text.len() + 4)
+  var prv = Vec<i64>::with_capacity(text.len() + 4)
+  var nxt = Vec<i64>::with_capacity(text.len() + 4)
+  var heap = Vec<i64>::with_capacity(text.len() + 4)
+  bpe_encode_span(text, 0, text.len(), byte_id, merge_rank, merge_to, mut sym, mut prv, mut nxt, mut heap, mut out_ids)
+  out_ids.len()
 }
-
 fn bpe_encode_gpt2(
-    text: str,
-    tok_to_id: Map<str, i64>,
-    merge_rank: Map<i64, i64>,
-    merge_to: Map<i64, i64>,
-    mut out_ids: Vec<i64>,
+  text: str,
+  tok_to_id: Map<str, i64>,
+  merge_rank: Map<i64, i64>,
+  merge_to: Map<i64, i64>,
+  mut out_ids: Vec<i64>,
 ) -> i64 {
-    let n = text.len()
-    var byte_id = Vec<i64>::with_capacity(256)
-    bpe_init_byte_ids(tok_to_id, mut byte_id)
-    var sym = Vec<i64>::with_capacity(64)
-    var prv = Vec<i64>::with_capacity(64)
-    var nxt = Vec<i64>::with_capacity(64)
-    var heap = Vec<i64>::with_capacity(64)
-    var i: i64 = 0
-    while i < n {
-        let b0 = str.byte_at(text, i)
-        if b0 == 10 {
-            bpe_encode_span(text, i, i + 1, byte_id, merge_rank, merge_to, mut sym, mut prv, mut nxt, mut heap, mut out_ids)
-            i += 1
-        } else {
-            var j = i + 1
-            while j < n {
-                let bj = str.byte_at(text, j)
-                if bj == 32 || bj == 10 { break }
-                j += 1
-            }
-            bpe_encode_span(text, i, j, byte_id, merge_rank, merge_to, mut sym, mut prv, mut nxt, mut heap, mut out_ids)
-            i = j
-        }
+  let n = text.len()
+  var byte_id = Vec<i64>::with_capacity(256)
+  bpe_init_byte_ids(tok_to_id, mut byte_id)
+  var sym = Vec<i64>::with_capacity(64)
+  var prv = Vec<i64>::with_capacity(64)
+  var nxt = Vec<i64>::with_capacity(64)
+  var heap = Vec<i64>::with_capacity(64)
+  var i: i64 = 0
+  while i < n {
+    let b0 = str.byte_at(text, i)
+    if b0 == 10 {
+      bpe_encode_span(text, i, i + 1, byte_id, merge_rank, merge_to, mut sym, mut prv, mut nxt, mut heap, mut out_ids)
+      i += 1
+    } else {
+      var j = i + 1
+      while j < n {
+        let bj = str.byte_at(text, j)
+        if bj == 32 || bj == 10 { break }
+        j += 1
+      }
+      bpe_encode_span(text, i, j, byte_id, merge_rank, merge_to, mut sym, mut prv, mut nxt, mut heap, mut out_ids)
+      i = j
     }
-    out_ids.len()
+  }
+  out_ids.len()
 }
-
 fn bpe_encode_chat(
-    sys_prompt: str,
-    user_prompt: str,
-    tok_to_id: Map<str, i64>,
-    merge_rank: Map<i64, i64>,
-    merge_to: Map<i64, i64>,
-    mut out_ids: Vec<i64>,
+  sys_prompt: str,
+  user_prompt: str,
+  tok_to_id: Map<str, i64>,
+  merge_rank: Map<i64, i64>,
+  merge_to: Map<i64, i64>,
+  mut out_ids: Vec<i64>,
 ) -> i64 {
-    let im_start = tok_to_id.get_or("<|im_start|>", -1)
-    let im_end = tok_to_id.get_or("<|im_end|>", -1)
-    if im_start >= 0 && im_end >= 0 {
-        if sys_prompt.len() > 0 {
-            out_ids.push(im_start)
-            let _ = bpe_encode_gpt2(f"system\n{sys_prompt}", tok_to_id, merge_rank, merge_to, mut out_ids)
-            out_ids.push(im_end)
-            let _ = bpe_encode_gpt2("\n", tok_to_id, merge_rank, merge_to, mut out_ids)
-        }
-        out_ids.push(im_start)
-        let _ = bpe_encode_gpt2(f"user\n{user_prompt}", tok_to_id, merge_rank, merge_to, mut out_ids)
-        out_ids.push(im_end)
-        let _ = bpe_encode_gpt2("\n", tok_to_id, merge_rank, merge_to, mut out_ids)
-        out_ids.push(im_start)
-        let _ = bpe_encode_gpt2("assistant\n", tok_to_id, merge_rank, merge_to, mut out_ids)
-        return out_ids.len()
+  let im_start = tok_to_id.get_or("<|im_start|>", -1)
+  let im_end = tok_to_id.get_or("<|im_end|>", -1)
+  if im_start >= 0 && im_end >= 0 {
+    if sys_prompt.len() > 0 {
+      out_ids.push(im_start)
+      let _ = bpe_encode_gpt2(f"system\n{sys_prompt}", tok_to_id, merge_rank, merge_to, mut out_ids)
+      out_ids.push(im_end)
+      let _ = bpe_encode_gpt2("\n", tok_to_id, merge_rank, merge_to, mut out_ids)
     }
-    bpe_encode_gpt2(user_prompt, tok_to_id, merge_rank, merge_to, mut out_ids)
+    out_ids.push(im_start)
+    let _ = bpe_encode_gpt2(f"user\n{user_prompt}", tok_to_id, merge_rank, merge_to, mut out_ids)
+    out_ids.push(im_end)
+    let _ = bpe_encode_gpt2("\n", tok_to_id, merge_rank, merge_to, mut out_ids)
+    out_ids.push(im_start)
+    let _ = bpe_encode_gpt2("assistant\n", tok_to_id, merge_rank, merge_to, mut out_ids)
+    return out_ids.len()
+  }
+  bpe_encode_gpt2(user_prompt, tok_to_id, merge_rank, merge_to, mut out_ids)
 }
-
 fn bpe_encode_messages(
-    roles: Vec<str>,
-    contents: Vec<str>,
-    tok_to_id: Map<str, i64>,
-    merge_rank: Map<i64, i64>,
-    merge_to: Map<i64, i64>,
-    bos_id: i64,
-    mut out_ids: Vec<i64>,
+  roles: Vec<str>,
+  contents: Vec<str>,
+  tok_to_id: Map<str, i64>,
+  merge_rank: Map<i64, i64>,
+  merge_to: Map<i64, i64>,
+  bos_id: i64,
+  mut out_ids: Vec<i64>,
 ) -> i64 {
-    let im_start = tok_to_id.get_or("<|im_start|>", -1)
-    let im_end = tok_to_id.get_or("<|im_end|>", -1)
-    let n = roles.len()
-    if im_start >= 0 && im_end >= 0 {
-        var i: i64 = 0
-        while i < n {
-            out_ids.push(im_start)
-            let _ = bpe_encode_gpt2(f"{roles[i]}\n{contents[i]}", tok_to_id, merge_rank, merge_to, mut out_ids)
-            out_ids.push(im_end)
-            let _ = bpe_encode_gpt2("\n", tok_to_id, merge_rank, merge_to, mut out_ids)
-            i += 1
-        }
-        out_ids.push(im_start)
-        let _ = bpe_encode_gpt2("assistant\n", tok_to_id, merge_rank, merge_to, mut out_ids)
-        return out_ids.len()
-    }
-    var joined = ""
+  let im_start = tok_to_id.get_or("<|im_start|>", -1)
+  let im_end = tok_to_id.get_or("<|im_end|>", -1)
+  let n = roles.len()
+  if im_start >= 0 && im_end >= 0 {
     var i: i64 = 0
     while i < n {
-        if i > 0 { joined = joined + "\n" }
-        joined = joined + f"{roles[i]}: {contents[i]}"
-        i += 1
+      out_ids.push(im_start)
+      let _ = bpe_encode_gpt2(f"{roles[i]}\n{contents[i]}", tok_to_id, merge_rank, merge_to, mut out_ids)
+      out_ids.push(im_end)
+      let _ = bpe_encode_gpt2("\n", tok_to_id, merge_rank, merge_to, mut out_ids)
+      i += 1
     }
-    joined = joined + "\nassistant: "
-    bpe_encode(joined, tok_to_id, merge_rank, merge_to, bos_id, mut out_ids)
+    out_ids.push(im_start)
+    let _ = bpe_encode_gpt2("assistant\n", tok_to_id, merge_rank, merge_to, mut out_ids)
+    return out_ids.len()
+  }
+  var joined = ""
+  var i: i64 = 0
+  while i < n {
+    if i > 0 { joined = joined + "\n" }
+    joined = joined + f"{roles[i]}: {contents[i]}"
+    i += 1
+  }
+  joined = joined + "\nassistant: "
+  bpe_encode(joined, tok_to_id, merge_rank, merge_to, bos_id, mut out_ids)
 }
-
 fn bpe_decode(ids: Vec<i64>, start_idx: i64, id_to_tok: Vec<str>) -> str {
-    var out = ""
-    let n = ids.len()
-    let vlen = id_to_tok.len()
-    var i = start_idx
-    while i < n {
-        let tid = ids[i]
-        if tid >= 0 && tid < vlen {
-            out = out + id_to_tok[tid]
-        }
-        i += 1
+  var out = ""
+  let n = ids.len()
+  let vlen = id_to_tok.len()
+  var i = start_idx
+  while i < n {
+    let tid = ids[i]
+    if tid >= 0 && tid < vlen {
+      out = out + id_to_tok[tid]
     }
-    out
+    i += 1
+  }
+  out
 }

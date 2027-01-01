@@ -1,4 +1,3 @@
-
 fn ui_op_create_el() -> i32 { 1 }
 fn ui_op_create_svg() -> i32 { 2 }
 fn ui_op_append() -> i32 { 3 }
@@ -13,7 +12,6 @@ fn ui_op_remove_el() -> i32 { 11 }
 fn ui_op_set_prop() -> i32 { 12 }
 fn ui_op_focus() -> i32 { 13 }
 fn ui_op_commit_frame() -> i32 { 14 }
-
 fn ui_tag_root() -> i32 { 1 }
 fn ui_tag_box() -> i32 { 2 }
 fn ui_tag_text() -> i32 { 3 }
@@ -22,40 +20,33 @@ fn ui_tag_canvas() -> i32 { 5 }
 fn ui_tag_svg() -> i32 { 6 }
 fn ui_tag_path() -> i32 { 7 }
 fn ui_tag_circle() -> i32 { 8 }
-
 fn ui_evt_click() -> i32 { 1 }
 fn ui_evt_input() -> i32 { 2 }
 fn ui_evt_pointer_move() -> i32 { 3 }
-
 fn ui_cmd_reset(base_addr: i32) {
     let hdr = MutPtr<i32>::from_addr(base_addr as i64)
     hdr.write(0, 2 as i32)
     hdr.write(1, 1 as i32)
 }
-
 fn ui_cmd_len(base_addr: i32) -> i32 {
     let hdr = MutPtr<i32>::from_addr(base_addr as i64)
     hdr.read(0)
 }
-
 fn ui_cmd_ptr(base_addr: i32) -> i32 {
     base_addr
 }
-
 fn ui_alloc_id(base_addr: i32) -> i32 {
     let hdr = MutPtr<i32>::from_addr(base_addr as i64)
     let id = hdr.read(1)
     hdr.write(1, id + 1)
     id
 }
-
 fn ui_emit1(base_addr: i32, op: i32) {
     let buf = MutPtr<i32>::from_addr(base_addr as i64)
     let cur = buf.read(0)
     buf.write(cur, op)
     buf.write(0, cur + 1)
 }
-
 fn ui_emit2(base_addr: i32, op: i32, a: i32) {
     let buf = MutPtr<i32>::from_addr(base_addr as i64)
     let cur = buf.read(0)
@@ -63,7 +54,6 @@ fn ui_emit2(base_addr: i32, op: i32, a: i32) {
     buf.write(cur + 1, a)
     buf.write(0, cur + 2)
 }
-
 fn ui_emit3(base_addr: i32, op: i32, a: i32, b: i32) {
     let buf = MutPtr<i32>::from_addr(base_addr as i64)
     let cur = buf.read(0)
@@ -72,7 +62,6 @@ fn ui_emit3(base_addr: i32, op: i32, a: i32, b: i32) {
     buf.write(cur + 2, b)
     buf.write(0, cur + 3)
 }
-
 fn ui_emit4(base_addr: i32, op: i32, a: i32, b: i32, c: i32) {
     let buf = MutPtr<i32>::from_addr(base_addr as i64)
     let cur = buf.read(0)
@@ -82,7 +71,6 @@ fn ui_emit4(base_addr: i32, op: i32, a: i32, b: i32, c: i32) {
     buf.write(cur + 3, c)
     buf.write(0, cur + 4)
 }
-
 fn ui_emit5(base_addr: i32, op: i32, a: i32, b: i32, c: i32, d: i32) {
     let buf = MutPtr<i32>::from_addr(base_addr as i64)
     let cur = buf.read(0)
@@ -93,63 +81,49 @@ fn ui_emit5(base_addr: i32, op: i32, a: i32, b: i32, c: i32, d: i32) {
     buf.write(cur + 4, d)
     buf.write(0, cur + 5)
 }
-
 fn ui_create_el(base_addr: i32, tag_code: i32) -> i32 {
     let id = ui_alloc_id(base_addr)
     ui_emit3(base_addr, ui_op_create_el(), id, tag_code)
     id
 }
-
 fn ui_create_svg(base_addr: i32, tag_code: i32) -> i32 {
     let id = ui_alloc_id(base_addr)
     ui_emit3(base_addr, ui_op_create_svg(), id, tag_code)
     id
 }
-
 fn ui_append(base_addr: i32, parent_id: i32, child_id: i32) {
     ui_emit3(base_addr, ui_op_append(), parent_id, child_id)
 }
-
 fn ui_set_text(base_addr: i32, node_id: i32, text_ptr: i32, text_len: i32) {
     ui_emit4(base_addr, ui_op_set_text(), node_id, text_ptr, text_len)
 }
-
 fn ui_set_attr(base_addr: i32, node_id: i32, key_ptr: i32, key_len: i32, val_ptr: i32) {
     ui_emit5(base_addr, ui_op_set_attr(), node_id, key_ptr, key_len, val_ptr)
 }
-
 fn ui_css_rule(base_addr: i32, selector_ptr: i32, selector_len: i32, decl_ptr: i32, decl_len: i32) {
     ui_emit5(base_addr, ui_op_css_rule(), selector_ptr, selector_len, decl_ptr, decl_len)
 }
-
 fn ui_on_event(base_addr: i32, node_id: i32, evt_code: i32, handler_id: i32) {
     ui_emit4(base_addr, ui_op_on_event(), node_id, evt_code, handler_id)
 }
-
 fn ui_canvas_blit(base_addr: i32, node_id: i32, fb_ptr: i32, width: i32, height: i32) {
     ui_emit5(base_addr, ui_op_canvas_blit(), node_id, fb_ptr, width, height)
 }
-
 fn ui_patch_text(base_addr: i32, node_id: i32, text_ptr: i32, text_len: i32) {
     ui_emit4(base_addr, ui_op_patch_text(), node_id, text_ptr, text_len)
 }
-
 fn ui_patch_style(base_addr: i32, node_id: i32, prop_code: i32, value_i32: i32) {
     ui_emit4(base_addr, ui_op_patch_style(), node_id, prop_code, value_i32)
 }
-
 fn ui_remove_el(base_addr: i32, node_id: i32) {
     ui_emit2(base_addr, ui_op_remove_el(), node_id)
 }
-
 fn ui_set_prop(base_addr: i32, node_id: i32, prop_code: i32, value_i32: i32) {
     ui_emit4(base_addr, ui_op_set_prop(), node_id, prop_code, value_i32)
 }
-
 fn ui_focus(base_addr: i32, node_id: i32) {
     ui_emit2(base_addr, ui_op_focus(), node_id)
 }
-
 fn ui_commit_frame(base_addr: i32) {
     ui_emit1(base_addr, ui_op_commit_frame())
 }

@@ -1,38 +1,34 @@
-
 effect Config {
-    fn multiplier() -> i64
-    fn modulus() -> i64
+  fn multiplier() -> i64
+  fn modulus() -> i64
 }
-
 effect Accum {
-    fn add(v: i64) -> void
-    fn total() -> i64
+  fn add(v: i64) -> void
+  fn total() -> i64
 }
-
 fn compute_pipeline(n: i64) -> i64 with Config, Accum {
-    let m = perform Config::multiplier()
-    let p = perform Config::modulus()
-    let s = (0..n)
-    .map(|i| i * m + 5)
-    .filter(|x| (x & 1) == 0)
-    .map(|x| x % p)
-    .fold(0, |acc, v| acc + v)
-    perform Accum::add(s)
-    perform Accum::total()
+  let m = perform Config::multiplier()
+  let p = perform Config::modulus()
+  let s = (0..n)
+  .map(|i| i * m + 5)
+  .filter(|x| (x & 1) == 0)
+  .map(|x| x % p)
+  .fold(0, |acc, v| acc + v)
+  perform Accum::add(s)
+  perform Accum::total()
 }
-
 fn main() -> i64 with io, env {
-    let n = if arg_count() > 1 { arg_i64(1) } else { 100000 }
-    var running: i64 = 0
-    let result = handle {
-        compute_pipeline(n)
-    } with Config {
-        multiplier() => 17,
-        modulus() => 997,
-    } with Accum {
-        add(v) => { running += v },
-        total() => running,
-    }
-    println_i64(result)
-    0
+  let n = if arg_count() > 1 { arg_i64(1) } else { 100000 }
+  var running: i64 = 0
+  let result = handle {
+    compute_pipeline(n)
+  } with Config {
+    multiplier() => 17,
+    modulus() => 997,
+  } with Accum {
+    add(v) => { running += v },
+    total() => running,
+  }
+  println_i64(result)
+  0
 }

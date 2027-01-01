@@ -1,14 +1,10 @@
-
 @link_name("mmap")
 extern "C" fn __zl_g_mmap(addr: MutPtr<u8>, len: u64, prot: i32, flags: i32, fd: i32, offset: i64) -> MutPtr<u8>
-
 @link_name("munmap")
 extern "C" fn __zl_g_munmap(addr: MutPtr<u8>, len: u64) -> i32
-
 struct ZlGgufCtx {
     slots: MutPtr<i64>,
 }
-
 @trusted_rt
 fn __zl_g_slots() -> MutPtr<i64> {
     let slot = __zl_hw_gguf_slot()
@@ -19,29 +15,24 @@ fn __zl_g_slots() -> MutPtr<i64> {
     }
     MutPtr<i64>::cast(tbl)
 }
-
 @trusted_rt
 fn __zl_g_r_u8(base: Ptr<u8>, off: i64) -> i64 {
     (base.read(off) as i64) & 255
 }
-
 @trusted_rt
 fn __zl_g_r_i8(base: Ptr<u8>, off: i64) -> i64 {
     let b = __zl_g_r_u8(base, off)
     if b >= 128 { b - 256 } else { b }
 }
-
 @trusted_rt
 fn __zl_g_r_u16(base: Ptr<u8>, off: i64) -> i64 {
     __zl_g_r_u8(base, off) | (__zl_g_r_u8(base, off + 1) << 8)
 }
-
 @trusted_rt
 fn __zl_g_r_i16(base: Ptr<u8>, off: i64) -> i64 {
     let v = __zl_g_r_u16(base, off)
     if v >= 32768 { v - 65536 } else { v }
 }
-
 @trusted_rt
 fn __zl_g_r_u32(base: Ptr<u8>, off: i64) -> i64 {
     let b0 = __zl_g_r_u8(base, off)
@@ -50,32 +41,27 @@ fn __zl_g_r_u32(base: Ptr<u8>, off: i64) -> i64 {
     let b3 = __zl_g_r_u8(base, off + 3)
     b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
 }
-
 @trusted_rt
 fn __zl_g_r_i32(base: Ptr<u8>, off: i64) -> i64 {
     let v = __zl_g_r_u32(base, off)
     if v >= 2147483648 { v - 4294967296 } else { v }
 }
-
 @trusted_rt
 fn __zl_g_r_u64(base: Ptr<u8>, off: i64) -> i64 {
     let lo = __zl_g_r_u32(base, off)
     let hi = __zl_g_r_u32(base, off + 4)
     lo | (hi << 32)
 }
-
 @trusted_rt
 fn __zl_g_r_f32_bits(base: Ptr<u8>, off: i64) -> f32 {
     let p = Ptr<f32>::cast(base.offset(off))
     p.read(0)
 }
-
 @trusted_rt
 fn __zl_g_r_f64(base: Ptr<u8>, off: i64) -> f64 {
     let p = Ptr<f64>::cast(base.offset(off))
     p.read(0)
 }
-
 @trusted_rt
 fn __zl_g_bytes_eq(a: Ptr<u8>, alen: i64, b: Ptr<u8>, blen: i64) -> bool {
     if alen != blen { return false }
@@ -86,7 +72,6 @@ fn __zl_g_bytes_eq(a: Ptr<u8>, alen: i64, b: Ptr<u8>, blen: i64) -> bool {
     }
     true
 }
-
 @trusted_rt
 fn __zl_g_make_str(src: Ptr<u8>, n: i64) -> str {
     let dst = __zl_str_alloc_with_len(n)
@@ -96,12 +81,10 @@ fn __zl_g_make_str(src: Ptr<u8>, n: i64) -> str {
     dst.write(n, 0 as u8)
     str_from_ptr(dst.as_const())
 }
-
 @trusted_rt
 fn __zl_g_r_f16_f32(base: Ptr<u8>, off: i64) -> f32 {
     Ptr<f16>::cast(base.offset(off)).read(0) as f32
 }
-
 @trusted_rt
 fn __zl_g_skip_val(base: Ptr<u8>, fsize: i64, pos_in: i64, vtype: i64) -> i64 {
     var pos = pos_in
@@ -132,7 +115,6 @@ fn __zl_g_skip_val(base: Ptr<u8>, fsize: i64, pos_in: i64, vtype: i64) -> i64 {
     }
     fsize
 }
-
 @trusted_rt
 fn __zl_g_type_block_info(ttype: i64, mut out_bs: MutPtr<i64>, mut out_bb: MutPtr<i64>) {
     if ttype == 0 { out_bs.write(0, 1); out_bb.write(0, 4); return }
@@ -148,8 +130,6 @@ fn __zl_g_type_block_info(ttype: i64, mut out_bs: MutPtr<i64>, mut out_bb: MutPt
     if ttype == 30 { out_bs.write(0, 1); out_bb.write(0, 2); return }
     out_bs.write(0, 1); out_bb.write(0, 0)
 }
-
-
 @trusted_rt
 fn gguf_open(path: str) -> i64 {
     let fd = __zl_c_open(path.as_ptr(), 0 as i32)
@@ -180,12 +160,10 @@ fn gguf_open(path: str) -> i64 {
     let n_kv = __zl_g_r_u64(base, 16)
     var pos: i64 = 24
     var alignment: i64 = 32
-
     let kv_arr = MutPtr<i64>::cast(__zl_c_calloc(((n_kv + 1) * 6) as u64, 8 as u64))
     var k_tok_pos: i64 = -1
     var k_mrg_pos: i64 = -1
     var k_ttype_pos: i64 = -1
-
     var ki: i64 = 0
     while ki < n_kv && pos + 12 <= fsize {
         let klen = __zl_g_r_u64(base, pos)
@@ -198,7 +176,6 @@ fn gguf_open(path: str) -> i64 {
         kv_arr.write(ki * 6 + 1, klen)
         kv_arr.write(ki * 6 + 2, vtype)
         kv_arr.write(ki * 6 + 3, voff)
-
         var iv: i64 = 0
         if vtype == 0 { iv = __zl_g_r_u8(base, voff) }
         else if vtype == 1 { iv = __zl_g_r_i8(base, voff) }
@@ -210,7 +187,6 @@ fn gguf_open(path: str) -> i64 {
         else if vtype == 10 || vtype == 11 { iv = __zl_g_r_u64(base, voff) }
         else if vtype == 9 { iv = __zl_g_r_u64(base, voff + 4) }
         kv_arr.write(ki * 6 + 4, iv)
-
         if __zl_g_bytes_eq(base.offset(koff), klen, "general.alignment".as_ptr(), 17) && iv > 0 {
             alignment = iv
         }
@@ -226,7 +202,6 @@ fn gguf_open(path: str) -> i64 {
         pos = __zl_g_skip_val(base, fsize, pos, vtype)
         ki = ki + 1
     }
-
     let t_arr = MutPtr<i64>::cast(__zl_c_calloc(((n_tensors + 1) * 10) as u64, 8 as u64))
     let tmp_bs = MutPtr<i64>::cast(__zl_c_malloc(8 as u64))
     let tmp_bb = MutPtr<i64>::cast(__zl_c_malloc(8 as u64))
@@ -260,7 +235,6 @@ fn gguf_open(path: str) -> i64 {
         let bs = tmp_bs.read(0)
         let bb = tmp_bb.read(0)
         let bsize = if bs > 0 { ((nelems + bs - 1) / bs) * bb } else { 0 }
-
         t_arr.write(ti * 10 + 0, noff)
         t_arr.write(ti * 10 + 1, nlen)
         t_arr.write(ti * 10 + 2, ndims)
@@ -275,10 +249,8 @@ fn gguf_open(path: str) -> i64 {
     }
     __zl_c_free(MutPtr<u8>::cast(tmp_bs))
     __zl_c_free(MutPtr<u8>::cast(tmp_bb))
-
     let rem = pos % alignment
     let data_off = if rem == 0 { pos } else { pos + (alignment - rem) }
-
     let slots = __zl_g_slots()
     var s: i64 = 0
     while s < 8 {
@@ -308,7 +280,6 @@ fn gguf_open(path: str) -> i64 {
     let _ = __zl_g_munmap(map, fsize as u64)
     0
 }
-
 @trusted_rt
 fn gguf_close(h: i64) {
     let s = h - 1
@@ -324,7 +295,6 @@ fn gguf_close(h: i64) {
     if !map.is_null() && fsize > 0 { let _ = __zl_g_munmap(map, fsize as u64) }
     slots.write(s * 16, 0)
 }
-
 @trusted_rt
 fn __zl_g_find_kv(h: i64, key: str) -> i64 {
     let s = h - 1
@@ -347,7 +317,6 @@ fn __zl_g_find_kv(h: i64, key: str) -> i64 {
     }
     -1
 }
-
 @trusted_rt
 fn __zl_g_find_tensor(h: i64, name: str) -> i64 {
     let s = h - 1
@@ -370,7 +339,6 @@ fn __zl_g_find_tensor(h: i64, name: str) -> i64 {
     }
     -1
 }
-
 @trusted_rt
 fn gguf_meta_i64(h: i64, key: str, def_val: i64) -> i64 {
     let idx = __zl_g_find_kv(h, key)
@@ -379,7 +347,6 @@ fn gguf_meta_i64(h: i64, key: str, def_val: i64) -> i64 {
     let kv_arr = Ptr<i64>::from_addr(slots.read((h - 1) * 16 + 7) as u64)
     kv_arr.read(idx * 6 + 4)
 }
-
 @trusted_rt
 fn gguf_meta_f64(h: i64, key: str, def_val: f64) -> f64 {
     let idx = __zl_g_find_kv(h, key)
@@ -393,7 +360,6 @@ fn gguf_meta_f64(h: i64, key: str, def_val: f64) -> f64 {
     if vtype == 12 { return __zl_g_r_f64(base, voff) }
     kv_arr.read(idx * 6 + 4) as f64
 }
-
 @trusted_rt
 fn gguf_meta_str(h: i64, key: str) -> str {
     let idx = __zl_g_find_kv(h, key)
@@ -407,12 +373,10 @@ fn gguf_meta_str(h: i64, key: str) -> str {
     let slen = __zl_g_r_u64(base, voff)
     __zl_g_make_str(base.offset(voff + 8), slen)
 }
-
 @trusted_rt
 fn gguf_has_tensor(h: i64, name: str) -> bool {
     __zl_g_find_tensor(h, name) >= 0
 }
-
 @trusted_rt
 fn gguf_tensor_dim(h: i64, name: str, axis: i64) -> i64 {
     let idx = __zl_g_find_tensor(h, name)
@@ -423,7 +387,6 @@ fn gguf_tensor_dim(h: i64, name: str, axis: i64) -> i64 {
     if axis >= ndims { return 0 }
     t_arr.read(idx * 10 + 3 + axis)
 }
-
 @trusted_rt
 fn gguf_tensor_type(h: i64, name: str) -> i64 {
     let idx = __zl_g_find_tensor(h, name)
@@ -432,7 +395,6 @@ fn gguf_tensor_type(h: i64, name: str) -> i64 {
     let t_arr = Ptr<i64>::from_addr(slots.read((h - 1) * 16 + 9) as u64)
     t_arr.read(idx * 10 + 7)
 }
-
 @trusted_rt
 fn gguf_tensor_bytes(h: i64, name: str) -> i64 {
     let idx = __zl_g_find_tensor(h, name)
@@ -441,7 +403,6 @@ fn gguf_tensor_bytes(h: i64, name: str) -> i64 {
     let t_arr = Ptr<i64>::from_addr(slots.read((h - 1) * 16 + 9) as u64)
     t_arr.read(idx * 10 + 9)
 }
-
 @trusted_rt
 fn gguf_quant_mode(h: i64) -> i64 {
     let t = gguf_tensor_type(h, "blk.0.attn_q.weight")
@@ -449,14 +410,12 @@ fn gguf_quant_mode(h: i64) -> i64 {
     if t == 8 { return 8 }
     4
 }
-
 @trusted_rt
 fn gguf_init_raw_arena_u8(mut dst_u8: Vec<u8>, total_bytes: i64) -> i64 {
     let n = if total_bytes <= 16384 { 16384 } else { total_bytes }
     dst_u8 = Vec<u8>::zeroed(n)
     total_bytes
 }
-
 @trusted_rt
 fn gguf_copy_raw_into(dst_u8: Vec<u8>, byte_off: i64, h: i64, name: str) -> i64 {
     let idx = __zl_g_find_tensor(h, name)
@@ -472,7 +431,6 @@ fn gguf_copy_raw_into(dst_u8: Vec<u8>, byte_off: i64, h: i64, name: str) -> i64 
     let _ = __zl_c_memcpy(dst_p, base.offset(data_off + roff), bsize as u64)
     bsize
 }
-
 @trusted_rt
 fn gguf_load_1d_f32_into(dst: Vec<f32>, dst_off: i64, h: i64, name: str) -> i64 {
     let idx = __zl_g_find_tensor(h, name)
@@ -500,7 +458,6 @@ fn gguf_load_1d_f32_into(dst: Vec<f32>, dst_off: i64, h: i64, name: str) -> i64 
     }
     0
 }
-
 @trusted_rt
 fn gguf_load_embed_f16_into(dst: Vec<f16>, dst_off: i64, h: i64, name: str) -> i64 {
     let idx = __zl_g_find_tensor(h, name)
@@ -516,7 +473,6 @@ fn gguf_load_embed_f16_into(dst: Vec<f16>, dst_off: i64, h: i64, name: str) -> i
     let roff = t_arr.read(idx * 10 + 8)
     let src = base.offset(data_off + roff)
     let out = MutPtr<f16>::cast(dst.as_ptr()).offset(dst_off)
-
     if ttype == 1 {
         let _ = __zl_c_memcpy(MutPtr<u8>::cast(out), src, (ne * 2) as u64)
         return ne
@@ -705,7 +661,6 @@ fn gguf_load_embed_f16_into(dst: Vec<f16>, dst_off: i64, h: i64, name: str) -> i
     }
     0
 }
-
 @trusted_rt
 fn __zl_g_hex_nib(b: i64) -> i64 {
     if b >= 48 && b <= 57 { return b - 48 }
@@ -713,7 +668,6 @@ fn __zl_g_hex_nib(b: i64) -> i64 {
     if b >= 65 && b <= 70 { return b - 55 }
     -1
 }
-
 @trusted_rt
 fn __zl_g_gpt2_cp_to_byte(cp: i64) -> i64 {
     if (cp >= 33 && cp <= 126) || (cp >= 161 && cp <= 172) || (cp >= 174 && cp <= 255) {
@@ -733,7 +687,6 @@ fn __zl_g_gpt2_cp_to_byte(cp: i64) -> i64 {
     }
     -1
 }
-
 @trusted_rt
 fn __zl_g_fnv1a(p: Ptr<u8>, n: i64) -> i64 {
     var h: u64 = 14695981039346656037 as u64
@@ -746,7 +699,6 @@ fn __zl_g_fnv1a(p: Ptr<u8>, n: i64) -> i64 {
     }
     h as i64
 }
-
 @trusted_rt
 fn __zl_g_tmap_lookup(base: Ptr<u8>, tmap: Ptr<i64>, tmask: i64, qptr: Ptr<u8>, qlen: i64) -> i64 {
     var idx = __zl_g_fnv1a(qptr, qlen) & tmask
@@ -764,7 +716,6 @@ fn __zl_g_tmap_lookup(base: Ptr<u8>, tmap: Ptr<i64>, tmask: i64, qptr: Ptr<u8>, 
     }
     -1
 }
-
 @trusted_rt
 fn gguf_load_bpe_into(
     h: i64,
@@ -783,7 +734,6 @@ fn gguf_load_bpe_into(
     let mrg_pos = slots.read(s * 16 + 12)
     let ttype_pos = slots.read(s * 16 + 13)
     if tok_pos < 0 || tok_pos + 12 > fsize { return 0 }
-
     let n_toks = __zl_g_r_u64(base, tok_pos + 4)
     var ttype_etype: i64 = -1
     var ttype_cnt: i64 = 0
@@ -791,7 +741,6 @@ fn gguf_load_bpe_into(
         ttype_etype = __zl_g_r_u32(base, ttype_pos)
         ttype_cnt = __zl_g_r_u64(base, ttype_pos + 4)
     }
-
     var tcap: i64 = 16
     while tcap < n_toks * 2 {
         tcap = tcap * 2
@@ -800,14 +749,12 @@ fn gguf_load_bpe_into(
     let tmap = MutPtr<i64>::cast(__zl_c_calloc((tcap * 3) as u64, 8 as u64))
     var scratch_cap: i64 = 4096
     var scratch = __zl_c_malloc(scratch_cap as u64)
-
     var p = tok_pos + 12
     var i: i64 = 0
     while i < n_toks && p + 8 <= fsize {
         let slen = __zl_g_r_u64(base, p)
         let toff = p + 8
         let tptr = base.offset(toff)
-
         var idx = __zl_g_fnv1a(tptr, slen) & tmask
         while tmap.read(idx * 3 + 2) != 0 {
             idx = (idx + 1) & tmask
@@ -815,17 +762,14 @@ fn gguf_load_bpe_into(
         tmap.write(idx * 3, toff)
         tmap.write(idx * 3 + 1, slen)
         tmap.write(idx * 3 + 2, i + 1)
-
         if slen + 8 > scratch_cap {
             scratch_cap = (slen + 8) * 2
             scratch = __zl_c_realloc(scratch, scratch_cap as u64)
         }
-
         var ttype: i64 = 1
         if ttype_pos >= 0 && (ttype_etype == 4 || ttype_etype == 5) && i < ttype_cnt {
             ttype = __zl_g_r_i32(base, ttype_pos + 12 + i * 4)
         }
-
         var out_len: i64 = 0
         if ttype == 3 || ttype == 4 {
             if slen > 0 {
@@ -880,14 +824,12 @@ fn gguf_load_bpe_into(
                 }
             }
         }
-
         let ts = __zl_g_make_str(scratch.as_const(), out_len)
         id_to_tok.push(ts)
         tok_to_id.insert(ts, i)
         p = toff + slen
         i = i + 1
     }
-
     if mrg_pos >= 0 && mrg_pos + 12 <= fsize {
         let n_mrgs = __zl_g_r_u64(base, mrg_pos + 4)
         var mp = mrg_pos + 12

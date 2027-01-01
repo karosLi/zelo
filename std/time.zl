@@ -1,22 +1,15 @@
-
 @link_name("clock_gettime")
 extern "C" fn __zl_time_clock_gettime(clk_id: i32, tp: MutPtr<i64>) -> i32
-
 @link_name("uname")
 extern "C" fn __zl_time_uname(buf: MutPtr<u8>) -> i32
-
 @link_name("__zl_host_cache_ptr")
 extern "C" fn __zl_time_host_cache_ptr() -> MutPtr<i64>
-
 @link_name("calloc")
 extern "C" fn __zl_time_calloc(n: u64, size: u64) -> MutPtr<u8>
-
 @link_name("malloc")
 extern "C" fn __zl_time_malloc(size: u64) -> MutPtr<u8>
-
 @link_name("free")
 extern "C" fn __zl_time_free(p: MutPtr<u8>)
-
 @trusted_rt
 fn std_time__now_ns() -> i64 {
     let slot = __zl_time_host_cache_ptr()

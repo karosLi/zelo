@@ -1,9 +1,7 @@
-
 use std.crypto as crypto
 use std.hash as hash
 use std.sort as sort
 use std.metal
-
 fn tail_lcg(steps: i64, state: i64) -> i64 {
     if steps <= 0 {
         return state
@@ -11,7 +9,6 @@ fn tail_lcg(steps: i64, state: i64) -> i64 {
     let next = (state * 1103515245 + 12345) & 2147483647
     become tail_lcg(steps - 1, next)
 }
-
 fn collatz_sum(limit: i64) -> i64 {
     var total: i64 = 0
     for start in 1..(limit + 1) {
@@ -29,18 +26,15 @@ fn collatz_sum(limit: i64) -> i64 {
     }
     total
 }
-
 fn main() -> i64 with io, clock {
     let t0 = clock_ns()
     let lcg = tail_lcg(50_000_000, 42)
     let t1 = clock_ns()
     println_str(f"tail_lcg(50M): {(t1 - t0) / 1000000} ms (sum={lcg})")
-
     let t2 = clock_ns()
     let cz = collatz_sum(200_000)
     let t3 = clock_ns()
     println_str(f"collatz(200k): {(t3 - t2) / 1000000} ms (sum={cz})")
-
     let n_crc: i64 = 16 * 1024 * 1024
     var buf_c = Vec<u8>::zeroed(n_crc)
     for i in 0..n_crc {
@@ -50,7 +44,6 @@ fn main() -> i64 with io, clock {
     let crc = hash.crc32c_bytes(buf_c.as_slice())
     let t5 = clock_ns()
     println_str(f"crc32c(16MiB): {(t5 - t4) / 1000000} ms (crc={crc})")
-
     let n_sha: i64 = 8 * 1024 * 1024
     var buf_s = Vec<u8>::zeroed(n_sha)
     for i in 0..n_sha {
@@ -60,7 +53,6 @@ fn main() -> i64 with io, clock {
     let dig = crypto.sha256_hex(buf_s.as_slice())
     let t7 = clock_ns()
     println_str(f"sha256(8MiB): {(t7 - t6) / 1000000} ms (hex={dig[0..16]})")
-
     let n_sort: i64 = 500_000
     var arr = Vec<i64>::zeroed(n_sort)
     var rng: i64 = 123456789
@@ -72,7 +64,6 @@ fn main() -> i64 with io, clock {
     sort.sort_i64(mut arr.as_slice())
     let t9 = clock_ns()
     println_str(f"sort(500k): {(t9 - t8) / 1000000} ms (min={arr[0]} max={arr[n_sort - 1]})")
-
     let m = Map<i64, i64>::new()
     let t10 = clock_ns()
     for i in 0..200_000 {
@@ -84,7 +75,6 @@ fn main() -> i64 with io, clock {
     }
     let t11 = clock_ns()
     println_str(f"mapint(200k): {(t11 - t10) / 1000000} ms (sum={msum})")
-
     let gn: i64 = 1024
     let ge = gn * gn
     var ga = Vec<f16>::zeroed(ge)

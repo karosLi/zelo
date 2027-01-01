@@ -1,4 +1,3 @@
-
 @trusted_rt
 fn __zl_ins_sort_i64(data: MutPtr<i64>, n: i64) {
     var i: i64 = 1
@@ -13,7 +12,6 @@ fn __zl_ins_sort_i64(data: MutPtr<i64>, n: i64) {
         i = i + 1
     }
 }
-
 @trusted_rt
 fn __zl_lsd8_bucket_i64(data: MutPtr<i64>, n: i64, rem_bits: i64, tmp: MutPtr<i64>, cnt_buf: MutPtr<i64>) {
     let sign_flip: i64 = -9223372036854775807 - 1
@@ -87,7 +85,6 @@ fn __zl_lsd8_bucket_i64(data: MutPtr<i64>, n: i64, rem_bits: i64, tmp: MutPtr<i6
         let _ = __zl_c_memcpy(MutPtr<u8>::cast(data), Ptr<u8>::cast(src.as_const()), (n * 8) as u64)
     }
 }
-
 @trusted_rt
 fn __zl_lsd12_bucket_i64(data: MutPtr<i64>, n: i64, rem_bits: i64, tmp: MutPtr<i64>, cnt_buf: MutPtr<i64>) {
     if n <= 16384 && rem_bits <= 24 {
@@ -236,7 +233,6 @@ fn __zl_lsd12_bucket_i64(data: MutPtr<i64>, n: i64, rem_bits: i64, tmp: MutPtr<i
         let _ = __zl_c_memcpy(MutPtr<u8>::cast(data), Ptr<u8>::cast(src.as_const()), (n * 8) as u64)
     }
 }
-
 @trusted_rt
 fn __zl_qsort_i64(data: MutPtr<i64>, lo_in: i64, hi_in: i64) {
     var lo = lo_in
@@ -273,7 +269,6 @@ fn __zl_qsort_i64(data: MutPtr<i64>, lo_in: i64, hi_in: i64) {
     }
     if hi > lo { __zl_ins_sort_i64(data.offset(lo), hi - lo + 1) }
 }
-
 @trusted_rt
 fn __zl_hybrid_sort_i64(data: MutPtr<i64>, n: i64, rem_bits_in: i64, cnt_buf: MutPtr<i64>, depth: i64) {
     if n <= 32 {
@@ -344,10 +339,8 @@ fn __zl_hybrid_sort_i64(data: MutPtr<i64>, n: i64, rem_bits_in: i64, cnt_buf: Mu
         b = b + 1
     }
     if top_shift == 0 { return }
-
     let ends_local = MutPtr<i64>::cast(__zl_c_malloc(2048 as u64))
     let _ = __zl_c_memcpy(MutPtr<u8>::cast(ends_local), Ptr<u8>::cast(endp.as_const()), 2048 as u64)
-
     let cap_n = if max_b <= 65536 { max_b } else { 65536 }
     let tmp = if cap_n > 32 { MutPtr<i64>::cast(__zl_c_malloc((cap_n * 8) as u64)) } else { MutPtr<i64>::null() }
     var start: i64 = 0
@@ -371,7 +364,6 @@ fn __zl_hybrid_sort_i64(data: MutPtr<i64>, n: i64, rem_bits_in: i64, cnt_buf: Mu
     if !tmp.is_null() { __zl_c_free(MutPtr<u8>::cast(tmp)) }
     __zl_c_free(MutPtr<u8>::cast(ends_local))
 }
-
 @trusted_rt
 fn __zl_sort_i64_fast_u32(data: MutPtr<i64>, n: i64, rem_bits: i64, cnt24: MutPtr<i64>) {
     let sign_flip: i64 = -9223372036854775807 - 1
@@ -556,7 +548,6 @@ fn __zl_sort_i64_fast_u32(data: MutPtr<i64>, n: i64, rem_bits: i64, cnt24: MutPt
     __zl_c_free(MutPtr<u8>::cast(off))
     if free_cnt { __zl_c_free(MutPtr<u8>::cast(cnt)) }
 }
-
 @trusted_rt
 fn __zl_sort_i64_raw(data: MutPtr<i64>, n: i64) {
     if n <= 1 || data.is_null() { return }
@@ -598,7 +589,6 @@ fn __zl_sort_i64_raw(data: MutPtr<i64>, n: i64) {
     __zl_hybrid_sort_i64(data, n, rem_bits, cnt_buf, 0)
     __zl_c_free(MutPtr<u8>::cast(cnt_buf))
 }
-
 @trusted_rt
 fn __zl_ins_sort_u32(data: MutPtr<u32>, n: i64) {
     var i: i64 = 1
@@ -613,7 +603,6 @@ fn __zl_ins_sort_u32(data: MutPtr<u32>, n: i64) {
         i = i + 1
     }
 }
-
 @trusted_rt
 fn __zl_lsd8_bucket_u32(data: MutPtr<u32>, n: i64, rem_bits: i64, tmp: MutPtr<u32>, cnt_buf: MutPtr<i64>) {
     let n_passes = (rem_bits + 7) / 8
@@ -686,7 +675,6 @@ fn __zl_lsd8_bucket_u32(data: MutPtr<u32>, n: i64, rem_bits: i64, tmp: MutPtr<u3
         let _ = __zl_c_memcpy(MutPtr<u8>::cast(data), Ptr<u8>::cast(src.as_const()), (n * 4) as u64)
     }
 }
-
 @trusted_rt
 fn __zl_lsd12_bucket_u32(data: MutPtr<u32>, n: i64, rem_bits: i64, tmp: MutPtr<u32>, cnt_buf: MutPtr<i64>) {
     if n <= 16384 && rem_bits <= 24 {
@@ -786,7 +774,6 @@ fn __zl_lsd12_bucket_u32(data: MutPtr<u32>, n: i64, rem_bits: i64, tmp: MutPtr<u
         let _ = __zl_c_memcpy(MutPtr<u8>::cast(data), Ptr<u8>::cast(tmp.as_const()), (n * 4) as u64)
     }
 }
-
 @trusted_rt
 fn __zl_sort_u32_raw(data: MutPtr<u32>, n: i64) {
     if n <= 1 || data.is_null() { return }
@@ -884,27 +871,22 @@ fn __zl_sort_u32_raw(data: MutPtr<u32>, n: i64) {
     }
     __zl_c_free(MutPtr<u8>::cast(cnt_buf))
 }
-
 @trusted_rt
 fn __rt_sort_i64_slice(mut s: Slice<i64>) {
     __zl_sort_i64_raw(s.as_mut_ptr(), s.len())
 }
-
 @trusted_rt
 fn __rt_sort_u32_slice(mut s: Slice<u32>) {
     __zl_sort_u32_raw(s.as_mut_ptr(), s.len())
 }
-
 @trusted_rt
 fn __rt_par_sort_i64_slice(mut s: Slice<i64>) {
     __zl_sort_i64_raw(s.as_mut_ptr(), s.len())
 }
-
 @trusted_rt
 fn __rt_par_sort_u32_slice(mut s: Slice<u32>) {
     __zl_sort_u32_raw(s.as_mut_ptr(), s.len())
 }
-
 fn std_sort__insertion<T: Ord>(mut s: Slice<T>, lo: i64, hi: i64) {
     var i = lo + 1
     while i <= hi {
@@ -1065,8 +1047,21 @@ fn std_sort__is_sorted_slice<T: Ord>(s: Slice<T>) -> bool {
     true
 }
 fn std_sort__binary_search(arr: Vec<i64>, target: i64) -> i64 {
-    std_sort__binary_search_slice(arr[0..arr.len()], target)
+    var lo: i64 = 0
+    var hi: i64 = arr.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let v = arr[mid]
+        if v == target { return mid }
+        if v < target { lo = mid + 1 } else { hi = mid }
+    }
+    -1
 }
 fn std_sort__is_sorted(arr: Vec<i64>) -> bool {
-    std_sort__is_sorted_slice(arr[0..arr.len()])
+    let n = arr.len()
+    if n <= 1 { return true }
+    for i in 0..(n - 1) {
+        if arr[i] > arr[i + 1] { return false }
+    }
+    true
 }

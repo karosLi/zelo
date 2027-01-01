@@ -10,6 +10,21 @@ Zelo follows clean `0.x` milestone versioning while evolving before `1.0`. Earli
 
 ---
 
+## [0.5.7] - 2027-01-01
+
+### Stdlib Expansion (`std.bigint`, `std.datetime`, `LruCache`, `std.str`) & Incremental `--dev` Engine
+
+- **New Pure-Zelo Stdlib Modules & APIs**:
+  - `std/bigint.zl`: `BigInt` base-$10^9$ arbitrary-precision arithmetic with overflow-free 16-limb chunked Comba multiplication and direct decimal formatting.
+  - `std/datetime.zl`: Pure civil Gregorian calendar math (`civil_from_days`, `days_from_civil`, `iso_weekday`, strict `parse_iso_date`, `to_iso_date`), zero FFI/clock calls.
+  - `std/collections.zl`: `LruCache` with `Map<i64, i64>` + flat doubly-linked arrays and `O(1)` `free_head` slot reuse on `remove`.
+  - `std/str.zl`: bulk `push_str`, zero-temp `push_u64_dec`/`push_i64_dec`, `from_u64`/`from_i64`, `hex_u32`, `trim`, `split_ws`, `parse_u64_or`/`parse_i64_or`.
+- **Incremental `--dev` Compilation (`selfhost/{verify,zeloc}.zl`)**:
+  - Contract-scoped Octagon DBM verification (`verify_module_mode`) in `--dev` builds/tests (full DBM remains on `zeloc check` and `--release`; runtime bounds traps stay active).
+  - API-fingerprinted per-module slice skip cache (`smap_<mkey>.txt`) so unchanged modules skip slice IR emission and hashing during `--dev` edits.
+
+---
+
 ## [0.5.6] - 2027-01-01
 
 ### Portable `pthread` Bootstrap Seed & Mechanical Portability Guard

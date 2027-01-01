@@ -1,47 +1,41 @@
-
 table Particles {
-    x: f32,
-    y: f32,
-    z: f32,
-    vx: f32,
-    vy: f32,
-    vz: f32,
-    mass: f32,
+  x: f32,
+  y: f32,
+  z: f32,
+  vx: f32,
+  vy: f32,
+  vz: f32,
+  mass: f32,
 }
-
 fn main() -> i64 with io, env {
-    let n: i64 = if arg_count() > 1 { arg_i64(1) } else { 4_000_000 }
-    var p = Particles::zeroed(n)
-
+  let n: i64 = if arg_count() > 1 { arg_i64(1) } else { 4_000_000 }
+  var p = Particles::zeroed(n)
+  gpu for i in 0..n {
+    let fi = (i & 1023) as f32
+    p.x[i] = fi * 0.001
+    p.y[i] = fi * 0.002
+    p.z[i] = fi * 0.003
+    p.vx[i] = 0.5
+    p.vy[i] = -0.25
+    p.vz[i] = 0.125
+    p.mass[i] = 1.0 + fi * 0.0005
+  }
+  let dt: f32 = 0.016
+  let damp: f32 = 0.999
+  for step in 0..50 {
     gpu for i in 0..n {
-        let fi = (i & 1023) as f32
-        p.x[i] = fi * 0.001
-        p.y[i] = fi * 0.002
-        p.z[i] = fi * 0.003
-        p.vx[i] = 0.5
-        p.vy[i] = -0.25
-        p.vz[i] = 0.125
-        p.mass[i] = 1.0 + fi * 0.0005
+      p.vx[i] = p.vx[i] * damp + 0.001
+      p.vy[i] = p.vy[i] * damp - 0.002
+      p.vz[i] = p.vz[i] * damp + 0.0005
+      p.x[i] = p.x[i] + p.vx[i] * dt
+      p.y[i] = p.y[i] + p.vy[i] * dt
+      p.z[i] = p.z[i] + p.vz[i] * dt
     }
-
-    let dt: f32 = 0.016
-    let damp: f32 = 0.999
-    for step in 0..50 {
-        gpu for i in 0..n {
-            p.vx[i] = p.vx[i] * damp + 0.001
-            p.vy[i] = p.vy[i] * damp - 0.002
-            p.vz[i] = p.vz[i] * damp + 0.0005
-            p.x[i] = p.x[i] + p.vx[i] * dt
-            p.y[i] = p.y[i] + p.vy[i] * dt
-            p.z[i] = p.z[i] + p.vz[i] * dt
-        }
-    }
-
-    let energy = gpu reduce(+, 0.0) i in 0..n {
-        let s2 = p.vx[i] * p.vx[i] + p.vy[i] * p.vy[i] + p.vz[i] * p.vz[i]
-        0.5 * p.mass[i] * s2 + (p.x[i] + p.y[i] + p.z[i]) * 0.001
-    }
-
-    println_i64(energy as i64)
-    0
+  }
+  let energy = gpu reduce(+, 0.0) i in 0..n {
+    let s2 = p.vx[i] * p.vx[i] + p.vy[i] * p.vy[i] + p.vz[i] * p.vz[i]
+    0.5 * p.mass[i] * s2 + (p.x[i] + p.y[i] + p.z[i]) * 0.001
+  }
+  println_i64(energy as i64)
+  0
 }

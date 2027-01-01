@@ -1,70 +1,52 @@
 use std.rt as rt
-
-
 @link("LLVM")
 @link_name("LLVMInitializeAArch64TargetInfo")
 extern "C" fn llvm_init_aarch64_target_info()
-
 @link("LLVM")
 @link_name("LLVMInitializeAArch64Target")
 extern "C" fn llvm_init_aarch64_target()
-
 @link("LLVM")
 @link_name("LLVMInitializeAArch64TargetMC")
 extern "C" fn llvm_init_aarch64_target_mc()
-
 @link("LLVM")
 @link_name("LLVMInitializeAArch64AsmPrinter")
 extern "C" fn llvm_init_aarch64_asm_printer()
-
 @link("LLVM")
 @link_name("LLVMInitializeAArch64AsmParser")
 extern "C" fn llvm_init_aarch64_asm_parser()
-
 @link("LLVM")
 @link_name("LLVMInitializeX86TargetInfo")
 extern "C" fn llvm_init_x86_target_info()
-
 @link("LLVM")
 @link_name("LLVMInitializeX86Target")
 extern "C" fn llvm_init_x86_target()
-
 @link("LLVM")
 @link_name("LLVMInitializeX86TargetMC")
 extern "C" fn llvm_init_x86_target_mc()
-
 @link("LLVM")
 @link_name("LLVMInitializeX86AsmPrinter")
 extern "C" fn llvm_init_x86_asm_printer()
-
 @link("LLVM")
 @link_name("LLVMInitializeX86AsmParser")
 extern "C" fn llvm_init_x86_asm_parser()
-
 @link("LLVM")
 @link_name("LLVMContextCreate")
 extern "C" fn llvm_context_create() -> MutPtr<u8>
-
 @link("LLVM")
 @link_name("LLVMContextDispose")
 extern "C" fn llvm_context_dispose(ctx: MutPtr<u8>)
-
 @link("LLVM")
 @link_name("LLVMCreateMemoryBufferWithMemoryRangeCopy")
 extern "C" fn llvm_create_mem_buf(data: Ptr<u8>, len: u64, name: Ptr<u8>) -> MutPtr<u8>
-
 @link("LLVM")
 @link_name("LLVMGetBufferStart")
 extern "C" fn llvm_get_buf_start(mb: MutPtr<u8>) -> Ptr<u8>
-
 @link("LLVM")
 @link_name("LLVMGetBufferSize")
 extern "C" fn llvm_get_buf_size(mb: MutPtr<u8>) -> u64
-
 @link("LLVM")
 @link_name("LLVMDisposeMemoryBuffer")
 extern "C" fn llvm_dispose_mem_buf(mb: MutPtr<u8>)
-
 @link("LLVM")
 @link_name("LLVMTargetMachineEmitToMemoryBuffer")
 extern "C" fn llvm_emit_to_mem_buf(
@@ -74,23 +56,18 @@ extern "C" fn llvm_emit_to_mem_buf(
     out_err: MutPtr<MutPtr<u8> >,
     out_mb: MutPtr<MutPtr<u8> >,
 ) -> i32
-
 @link("LLVM")
 @link_name("LLVMOrcCreateLLJIT")
 extern "C" fn llvm_orc_create_lljit(out_jit: MutPtr<MutPtr<u8> >, builder: MutPtr<u8>) -> MutPtr<u8>
-
 @link("LLVM")
 @link_name("LLVMOrcDisposeLLJIT")
 extern "C" fn llvm_orc_dispose_lljit(jit: MutPtr<u8>) -> MutPtr<u8>
-
 @link("LLVM")
 @link_name("LLVMOrcLLJITGetMainJITDylib")
 extern "C" fn llvm_orc_get_main_jd(jit: MutPtr<u8>) -> MutPtr<u8>
-
 @link("LLVM")
 @link_name("LLVMOrcLLJITGetGlobalPrefix")
 extern "C" fn llvm_orc_get_global_prefix(jit: MutPtr<u8>) -> u8
-
 @link("LLVM")
 @link_name("LLVMOrcCreateDynamicLibrarySearchGeneratorForProcess")
 extern "C" fn llvm_orc_create_dlsym_gen(
@@ -99,26 +76,20 @@ extern "C" fn llvm_orc_create_dlsym_gen(
     filter: Ptr<u8>,
     filter_ctx: Ptr<u8>,
 ) -> MutPtr<u8>
-
 @link("LLVM")
 @link_name("LLVMOrcJITDylibAddGenerator")
 extern "C" fn llvm_orc_jd_add_gen(jd: MutPtr<u8>, gen: MutPtr<u8>)
-
 @link("LLVM")
 @link_name("LLVMOrcLLJITAddObjectFile")
 extern "C" fn llvm_orc_add_obj(jit: MutPtr<u8>, jd: MutPtr<u8>, mb: MutPtr<u8>) -> MutPtr<u8>
-
 @link("LLVM")
 @link_name("LLVMOrcLLJITLookup")
 extern "C" fn llvm_orc_lookup(jit: MutPtr<u8>, out_addr: MutPtr<u64>, name: Ptr<u8>) -> MutPtr<u8>
-
 @link("LLVM")
 @link_name("LLVMConsumeError")
 extern "C" fn llvm_consume_error(err: MutPtr<u8>)
-
 @link_name("__zl_jit_call_main")
 extern "C" fn __zl_jit_call_main(addr: i64, argc: i32, argv: Ptr<Ptr<u8> >, envp: Ptr<Ptr<u8> >) -> i32
-
 @link("LLVM")
 @link_name("LLVMParseIRInContext")
 extern "C" fn llvm_parse_ir_in_context(
@@ -127,27 +98,21 @@ extern "C" fn llvm_parse_ir_in_context(
     out_mod: MutPtr<MutPtr<u8> >,
     out_err: MutPtr<MutPtr<u8> >,
 ) -> i32
-
 @link("LLVM")
 @link_name("LLVMDisposeModule")
 extern "C" fn llvm_dispose_module(m: MutPtr<u8>)
-
 @link("LLVM")
 @link_name("LLVMDisposeMessage")
 extern "C" fn llvm_dispose_message(msg: MutPtr<u8>)
-
 @link("LLVM")
 @link_name("LLVMGetDefaultTargetTriple")
 extern "C" fn llvm_get_default_triple() -> MutPtr<u8>
-
 @link("LLVM")
 @link_name("LLVMGetHostCPUName")
 extern "C" fn llvm_get_host_cpu_name() -> MutPtr<u8>
-
 @link("LLVM")
 @link_name("LLVMGetHostCPUFeatures")
 extern "C" fn llvm_get_host_cpu_features() -> MutPtr<u8>
-
 @link("LLVM")
 @link_name("LLVMGetTargetFromTriple")
 extern "C" fn llvm_get_target_from_triple(
@@ -155,7 +120,6 @@ extern "C" fn llvm_get_target_from_triple(
     out_t: MutPtr<MutPtr<u8> >,
     out_err: MutPtr<MutPtr<u8> >,
 ) -> i32
-
 @link("LLVM")
 @link_name("LLVMCreateTargetMachine")
 extern "C" fn llvm_create_target_machine(
@@ -167,19 +131,15 @@ extern "C" fn llvm_create_target_machine(
     reloc: u32,
     model: u32,
 ) -> MutPtr<u8>
-
 @link("LLVM")
 @link_name("LLVMDisposeTargetMachine")
 extern "C" fn llvm_dispose_target_machine(tm: MutPtr<u8>)
-
 @link("LLVM")
 @link_name("LLVMCreatePassBuilderOptions")
 extern "C" fn llvm_create_pass_builder_options() -> MutPtr<u8>
-
 @link("LLVM")
 @link_name("LLVMDisposePassBuilderOptions")
 extern "C" fn llvm_dispose_pass_builder_options(opts: MutPtr<u8>)
-
 @link("LLVM")
 @link_name("LLVMRunPasses")
 extern "C" fn llvm_run_passes(
@@ -188,15 +148,12 @@ extern "C" fn llvm_run_passes(
     tm: MutPtr<u8>,
     opts: MutPtr<u8>,
 ) -> MutPtr<u8>
-
 @link("LLVM")
 @link_name("LLVMGetErrorMessage")
 extern "C" fn llvm_get_error_message(err: MutPtr<u8>) -> MutPtr<u8>
-
 @link("LLVM")
 @link_name("LLVMDisposeErrorMessage")
 extern "C" fn llvm_dispose_error_message(msg: MutPtr<u8>)
-
 @link("LLVM")
 @link_name("LLVMTargetMachineEmitToFile")
 extern "C" fn llvm_emit_to_file(
@@ -206,11 +163,9 @@ extern "C" fn llvm_emit_to_file(
     codegen: u32,
     out_err: MutPtr<MutPtr<u8> >,
 ) -> i32
-
 @link("LLVM")
 @link_name("LLVMSetTarget")
 extern "C" fn llvm_set_target(m: MutPtr<u8>, triple: Ptr<u8>)
-
 fn try_llvm_cand(cand: Ptr<u8>, mut out: RtByteBuf) -> bool with ffi {
     if cand.is_null() { return false }
     if rt.file_exists(cand) {
@@ -221,7 +176,6 @@ fn try_llvm_cand(cand: Ptr<u8>, mut out: RtByteBuf) -> bool with ffi {
     }
     false
 }
-
 fn resolve_llvm_lib_path(mut out: RtByteBuf) -> bool with ffi {
     let env_p = rt.getenv_cstr("LLVM_DYLIB".as_ptr())
     if !env_p.is_null() && rt.cstr_len(env_p) > 0 && try_llvm_cand(env_p, mut out) {
@@ -250,7 +204,6 @@ fn resolve_llvm_lib_path(mut out: RtByteBuf) -> bool with ffi {
     if try_llvm_cand("/usr/lib64/libLLVM.so".as_ptr(), mut out) { return true }
     false
 }
-
 fn print_err_msg(prefix: Ptr<u8>, msg: MutPtr<u8>) with ffi {
     var b = rt.buf_new(128)
     rt.buf_push_cstr(mut b, prefix)
@@ -261,7 +214,6 @@ fn print_err_msg(prefix: Ptr<u8>, msg: MutPtr<u8>) with ffi {
     rt.write_stderr(b.data.as_const(), b.len)
     rt.buf_free(mut b)
 }
-
 fn init_aarch64_once() with ffi {
     llvm_init_aarch64_target_info()
     llvm_init_aarch64_target()
@@ -274,7 +226,6 @@ fn init_aarch64_once() with ffi {
     llvm_init_x86_asm_printer()
     llvm_init_x86_asm_parser()
 }
-
 fn compile_ir_to_obj(
     ir_ptr: Ptr<u8>,
     ir_len: i64,
@@ -285,7 +236,6 @@ fn compile_ir_to_obj(
     init_aarch64_once()
     compile_ir_to_obj_worker(ir_ptr, ir_len, obj_path, pass_pipeline, cg_level)
 }
-
 fn compile_ir_to_obj_worker(
     ir_ptr: Ptr<u8>,
     ir_len: i64,
@@ -300,10 +250,8 @@ fn compile_ir_to_obj_worker(
     pp_mod.write(0, MutPtr<u8>::null())
     pp_tgt.write(0, MutPtr<u8>::null())
     pp_err.write(0, MutPtr<u8>::null())
-
     let ctx = llvm_context_create()
     let mem_buf = llvm_create_mem_buf(ir_ptr, ir_len as u64, "zelo_module".as_ptr())
-
     let prc = llvm_parse_ir_in_context(ctx, mem_buf, pp_mod, pp_err)
     if prc != (0 as i32) {
         let em = pp_err.read(0)
@@ -314,12 +262,10 @@ fn compile_ir_to_obj_worker(
         return 1
     }
     let module = pp_mod.read(0)
-
     let triple = llvm_get_default_triple()
     let cpu = llvm_get_host_cpu_name()
     let feat = llvm_get_host_cpu_features()
     llvm_set_target(module, triple.as_const())
-
     pp_err.write(0, MutPtr<u8>::null())
     let trc = llvm_get_target_from_triple(triple.as_const(), pp_tgt, pp_err)
     if trc != (0 as i32) {
@@ -335,7 +281,6 @@ fn compile_ir_to_obj_worker(
         return 1
     }
     let target = pp_tgt.read(0)
-
     let tm = llvm_create_target_machine(
         target,
         triple.as_const(),
@@ -345,7 +290,6 @@ fn compile_ir_to_obj_worker(
         2 as u32,
         0 as u32,
     )
-
     if rt.cstr_len(pass_pipeline) > 0 {
         let pb_opts = llvm_create_pass_builder_options()
         let pass_err = llvm_run_passes(module, pass_pipeline, tm, pb_opts)
@@ -364,17 +308,14 @@ fn compile_ir_to_obj_worker(
             return 1
         }
     }
-
     pp_err.write(0, MutPtr<u8>::null())
     let erc = llvm_emit_to_file(tm, module, obj_path, 1 as u32, pp_err)
-
     llvm_dispose_target_machine(tm)
     llvm_dispose_message(triple)
     llvm_dispose_message(cpu)
     llvm_dispose_message(feat)
     llvm_dispose_module(module)
     llvm_context_dispose(ctx)
-
     if erc != (0 as i32) {
         let em = pp_err.read(0)
         print_err_msg("zeloc: LLVMTargetMachineEmitToFile failed: ".as_ptr(), em)
@@ -385,7 +326,6 @@ fn compile_ir_to_obj_worker(
     rt.buf_free(mut slots)
     0
 }
-
 fn compile_ir_to_buf_for_triple(
     ir_ptr: Ptr<u8>,
     ir_len: i64,
@@ -395,7 +335,6 @@ fn compile_ir_to_buf_for_triple(
     mut out_obj: RtByteBuf,
 ) -> i64 with ffi {
     init_aarch64_once()
-
     var slots = rt.buf_new(64)
     let pp_mod = MutPtr<MutPtr<u8> >::cast(slots.data)
     let pp_tgt = MutPtr<MutPtr<u8> >::cast(slots.data.offset(8))
@@ -405,10 +344,8 @@ fn compile_ir_to_buf_for_triple(
     pp_tgt.write(0, MutPtr<u8>::null())
     pp_err.write(0, MutPtr<u8>::null())
     pp_mb.write(0, MutPtr<u8>::null())
-
     let ctx = llvm_context_create()
     let mem_buf = llvm_create_mem_buf(ir_ptr, ir_len as u64, "zelo_module".as_ptr())
-
     let prc = llvm_parse_ir_in_context(ctx, mem_buf, pp_mod, pp_err)
     if prc != (0 as i32) {
         let em = pp_err.read(0)
@@ -419,7 +356,6 @@ fn compile_ir_to_buf_for_triple(
         return 1
     }
     let module = pp_mod.read(0)
-
     let use_explicit = !explicit_triple.is_null() && rt.cstr_len(explicit_triple) > 0
     let triple_own = if use_explicit { MutPtr<u8>::null() } else { llvm_get_default_triple() }
     let cpu_own = if use_explicit { MutPtr<u8>::null() } else { llvm_get_host_cpu_name() }
@@ -428,7 +364,6 @@ fn compile_ir_to_buf_for_triple(
     let cpu_p = if use_explicit { "generic".as_ptr() } else { cpu_own.as_const() }
     let feat_p = if use_explicit { "".as_ptr() } else { feat_own.as_const() }
     llvm_set_target(module, triple_p)
-
     pp_err.write(0, MutPtr<u8>::null())
     let trc = llvm_get_target_from_triple(triple_p, pp_tgt, pp_err)
     if trc != (0 as i32) {
@@ -444,7 +379,6 @@ fn compile_ir_to_buf_for_triple(
         return 1
     }
     let target = pp_tgt.read(0)
-
     let tm = llvm_create_target_machine(
         target,
         triple_p,
@@ -454,7 +388,6 @@ fn compile_ir_to_buf_for_triple(
         2 as u32,
         0 as u32,
     )
-
     if rt.cstr_len(pass_pipeline) > 0 {
         let pb_opts = llvm_create_pass_builder_options()
         let pass_err = llvm_run_passes(module, pass_pipeline, tm, pb_opts)
@@ -473,7 +406,6 @@ fn compile_ir_to_buf_for_triple(
             return 1
         }
     }
-
     pp_err.write(0, MutPtr<u8>::null())
     let erc = llvm_emit_to_mem_buf(tm, module, 1 as u32, pp_err, pp_mb)
     if erc != (0 as i32) {
@@ -489,7 +421,6 @@ fn compile_ir_to_buf_for_triple(
         rt.buf_free(mut slots)
         return 1
     }
-
     let obj_mb = pp_mb.read(0)
     let op = llvm_get_buf_start(obj_mb)
     let osz = llvm_get_buf_size(obj_mb) as i64
@@ -500,7 +431,6 @@ fn compile_ir_to_buf_for_triple(
         i = i + 1
     }
     out_obj.len = out_obj.len + osz
-
     llvm_dispose_mem_buf(obj_mb)
     llvm_dispose_target_machine(tm)
     if !triple_own.is_null() { llvm_dispose_message(triple_own) }
@@ -511,7 +441,6 @@ fn compile_ir_to_buf_for_triple(
     rt.buf_free(mut slots)
     0
 }
-
 fn compile_ir_to_buf(
     ir_ptr: Ptr<u8>,
     ir_len: i64,
@@ -521,7 +450,6 @@ fn compile_ir_to_buf(
 ) -> i64 with ffi {
     compile_ir_to_buf_for_triple(ir_ptr, ir_len, Ptr<u8>::null(), pass_pipeline, cg_level, mut out_obj)
 }
-
 fn compile_slices_parallel(
     ir_ptrs: RtI64Buf,
     ir_lens: RtI64Buf,
@@ -546,14 +474,12 @@ fn compile_slices_parallel(
         rt.buf_free(mut ob)
         return rc
     }
-
     var errs = rt.ibuf_new(n_jobs)
     var z: i64 = 0
     while z < n_jobs {
         rt.ibuf_push(mut errs, 0)
         z = z + 1
     }
-
     let total_ticks = n_jobs * 2048
     par for tick in 0..total_ticks {
         if (tick & 2047) == 0 {
@@ -572,7 +498,6 @@ fn compile_slices_parallel(
             }
         }
     }
-
     var fail: i64 = 0
     var i: i64 = 0
     while i < n_jobs {
@@ -584,7 +509,6 @@ fn compile_slices_parallel(
     rt.ibuf_free(mut errs)
     fail
 }
-
 fn dlopen_link_lib_cstr(lib_ptr: Ptr<u8>, lib_len: i64) with ffi {
     if lib_len <= 0 { return }
     let first = (lib_ptr.read(0) as i64) & 255
@@ -636,7 +560,6 @@ fn dlopen_link_lib_cstr(lib_ptr: Ptr<u8>, lib_len: i64) with ffi {
     let _ = rt.dlopen_global(dp.data.as_const())
     rt.buf_free(mut dp)
 }
-
 fn jit_exec_objs(
     obj_ptrs: RtI64Buf,
     obj_lens: RtI64Buf,
@@ -644,7 +567,6 @@ fn jit_exec_objs(
     sub_argv: Ptr<Ptr<u8> >,
 ) -> i64 with ffi {
     init_aarch64_once()
-
     var slots = rt.buf_new(64)
     let pp_jit = MutPtr<MutPtr<u8> >::cast(slots.data)
     let pp_gen = MutPtr<MutPtr<u8> >::cast(slots.data.offset(8))
@@ -652,7 +574,6 @@ fn jit_exec_objs(
     pp_jit.write(0, MutPtr<u8>::null())
     pp_gen.write(0, MutPtr<u8>::null())
     p_addr.write(0, 0 as u64)
-
     let err1 = llvm_orc_create_lljit(pp_jit, MutPtr<u8>::null())
     if !err1.is_null() {
         let em = llvm_get_error_message(err1)
@@ -664,7 +585,6 @@ fn jit_exec_objs(
     let jit = pp_jit.read(0)
     let jd = llvm_orc_get_main_jd(jit)
     let prefix = llvm_orc_get_global_prefix(jit)
-
     let err2 = llvm_orc_create_dlsym_gen(pp_gen, prefix, Ptr<u8>::null(), Ptr<u8>::null())
     if !err2.is_null() {
         let em = llvm_get_error_message(err2)
@@ -676,7 +596,6 @@ fn jit_exec_objs(
         return 1
     }
     llvm_orc_jd_add_gen(jd, pp_gen.read(0))
-
     var oi: i64 = 0
     while oi < obj_ptrs.len {
         let op = Ptr<u8>::from_addr(rt.ibuf_get(obj_ptrs, oi) as u64)
@@ -694,7 +613,6 @@ fn jit_exec_objs(
         }
         oi = oi + 1
     }
-
     let err4 = llvm_orc_lookup(jit, p_addr, "main".as_ptr())
     if !err4.is_null() {
         let em = llvm_get_error_message(err4)
@@ -712,7 +630,6 @@ fn jit_exec_objs(
     rt.buf_free(mut slots)
     rc
 }
-
 fn jit_exec_obj(
     obj_ptr: Ptr<u8>,
     obj_len: i64,

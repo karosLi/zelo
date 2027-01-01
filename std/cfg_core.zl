@@ -1,18 +1,13 @@
-
 @trusted_rt
 fn __cfg_u8(rp: Ptr<u8>, p: i64) -> i64 { (rp.read(p) as i64) & 255 }
-
 @trusted_rt
 fn __cfg_is_hws(b: i64) -> bool { b == 32 || b == 9 }
-
 @trusted_rt
 fn __cfg_is_digit(b: i64) -> bool { b >= 48 && b <= 57 }
-
 @trusted_rt
 fn __cfg_bad_ctrl(b: i64) -> bool {
     (b < 32 && b != 9 && b != 10 && b != 13) || b == 127
 }
-
 @trusted_rt
 fn __cfg_hex(b: i64) -> i64 {
     if b >= 48 && b <= 57 { return b - 48 }
@@ -20,7 +15,6 @@ fn __cfg_hex(b: i64) -> i64 {
     if lo >= 97 && lo <= 102 { return lo - 87 }
     -1
 }
-
 @trusted_rt
 fn __cfg_skip_hws(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
     var p = p0
@@ -30,7 +24,6 @@ fn __cfg_skip_hws(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
     }
     p
 }
-
 @trusted_rt
 fn __cfg_fnv_bytes(rp: Ptr<u8>, off: i64, len: i64) -> i64 {
     var h: i64 = 0xcbf29ce484222325
@@ -41,14 +34,12 @@ fn __cfg_fnv_bytes(rp: Ptr<u8>, off: i64, len: i64) -> i64 {
     }
     h
 }
-
 @trusted_rt
 fn __cfg_bytes_eq(rp: Ptr<u8>, o1: i64, l1: i64, o2: i64, l2: i64) -> bool {
     if l1 != l2 { return false }
     if l1 == 0 { return true }
     __zl_c_memcmp(rp.offset(o1), rp.offset(o2), l1 as u64) == (0 as i32)
 }
-
 @trusted_rt
 fn __cfg_bytes_eq_str(rp: Ptr<u8>, off: i64, len: i64, s: str) -> bool {
     let sn = str_len(s)
@@ -56,7 +47,6 @@ fn __cfg_bytes_eq_str(rp: Ptr<u8>, off: i64, len: i64, s: str) -> bool {
     if len == 0 { return true }
     __zl_c_memcmp(rp.offset(off), s.as_ptr(), len as u64) == (0 as i32)
 }
-
 @trusted_rt
 fn __cfg_push_utf8(mut buf: Vec<u8>, cp: i64) {
     if cp < 0x80 {
@@ -75,14 +65,12 @@ fn __cfg_push_utf8(mut buf: Vec<u8>, cp: i64) {
         buf.push((0x80 | (cp & 0x3F)) as u8)
     }
 }
-
 @trusted_rt
 fn __cfg_str_from_slice(rp: Ptr<u8>, off: i64, len: i64) -> str {
     let out = __zl_str_alloc_with_len(len)
     if len > 0 { let _ = __zl_c_memcpy(out, rp.offset(off), len as u64) }
     out
 }
-
 @trusted_rt
 fn __cfg_f64_to_bits(v: f64) -> i64 {
     let tmp = __zl_c_malloc(8 as u64)
@@ -91,7 +79,6 @@ fn __cfg_f64_to_bits(v: f64) -> i64 {
     __zl_c_free(tmp)
     b
 }
-
 @trusted_rt
 fn __cfg_bits_to_f64(b: i64) -> f64 {
     let tmp = __zl_c_malloc(8 as u64)
@@ -100,7 +87,6 @@ fn __cfg_bits_to_f64(b: i64) -> f64 {
     __zl_c_free(tmp)
     v
 }
-
 @trusted_rt
 fn __cfg_parse_f64_bytes(rp: Ptr<u8>, off: i64, len: i64, strip_underscore: bool) -> f64 {
     if len <= 0 { return 0.0 }
@@ -122,7 +108,6 @@ fn __cfg_parse_f64_bytes(rp: Ptr<u8>, off: i64, len: i64, strip_underscore: bool
     __zl_c_free(tmp)
     v
 }
-
 @trusted_rt
 fn __cfg_ht_key(parent: i64, kp: Ptr<u8>, klen: i64) -> i64 {
     var h: i64 = (0xcbf29ce484222325 ^ (parent * 0x9e3779b97f4a7c15)) * 0x100000001b3
@@ -133,7 +118,6 @@ fn __cfg_ht_key(parent: i64, kp: Ptr<u8>, klen: i64) -> i64 {
     }
     h
 }
-
 @trusted_rt
 fn __cfg_fast_dq_arr_64(rp: Ptr<u8>, vp: i64, le: i64, blk_start: i64, quote_mask: i64) -> i64 {
     var qm = (quote_mask >> (vp - blk_start)) & ((1 << (le - vp)) - 1)
@@ -168,8 +152,6 @@ fn __cfg_fast_dq_arr_64(rp: Ptr<u8>, vp: i64, le: i64, blk_start: i64, quote_mas
     }
     -1
 }
-
-
 struct CfgDom {
     rp: Ptr<u8>,
     n: i64,
@@ -192,7 +174,6 @@ struct CfgDom {
     anc_node: Vec<i64>,
     valid: i64,
 }
-
 @trusted_rt
 fn __cfg_dom_add(
     mut d: CfgDom,
@@ -218,7 +199,6 @@ fn __cfg_dom_add(
     d.n_cnt.push(0)
     id
 }
-
 @trusted_rt
 fn __cfg_dom_new(rp: Ptr<u8>, n: i64, add_root_table: bool) -> CfgDom {
     var d = CfgDom {
@@ -250,24 +230,20 @@ fn __cfg_dom_new(rp: Ptr<u8>, n: i64, add_root_table: bool) -> CfgDom {
     }
     d
 }
-
 @trusted_rt
 fn __cfg_dom_key_ptr(d: CfgDom, nid: i64) -> Ptr<u8> {
     if d.n_kin_ar[nid] != 0 { d.arena.as_ptr().offset(d.n_koff[nid]) } else { d.rp.offset(d.n_koff[nid]) }
 }
-
 @trusted_rt
 fn __cfg_dom_str_ptr(d: CfgDom, nid: i64) -> Ptr<u8> {
     if d.n_in_ar[nid] != 0 { d.arena.as_ptr().offset(d.n_val[nid]) } else { d.rp.offset(d.n_val[nid]) }
 }
-
 @trusted_rt
 fn __cfg_dom_key_eq_ptr(d: CfgDom, nid: i64, kp: Ptr<u8>, klen: i64) -> bool {
     if d.n_klen[nid] != klen { return false }
     if klen == 0 { return true }
     __zl_c_memcmp(__cfg_dom_key_ptr(d, nid), kp, klen as u64) == (0 as i32)
 }
-
 @trusted_rt
 fn __cfg_dom_ht_grow(mut d: CfgDom) {
     let old_cap = d.ht_parent.len()
@@ -292,7 +268,6 @@ fn __cfg_dom_ht_grow(mut d: CfgDom) {
     d.ht_parent = np
     d.ht_child = nc
 }
-
 @trusted_rt
 fn __cfg_dom_ht_put(mut d: CfgDom, parent: i64, child: i64) {
     if (d.ht_used + 1) * 2 >= d.ht_parent.len() { __cfg_dom_ht_grow(mut d) }
@@ -303,7 +278,6 @@ fn __cfg_dom_ht_put(mut d: CfgDom, parent: i64, child: i64) {
     d.ht_child[slot] = child
     d.ht_used = d.ht_used + 1
 }
-
 @trusted_rt
 fn __cfg_dom_find_child(d: CfgDom, parent: i64, kp: Ptr<u8>, klen: i64) -> i64 {
     if parent < 0 || parent >= d.n_kind.len() || d.n_cnt[parent] <= 0 { return -1 }
@@ -321,7 +295,6 @@ fn __cfg_dom_find_child(d: CfgDom, parent: i64, kp: Ptr<u8>, klen: i64) -> i64 {
     }
     best
 }
-
 @trusted_rt
 fn __cfg_dom_attach(mut d: CfgDom, parent: i64, child: i64) {
     let first = d.n_val[parent]
@@ -331,7 +304,6 @@ fn __cfg_dom_attach(mut d: CfgDom, parent: i64, child: i64) {
     d.n_cnt[parent] = d.n_cnt[parent] + 1
     if d.n_kind[parent] == 8 { __cfg_dom_ht_put(mut d, parent, child) }
 }
-
 @trusted_rt
 fn __cfg_dom_resolve_path(d: CfgDom, path: str) -> i64 {
     if d.n_kind.len() == 0 { return -1 }
@@ -367,7 +339,6 @@ fn __cfg_dom_resolve_path(d: CfgDom, path: str) -> i64 {
     }
     cur
 }
-
 @trusted_rt
 fn __cfg_json_esc_push(mut out: Vec<u8>, p: Ptr<u8>, len: i64) {
     out.push(34 as u8)
@@ -388,7 +359,6 @@ fn __cfg_json_esc_push(mut out: Vec<u8>, p: Ptr<u8>, len: i64) {
     }
     out.push(34 as u8)
 }
-
 @trusted_rt
 fn __cfg_push_raw_str(mut out: Vec<u8>, s: str) {
     let n = str_len(s)
@@ -396,21 +366,18 @@ fn __cfg_push_raw_str(mut out: Vec<u8>, s: str) {
     var i: i64 = 0
     while i < n { out.push(p.read(i)); i = i + 1 }
 }
-
 @trusted_rt
 fn __cfg_b_push_i64(mut buf: Vec<u8>, val: i64) {
     let s = __zl_fmt_i64(val)
     __cfg_push_raw_str(mut buf, s.as_const())
     __zl_c_free(s.offset(-16))
 }
-
 @trusted_rt
 fn __cfg_b_push_f64(mut buf: Vec<u8>, val: f64) {
     let s = __zl_fmt_f64(val)
     __cfg_push_raw_str(mut buf, s.as_const())
     __zl_c_free(s.offset(-16))
 }
-
 @trusted_rt
 fn __cfg_dom_emit_json(d: CfgDom, nid: i64, mut out: Vec<u8>) {
     let k = d.n_kind[nid]
@@ -451,7 +418,6 @@ fn __cfg_dom_emit_json(d: CfgDom, nid: i64, mut out: Vec<u8>) {
         out.push(125 as u8)
     }
 }
-
 @trusted_rt
 fn __cfg_dom_child_at(d: CfgDom, parent: i64, idx: i64) -> i64 {
     if idx < 0 || parent < 0 || parent >= d.n_kind.len() { return -1 }
@@ -460,24 +426,20 @@ fn __cfg_dom_child_at(d: CfgDom, parent: i64, idx: i64) -> i64 {
     while c >= 0 && i < idx { c = d.n_next[c]; i = i + 1 }
     c
 }
-
 @trusted_rt
 fn __cfg_dom_get_i64(d: CfgDom, id: i64, def: i64) -> i64 {
     if id >= 0 && d.n_kind[id] == 2 { d.n_val[id] } else { def }
 }
-
 @trusted_rt
 fn __cfg_dom_get_bool(d: CfgDom, id: i64, def: bool) -> bool {
     if id >= 0 && d.n_kind[id] == 1 { d.n_val[id] != 0 } else { def }
 }
-
 @trusted_rt
 fn __cfg_dom_get_f64(d: CfgDom, id: i64, def: f64) -> f64 {
     if id >= 0 && d.n_kind[id] == 3 { return __cfg_bits_to_f64(d.n_val[id]) }
     if id >= 0 && d.n_kind[id] == 2 { return d.n_val[id] as f64 }
     def
 }
-
 @trusted_rt
 fn __cfg_dom_get_str(d: CfgDom, id: i64) -> str {
     if id >= 0 && (d.n_kind[id] == 4 || d.n_kind[id] == 6) {

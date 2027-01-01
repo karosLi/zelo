@@ -1,13 +1,10 @@
 use std.rt as rt
-
-
 fn tok_eof() -> i64 { 0 }
 fn tok_ident() -> i64 { 1 }
 fn tok_int() -> i64 { 2 }
 fn tok_float() -> i64 { 3 }
 fn tok_str() -> i64 { 4 }
 fn tok_fstr() -> i64 { 5 }
-
 fn tok_kw_fn() -> i64 { 10 }
 fn tok_kw_let() -> i64 { 11 }
 fn tok_kw_var() -> i64 { 12 }
@@ -48,7 +45,6 @@ fn tok_kw_ensures() -> i64 { 46 }
 fn tok_kw_as() -> i64 { 47 }
 fn tok_kw_pub() -> i64 { 48 }
 fn tok_kw_extern() -> i64 { 49 }
-
 fn tok_arrow() -> i64 { 100 }
 fn tok_fat_arrow() -> i64 { 101 }
 fn tok_colon_colon() -> i64 { 102 }
@@ -66,7 +62,6 @@ fn tok_plus_eq() -> i64 { 113 }
 fn tok_minus_eq() -> i64 { 114 }
 fn tok_star_eq() -> i64 { 115 }
 fn tok_slash_eq() -> i64 { 116 }
-
 fn tok_at() -> i64 { 200 }
 fn tok_question() -> i64 { 201 }
 fn tok_lparen() -> i64 { 202 }
@@ -93,30 +88,24 @@ fn tok_pipe() -> i64 { 222 }
 fn tok_caret() -> i64 { 223 }
 fn tok_tilde() -> i64 { 224 }
 fn tok_unknown() -> i64 { 255 }
-
 fn is_digit(b: i64) -> bool {
     b >= 48 && b <= 57
 }
-
 fn is_hex_digit(b: i64) -> bool {
     (b >= 48 && b <= 57) || (b >= 97 && b <= 102) || (b >= 65 && b <= 70)
 }
-
 fn hex_val(b: i64) -> i64 {
     if b >= 48 && b <= 57 { return b - 48 }
     if b >= 97 && b <= 102 { return b - 87 }
     if b >= 65 && b <= 70 { return b - 55 }
     0
 }
-
 fn is_alpha(b: i64) -> bool {
     (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || b == 95
 }
-
 fn is_alnum(b: i64) -> bool {
     is_alpha(b) || is_digit(b)
 }
-
 fn span_eq_cstr(src: RtByteBuf, start: i64, len: i64, lit: Ptr<u8>) -> bool with ffi {
     let llen = rt.cstr_len(lit)
     if len != llen {
@@ -133,7 +122,6 @@ fn span_eq_cstr(src: RtByteBuf, start: i64, len: i64, lit: Ptr<u8>) -> bool with
     }
     true
 }
-
 fn classify_word(src: RtByteBuf, start: i64, len: i64) -> i64 with ffi {
     if len == 2 {
         if span_eq_cstr(src, start, len, "fn".as_ptr()) { return tok_kw_fn() }
@@ -198,7 +186,6 @@ fn classify_word(src: RtByteBuf, start: i64, len: i64) -> i64 with ffi {
     }
     tok_ident()
 }
-
 fn push_tok(
     mut kinds: RtI64Buf,
     mut starts: RtI64Buf,
@@ -214,7 +201,6 @@ fn push_tok(
     rt.ibuf_push(mut lens, len)
     rt.ibuf_push(mut lines, line)
 }
-
 fn lex_all(
     src: RtByteBuf,
     mut kinds: RtI64Buf,
@@ -225,7 +211,6 @@ fn lex_all(
     let n = src.len
     var i: i64 = 0
     var line: i64 = 1
-
     while i < n {
         let b = (rt.buf_get_u8(src, i) as i64) & 255
         if b == 32 || b == 9 || b == 13 {
@@ -246,7 +231,6 @@ fn lex_all(
         }
         let start = i
         let start_line = line
-
         if b == 102 && i + 1 < n && ((rt.buf_get_u8(src, i + 1) as i64) & 255) == 34 {
             i = i + 2
             while i < n {
@@ -267,7 +251,6 @@ fn lex_all(
             push_tok(mut kinds, mut starts, mut lens, mut lines, tok_fstr(), start, i - start, start_line)
             continue
         }
-
         if b == 34 {
             i = i + 1
             while i < n {
@@ -288,7 +271,6 @@ fn lex_all(
             push_tok(mut kinds, mut starts, mut lens, mut lines, tok_str(), start, i - start, start_line)
             continue
         }
-
         if is_digit(b) {
             if b == 48 && i + 1 < n {
                 let nxt = (rt.buf_get_u8(src, i + 1) as i64) & 255
@@ -346,7 +328,6 @@ fn lex_all(
             push_tok(mut kinds, mut starts, mut lens, mut lines, kind, start, i - start, start_line)
             continue
         }
-
         if is_alpha(b) {
             i = i + 1
             while i < n {
@@ -358,10 +339,8 @@ fn lex_all(
             push_tok(mut kinds, mut starts, mut lens, mut lines, kind, start, wlen, start_line)
             continue
         }
-
         let next = if i + 1 < n { (rt.buf_get_u8(src, i + 1) as i64) & 255 } else { 0 }
         let next2 = if i + 2 < n { (rt.buf_get_u8(src, i + 2) as i64) & 255 } else { 0 }
-
         if b == 46 && next == 46 && next2 == 61 {
             push_tok(mut kinds, mut starts, mut lens, mut lines, tok_dot_dot_eq(), start, 3, start_line); i = i + 3; continue
         }
@@ -381,7 +360,6 @@ fn lex_all(
         if b == 45 && next == 61 { push_tok(mut kinds, mut starts, mut lens, mut lines, tok_minus_eq(), start, 2, start_line); i = i + 2; continue }
         if b == 42 && next == 61 { push_tok(mut kinds, mut starts, mut lens, mut lines, tok_star_eq(), start, 2, start_line); i = i + 2; continue }
         if b == 47 && next == 61 { push_tok(mut kinds, mut starts, mut lens, mut lines, tok_slash_eq(), start, 2, start_line); i = i + 2; continue }
-
         if b == 64 { push_tok(mut kinds, mut starts, mut lens, mut lines, tok_at(), start, 1, start_line); i = i + 1; continue }
         if b == 63 { push_tok(mut kinds, mut starts, mut lens, mut lines, tok_question(), start, 1, start_line); i = i + 1; continue }
         if b == 40 { push_tok(mut kinds, mut starts, mut lens, mut lines, tok_lparen(), start, 1, start_line); i = i + 1; continue }
@@ -407,15 +385,12 @@ fn lex_all(
         if b == 124 { push_tok(mut kinds, mut starts, mut lens, mut lines, tok_pipe(), start, 1, start_line); i = i + 1; continue }
         if b == 94 { push_tok(mut kinds, mut starts, mut lens, mut lines, tok_caret(), start, 1, start_line); i = i + 1; continue }
         if b == 126 { push_tok(mut kinds, mut starts, mut lens, mut lines, tok_tilde(), start, 1, start_line); i = i + 1; continue }
-
         push_tok(mut kinds, mut starts, mut lens, mut lines, tok_unknown(), start, 1, start_line)
         i = i + 1
     }
-
     push_tok(mut kinds, mut starts, mut lens, mut lines, tok_eof(), n, 0, line)
     line
 }
-
 fn parse_int_span(src: RtByteBuf, start: i64, len: i64) -> i64 with ffi {
     if len <= 0 { return 0 }
     if len >= 2 && ((rt.buf_get_u8(src, start) as i64) & 255) == 48 {
@@ -456,7 +431,6 @@ fn parse_int_span(src: RtByteBuf, start: i64, len: i64) -> i64 with ffi {
     }
     acc
 }
-
 struct StrPool {
     bytes: RtByteBuf,
     offs: RtI64Buf,
@@ -465,7 +439,6 @@ struct StrPool {
     buckets: RtI64Buf,
     nbuckets: i64,
 }
-
 fn str_pool_new() -> StrPool with ffi {
     let nb: i64 = 4096
     var buckets = rt.ibuf_new(nb)
@@ -485,7 +458,6 @@ fn str_pool_new() -> StrPool with ffi {
     let _ = str_intern_bytes(mut pool, "".as_ptr(), 0)
     pool
 }
-
 fn str_pool_free(mut p: StrPool) with ffi {
     rt.buf_free(mut p.bytes)
     rt.ibuf_free(mut p.offs)
@@ -493,7 +465,6 @@ fn str_pool_free(mut p: StrPool) with ffi {
     rt.ibuf_free(mut p.next)
     rt.ibuf_free(mut p.buckets)
 }
-
 fn fnv1a_bytes(ptr: Ptr<u8>, len: i64) -> i64 with ffi {
     var h: i64 = 0xcbf29ce484222325
     var i: i64 = 0
@@ -504,7 +475,6 @@ fn fnv1a_bytes(ptr: Ptr<u8>, len: i64) -> i64 with ffi {
     }
     h
 }
-
 fn bytes_eq(a: Ptr<u8>, b: Ptr<u8>, len: i64) -> bool with ffi {
     var i: i64 = 0
     while i < len {
@@ -515,7 +485,6 @@ fn bytes_eq(a: Ptr<u8>, b: Ptr<u8>, len: i64) -> bool with ffi {
     }
     true
 }
-
 fn str_intern_bytes(mut p: StrPool, ptr: Ptr<u8>, len: i64) -> i64 with ffi {
     let h = fnv1a_bytes(ptr, len)
     let bi = h & (p.nbuckets - 1)
@@ -544,19 +513,15 @@ fn str_intern_bytes(mut p: StrPool, ptr: Ptr<u8>, len: i64) -> i64 with ffi {
     rt.ibuf_set(mut p.buckets, bi, sid)
     sid
 }
-
 fn str_intern_cstr(mut p: StrPool, s: Ptr<u8>) -> i64 with ffi {
     str_intern_bytes(mut p, s, rt.cstr_len(s))
 }
-
 fn str_intern_span(mut p: StrPool, src: RtByteBuf, start: i64, len: i64) -> i64 with ffi {
     str_intern_bytes(mut p, src.data.as_const().offset(start), len)
 }
-
 fn str_intern_buf(mut p: StrPool, b: RtByteBuf) -> i64 with ffi {
     str_intern_bytes(mut p, b.data.as_const(), b.len)
 }
-
 fn str_intern_escaped_lit(mut p: StrPool, src: RtByteBuf, start: i64, len: i64) -> i64 with ffi {
     var tmp = rt.buf_new(len + 16)
     var i: i64 = start + 1
@@ -582,23 +547,19 @@ fn str_intern_escaped_lit(mut p: StrPool, src: RtByteBuf, start: i64, len: i64) 
     rt.buf_free(mut tmp)
     sid
 }
-
 fn str_ptr(p: StrPool, sid: i64) -> Ptr<u8> with ffi {
     let off = rt.ibuf_get(p.offs, sid)
     p.bytes.data.as_const().offset(off)
 }
-
 fn str_len(p: StrPool, sid: i64) -> i64 with ffi {
     rt.ibuf_get(p.lens, sid)
 }
-
 fn str_eq_cstr(p: StrPool, sid: i64, lit: Ptr<u8>) -> bool with ffi {
     let n = str_len(p, sid)
     let ln = rt.cstr_len(lit)
     if n != ln { return false }
     bytes_eq(str_ptr(p, sid), lit, n)
 }
-
 fn buf_push_sid(mut dst: RtByteBuf, p: StrPool, sid: i64) with ffi {
     let n = str_len(p, sid)
     if n <= 0 { return }

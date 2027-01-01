@@ -1,9 +1,7 @@
-
 struct SpatialHit {
     idx: i64,
     d2: i64,
 }
-
 struct SpatialGrid2D {
     grid_bits: i64,
     grid_dim: i64,
@@ -22,7 +20,6 @@ struct SpatialGrid2D {
     gy: Vec<i64>,
     gidx: Vec<u32>,
 }
-
 struct DynamicGrid2D {
     grid_bits: i64,
     grid_dim: i64,
@@ -38,33 +35,28 @@ struct DynamicGrid2D {
     ubucket: Vec<i32>,
     uxy: Vec<u32>,
 }
-
 fn std_spatial__pack_unit(x: i64, y: i64, team: i64, hp: i64) -> i64 {
     ((x + 32768) & 65535)
         | (((y + 32768) & 65535) << 16)
         | ((team & 255) << 32)
         | ((hp & 255) << 40)
 }
-
 fn __sp_clamp_bits(grid_bits: i64) -> i64 {
     if grid_bits < 3 { return 3 }
     if grid_bits > 8 { return 8 }
     grid_bits
 }
-
 fn __sp_pow2_teams(num_teams: i64) -> i64 {
     var nt: i64 = 1
     let target = if num_teams < 1 { 1 } else { num_teams }
     while nt < target { nt = nt << 1 }
     nt
 }
-
 @trusted_rt
 fn __sp_fill_i32(p: MutPtr<i32>, n: i64, val: i32) {
     var i: i64 = 0
     while i < n { p.write(i, val); i = i + 1 }
 }
-
 @trusted_rt
 fn __sp_ring_min_d(cx: i64, cy: i64, r: i64, gmax: i64, csz: i64, qux: i64, quy: i64) -> i64 {
     var mmin: i64 = 9223372036854775807
@@ -90,7 +82,6 @@ fn __sp_ring_min_d(cx: i64, cy: i64, r: i64, gmax: i64, csz: i64, qux: i64, quy:
     }
     mmin
 }
-
 fn __sp_max_r(cx: i64, cy: i64, gmax: i64) -> i64 {
     var mr = cx
     if gmax - cx > mr { mr = gmax - cx }
@@ -98,11 +89,9 @@ fn __sp_max_r(cx: i64, cy: i64, gmax: i64) -> i64 {
     if gmax - cy > mr { mr = gmax - cy }
     mr
 }
-
 fn __sp_clamp_cell(v: i64, gmax: i64) -> i64 {
     if v < 0 { 0 } else if v > gmax { gmax } else { v }
 }
-
 @trusted_rt
 fn __sp_prefix_sum_u32(cnt_p: MutPtr<u32>, off_p: MutPtr<u32>, tb: i64) -> i64 {
     var sum: i64 = 0
@@ -117,7 +106,6 @@ fn __sp_prefix_sum_u32(cnt_p: MutPtr<u32>, off_p: MutPtr<u32>, tb: i64) -> i64 {
     off_p.write(tb, sum as u32)
     sum
 }
-
 @trusted_rt
 fn __sp_scan_packed_cell(
     off_p: Ptr<u32>, ent_p: Ptr<u64>, b: i64, qx: i64, qy: i64,
@@ -143,7 +131,6 @@ fn __sp_scan_packed_cell(
     best_d2_p.write(0, best_d2)
     best_idx_p.write(0, best_idx)
 }
-
 @trusted_rt
 fn __sp_scan_soa_cell(
     off_p: Ptr<u32>, gxp: Ptr<i64>, gyp: Ptr<i64>, gip: Ptr<u32>, b: i64, qx: i64, qy: i64,
@@ -167,7 +154,6 @@ fn __sp_scan_soa_cell(
     best_d2_p.write(0, best_d2)
     best_idx_p.write(0, best_idx)
 }
-
 @trusted_rt
 fn __sp_scan_dyn_cell(
     head_p: Ptr<i32>, next_p: Ptr<i32>, uxy_p: Ptr<u32>, b: i64, qx: i64, qy: i64,
@@ -190,7 +176,6 @@ fn __sp_scan_dyn_cell(
     best_d2_p.write(0, best_d2)
     best_idx_p.write(0, best_idx)
 }
-
 fn std_spatial__grid_i16(num_teams: i64, grid_bits: i64, capacity: i64) -> SpatialGrid2D {
     let bits = __sp_clamp_bits(grid_bits)
     let nt = __sp_pow2_teams(num_teams)
@@ -206,7 +191,6 @@ fn std_spatial__grid_i16(num_teams: i64, grid_bits: i64, capacity: i64) -> Spati
         gx: Vec<i64>::new(), gy: Vec<i64>::new(), gidx: Vec<u32>::new(),
     }
 }
-
 fn std_spatial__grid_soa(num_teams: i64, grid_bits: i64, capacity: i64) -> SpatialGrid2D {
     let bits = __sp_clamp_bits(grid_bits)
     let nt = __sp_pow2_teams(num_teams)
@@ -222,7 +206,6 @@ fn std_spatial__grid_soa(num_teams: i64, grid_bits: i64, capacity: i64) -> Spati
         gx: Vec<i64>::with_capacity(cap), gy: Vec<i64>::with_capacity(cap), gidx: Vec<u32>::with_capacity(cap),
     }
 }
-
 @trusted_rt
 fn std_spatial__dynamic_grid_i16(num_teams: i64, grid_bits: i64, capacity: i64) -> DynamicGrid2D {
     let bits = __sp_clamp_bits(grid_bits)
@@ -244,7 +227,6 @@ fn std_spatial__dynamic_grid_i16(num_teams: i64, grid_bits: i64, capacity: i64) 
         head: head, next: next, prev: prev, ubucket: ubucket, uxy: Vec<u32>::zeroed(cap),
     }
 }
-
 impl SpatialGrid2D {
     @trusted_rt
     fn rebuild_packed(mut self, packed: Slice<i64>) {
@@ -258,7 +240,6 @@ impl SpatialGrid2D {
         let cnt_p = self.counts.as_mut_ptr()
         let off_p = self.offs.as_mut_ptr()
         let _ = __zl_c_memset(MutPtr<u8>::cast(cnt_p), 0 as i32, (tb * 4) as u64)
-
         var i: i64 = 0
         while i < n {
             let row = pp.read(i)
@@ -273,7 +254,6 @@ impl SpatialGrid2D {
         if self.entries.cap() < sum { self.entries = Vec<u64>::with_capacity(sum) }
         self.entries.set_len(sum)
         let ent_p = self.entries.as_mut_ptr()
-
         i = 0
         while i < n {
             let row = pp.read(i)
@@ -287,7 +267,6 @@ impl SpatialGrid2D {
             i = i + 1
         }
     }
-
     @trusted_rt
     fn query_packed(self, qx: i64, qy: i64, enemy_team: i64) -> SpatialHit {
         let bits = self.grid_bits
@@ -306,7 +285,6 @@ impl SpatialGrid2D {
         let bp = best.as_mut_ptr()
         bp.write(0, 9223372036854775807)
         bp.write(1, -1)
-
         var r: i64 = 0
         while r <= max_r {
             if r > 0 {
@@ -343,7 +321,6 @@ impl SpatialGrid2D {
         }
         SpatialHit { idx: bp.read(1), d2: bp.read(0) }
     }
-
     @trusted_rt
     fn rebuild_soa(mut self, xs: Slice<i64>, ys: Slice<i64>, teams: Slice<u8>, hps: Slice<u8>) {
         let n = xs.len()
@@ -355,7 +332,6 @@ impl SpatialGrid2D {
         let xp = xs.as_ptr(); let yp = ys.as_ptr(); let tp = teams.as_ptr(); let hp = hps.as_ptr()
         let cnt_p = self.counts.as_mut_ptr(); let off_p = self.offs.as_mut_ptr()
         let _ = __zl_c_memset(MutPtr<u8>::cast(cnt_p), 0 as i32, (tb * 4) as u64)
-
         var mn_x: i64 = 9223372036854775807; var mx_x: i64 = -9223372036854775807
         var mn_y: i64 = 9223372036854775807; var mx_y: i64 = -9223372036854775807
         var alive: i64 = 0
@@ -379,7 +355,6 @@ impl SpatialGrid2D {
         var cshift: i64 = 0
         while cshift < 60 && (max_span >> cshift) > gmax { cshift = cshift + 1 }
         self.min_x = mn_x; self.min_y = mn_y; self.cell_shift = cshift; self.cell_sz = (1 as i64) << cshift
-
         i = 0
         while i < n {
             if ((hp.read(i) as i64) & 255) > 0 {
@@ -395,7 +370,6 @@ impl SpatialGrid2D {
         if self.gidx.cap() < sum { self.gidx = Vec<u32>::with_capacity(sum) }
         self.gx.set_len(sum); self.gy.set_len(sum); self.gidx.set_len(sum)
         let gxp = self.gx.as_mut_ptr(); let gyp = self.gy.as_mut_ptr(); let gip = self.gidx.as_mut_ptr()
-
         i = 0
         while i < n {
             if ((hp.read(i) as i64) & 255) > 0 {
@@ -409,7 +383,6 @@ impl SpatialGrid2D {
             i = i + 1
         }
     }
-
     @trusted_rt
     fn query_soa(self, qx: i64, qy: i64, enemy_team: i64) -> SpatialHit {
         let bits = self.grid_bits
@@ -427,7 +400,6 @@ impl SpatialGrid2D {
         let bp = best.as_mut_ptr()
         bp.write(0, 9223372036854775807)
         bp.write(1, -1)
-
         var r: i64 = 0
         while r <= max_r {
             if r > 0 {
@@ -465,7 +437,6 @@ impl SpatialGrid2D {
         SpatialHit { idx: bp.read(1), d2: bp.read(0) }
     }
 }
-
 impl DynamicGrid2D {
     @trusted_rt
     fn reset_from_packed(mut self, packed: Slice<i64>) {
@@ -495,7 +466,6 @@ impl DynamicGrid2D {
             i = i + 1
         }
     }
-
     @trusted_rt
     fn remove(mut self, idx: i64) {
         if idx < 0 || idx >= self.cap { return }
@@ -508,7 +478,6 @@ impl DynamicGrid2D {
         if nx >= (0 as i32) { prev_p.write(nx as i64, pr) }
         prev_p.write(idx, -1 as i32); next_p.write(idx, -1 as i32); ub_p.write(idx, -1 as i32)
     }
-
     @trusted_rt
     fn upsert_packed(mut self, idx: i64, row: i64) {
         if idx < 0 || idx >= self.cap { return }
@@ -531,7 +500,6 @@ impl DynamicGrid2D {
         if old_h >= (0 as i32) { prev_p.write(old_h as i64, idx as i32) }
         head_p.write(new_b, idx as i32); ub_p.write(idx, new_b as i32)
     }
-
     @trusted_rt
     fn query_packed(self, qx: i64, qy: i64, enemy_team: i64) -> SpatialHit {
         let bits = self.grid_bits
@@ -548,7 +516,6 @@ impl DynamicGrid2D {
         let bp = best.as_mut_ptr()
         bp.write(0, 9223372036854775807)
         bp.write(1, -1)
-
         var r: i64 = 0
         while r <= max_r {
             if r > 0 {

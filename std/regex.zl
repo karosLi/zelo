@@ -1,5 +1,3 @@
-
-
 struct Regex {
     valid: i64,
     mode: i64,       // 0=invalid, 1=literal, 2=teddy multi-lit, 3=nfa
@@ -33,24 +31,20 @@ struct Regex {
     start_mask: i64,
     byte_mask: Vec<i64>,
 }
-
 @trusted_rt
 fn __rx_u8(p: Ptr<u8>, i: i64) -> i64 { (p.read(i) as i64) & 255 }
-
 @trusted_rt
 fn __rx_set_bit(mut bits: Vec<i64>, cls_id: i64, ch: i64) {
     let c = ch & 255
     let w = cls_id * 4 + (c >> 6)
     bits[w] = bits[w] | (1 << (c & 63))
 }
-
 @trusted_rt
 fn __rx_test_bit(bits: Vec<i64>, cls_id: i64, ch: i64) -> bool {
     let c = ch & 255
     let w = cls_id * 4 + (c >> 6)
     ((bits[w] >> (c & 63)) & 1) != 0
 }
-
 @trusted_rt
 fn __rx_alloc_cls(mut bits: Vec<i64>, mut n_cls: MutPtr<i64>) -> i64 {
     let id = n_cls.read(0)
@@ -58,7 +52,6 @@ fn __rx_alloc_cls(mut bits: Vec<i64>, mut n_cls: MutPtr<i64>) -> i64 {
     n_cls.write(0, id + 1)
     id
 }
-
 @trusted_rt
 fn __rx_fill_escape_cls(mut bits: Vec<i64>, cid: i64, ec: i64) {
     var ch: i64 = 0
@@ -76,7 +69,6 @@ fn __rx_fill_escape_cls(mut bits: Vec<i64>, cid: i64, ec: i64) {
         ch = ch + 1
     }
 }
-
 @trusted_rt
 fn __rx_emit(mut op: Vec<i64>, mut a1: Vec<i64>, mut a2: Vec<i64>, k: i64, x: i64, y: i64) -> i64 {
     let pc = op.len()
@@ -85,7 +77,6 @@ fn __rx_emit(mut op: Vec<i64>, mut a1: Vec<i64>, mut a2: Vec<i64>, k: i64, x: i6
     a2.push(y)
     pc
 }
-
 @trusted_rt
 fn __rx_clone_slice(mut op: Vec<i64>, mut a1: Vec<i64>, mut a2: Vec<i64>, start: i64, end: i64) -> i64 {
     let base = op.len()
@@ -102,7 +93,6 @@ fn __rx_clone_slice(mut op: Vec<i64>, mut a1: Vec<i64>, mut a2: Vec<i64>, start:
     }
     base
 }
-
 @trusted_rt
 fn __rx_parse_atom(
     pat: Ptr<u8>, plen: i64, pos_p: MutPtr<i64>,
@@ -200,7 +190,6 @@ fn __rx_parse_atom(
     pos_p.write(0, p + 1)
     __rx_emit(mut op, mut a1, mut a2, 1, c, 0)
 }
-
 @trusted_rt
 fn __rx_patch_ends(mut op: Vec<i64>, mut a1: Vec<i64>, mut a2: Vec<i64>, start: i64, end: i64, target: i64) {
     var i = start
@@ -210,7 +199,6 @@ fn __rx_patch_ends(mut op: Vec<i64>, mut a1: Vec<i64>, mut a2: Vec<i64>, start: 
         i = i + 1
     }
 }
-
 @trusted_rt
 fn __rx_parse_repeat(
     pat: Ptr<u8>, plen: i64, pos_p: MutPtr<i64>,
@@ -310,7 +298,6 @@ fn __rx_parse_repeat(
     }
     s
 }
-
 @trusted_rt
 fn __rx_parse_concat(
     pat: Ptr<u8>, plen: i64, pos_p: MutPtr<i64>,
@@ -327,7 +314,6 @@ fn __rx_parse_concat(
     }
     start
 }
-
 @trusted_rt
 fn __rx_parse_alt(
     pat: Ptr<u8>, plen: i64, pos_p: MutPtr<i64>,
@@ -389,12 +375,10 @@ fn __rx_parse_alt(
     }
     cur_entry
 }
-
 @trusted_rt
 fn __rx_is_meta(b: i64) -> bool {
     b == 46 || b == 94 || b == 36 || b == 42 || b == 43 || b == 63 || b == 40 || b == 41 || b == 91 || b == 93 || b == 123 || b == 125 || b == 124 || b == 92
 }
-
 @trusted_rt
 fn __rx_byte_rarity(b: i64) -> i64 {
     if b == 64 || b == 95 || b == 46 || b == 47 || b == 58 || b == 45 { return 10 }
@@ -404,7 +388,6 @@ fn __rx_byte_rarity(b: i64) -> i64 {
     if b >= 97 && b <= 122 { return 4 }
     9
 }
-
 @trusted_rt
 fn __rx_eps_closure(r: Regex, init_mask: i64) -> i64 {
     var visited: i64 = 0
@@ -425,7 +408,6 @@ fn __rx_eps_closure(r: Regex, init_mask: i64) -> i64 {
     }
     visited
 }
-
 @trusted_rt
 fn __rx_extract_rare_anchor(mut r: Regex, pp: Ptr<u8>, pn: i64) {
     var depth: i64 = 0
@@ -449,7 +431,6 @@ fn __rx_extract_rare_anchor(mut r: Regex, pp: Ptr<u8>, pn: i64) {
     var best_min_back: i64 = 0
     var best_max_back: i64 = 0
     var best_is_pfx: i64 = 0
-
     var cur_min: i64 = 0
     var cur_max: i64 = 0 // -1 means unbounded
     var i: i64 = 0
@@ -626,7 +607,6 @@ fn __rx_extract_rare_anchor(mut r: Regex, pp: Ptr<u8>, pn: i64) {
         r.anc_is_prefix = best_is_pfx
     }
 }
-
 @trusted_rt
 fn __rx_compile(pat_s: str) -> Regex {
     let pn = str_len(pat_s)
@@ -634,7 +614,6 @@ fn __rx_compile(pat_s: str) -> Regex {
     var pat = Vec<u8>::with_capacity(pn + 1)
     var i: i64 = 0
     while i < pn { pat.push(pp.read(i)); i = i + 1 }
-
     var r = Regex {
         valid: 1, mode: 0, pat: pat,
         lit_len: 0, lit_b0: 0 as u8, lit_b1: 0 as u8, lit_p1: 0,
@@ -650,7 +629,6 @@ fn __rx_compile(pat_s: str) -> Regex {
         r.mode = 1
         return r
     }
-
     var has_meta = false
     var has_pipe = false
     i = 0
@@ -673,7 +651,6 @@ fn __rx_compile(pat_s: str) -> Regex {
         r.lit_b1 = pp.read(r.lit_p1)
         return r
     }
-
     if !has_meta && has_pipe {
         var s: i64 = 0
         var ok_multi = true
@@ -729,7 +706,6 @@ fn __rx_compile(pat_s: str) -> Regex {
         r.m_off.clear()
         r.m_len.clear()
     }
-
     let pos_p = MutPtr<i64>::cast(__zl_c_malloc(8 as u64))
     let n_cls_p = MutPtr<i64>::cast(__zl_c_malloc(8 as u64))
     let ok_p = MutPtr<i64>::cast(__zl_c_malloc(8 as u64))
@@ -762,7 +738,6 @@ fn __rx_compile(pat_s: str) -> Regex {
     }
     r.has_anchor_op = has_anc
     r.anc_no_nl = no_nl
-
     if r.op.len() <= 62 && has_anc == 0 {
         r.match_pc = r.op.len() - 1
         r.start_mask = __rx_eps_closure(r, 1 << r.start_pc)
@@ -791,19 +766,16 @@ fn __rx_compile(pat_s: str) -> Regex {
             pci = pci + 1
         }
     }
-
     if !has_pipe {
         __rx_extract_rare_anchor(mut r, pp, pn)
     }
     r
 }
-
 @trusted_rt
 fn __rx_lit_eq(tp: Ptr<u8>, pos: i64, lp: Ptr<u8>, llen: i64) -> bool {
     if llen <= 0 { return true }
     __zl_c_memcmp(tp.offset(pos), lp, llen as u64) == (0 as i32)
 }
-
 @trusted_rt
 fn __rx_find_lit(tp: Ptr<u8>, tlen: i64, from: i64, r: Regex) -> i64 {
     let ll = r.lit_len
@@ -835,7 +807,6 @@ fn __rx_find_lit(tp: Ptr<u8>, tlen: i64, from: i64, r: Regex) -> i64 {
     }
     -1
 }
-
 @trusted_rt
 fn __rx_match_teddy_at(tp: Ptr<u8>, tlen: i64, pos: i64, r: Regex) -> i64 {
     let pp = r.pat.as_ptr()
@@ -856,7 +827,6 @@ fn __rx_match_teddy_at(tp: Ptr<u8>, tlen: i64, pos: i64, r: Regex) -> i64 {
     }
     -1
 }
-
 @trusted_rt
 fn __rx_find_teddy_span(tp: Ptr<u8>, tlen: i64, from: i64, r: Regex) -> i64 {
     let min_l = r.m_min_len
@@ -885,7 +855,6 @@ fn __rx_find_teddy_span(tp: Ptr<u8>, tlen: i64, from: i64, r: Regex) -> i64 {
     }
     -1
 }
-
 @trusted_rt
 fn __rx_nfa_add(r: Regex, mut list: MutPtr<i64>, list_len: MutPtr<i64>, seen: MutPtr<i64>, gen: i64, pc: i64, pos: i64, tlen: i64, tp: Ptr<u8>) {
     if pc < 0 || pc >= r.op.len() || seen.read(pc) == gen { return }
@@ -916,7 +885,6 @@ fn __rx_nfa_add(r: Regex, mut list: MutPtr<i64>, list_len: MutPtr<i64>, seen: Mu
     list.write(idx, pc)
     list_len.write(0, idx + 1)
 }
-
 @trusted_rt
 fn __rx_alloc_ws(r: Regex) -> MutPtr<i64> {
     if r.mode != 3 { return MutPtr<i64>::null() }
@@ -943,12 +911,10 @@ fn __rx_alloc_ws(r: Regex) -> MutPtr<i64> {
     let n_st = r.op.len()
     MutPtr<i64>::cast(__zl_c_calloc((3 * n_st + 3) as u64, 8 as u64))
 }
-
 @trusted_rt
 fn __rx_free_ws(ws: MutPtr<i64>) {
     if !ws.is_null() { __zl_c_free(MutPtr<u8>::cast(ws)) }
 }
-
 @trusted_rt
 fn __rx_dfa_step(r: Regex, w: MutPtr<i64>, s: i64, b: i64, unanchored: bool) -> i64 {
     let trans = MutPtr<i32>::cast(w.offset(259))
@@ -994,7 +960,6 @@ fn __rx_dfa_step(r: Regex, w: MutPtr<i64>, s: i64, b: i64, unanchored: bool) -> 
     }
     id
 }
-
 @trusted_rt
 fn __rx_dfa_contains_line_ws(tp: Ptr<u8>, line_start: i64, line_end: i64, r: Regex, w: MutPtr<i64>) -> bool {
     let acc = w.offset(131)
@@ -1011,7 +976,6 @@ fn __rx_dfa_contains_line_ws(tp: Ptr<u8>, line_start: i64, line_end: i64, r: Reg
     }
     false
 }
-
 @trusted_rt
 fn __rx_nfa_match_at_ws(tp: Ptr<u8>, tlen: i64, start_pos: i64, line_end: i64, r: Regex, ws: MutPtr<i64>) -> i64 {
     if !ws.is_null() && ws.read(0) == 0x44464131 {
@@ -1044,7 +1008,6 @@ fn __rx_nfa_match_at_ws(tp: Ptr<u8>, tlen: i64, start_pos: i64, line_end: i64, r
     let nlen = w.offset(2)
     var gen = w.read(0) + 1
     var best: i64 = -1
-
     clen.write(0, 0)
     __rx_nfa_add(r, cur, clen, seen, gen, r.start_pc, start_pos, line_end, tp)
     var pos = start_pos
@@ -1083,7 +1046,6 @@ fn __rx_nfa_match_at_ws(tp: Ptr<u8>, tlen: i64, start_pos: i64, line_end: i64, r
     if own_ws { __zl_c_free(MutPtr<u8>::cast(w)) }
     best
 }
-
 @trusted_rt
 fn __rx_dfa_linear_span(tp: Ptr<u8>, tlen: i64, win_start: i64, r: Regex) -> i64 {
     let n_st = r.op.len()
@@ -1148,7 +1110,6 @@ fn __rx_dfa_linear_span(tp: Ptr<u8>, tlen: i64, win_start: i64, r: Regex) -> i64
     __zl_c_free(MutPtr<u8>::cast(raw))
     if best_s >= 0 { (best_e << 32) | (best_s & 0xffffffff) } else { -1 }
 }
-
 @trusted_rt
 fn __rx_find_span_raw_ws(tp: Ptr<u8>, tlen: i64, from: i64, r: Regex, ws: MutPtr<i64>) -> i64 {
     if r.valid == 0 || from < 0 || from > tlen { return -1 }
@@ -1204,7 +1165,6 @@ fn __rx_find_span_raw_ws(tp: Ptr<u8>, tlen: i64, from: i64, r: Regex, ws: MutPtr
     }
     -1
 }
-
 @trusted_rt
 fn __rx_find_span_raw(tp: Ptr<u8>, tlen: i64, from: i64, r: Regex) -> i64 {
     let ws = __rx_alloc_ws(r)
@@ -1212,7 +1172,6 @@ fn __rx_find_span_raw(tp: Ptr<u8>, tlen: i64, from: i64, r: Regex) -> i64 {
     __rx_free_ws(ws)
     sp
 }
-
 @trusted_rt
 fn __rx_skip_to_next_nl(tp: Ptr<u8>, tlen: i64, from: i64) -> i64 {
     var p = from
@@ -1227,7 +1186,6 @@ fn __rx_skip_to_next_nl(tp: Ptr<u8>, tlen: i64, from: i64) -> i64 {
     }
     tlen
 }
-
 @trusted_rt
 fn __rx_replace_all_impl(r: Regex, text: str, repl: str) -> str {
     let tp = text.as_ptr()
@@ -1258,7 +1216,6 @@ fn __rx_replace_all_impl(r: Regex, text: str, repl: str) -> str {
     if out.len() > 0 { let _ = __zl_c_memcpy(s_out, out.as_ptr(), out.len() as u64) }
     s_out
 }
-
 @trusted_rt
 fn __rx_count_matches_raw(r: Regex, tp: Ptr<u8>, tlen: i64) -> i64 {
     let ws = __rx_alloc_ws(r)
@@ -1275,7 +1232,6 @@ fn __rx_count_matches_raw(r: Regex, tp: Ptr<u8>, tlen: i64) -> i64 {
     __rx_free_ws(ws)
     cnt
 }
-
 @trusted_rt
 fn __rx_find_anchor(tp: Ptr<u8>, tlen: i64, from: i64, r: Regex) -> i64 {
     let alen = r.anc_len
@@ -1307,7 +1263,6 @@ fn __rx_find_anchor(tp: Ptr<u8>, tlen: i64, from: i64, r: Regex) -> i64 {
     }
     -1
 }
-
 @trusted_rt
 fn __rx_count_lines_raw_ws(r: Regex, tp: Ptr<u8>, tlen: i64, ws: MutPtr<i64>) -> i64 {
     var cnt: i64 = 0
@@ -1383,7 +1338,6 @@ fn __rx_count_lines_raw_ws(r: Regex, tp: Ptr<u8>, tlen: i64, ws: MutPtr<i64>) ->
     }
     cnt
 }
-
 @trusted_rt
 fn __rx_count_lines_raw(r: Regex, tp: Ptr<u8>, tlen: i64) -> i64 {
     let ws = __rx_alloc_ws(r)
@@ -1391,7 +1345,6 @@ fn __rx_count_lines_raw(r: Regex, tp: Ptr<u8>, tlen: i64) -> i64 {
     __rx_free_ws(ws)
     cnt
 }
-
 @trusted_rt
 fn __rx_find_all_spans_raw(r: Regex, tp: Ptr<u8>, tlen: i64) -> Vec<i64> {
     let ws = __rx_alloc_ws(r)
@@ -1408,66 +1361,51 @@ fn __rx_find_all_spans_raw(r: Regex, tp: Ptr<u8>, tlen: i64) -> Vec<i64> {
     __rx_free_ws(ws)
     out
 }
-
 impl Regex {
     fn is_valid(self) -> bool { self.valid != 0 }
-
     fn is_match(self, text: str) -> bool {
         __rx_find_span_raw(text.as_ptr(), str_len(text), 0, self) >= 0
     }
-
     fn is_match_bytes(self, data: Slice<u8>) -> bool {
         __rx_find_span_raw(data.as_ptr(), data.len(), 0, self) >= 0
     }
-
     fn find(self, text: str) -> i64 {
         let sp = __rx_find_span_raw(text.as_ptr(), str_len(text), 0, self)
         if sp < 0 { return -1 }
         sp & 0xffffffff
     }
-
     fn find_span(self, text: str, from: i64) -> i64 {
         __rx_find_span_raw(text.as_ptr(), str_len(text), from, self)
     }
-
     fn find_all_spans(self, text: str) -> Vec<i64> {
         __rx_find_all_spans_raw(self, text.as_ptr(), str_len(text))
     }
-
     fn find_all_spans_bytes(self, data: Slice<u8>) -> Vec<i64> {
         __rx_find_all_spans_raw(self, data.as_ptr(), data.len())
     }
-
     fn count_matches(self, text: str) -> i64 {
         __rx_count_matches_raw(self, text.as_ptr(), str_len(text))
     }
-
     fn count_matching_lines_bytes(self, data: Slice<u8>) -> i64 {
         __rx_count_lines_raw(self, data.as_ptr(), data.len())
     }
-
     fn count_lines_bytes(self, data: Slice<u8>) -> i64 {
         __rx_count_lines_raw(self, data.as_ptr(), data.len())
     }
-
     fn count_matching_lines(self, text: str) -> i64 {
         __rx_count_lines_raw(self, text.as_ptr(), str_len(text))
     }
-
     fn replace_all(self, text: str, repl: str) -> str {
         __rx_replace_all_impl(self, text, repl)
     }
 }
-
 fn std_regex__compile(pat: str) -> Regex {
     __rx_compile(pat)
 }
-
 fn std_regex__is_match(pat: str, text: str) -> bool {
     let re = __rx_compile(pat)
     re.is_match(text)
 }
-
 @trusted_rt
 fn std_regex__count_lines_file(pat: str, path: str) -> i64 with fs.Read {
     let re = __rx_compile(pat)

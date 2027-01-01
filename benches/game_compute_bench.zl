@@ -1,6 +1,4 @@
-
 use std.spatial as spatial
-
 fn bf_target_search(packed: Vec<i64>, qx_arr: Vec<i64>, qy_arr: Vec<i64>, qt_arr: Vec<i64>) -> i64 {
     let n = packed.len()
     let qn = qx_arr.len()
@@ -31,7 +29,6 @@ fn bf_target_search(packed: Vec<i64>, qx_arr: Vec<i64>, qy_arr: Vec<i64>, qt_arr
     }
     chk
 }
-
 fn spatial_queries(g: spatial.SpatialGrid2D, qx_arr: Vec<i64>, qy_arr: Vec<i64>, qt_arr: Vec<i64>) -> i64 {
     let qn = qx_arr.len()
     var chk: i64 = 0
@@ -41,7 +38,6 @@ fn spatial_queries(g: spatial.SpatialGrid2D, qx_arr: Vec<i64>, qy_arr: Vec<i64>,
     }
     chk
 }
-
 fn spatial_queries_shifted(g: spatial.SpatialGrid2D, qx_arr: Vec<i64>, qy_arr: Vec<i64>, qt_arr: Vec<i64>, shift: i64) -> i64 {
     let qn = qx_arr.len()
     var chk: i64 = 0
@@ -51,7 +47,6 @@ fn spatial_queries_shifted(g: spatial.SpatialGrid2D, qx_arr: Vec<i64>, qy_arr: V
     }
     chk
 }
-
 fn dynamic_queries(dg: spatial.DynamicGrid2D, qx_arr: Vec<i64>, qy_arr: Vec<i64>, qt_arr: Vec<i64>) -> i64 {
     let qn = qx_arr.len()
     var chk: i64 = 0
@@ -61,7 +56,6 @@ fn dynamic_queries(dg: spatial.DynamicGrid2D, qx_arr: Vec<i64>, qy_arr: Vec<i64>
     }
     chk
 }
-
 fn run_obj_pool() -> i64 {
     let n: i64 = 100000
     let ops: i64 = 1000000
@@ -89,7 +83,6 @@ fn run_obj_pool() -> i64 {
     }
     acc
 }
-
 fn main() -> i64 with io, clock {
     let n: i64 = 100000
     let qn: i64 = 128
@@ -112,7 +105,6 @@ fn main() -> i64 with io, clock {
         qy_arr.push((((state >> (32 as u64)) & (65535 as u64)) as i64) - 32768)
         qt_arr.push(((state >> (48 as u64)) & (3 as u64)) as i64)
     }
-
     let _wbf = bf_target_search(packed, qx_arr, qy_arr, qt_arr)
     let t0 = clock_ns()
     let bf_chk = bf_target_search(packed, qx_arr, qy_arr, qt_arr)
@@ -123,7 +115,6 @@ fn main() -> i64 with io, clock {
         return 1
     }
     println_str(f"target_search_bf(100k x 128): {bf_us} us (chk={bf_chk})")
-
     var g = spatial.grid_i16(4, 6, n)
     g.rebuild_packed(packed[0..n])
     let tb0 = clock_ns()
@@ -132,7 +123,6 @@ fn main() -> i64 with io, clock {
     }
     let tb1 = clock_ns()
     let build_us = (tb1 - tb0) / 20000
-
     let gchk = spatial_queries(g, qx_arr, qy_arr, qt_arr)
     if gchk != 195776900 {
         println_str(f"FAIL spatial_chk={gchk}")
@@ -151,7 +141,6 @@ fn main() -> i64 with io, clock {
     let cold_speedup = bf_us / (if cold_total_us > 0 { cold_total_us } else { 1 })
     println_str(f"spatial_cold(rebuild+128q): {cold_total_us} us (build={build_us} us, query={query_ns} ns, {cold_speedup}x vs bf, chk={gchk})")
     println_str(f"spatial_query_only(128q): {query_ns} ns ({q_speedup}x vs bf, acc={gacc})")
-
     var dg = spatial.dynamic_grid_i16(4, 6, n)
     dg.reset_from_packed(packed[0..n])
     var m_idx = Vec<i64>::with_capacity(1000)
@@ -183,7 +172,6 @@ fn main() -> i64 with io, clock {
     }
     let dyn_speedup = bf_us / (if dyn_us > 0 { dyn_us } else { 1 })
     println_str(f"dynamic_frame(1k move+128q): {dyn_us} us ({dyn_speedup}x vs bf, chk={dchk})")
-
     let pn: i64 = 77777
     let pq: i64 = 193
     var ppacked = Vec<i64>::with_capacity(pn)
@@ -214,7 +202,6 @@ fn main() -> i64 with io, clock {
         return 4
     }
     println_str(f"perturbed_anticheat(77777 x 193): PASS (chk={p_sp})")
-
     let _wop = run_obj_pool()
     let to0 = clock_ns()
     let op_chk = run_obj_pool()

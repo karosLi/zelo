@@ -1,41 +1,37 @@
-
 @trusted_rt
 fn write_slot(p: MutPtr<i64>, i: i64, v: i64) {
-    p.write(i, v)
+  p.write(i, v)
 }
-
 fn test_par_for_small_and_large() {
-    var sum_small_box = Vec<i64>::zeroed(1)
-    let sum_small_p = sum_small_box.as_mut_ptr()
-    par for i in 0..500 {
-        let _ = atomic_add_i64(sum_small_p, i)
-    }
-    var exp_small: i64 = 0
-    for i in 0..500 { exp_small = exp_small + i }
-    assert(sum_small_box[0] == exp_small)
-
-    var sum_big_box = Vec<i64>::zeroed(1)
-    let sum_big_p = sum_big_box.as_mut_ptr()
-    let m: i64 = 200000
-    par for i in 0..m {
-        let _ = atomic_add_i64(sum_big_p, (i & 63) + 1)
-    }
-    var exp_big: i64 = 0
-    for i in 0..m { exp_big = exp_big + (i & 63) + 1 }
-    assert(sum_big_box[0] == exp_big)
-
-    let n: i64 = 100000
-    var arr = Vec<i64>::zeroed(n)
-    let p = arr.as_mut_ptr()
-    par for i in 0..n {
-        let v = (i * 31 + 17) ^ (i >> 3)
-        write_slot(p, i, v)
-    }
-    var chk: i64 = 0
-    var exp: i64 = 0
-    for i in 0..n {
-        chk = chk + arr[i]
-        exp = exp + ((i * 31 + 17) ^ (i >> 3))
-    }
-    assert(chk == exp)
+  var sum_small_box = Vec<i64>::zeroed(1)
+  let sum_small_p = sum_small_box.as_mut_ptr()
+  par for i in 0..500 {
+    let _ = atomic_add_i64(sum_small_p, i)
+  }
+  var exp_small: i64 = 0
+  for i in 0..500 { exp_small = exp_small + i }
+  assert(sum_small_box[0] == exp_small)
+  var sum_big_box = Vec<i64>::zeroed(1)
+  let sum_big_p = sum_big_box.as_mut_ptr()
+  let m: i64 = 200000
+  par for i in 0..m {
+    let _ = atomic_add_i64(sum_big_p, (i & 63) + 1)
+  }
+  var exp_big: i64 = 0
+  for i in 0..m { exp_big = exp_big + (i & 63) + 1 }
+  assert(sum_big_box[0] == exp_big)
+  let n: i64 = 100000
+  var arr = Vec<i64>::zeroed(n)
+  let p = arr.as_mut_ptr()
+  par for i in 0..n {
+    let v = (i * 31 + 17) ^ (i >> 3)
+    write_slot(p, i, v)
+  }
+  var chk: i64 = 0
+  var exp: i64 = 0
+  for i in 0..n {
+    chk = chk + arr[i]
+    exp = exp + ((i * 31 + 17) ^ (i >> 3))
+  }
+  assert(chk == exp)
 }

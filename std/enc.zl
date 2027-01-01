@@ -1,4 +1,3 @@
-
 @trusted_rt
 fn __zl_b64_dec_byte(c: i64) -> i64 {
     if c >= 65 && c <= 90 { return c - 65 }
@@ -8,7 +7,6 @@ fn __zl_b64_dec_byte(c: i64) -> i64 {
     if c == 47 { return 63 }
     -1
 }
-
 @trusted_rt
 fn __rt_base64_encode_slice(data: Slice<u8>) -> Vec<u8> {
     let n = data.len()
@@ -49,7 +47,6 @@ fn __rt_base64_encode_slice(data: Slice<u8>) -> Vec<u8> {
     }
     out
 }
-
 @trusted_rt
 fn __rt_base64_decode_slice(data: Slice<u8>) -> Vec<u8> {
     let n = data.len()
@@ -62,7 +59,6 @@ fn __rt_base64_decode_slice(data: Slice<u8>) -> Vec<u8> {
     var out = Vec<u8>::with_capacity(out_len)
     out.set_len(out_len)
     let dp = out.as_mut_ptr()
-
     let limit = if pad > 0 { n - 4 } else { n }
     var i: i64 = 0
     var o: i64 = 0
@@ -101,23 +97,18 @@ fn __rt_base64_decode_slice(data: Slice<u8>) -> Vec<u8> {
     }
     out
 }
-
-
 fn std_enc__base64_encode(data: Slice<u8>) -> Vec<u8> {
     __rt_base64_encode_slice(data)
 }
-
 fn std_enc__base64_decode(data: Slice<u8>) -> Vec<u8> {
     __rt_base64_decode_slice(data)
 }
-
 fn std_enc__hex_nibble(ch: i64) -> i64 {
     if ch >= 48 && ch <= 57 { return ch - 48 }
     if ch >= 97 && ch <= 102 { return ch - 87 }
     if ch >= 65 && ch <= 70 { return ch - 55 }
     -1
 }
-
 @trusted_rt
 fn std_enc__hex_encode(data: Slice<u8>) -> str {
     let n = data.len()
@@ -132,7 +123,6 @@ fn std_enc__hex_encode(data: Slice<u8>) -> str {
     }
     str_from_ptr(out.as_const())
 }
-
 fn std_enc__hex_decode(s: str) -> Vec<u8> {
     let n = str_len(s)
     if (n & 1) != 0 { return Vec<u8>::new() }

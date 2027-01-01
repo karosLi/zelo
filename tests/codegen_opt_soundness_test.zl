@@ -1,179 +1,164 @@
-
 use std.enc
 use std.sort
 use std.json
-
 fn test_base64_ld3_ld4_strict() -> i64 {
-    var src = Vec<u8>::zeroed(257)
-    for i in 0..257 { src[i] = (i & 255) as u8 }
-    let e0 = enc.base64_encode(src[0..255])
-    let d0 = enc.base64_decode(e0[0..e0.len()])
-    if d0.len() != 255 { return 1 }
-    for i in 0..255 { if d0[i] != src[i] { return 2 } }
-
-    let e1 = enc.base64_encode(src[0..256])
-    let d1 = enc.base64_decode(e1[0..e1.len()])
-    if d1.len() != 256 { return 3 }
-    for i in 0..256 { if d1[i] != src[i] { return 4 } }
-
-    let e2 = enc.base64_encode(src[0..257])
-    let d2 = enc.base64_decode(e2[0..e2.len()])
-    if d2.len() != 257 { return 5 }
-    for i in 0..257 { if d2[i] != src[i] { return 6 } }
-
-    var bad = Vec<u8>::zeroed(64)
-    for i in 0..64 { bad[i] = 65 as u8 }
-    for pos in 0..64 {
-        let old = bad[pos]
-        bad[pos] = 33 as u8
-        let r = enc.base64_decode(bad[0..64])
-        if r.len() != 0 { return 100 + pos }
-        bad[pos] = old
-    }
-    0
+  var src = Vec<u8>::zeroed(257)
+  for i in 0..257 { src[i] = (i & 255) as u8 }
+  let e0 = enc.base64_encode(src[0..255])
+  let d0 = enc.base64_decode(e0[0..e0.len()])
+  if d0.len() != 255 { return 1 }
+  for i in 0..255 { if d0[i] != src[i] { return 2 } }
+  let e1 = enc.base64_encode(src[0..256])
+  let d1 = enc.base64_decode(e1[0..e1.len()])
+  if d1.len() != 256 { return 3 }
+  for i in 0..256 { if d1[i] != src[i] { return 4 } }
+  let e2 = enc.base64_encode(src[0..257])
+  let d2 = enc.base64_decode(e2[0..e2.len()])
+  if d2.len() != 257 { return 5 }
+  for i in 0..257 { if d2[i] != src[i] { return 6 } }
+  var bad = Vec<u8>::zeroed(64)
+  for i in 0..64 { bad[i] = 65 as u8 }
+  for pos in 0..64 {
+    let old = bad[pos]
+    bad[pos] = 33 as u8
+    let r = enc.base64_decode(bad[0..64])
+    if r.len() != 0 { return 100 + pos }
+    bad[pos] = old
+  }
+  0
 }
-
 fn test_swisstable_high_load_and_tombs() -> i64 {
-    let n: i64 = 12000
-    let m = Map<i64, i64>::with_capacity(n)
-    for i in 0..n { m.insert(i * 37 + 11, i * 3 + 7) }
-    for i in 0..n {
-        if m.get_or(i * 37 + 11, -1) != i * 3 + 7 { return 1 }
-    }
-    for i in 0..(n / 2) { m.remove(i * 37 + 11) }
-    if m.len() != n - n / 2 { return 2 }
-    for i in 0..(n / 2) {
-        if m.get_or(i * 37 + 11, -1) != -1 { return 3 }
-        m.insert(i * 37 + 11, i * 5 + 1)
-    }
-    for i in 0..(n / 2) {
-        if m.get_or(i * 37 + 11, -1) != i * 5 + 1 { return 4 }
-    }
-    0
+  let n: i64 = 12000
+  let m = Map<i64, i64>::with_capacity(n)
+  for i in 0..n { m.insert(i * 37 + 11, i * 3 + 7) }
+  for i in 0..n {
+    if m.get_or(i * 37 + 11, -1) != i * 3 + 7 { return 1 }
+  }
+  for i in 0..(n / 2) { m.remove(i * 37 + 11) }
+  if m.len() != n - n / 2 { return 2 }
+  for i in 0..(n / 2) {
+    if m.get_or(i * 37 + 11, -1) != -1 { return 3 }
+    m.insert(i * 37 + 11, i * 5 + 1)
+  }
+  for i in 0..(n / 2) {
+    if m.get_or(i * 37 + 11, -1) != i * 5 + 1 { return 4 }
+  }
+  0
 }
-
 fn test_sort_fast_and_edge_cases() -> i64 {
-    let n: i64 = 80000
-    var a = Vec<i64>::with_capacity(n)
-    var st: i64 = 1234567
-    for i in 0..n {
-        st = (st * 1103515245 + 12345) & 2147483647
-        a.push(st)
-    }
-    sort.sort_i64(mut a[0..n])
-    for i in 1..n {
-        if a[i - 1] > a[i] { return 1 }
-    }
-    var b = Vec<i64>::new()
-    b.push(-999999999999)
-    b.push(42)
-    b.push(0)
-    b.push(-1)
-    b.push(42)
-    b.push(999999999999)
-    sort.sort_i64(mut b[0..b.len()])
-    if b[0] != -999999999999 || b[5] != 999999999999 { return 2 }
-    0
+  let n: i64 = 80000
+  var a = Vec<i64>::with_capacity(n)
+  var st: i64 = 1234567
+  for i in 0..n {
+    st = (st * 1103515245 + 12345) & 2147483647
+    a.push(st)
+  }
+  sort.sort_i64(mut a[0..n])
+  for i in 1..n {
+    if a[i - 1] > a[i] { return 1 }
+  }
+  var b = Vec<i64>::new()
+  b.push(-999999999999)
+  b.push(42)
+  b.push(0)
+  b.push(-1)
+  b.push(42)
+  b.push(999999999999)
+  sort.sort_i64(mut b[0..b.len()])
+  if b[0] != -999999999999 || b[5] != 999999999999 { return 2 }
+  0
 }
-
 fn test_json_simd_strict_rejections() -> i64 {
-    let bad1 = "[\"{}\",{\"a\":1,\"b\":\"\\q\"},{\"a\":2},{\"a\":3},{\"a\":4},{\"a\":5},{\"a\":6},{\"a\":7},{\"a\":8},{\"a\":9},{\"a\":10},{\"a\":11},{\"a\":12},{\"a\":13},{\"a\":14},{\"a\":15},{\"a\":16},{\"a\":17},{\"a\":18},{\"a\":19}]"
-    if json.parse(bad1).is_valid() { return 1 }
-    let bad2 = "[{\"a\":1,\"b\":2},{\"a\":1,},{\"a\":2},{\"a\":3},{\"a\":4},{\"a\":5},{\"a\":6},{\"a\":7},{\"a\":8},{\"a\":9},{\"a\":10},{\"a\":11},{\"a\":12},{\"a\":13},{\"a\":14},{\"a\":15},{\"a\":16},{\"a\":17},{\"a\":18},{\"a\":19}]"
-    if json.parse(bad2).is_valid() { return 2 }
-    let bad3 = "[{\"a\":1},{\"a\" 2},{\"a\":3},{\"a\":4},{\"a\":5},{\"a\":6},{\"a\":7},{\"a\":8},{\"a\":9},{\"a\":10},{\"a\":11},{\"a\":12},{\"a\":13},{\"a\":14},{\"a\":15},{\"a\":16},{\"a\":17},{\"a\":18},{\"a\":19},{\"a\":20}]"
-    if json.parse(bad3).is_valid() { return 3 }
-    let bad4 = "[{\"a\":01},{\"a\":2},{\"a\":3},{\"a\":4},{\"a\":5},{\"a\":6},{\"a\":7},{\"a\":8},{\"a\":9},{\"a\":10},{\"a\":11},{\"a\":12},{\"a\":13},{\"a\":14},{\"a\":15},{\"a\":16},{\"a\":17},{\"a\":18},{\"a\":19},{\"a\":20}]"
-    if json.parse(bad4).is_valid() { return 4 }
-    let ok = "[{\"a\":1,\"s\":\"hi\\n\"},{\"a\":2,\"s\":\"ok\"},{\"a\":3},{\"a\":4},{\"a\":5},{\"a\":6},{\"a\":7},{\"a\":8},{\"a\":9},{\"a\":10},{\"a\":11},{\"a\":12},{\"a\":13},{\"a\":14},{\"a\":15},{\"a\":16},{\"a\":17},{\"a\":18},{\"a\":19},{\"a\":20}]"
-    let doc = json.parse(ok)
-    if !doc.is_valid() || doc.len() != 20 { return 5 }
-    0
+  let bad1 = "[\"{}\",{\"a\":1,\"b\":\"\\q\"},{\"a\":2},{\"a\":3},{\"a\":4},{\"a\":5},{\"a\":6},{\"a\":7},{\"a\":8},{\"a\":9},{\"a\":10},{\"a\":11},{\"a\":12},{\"a\":13},{\"a\":14},{\"a\":15},{\"a\":16},{\"a\":17},{\"a\":18},{\"a\":19}]"
+  if json.parse(bad1).is_valid() { return 1 }
+  let bad2 = "[{\"a\":1,\"b\":2},{\"a\":1,},{\"a\":2},{\"a\":3},{\"a\":4},{\"a\":5},{\"a\":6},{\"a\":7},{\"a\":8},{\"a\":9},{\"a\":10},{\"a\":11},{\"a\":12},{\"a\":13},{\"a\":14},{\"a\":15},{\"a\":16},{\"a\":17},{\"a\":18},{\"a\":19}]"
+  if json.parse(bad2).is_valid() { return 2 }
+  let bad3 = "[{\"a\":1},{\"a\" 2},{\"a\":3},{\"a\":4},{\"a\":5},{\"a\":6},{\"a\":7},{\"a\":8},{\"a\":9},{\"a\":10},{\"a\":11},{\"a\":12},{\"a\":13},{\"a\":14},{\"a\":15},{\"a\":16},{\"a\":17},{\"a\":18},{\"a\":19},{\"a\":20}]"
+  if json.parse(bad3).is_valid() { return 3 }
+  let bad4 = "[{\"a\":01},{\"a\":2},{\"a\":3},{\"a\":4},{\"a\":5},{\"a\":6},{\"a\":7},{\"a\":8},{\"a\":9},{\"a\":10},{\"a\":11},{\"a\":12},{\"a\":13},{\"a\":14},{\"a\":15},{\"a\":16},{\"a\":17},{\"a\":18},{\"a\":19},{\"a\":20}]"
+  if json.parse(bad4).is_valid() { return 4 }
+  let ok = "[{\"a\":1,\"s\":\"hi\\n\"},{\"a\":2,\"s\":\"ok\"},{\"a\":3},{\"a\":4},{\"a\":5},{\"a\":6},{\"a\":7},{\"a\":8},{\"a\":9},{\"a\":10},{\"a\":11},{\"a\":12},{\"a\":13},{\"a\":14},{\"a\":15},{\"a\":16},{\"a\":17},{\"a\":18},{\"a\":19},{\"a\":20}]"
+  let doc = json.parse(ok)
+  if !doc.is_valid() || doc.len() != 20 { return 5 }
+  0
 }
-
 fn test_general_early_drop_and_branchless_assign() -> i64 {
-    var acc: i64 = 0
-    for round in 0..32 {
-        var tmp = Vec<i64>::with_capacity(256)
-        for i in 0..256 { tmp.push(i + round) }
-        var local_sum: i64 = 0
-        for i in 0..256 { local_sum += tmp[i] }
-        if (round & 1) == 0 {
-            acc += local_sum
-        } else {
-            acc -= local_sum
-        }
+  var acc: i64 = 0
+  for round in 0..32 {
+    var tmp = Vec<i64>::with_capacity(256)
+    for i in 0..256 { tmp.push(i + round) }
+    var local_sum: i64 = 0
+    for i in 0..256 { local_sum += tmp[i] }
+    if (round & 1) == 0 {
+      acc += local_sum
+    } else {
+      acc -= local_sum
     }
-    if acc != -4096 { return 1 }
-    0
+  }
+  if acc != -4096 { return 1 }
+  0
 }
-
 @trusted_rt
 fn write_i64_slot(p: MutPtr<i64>, i: i64, v: i64) {
-    p.write(i, v)
+  p.write(i, v)
 }
-
 fn test_tls_vcache_multithread_par_for() -> i64 {
-    let n: i64 = 4096
-    var results = Vec<i64>::zeroed(n)
-    let rp = results.as_mut_ptr()
-    par for i in 0..n {
-        var v = Vec<i64>::with_capacity(64)
-        for j in 0..64 { v.push(i + j) }
-        var s: i64 = 0
-        for j in 0..64 { s += v[j] }
-        write_i64_slot(rp, i, s)
-    }
-    for i in 0..n {
-        let expected = i * 64 + 2016
-        if results[i] != expected { return 1 + i }
-    }
-    0
+  let n: i64 = 4096
+  var results = Vec<i64>::zeroed(n)
+  let rp = results.as_mut_ptr()
+  par for i in 0..n {
+    var v = Vec<i64>::with_capacity(64)
+    for j in 0..64 { v.push(i + j) }
+    var s: i64 = 0
+    for j in 0..64 { s += v[j] }
+    write_i64_slot(rp, i, s)
+  }
+  for i in 0..n {
+    let expected = i * 64 + 2016
+    if results[i] != expected { return 1 + i }
+  }
+  0
 }
-
 fn test_linear_hex_and_json_string_builders() -> i64 {
-    let n: i64 = 4096
-    var src = Vec<u8>::zeroed(n)
-    for i in 0..n { src[i] = ((i * 73 + 19) & 255) as u8 }
-    let hex = enc.hex_encode(src[0..n])
-    if str_len(hex) != n * 2 { return 1 }
-    let dec = enc.hex_decode(hex)
-    if dec.len() != n { return 2 }
-    for i in 0..n { if dec[i] != src[i] { return 3 } }
-
-    var raw = Vec<u8>::zeroed(n + 1)
-    for i in 0..n {
-        let m = i & 3
-        if m == 0 { raw[i] = 34 as u8 }
-        else if m == 1 { raw[i] = 92 as u8 }
-        else if m == 2 { raw[i] = 10 as u8 }
-        else { raw[i] = 9 as u8 }
-    }
-    raw[n] = 0 as u8
-    let s_raw = str_from_ptr(raw.as_ptr())
-    let esc = json.escape(s_raw)
-    if str_len(esc) != n * 2 { return 4 }
-
-    let payload = "{\"msg\":\"a\\\"b\\nc\\u0041\",\"n\":42,\"arr\":[true,false,null,\"hi\"]}"
-    let doc = json.parse(payload)
-    if !doc.is_valid() { return 5 }
-    if doc.get_str("msg", "") != "a\"b\ncA" { return 6 }
-    let ser = doc.stringify()
-    let reparsed = json.parse(ser)
-    if !reparsed.is_valid() || reparsed.get_str("msg", "") != "a\"b\ncA" || reparsed.get_i64("n", 0) != 42 { return 7 }
-
-    var hay = Vec<u8>::zeroed(200)
-    for i in 0..199 { hay[i] = 97 as u8 }
-    hay[131] = 120 as u8; hay[132] = 121 as u8; hay[133] = 122 as u8; hay[199] = 0 as u8
-    let hs = str_from_ptr(hay.as_ptr())
-    if str_len(hs) != 199 || str_find(hs, "xyz", 0) != 131 || str_find(hs, "x", 64) != 131 || str_find(hs, "zz", 0) != -1 { return 8 }
-    var bo = "{"
-    for i in 0..64 { if i > 0 { bo = bo + "," }; bo = bo + f"\"k{i}\":{i}" }
-    let d_obj = json.parse(bo + ",\"k0\":999}")
-    if !d_obj.is_valid() || d_obj.get_i64("k0", -1) != 0 || d_obj.get_i64("k63", -1) != 63 || d_obj.get_i64("miss", -1) != -1 { return 9 }
-    var ba = "["
-    for i in 0..48 { if i > 0 { ba = ba + "," }; ba = ba + f"[{i},{i + 1}]" }
-    let d_arr = json.parse(ba + "]")
-    if !d_arr.is_valid() || d_arr.at(0).at(0).as_i64_or(-1) != 0 || d_arr.at(47).at(1).as_i64_or(-1) != 48 { return 10 }
-    0
+  let n: i64 = 4096
+  var src = Vec<u8>::zeroed(n)
+  for i in 0..n { src[i] = ((i * 73 + 19) & 255) as u8 }
+  let hex = enc.hex_encode(src[0..n])
+  if str_len(hex) != n * 2 { return 1 }
+  let dec = enc.hex_decode(hex)
+  if dec.len() != n { return 2 }
+  for i in 0..n { if dec[i] != src[i] { return 3 } }
+  var raw = Vec<u8>::zeroed(n + 1)
+  for i in 0..n {
+    let m = i & 3
+    if m == 0 { raw[i] = 34 as u8 }
+    else if m == 1 { raw[i] = 92 as u8 }
+    else if m == 2 { raw[i] = 10 as u8 }
+    else { raw[i] = 9 as u8 }
+  }
+  raw[n] = 0 as u8
+  let s_raw = str_from_ptr(raw.as_ptr())
+  let esc = json.escape(s_raw)
+  if str_len(esc) != n * 2 { return 4 }
+  let payload = "{\"msg\":\"a\\\"b\\nc\\u0041\",\"n\":42,\"arr\":[true,false,null,\"hi\"]}"
+  let doc = json.parse(payload)
+  if !doc.is_valid() { return 5 }
+  if doc.get_str("msg", "") != "a\"b\ncA" { return 6 }
+  let ser = doc.stringify()
+  let reparsed = json.parse(ser)
+  if !reparsed.is_valid() || reparsed.get_str("msg", "") != "a\"b\ncA" || reparsed.get_i64("n", 0) != 42 { return 7 }
+  var hay = Vec<u8>::zeroed(200)
+  for i in 0..199 { hay[i] = 97 as u8 }
+  hay[131] = 120 as u8; hay[132] = 121 as u8; hay[133] = 122 as u8; hay[199] = 0 as u8
+  let hs = str_from_ptr(hay.as_ptr())
+  if str_len(hs) != 199 || str_find(hs, "xyz", 0) != 131 || str_find(hs, "x", 64) != 131 || str_find(hs, "zz", 0) != -1 { return 8 }
+  var bo = "{"
+  for i in 0..64 { if i > 0 { bo = bo + "," }; bo = bo + f"\"k{i}\":{i}" }
+  let d_obj = json.parse(bo + ",\"k0\":999}")
+  if !d_obj.is_valid() || d_obj.get_i64("k0", -1) != 0 || d_obj.get_i64("k63", -1) != 63 || d_obj.get_i64("miss", -1) != -1 { return 9 }
+  var ba = "["
+  for i in 0..48 { if i > 0 { ba = ba + "," }; ba = ba + f"[{i},{i + 1}]" }
+  let d_arr = json.parse(ba + "]")
+  if !d_arr.is_valid() || d_arr.at(0).at(0).as_i64_or(-1) != 0 || d_arr.at(47).at(1).as_i64_or(-1) != 48 { return 10 }
+  0
 }

@@ -2,22 +2,20 @@ use std.time as time
 use std.tensor as tensor
 use std.gguf
 use std.http
-
 fn test_std_time_and_tensor_views() -> i64 {
-    let t0 = time.now_ns()
-    if t0 <= 0 { return 1 }
-    var d = Vec<i64>::with_capacity(6)
-    for i in 0..6 { d.push((i + 1) * 10) }
-    let v = tensor.view2d<i64>(d[0..6], 2, 3)
-    if v.rows != 2 || v.cols != 3 { return 2 }
-    if tensor.get2d<i64>(d[0..6], 2, 3, 1, 2) != 60 { return 3 }
-    0
+  let t0 = time.now_ns()
+  if t0 <= 0 { return 1 }
+  var d = Vec<i64>::with_capacity(6)
+  for i in 0..6 { d.push((i + 1) * 10) }
+  let v = tensor.view2d<i64>(d[0..6], 2, 3)
+  if v.rows != 2 || v.cols != 3 { return 2 }
+  if tensor.get2d<i64>(d[0..6], 2, 3, 1, 2) != 60 { return 3 }
+  0
 }
-
 fn test_gguf_http_independent_state() -> i64 {
-    let gp = __zl_g_slots()
-    let hp = __zl_http_state_ptr()
-    if gp.addr() == 0 || hp.addr() == 0 { return 1 }
-    if gp.addr() == hp.addr() { return 2 }
-    0
+  let gp = __zl_g_slots()
+  let hp = __zl_http_state_ptr()
+  if gp.addr() == 0 || hp.addr() == 0 { return 1 }
+  if gp.addr() == hp.addr() { return 2 }
+  0
 }

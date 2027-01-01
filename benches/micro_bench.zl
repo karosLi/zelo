@@ -1,6 +1,4 @@
-
 use std.str
-
 @bench
 fn bench_map_str_insert_lookup() -> i64 {
     let m = Map<str, i64>::with_capacity(128)
@@ -18,7 +16,6 @@ fn bench_map_str_insert_lookup() -> i64 {
     }
     acc
 }
-
 @bench
 fn bench_str_find_and_hash() -> i64 {
     let s = "{\"weight\":{\"dtype\":\"F16\",\"shape\":[512,512],\"data_offsets\":[0,524288]}}"
@@ -27,7 +24,6 @@ fn bench_str_find_and_hash() -> i64 {
     let v = str.to_i64(s[p2..(p2 + 6)])
     (str.hash(s) & 255) + v + p1
 }
-
 @bench
 fn bench_vec_sum_256() -> i64 {
     var v = Vec<i64>::zeroed(256)

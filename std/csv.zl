@@ -1,5 +1,4 @@
 use std.fs as fs
-
 struct CsvDoc {
     view: Slice<u8>,
     owned: Vec<u8>,
@@ -7,17 +6,14 @@ struct CsvDoc {
     cols: i64,
     valid: i64,
 }
-
 @trusted_rt
 fn __csv_raw(d: CsvDoc) -> Ptr<u8> {
     if d.owned.len() > 0 { d.owned.as_ptr() } else { d.view.as_ptr() }
 }
-
 @trusted_rt
 fn __csv_u8(rp: Ptr<u8>, i: i64) -> i64 {
     (rp.read(i) as i64) & 255
 }
-
 @trusted_rt
 fn __csv_str_from_slice(rp: Ptr<u8>, off: i64, len: i64) -> str {
     let out = __zl_str_alloc_with_len(len)
@@ -26,7 +22,6 @@ fn __csv_str_from_slice(rp: Ptr<u8>, off: i64, len: i64) -> str {
     }
     out
 }
-
 @trusted_rt
 fn __csv_parse_raw(view: Slice<u8>, owned: Vec<u8>) -> CsvDoc {
     let rp = if owned.len() > 0 { owned.as_ptr() } else { view.as_ptr() }
@@ -35,7 +30,6 @@ fn __csv_parse_raw(view: Slice<u8>, owned: Vec<u8>) -> CsvDoc {
     if n <= 0 {
         return CsvDoc { view: view, owned: owned, rows: rows, cols: 0, valid: 1 }
     }
-
     var p: i64 = 0
     if n >= 3 && __csv_u8(rp, 0) == 0xEF && __csv_u8(rp, 1) == 0xBB && __csv_u8(rp, 2) == 0xBF {
         p = 3
@@ -92,7 +86,6 @@ fn __csv_parse_raw(view: Slice<u8>, owned: Vec<u8>) -> CsvDoc {
             rows.push(((re & 0xffffffff) << 32) | (row_start & 0xffffffff))
         }
     }
-
     var cols: i64 = 0
     if rows.len() > 0 {
         let e = rows[0]
@@ -114,7 +107,6 @@ fn __csv_parse_raw(view: Slice<u8>, owned: Vec<u8>) -> CsvDoc {
     }
     CsvDoc { view: view, owned: owned, rows: rows, cols: cols, valid: 1 }
 }
-
 @trusted_rt
 fn __csv_field_span(rp: Ptr<u8>, rs: i64, re: i64, col: i64, out_sp: MutPtr<i64>) -> bool {
     var p = rs
@@ -143,7 +135,6 @@ fn __csv_field_span(rp: Ptr<u8>, rs: i64, re: i64, col: i64, out_sp: MutPtr<i64>
     }
     false
 }
-
 @trusted_rt
 fn __csv_get_str_impl(d: CsvDoc, row: i64, col: i64) -> str {
     if d.valid == 0 || row < 0 || row >= d.rows.len() || col < 0 { return "" }
@@ -174,7 +165,6 @@ fn __csv_get_str_impl(d: CsvDoc, row: i64, col: i64) -> str {
     }
     __csv_str_from_slice(rp, s, en - s)
 }
-
 @trusted_rt
 fn __csv_get_i64_impl(d: CsvDoc, row: i64, col: i64, def: i64) -> i64 {
     if d.valid == 0 || row < 0 || row >= d.rows.len() || col < 0 { return def }
@@ -201,7 +191,6 @@ fn __csv_get_i64_impl(d: CsvDoc, row: i64, col: i64, def: i64) -> i64 {
     if !seen { return def }
     if neg { 0 - acc } else { acc }
 }
-
 impl CsvDoc {
     fn is_valid(self) -> bool { self.valid != 0 }
     fn row_count(self) -> i64 { self.rows.len() }
@@ -218,12 +207,10 @@ impl CsvDoc {
         sum
     }
 }
-
 struct CsvBuilder {
     buf: Vec<u8>,
     col: i64,
 }
-
 @trusted_rt
 fn __csv_b_push_str(mut b: Vec<u8>, s: str) {
     let n = str_len(s)
@@ -231,14 +218,12 @@ fn __csv_b_push_str(mut b: Vec<u8>, s: str) {
     var i: i64 = 0
     while i < n { b.push(p.read(i)); i = i + 1 }
 }
-
 @trusted_rt
 fn __csv_b_push_i64(mut b: Vec<u8>, v: i64) {
     let s = __zl_fmt_i64(v)
     __csv_b_push_str(mut b, s.as_const())
     __zl_c_free(s.offset(-16))
 }
-
 @trusted_rt
 fn __csv_b_field_str(mut b: Vec<u8>, col: i64, val: str) {
     if col > 0 { b.push(44 as u8) }
@@ -265,41 +250,33 @@ fn __csv_b_field_str(mut b: Vec<u8>, col: i64, val: str) {
         __csv_b_push_str(mut b, val)
     }
 }
-
 impl CsvBuilder {
     fn field_str(mut self, val: str) {
         __csv_b_field_str(mut self.buf, self.col, val)
         self.col = self.col + 1
     }
-
     fn field_i64(mut self, val: i64) {
         if self.col > 0 { self.buf.push(44 as u8) }
         __csv_b_push_i64(mut self.buf, val)
         self.col = self.col + 1
     }
-
     fn end_row(mut self) {
         self.buf.push(10 as u8)
         self.col = 0
     }
-
     fn finish(self) -> str {
         __csv_str_from_slice(self.buf.as_ptr(), 0, self.buf.len())
     }
 }
-
 fn std_csv__builder() -> CsvBuilder {
     CsvBuilder { buf: Vec<u8>::with_capacity(256), col: 0 }
 }
-
 fn std_csv__parse_bytes(data: Slice<u8>) -> CsvDoc {
     __csv_parse_raw(data, Vec<u8>::new())
 }
-
 fn std_csv__parse_file(path: str) -> CsvDoc with fs.Read {
     __csv_parse_raw(__rt_empty_u8_slice(), fs_mmap_ro_u8(path))
 }
-
 fn std_csv__parse(s: str) -> CsvDoc {
     __csv_parse_raw(__rt_empty_u8_slice(), __rt_str_to_u8_vec(s))
 }

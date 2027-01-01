@@ -1040,7 +1040,6 @@ fn __yl_dom_parse_block_scalar(mut d: CfgDom, style: i64, header_p: i64, header_
     var p = ls_after
     var trailing_nl: i64 = 0
     var first_content = true
-
     while p < d.n {
         let le = __yl_dom_find_line_end(rp, p, d.n)
         var sp = p
@@ -1076,7 +1075,6 @@ fn __yl_dom_parse_block_scalar(mut d: CfgDom, style: i64, header_p: i64, header_
         while c < le { d.arena.push(rp.read(c)); c = c + 1 }
         p = __yl_dom_next_line(rp, le, d.n)
     }
-
     if first_content {
         if chomp == 1 {
             var ti: i64 = 0
@@ -1088,24 +1086,20 @@ fn __yl_dom_parse_block_scalar(mut d: CfgDom, style: i64, header_p: i64, header_
         var ti: i64 = 0
         while ti <= trailing_nl { d.arena.push(10 as u8); ti = ti + 1 }
     }
-
     out_nid.write(0, __cfg_dom_add(mut d, 4, 0, start, d.arena.len() - start, 1, koff, klen, kin_ar))
     p
 }
-
 @trusted_rt
 fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
     var d = __cfg_dom_new(rp, n, false)
     var p: i64 = 0
     if n >= 3 && __cfg_u8(rp, 0) == 0xEF && __cfg_u8(rp, 1) == 0xBB && __cfg_u8(rp, 2) == 0xBF { p = 3 }
-
     var stk_node = Vec<i64>::new()
     var stk_ind = Vec<i64>::new()
     var stk_kind = Vec<i64>::new() // 7=seq, 8=map
     var stk_merge = Vec<i64>::new() // deferred merge node for current map (-1 none)
     var merge_target = Vec<i64>::new()
     var merge_src = Vec<i64>::new()
-
     var root_id: i64 = -1
     var pending_parent: i64 = -1
     var pending_koff: i64 = 0
@@ -1114,10 +1108,8 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
     var pending_anc_off: i64 = -1
     var pending_anc_len: i64 = 0
     var pending_ind: i64 = -1
-
     let info = MutPtr<i64>::cast(__zl_c_malloc(24 as u64))
     let vn = MutPtr<i64>::cast(__zl_c_malloc(8 as u64))
-
     while p < n {
         let ls = p
         let le = __yl_dom_find_line_end(rp, ls, n)
@@ -1127,7 +1119,6 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
         if q == le || __cfg_u8(rp, q) == 35 { p = next_p; continue }
         let ind = q - ls
         let b0 = __cfg_u8(rp, q)
-
         if b0 == 37 { p = next_p; continue }
         if q + 3 <= le && b0 == 46 && __cfg_u8(rp, q + 1) == 46 && __cfg_u8(rp, q + 2) == 46 {
             if q + 3 == le || __cfg_is_hws(__cfg_u8(rp, q + 3)) { break }
@@ -1143,7 +1134,6 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
                 p = next_p; continue
             }
         }
-
         while stk_node.len() > 0 {
             let top = stk_node.len() - 1
             let ti = stk_ind[top]
@@ -1156,7 +1146,6 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
                 break
             }
         }
-
         let is_seq_item = b0 == 45 && (q + 1 == le || __cfg_u8(rp, q + 1) == 32)
         if is_seq_item {
             var cur_seq: i64 = -1
@@ -1211,7 +1200,6 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
             stk_node.push(imap); stk_ind.push(map_ind); stk_kind.push(8); stk_merge.push(-1)
             q = iq
         }
-
         var cur_map: i64 = -1
         if stk_node.len() > 0 && stk_kind[stk_node.len() - 1] == 8 && stk_ind[stk_node.len() - 1] == (q - ls) {
             cur_map = stk_node[stk_node.len() - 1]
@@ -1228,7 +1216,6 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
             if pending_anc_off >= 0 { __yl_dom_add_anchor(mut d, pending_anc_off, pending_anc_len, cur_map); pending_anc_off = -1 }
             stk_node.push(cur_map); stk_ind.push(q - ls); stk_kind.push(8); stk_merge.push(-1)
         }
-
         var koff = q
         var klen: i64 = 0
         var kin_ar: i64 = 0
@@ -1253,7 +1240,6 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
         kp = __cfg_skip_hws(rp, kp, le)
         if kp >= le || __cfg_u8(rp, kp) != 58 { d.valid = 0; break }
         let vp = __cfg_skip_hws(rp, kp + 1, le)
-
         var anc_off: i64 = -1
         var anc_len: i64 = 0
         var vv = vp
@@ -1264,7 +1250,6 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
             anc_len = ae - (vv + 1)
             vv = __cfg_skip_hws(rp, ae, le)
         }
-
         if vv >= le || __cfg_u8(rp, vv) == 35 {
             pending_parent = cur_map
             pending_koff = koff; pending_klen = klen; pending_kin_ar = kin_ar
@@ -1272,7 +1257,6 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
             pending_ind = q - ls
             p = next_p; continue
         }
-
         let vb = __cfg_u8(rp, vv)
         if vb == 124 || vb == 62 {
             let np = __yl_dom_parse_block_scalar(mut d, vb, vv + 1, le, next_p, q - ls, koff, klen, kin_ar, vn)
@@ -1280,7 +1264,6 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
             if anc_off >= 0 { __yl_dom_add_anchor(mut d, anc_off, anc_len, vn.read(0)) }
             p = np; continue
         }
-
         if klen == 2 && kin_ar == 0 && __cfg_u8(rp, koff) == 60 && __cfg_u8(rp, koff + 1) == 60 {
             if vb == 42 {
                 var ae = vv + 1
@@ -1301,7 +1284,6 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
             }
             p = next_p; continue
         }
-
         let vend = __yl_strip_comment_eol(rp, vv, le)
         if vb == 34 || vb == 39 || vb == 91 || vb == 123 || vb == 42 {
             let pe = __yl_dom_parse_flow(mut d, vv, vend, koff, klen, kin_ar, vn)
@@ -1315,27 +1297,19 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
         }
         p = next_p
     }
-
     __zl_c_free(MutPtr<u8>::cast(vn))
     __zl_c_free(MutPtr<u8>::cast(info))
-
     var mi: i64 = 0
     while mi < merge_target.len() {
         __yl_dom_merge_from(mut d, merge_target[mi], merge_src[mi])
         mi = mi + 1
     }
-
     if d.valid != 0 && root_id < 0 {
         let _ = __cfg_dom_add(mut d, 0, 0, 0, 0, 0, 0, 0, 0)
     } else if root_id > 0 {
     }
     d
 }
-
-
-
-
-
 struct YamlDoc {
     mode: i64,
     view: Slice<u8>,
@@ -1347,17 +1321,14 @@ struct YamlDoc {
     map_indent: i64,
     dom: CfgDom,
 }
-
 @trusted_rt
 fn __yl_doc_raw(doc: YamlDoc) -> Ptr<u8> {
     if doc.owned.len() > 0 { doc.owned.as_ptr() } else { doc.view.as_ptr() }
 }
-
 @trusted_rt
 fn __yl_doc_raw_len(doc: YamlDoc) -> i64 {
     if doc.owned.len() > 0 { doc.owned.len() } else { doc.view.len() }
 }
-
 @trusted_rt
 fn __yl_parse_raw_slice(view: Slice<u8>, owned: Vec<u8>) -> YamlDoc {
     let rp = if owned.len() > 0 { owned.as_ptr() } else { view.as_ptr() }
@@ -1405,7 +1376,6 @@ fn __yl_parse_raw_slice(view: Slice<u8>, owned: Vec<u8>) -> YamlDoc {
         dom: dom,
     }
 }
-
 impl YamlDoc {
     fn is_valid(self) -> bool { self.mode != 0 }
     fn root_kind(self) -> i64 {
@@ -1516,18 +1486,15 @@ impl YamlDoc {
         __cfg_str_from_slice(out.as_ptr(), 0, out.len())
     }
 }
-
 struct YamlBuilder {
     buf: Vec<u8>,
     indent: i64,
 }
-
 @trusted_rt
 fn __yl_b_indent(mut buf: Vec<u8>, indent: i64) {
     var i: i64 = 0
     while i < indent { buf.push(32 as u8); i = i + 1 }
 }
-
 @trusted_rt
 fn __yl_b_needs_quote(s: str) -> bool {
     let n = str_len(s)
@@ -1542,7 +1509,6 @@ fn __yl_b_needs_quote(s: str) -> bool {
     }
     false
 }
-
 @trusted_rt
 fn __yl_b_push_val_str(mut buf: Vec<u8>, s: str) {
     if __yl_b_needs_quote(s) {
@@ -1551,9 +1517,6 @@ fn __yl_b_push_val_str(mut buf: Vec<u8>, s: str) {
         __cfg_push_raw_str(mut buf, s)
     }
 }
-
-
-
 impl YamlBuilder {
     fn comment(mut self, text: str) {
         __yl_b_indent(mut self.buf, self.indent)
@@ -1630,28 +1593,22 @@ impl YamlBuilder {
         __cfg_str_from_slice(self.buf.as_ptr(), 0, self.buf.len())
     }
 }
-
 fn std_yaml__builder() -> YamlBuilder {
     YamlBuilder { buf: Vec<u8>::with_capacity(256), indent: 0 }
 }
-
 fn std_yaml__parse_bytes(data: Slice<u8>) -> YamlDoc {
     __yl_parse_raw_slice(data, Vec<u8>::new())
 }
-
 fn std_yaml__parse_file(path: str) -> YamlDoc with fs.Read {
     __yl_parse_raw_slice(__rt_empty_u8_slice(), fs_mmap_ro_u8(path))
 }
-
 fn std_yaml__parse(s: str) -> YamlDoc {
     __yl_parse_raw_slice(__rt_empty_u8_slice(), __rt_str_to_u8_vec(s))
 }
-
 fn std_yaml__validate(s: str) -> bool {
     let doc = std_yaml__parse(s)
     doc.is_valid()
 }
-
 fn std_yaml__to_json(s: str) -> str {
     let doc = std_yaml__parse(s)
     doc.to_json()
