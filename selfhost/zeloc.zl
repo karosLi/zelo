@@ -668,20 +668,27 @@ fn append_or_hash_test_extra_deps(a: ast.Ast, st4: MutPtr<u64>, do_hash: bool, m
     }
     di = di + 1
   }
-  if ast_has_proc_extern(a) && rt.is_dir("std".as_ptr()) {
-    var db = rt.buf_new(1024); var doffs = rt.ibuf_new(32)
-    if tools.tool_list_dir_zl("std".as_ptr(), mut db, mut doffs) > 0 {
-      var si: i64 = 0
-      while si < doffs.len {
-        let fp = db.data.as_const().offset(rt.ibuf_get(doffs, si))
-        if rt.file_stat_info(fp, pe) == 0 {
-          if do_hash { rt.hash256_u64(st4, pe.read(0) as u64); rt.hash256_u64(st4, pe.read(1) as u64); rt.hash256_u64(st4, pe.read(2) as u64) }
-          if do_mb { push_stat_row(mut mb, pe.read(0), pe.read(1), pe.read(2), fp) }
+  if ast_has_proc_extern(a) {
+    var d_i: i64 = 0
+    while d_i < 2 {
+      let dirp = if d_i == 0 { "std".as_ptr() } else { "examples".as_ptr() }
+      if rt.is_dir(dirp) {
+        var db = rt.buf_new(1024); var doffs = rt.ibuf_new(32)
+        if tools.tool_list_dir_zl(dirp, mut db, mut doffs) > 0 {
+          var si: i64 = 0
+          while si < doffs.len {
+            let fp = db.data.as_const().offset(rt.ibuf_get(doffs, si))
+            if rt.file_stat_info(fp, pe) == 0 {
+              if do_hash { rt.hash256_u64(st4, pe.read(0) as u64); rt.hash256_u64(st4, pe.read(1) as u64); rt.hash256_u64(st4, pe.read(2) as u64) }
+              if do_mb { push_stat_row(mut mb, pe.read(0), pe.read(1), pe.read(2), fp) }
+            }
+            si = si + 1
+          }
         }
-        si = si + 1
+        rt.ibuf_free(mut doffs); rt.buf_free(mut db)
       }
+      d_i = d_i + 1
     }
-    rt.ibuf_free(mut doffs); rt.buf_free(mut db)
   }
   rt.buf_free(mut st_e)
 }
@@ -942,6 +949,7 @@ fn compute_dev_api_hash(a: ast.Ast, cg_level: i64, pre_stats: RtI64Buf, mut out_
     var pj: i64 = 0
     while pj < pl {
       hash_ty_val(st4, a, rt.ibuf_get(a.param_items, ps + pj * 3 + 1))
+      hash_i64_val(st4, rt.ibuf_get(a.param_items, ps + pj * 3 + 2))
       pj = pj + 1
     }
     xi = xi + 1

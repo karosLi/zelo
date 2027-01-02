@@ -1660,6 +1660,7 @@ fn parse_top_items(mut p: Parser, mut a: ast.Ast) with ffi {
       continue
     }
     if k == tok.tok_kw_extern() {
+      let ex_line = p_line(p)
       p.pos = p.pos + 1
       if p_kind(p) == tok.tok_str() { p.pos = p.pos + 1 }
       let _ = p_expect(mut p, mut a, tok.tok_kw_fn(), "expected 'fn' after extern".as_ptr())
@@ -1668,6 +1669,13 @@ fn parse_top_items(mut p: Parser, mut a: ast.Ast) with ffi {
       let csym_sid = if link_name > 0 { link_name } else { orig_sid }
       let pstart = parse_params(mut p, mut a)
       let plen = (a.param_items.len - pstart) / 3
+      var pj: i64 = 0
+      while pj < plen {
+        if rt.ibuf_get(a.param_items, pstart + pj * 3 + 2) != 0 {
+          ast.ast_err(mut a, ex_line, "E0204".as_ptr(), "extern \"C\" parameters cannot be mut; use MutPtr<T>".as_ptr())
+        }
+        pj = pj + 1
+      }
       var ret = ast.ty_void()
       if p_eat(mut p, tok.tok_arrow()) { ret = parse_type(mut p, mut a) }
       let _ = p_eat(mut p, tok.tok_semi())

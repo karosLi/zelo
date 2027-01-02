@@ -116,6 +116,12 @@ fn emit_coerce(mut e: irb.Emitter, a: ast.Ast, val_t: i64, from_ty: i64, to_ty: 
   let t_ptr = ast.ty_is_ptr(a, to_ty) || to_ty == ast.ty_str()
   beq(mut e, r, "")
   if f_int && t_int {
+    if to_ty == ast.ty_bool() {
+      bs(mut e, "icmp ne ")
+      irb.push_ty(mut e.body, a, from_ty)
+      bs(mut e, " "); tv(mut e, val_t); bs(mut e, ", 0\n")
+      return r
+    }
     let fw = int_bit_width(from_ty)
     let tw = int_bit_width(to_ty)
     if fw == tw {
@@ -257,7 +263,8 @@ fn emit_lval_addr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
 }
 fn emit_const_val(mut e: irb.Emitter, a: ast.Ast, ci: i64) -> i64 with ffi {
   let expr = rt.ibuf_get(a.cn_expr, ci)
-  emit_expr(mut e, a, expr)
+  let v = emit_expr(mut e, a, expr)
+  emit_coerce(mut e, a, v, rt.ibuf_get(a.ntype, expr), rt.ibuf_get(a.cn_ty, ci))
 }
 fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
   if nid < 0 || e.terminated { return 0 }
@@ -2308,6 +2315,12 @@ fn emit_stmt(mut e: irb.Emitter, a: ast.Ast, nid: i64) with ffi {
     if op == ast.aop_eq() {
       if irb.ty_needs_drop(a, tty) { maybe_move_zero_var(mut e, a, rhs); emit_drop_slot(mut e, a, tty, addr) }
       irb.emit_store_val(mut e, a, tty, rv, addr)
+    } else if op == ast.aop_add_eq() && tty == ast.ty_str() {
+      let cur = irb.emit_load_val(mut e, a, tty, addr)
+      let next = irb.fresh_tmp(mut e)
+      bs(mut e, "  "); tv(mut e, next); bs(mut e, " = call ptr @zl_str_concat(ptr ")
+      tv(mut e, cur); bs(mut e, ", ptr "); tv(mut e, rv); bs(mut e, ")\n")
+      irb.emit_store_val(mut e, a, tty, next, addr)
     } else {
       let cur = irb.emit_load_val(mut e, a, tty, addr)
       let next = irb.fresh_tmp(mut e)

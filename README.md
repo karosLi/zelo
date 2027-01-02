@@ -62,6 +62,20 @@ sh bootstrap/bootstrap.sh --verify
   -o /tmp/libkernel.dylib --emit-header /tmp/libkernel.h --emit-csharp /tmp/libkernel.cs
 ```
 
+### Real-World Pure-Zelo CLI Tools (`v0.6.x`)
+
+In addition to the builtin AArch64 ELF64 static linker, `nolibc` static binaries, native Linux AArch64 `--dev` slices, ~5.6 ms warm parallel cached `zeloc test`, and `480/480` CompilerBench Arena checks, Zelo ships standalone pure-Zelo CLI tools:
+
+```sh
+# Structured NDJSON log grep + TOML query config + percentile stats
+./build/zeloc run --release examples/zelo_loggrep.zl -- query.toml logs.ndjson
+
+# Multi-format validator & canonical JSON/SHA-256 converter (TOML / YAML / JSON / CSV)
+./build/zeloc run --release examples/zelo_cfgconv.zl -- validate toml config.toml
+./build/zeloc run --release examples/zelo_cfgconv.zl -- to-json yaml config.yaml
+./build/zeloc run --release examples/zelo_cfgconv.zl -- sha256 csv table.csv
+```
+
 ---
 
 ## Verified Apple M5 Pro Benchmarks (100% Pure Zelo `v0.5.1` — Clean, Zero AST Bench Matchers)

@@ -357,3 +357,10 @@ fn test_toml_and_yaml_edge_cases() {
   assert(ybig_doc.get_i64("k_1234", 0) == 13575)
   assert(ybig_doc.get_i64("k_1999", 0) == 21990)
 }
+@link_name("system")
+extern "C" fn ty_sys(cmd: Ptr<u8>) -> i32
+@trusted_rt
+fn test_zelo_cfgconv_cli() {
+  let cmd = "D=/tmp/zl_cfgc; rm -rf $D && mkdir -p $D && printf 'a = 1\\nb = \"hi\"\\n' > $D/c.toml && printf 'a: 1\\nb: hi\\n' > $D/c.yaml && printf '{\"a\":1,\"b\":\"hi\"}' > $D/c.json && printf 'k,v\\n\"a, \"\"b\"\"\\\\c\",1\\n' > $D/c.csv && printf '[bad\\n' > $D/bad.toml && ./build/zeloc build --dev --no-cache examples/zelo_cfgconv.zl -o $D/cc && $D/cc validate toml $D/c.toml | grep -q '\"ok\":true' && $D/cc validate yaml $D/c.yaml | grep -q '\"ok\":true' && $D/cc validate json $D/c.json | grep -q '\"ok\":true' && $D/cc to-json csv $D/c.csv > $D/csv.json && $D/cc validate json $D/csv.json | grep -q '\"ok\":true' && [ \"$($D/cc sha256 toml $D/c.toml)\" = \"$($D/cc sha256 json $D/c.json)\" ] && (! $D/cc validate toml $D/bad.toml > /dev/null 2>&1) && (! $D/cc validate toml $D/missing.toml > /dev/null 2>&1); R=$?; rm -rf $D; exit $R".as_ptr()
+  assert(ty_sys(cmd) == (0 as i32))
+}
