@@ -375,9 +375,7 @@ fn clone_node(mut a: ast.Ast, nid: i64, tp_start: i64, tp_len: i64, targs: RtI64
       rt.ibuf_push(mut pts, pk)
       if pk == 1 {
         rt.ibuf_push(mut pts, clone_node(mut a, pv, tp_start, tp_len, targs))
-      } else {
-        rt.ibuf_push(mut pts, pv)
-      }
+      } else { rt.ibuf_push(mut pts, pv) }
       i = i + 1
     }
     let nstart = ast.ast_push_list(mut a, pts)
@@ -822,9 +820,7 @@ fn vf_check_consumer(
     } else if rt.ibuf_get(a.nk, tgt) == ast.nk_index() {
       if vf_is_var_named(a, rt.ibuf_get(a.na, tgt), vsid) { return false }
       if !vf_check_consumer(a, tgt, vsid, p_var, c_var, lo, hi, prod_expr, depth + 1) { return false }
-    } else {
-      return false
-    }
+    } else { return false }
     return vf_check_consumer(a, rhs, vsid, p_var, c_var, lo, hi, prod_expr, depth + 1)
   }
   if k == ast.nk_unary() { return vf_check_consumer(a, rt.ibuf_get(a.nb, nid), vsid, p_var, c_var, lo, hi, prod_expr, depth + 1) }
@@ -1044,9 +1040,7 @@ fn vf_fuse_block(mut a: ast.Ast, blk_id: i64, push_sid: i64, len_sid: i64, mut u
                       let p_ref = ast.ast_add_node(mut a, ast.nk_var(), p_var, 0, 0, 0, line)
                       let c_init = if vf_is_int_zero(a, lo) {
                         p_ref
-                      } else {
-                        ast.ast_add_node(mut a, ast.nk_binary(), ast.bop_sub(), p_ref, lo, 0, line)
-                      }
+                      } else { ast.ast_add_node(mut a, ast.nk_binary(), ast.bop_sub(), p_ref, lo, 0, line) }
                       let let_c = ast.ast_add_node(mut a, ast.nk_let(), c_var, ast.ty_unknown(), c_init, 0, line)
                       let new_bstart = a.list_items.len
                       rt.ibuf_push(mut a.list_items, let_val)

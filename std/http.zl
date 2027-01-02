@@ -68,9 +68,7 @@ fn __zl_http_parse_clen(buf: Ptr<u8>, hdr_end: i64) -> i64 {
             if d >= 48 && d <= 57 {
               v = v * 10 + (d - 48)
               q = q + 1
-            } else {
-              break
-            }
+            } else { break }
           }
           return v
         }

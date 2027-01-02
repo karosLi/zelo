@@ -1,7 +1,5 @@
 @trusted_rt
-fn fs_exists(path: str) -> bool with fs.Read {
-  __zl_c_access(path.as_ptr(), 0 as i32) == (0 as i32)
-}
+fn fs_exists(path: str) -> bool with fs.Read { __zl_c_access(path.as_ptr(), 0 as i32) == (0 as i32) }
 @trusted_rt
 fn fs_file_size(path: str) -> i64 with fs.Read {
   let fd = __zl_c_open(path.as_ptr(), 0 as i32)

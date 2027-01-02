@@ -21,16 +21,12 @@ fn __tl_skip_ws_nl_com(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
         if (cb < 32 && cb != 9) || cb == 127 { return -1 }
         p = p + 1
       }
-    } else {
-      break
-    }
+    } else { break }
   }
   p
 }
 @trusted_rt
-fn __tl_is_delim(b: i64) -> bool {
-  b == 32 || b == 9 || b == 10 || b == 13 || b == 35 || b == 44 || b == 93 || b == 125
-}
+fn __tl_is_delim(b: i64) -> bool { b == 32 || b == 9 || b == 10 || b == 13 || b == 35 || b == 44 || b == 93 || b == 125 }
 @trusted_rt
 fn __tl_check_eol(rp: Ptr<u8>, p0: i64, end: i64) -> bool {
   let p = __cfg_skip_hws(rp, p0, end)
@@ -89,9 +85,7 @@ fn __tl_scan_dq_end(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
       if b == 92 {
         p = __tl_validate_dq_esc(rp, pos, end)
         if p < 0 { return -1 }
-      } else {
-        return -1
-      }
+      } else { return -1 }
     }
   }
   while p < end {
@@ -102,9 +96,7 @@ fn __tl_scan_dq_end(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
       if p < 0 { return -1 }
     } else if b < 32 || b == 127 {
       return -1
-    } else {
-      p = p + 1
-    }
+    } else { p = p + 1 }
   }
   -1
 }
@@ -292,9 +284,7 @@ fn __tl_scan_dq_swar(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
       if p < 0 { return -1 }
     } else if b < 32 || b == 127 {
       return -1
-    } else {
-      p = p + 1
-    }
+    } else { p = p + 1 }
   }
   -1
 }
@@ -394,9 +384,7 @@ fn __tl_try_validate_inline_arr(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
         if __cfg_u8(rp, p) == 93 { return p + 1 }
       } else if sep == 93 {
         return p + 1
-      } else {
-        return -1
-      }
+      } else { return -1 }
       continue
     }
     let ve = __tl_try_validate_scalar_val(rp, p, end)
@@ -410,9 +398,7 @@ fn __tl_try_validate_inline_arr(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
       if __cfg_u8(rp, p) == 93 { return p + 1 }
     } else if sep == 93 {
       return p + 1
-    } else {
-      return -1
-    }
+    } else { return -1 }
   }
   -2
 }
@@ -562,9 +548,7 @@ fn __tl_try_flat_aot(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
         if !fast_done {
           if vc == 91 {
             ve = __tl_try_validate_inline_arr(rp, vp, le)
-          } else {
-            ve = __tl_try_validate_scalar_val(rp, vp, le)
-          }
+          } else { ve = __tl_try_validate_scalar_val(rp, vp, le) }
           if ve < 0 {
             res = ve
             break
@@ -700,9 +684,7 @@ fn __tl_try_flat_aot(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
             let dkw = kw_arr.read(di)
             let dup = if kw != 0 && dkw != 0 {
               dkw == kw
-            } else {
-              kh_arr.read(di) == kh && __cfg_bytes_eq(rp, ko_arr.read(di), kl_arr.read(di), p, klen)
-            }
+            } else { kh_arr.read(di) == kh && __cfg_bytes_eq(rp, ko_arr.read(di), kl_arr.read(di), p, klen) }
             if dup {
               res = -1
               break
@@ -736,17 +718,13 @@ fn __tl_try_flat_aot(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
             tpl_pm1.write(ti, m1)
             tpl_pw0.write(ti, Ptr<i64>::cast(rp.offset(ls)).read(0) & m0)
             tpl_pw1.write(ti, if plen > 8 { Ptr<i64>::cast(rp.offset(ls + 8)).read(0) & m1 } else { 0 })
-          } else {
-            tpl_plen.write(ti, 0)
-          }
+          } else { tpl_plen.write(ti, 0) }
         }
         let vc = __cfg_u8(rp, vp)
         var ve: i64 = -1
         if vc == 91 {
           ve = __tl_try_validate_inline_arr(rp, vp, le)
-        } else {
-          ve = __tl_try_validate_scalar_val(rp, vp, le)
-        }
+        } else { ve = __tl_try_validate_scalar_val(rp, vp, le) }
         if ve < 0 {
           res = ve
           break
@@ -766,9 +744,7 @@ fn __tl_try_flat_aot(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
           blk = blk + 1
         }
         next_ls = next_ls + 2
-      } else {
-        next_ls = next_ls + 1
-      }
+      } else { next_ls = next_ls + 1 }
     } else if next_ls < n && __cfg_u8(rp, next_ls) == 10 {
       next_ls = next_ls + 1
     }
@@ -814,9 +790,7 @@ fn __tl_span_scan_range(rp: Ptr<u8>, start: i64, end: i64, kp: Ptr<u8>, kn: i64,
     if b0 == kp0 && p + kn < end {
       let matched = if kn >= 1 && kn <= 7 && p + 8 <= end {
         (Ptr<i64>::cast(rp.offset(p)).read(0) & kmask) == kword
-      } else {
-        kn == 0 || __zl_c_memcmp(rp.offset(p), kp, kn as u64) == (0 as i32)
-      }
+      } else { kn == 0 || __zl_c_memcmp(rp.offset(p), kp, kn as u64) == (0 as i32) }
       if matched && !__tl_is_bare(__cfg_u8(rp, p + kn)) {
         var ep = p + kn
         while ep < end && __cfg_is_hws(__cfg_u8(rp, ep)) { ep = ep + 1 }
@@ -901,9 +875,7 @@ fn __tl_span_i64(rp: Ptr<u8>, off: i64, slen: i64, hints: Vec<i64>, key: str, de
       p = p + 1
     } else if b == 95 {
       p = p + 1
-    } else {
-      break
-    }
+    } else { break }
   }
   if !seen { return def }
   if neg { 0 - acc } else { acc }
@@ -1006,9 +978,7 @@ fn __tl_dom_parse_dq_str(mut d: CfgDom, p0: i64, end: i64, out_info: MutPtr<i64>
           if cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) { return -1 }
           __cfg_push_utf8(mut d.arena, cp)
           p = p + 2 + nd
-        } else {
-          return -1
-        }
+        } else { return -1 }
       } else if b < 32 || b == 127 {
         return -1
       } else {
@@ -1073,9 +1043,7 @@ fn __tl_dom_parse_dq_str(mut d: CfgDom, p0: i64, end: i64, out_info: MutPtr<i64>
           if cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) { return -1 }
           __cfg_push_utf8(mut d.arena, cp)
           p = p + 2 + nd
-        } else {
-          return -1
-        }
+        } else { return -1 }
       }
     } else if __cfg_bad_ctrl(b) {
       return -1
@@ -1118,9 +1086,7 @@ fn __tl_dom_parse_sq_str(mut d: CfgDom, p0: i64, end: i64, out_info: MutPtr<i64>
       p = p + qcnt
     } else if __cfg_bad_ctrl(b) {
       return -1
-    } else {
-      p = p + 1
-    }
+    } else { p = p + 1 }
   }
   -1
 }
@@ -1456,9 +1422,7 @@ fn __tl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
             }
           }
           break
-        } else {
-          ok = false; break
-        }
+        } else { ok = false; break }
       }
       if !ok { break }
       p = __cfg_skip_hws(rp, p, n)
@@ -1675,9 +1639,7 @@ fn __tl_b_push_key(mut buf: Vec<u8>, key: str) {
   }
   if bare {
     __cfg_push_raw_str(mut buf, key)
-  } else {
-    __cfg_json_esc_push(mut buf, p, n)
-  }
+  } else { __cfg_json_esc_push(mut buf, p, n) }
 }
 impl TomlBuilder {
   fn comment(mut self, text: str) {
@@ -1685,9 +1647,7 @@ impl TomlBuilder {
     __cfg_push_raw_str(mut self.buf, text)
     self.buf.push(10 as u8)
   }
-  fn blank(mut self) {
-    self.buf.push(10 as u8)
-  }
+  fn blank(mut self) { self.buf.push(10 as u8) }
   fn table(mut self, name: str) {
     self.buf.push(91 as u8)
     __cfg_push_raw_str(mut self.buf, name)
@@ -1744,22 +1704,14 @@ impl TomlBuilder {
     }
     __cfg_push_raw_str(mut self.buf, "]\n")
   }
-  fn finish(self) -> str {
-    __cfg_str_from_slice(self.buf.as_ptr(), 0, self.buf.len())
-  }
+  fn finish(self) -> str { __cfg_str_from_slice(self.buf.as_ptr(), 0, self.buf.len()) }
 }
 fn std_toml__builder() -> TomlBuilder {
   TomlBuilder { buf: Vec<u8>::with_capacity(256) }
 }
-fn std_toml__parse_bytes(data: Slice<u8>) -> TomlDoc {
-  __tl_parse_raw_slice(data, Vec<u8>::new())
-}
-fn std_toml__parse_file(path: str) -> TomlDoc with fs.Read {
-  __tl_parse_raw_slice(__rt_empty_u8_slice(), fs_mmap_ro_u8(path))
-}
-fn std_toml__parse(s: str) -> TomlDoc {
-  __tl_parse_raw_slice(__rt_empty_u8_slice(), __rt_str_to_u8_vec(s))
-}
+fn std_toml__parse_bytes(data: Slice<u8>) -> TomlDoc { __tl_parse_raw_slice(data, Vec<u8>::new()) }
+fn std_toml__parse_file(path: str) -> TomlDoc with fs.Read { __tl_parse_raw_slice(__rt_empty_u8_slice(), fs_mmap_ro_u8(path)) }
+fn std_toml__parse(s: str) -> TomlDoc { __tl_parse_raw_slice(__rt_empty_u8_slice(), __rt_str_to_u8_vec(s)) }
 fn std_toml__validate(s: str) -> bool {
   let doc = std_toml__parse(s)
   doc.is_valid()

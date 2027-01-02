@@ -76,9 +76,7 @@ fn match_update_argmin_if(a: ast.Ast, if_nid: i64, iv_name: i64, best_v_sid: i64
   if rt.ibuf_get(a.nk, l0) != ast.nk_var() || rt.ibuf_get(a.na, l0) != bvs { return -1 }
   if r0 != -1 && rt.ibuf_get(a.nk, r0) == ast.nk_var() && rt.ibuf_get(a.nk, cand) == ast.nk_var() {
     if rt.ibuf_get(a.na, r0) != rt.ibuf_get(a.na, cand) { return -1 }
-  } else {
-    return -1
-  }
+  } else { return -1 }
   if rt.ibuf_get(a.nk, l1) != ast.nk_var() || rt.ibuf_get(a.nk, r1) != ast.nk_var() { return -1 }
   if rt.ibuf_get(a.na, r1) != iv_name { return -1 }
   let bis = rt.ibuf_get(a.na, l1)
@@ -234,9 +232,7 @@ fn emit_v2f64_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64, vnames: RtI64Buf, v
     rt.buf_push_str(mut e.body, " = fadd <2 x double> ")
   } else if op == ast.bop_sub() {
     rt.buf_push_str(mut e.body, " = fsub <2 x double> ")
-  } else {
-    rt.buf_push_str(mut e.body, " = fmul <2 x double> ")
-  }
+  } else { rt.buf_push_str(mut e.body, " = fmul <2 x double> ") }
   irb.push_tval(mut e.body, lv)
   rt.buf_push_str(mut e.body, ", ")
   irb.push_tval(mut e.body, rv)

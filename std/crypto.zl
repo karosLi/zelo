@@ -137,9 +137,7 @@ fn __zl_sha256_sw_blocks(st: MutPtr<u32>, data: Ptr<u8>, nblocks: i64, ktab: Ptr
 fn __zl_sha256_blocks(st: MutPtr<u32>, data: Ptr<u8>, nblocks: i64, ktab: Ptr<u32>) {
   if __zl_arch_id() == (0 as i32) {
     __zl_hw_sha256_arm_blocks(st, data, nblocks, ktab)
-  } else {
-    __zl_sha256_sw_blocks(st, data, nblocks, ktab)
-  }
+  } else { __zl_sha256_sw_blocks(st, data, nblocks, ktab) }
 }
 @trusted_rt
 fn __zl_sha256_ktab() -> Ptr<u32> {
@@ -227,10 +225,6 @@ fn std_crypto__store_u32_be(mut out32: Slice<u8>, off: i64, word: i64) {
   out32[off] = ((word >> 24) & 255) as u8; out32[off + 1] = ((word >> 16) & 255) as u8
   out32[off + 2] = ((word >> 8) & 255) as u8; out32[off + 3] = (word & 255) as u8
 }
-fn std_crypto__sha256_into(data: Slice<u8>, mut out32: Slice<u8>) -> i64 {
-  __rt_sha256_into(data, mut out32)
-}
-fn std_crypto__sha256_hex(data: Slice<u8>) -> str {
-  __rt_sha256_hex(data)
-}
+fn std_crypto__sha256_into(data: Slice<u8>, mut out32: Slice<u8>) -> i64 { __rt_sha256_into(data, mut out32) }
+fn std_crypto__sha256_hex(data: Slice<u8>) -> str { __rt_sha256_hex(data) }
 fn std_crypto__mix_round(a: i64, b: i64) -> i64 { splitmix64(a ^ b) }

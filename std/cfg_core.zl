@@ -5,9 +5,7 @@ fn __cfg_is_hws(b: i64) -> bool { b == 32 || b == 9 }
 @trusted_rt
 fn __cfg_is_digit(b: i64) -> bool { b >= 48 && b <= 57 }
 @trusted_rt
-fn __cfg_bad_ctrl(b: i64) -> bool {
-  (b < 32 && b != 9 && b != 10 && b != 13) || b == 127
-}
+fn __cfg_bad_ctrl(b: i64) -> bool { (b < 32 && b != 9 && b != 10 && b != 13) || b == 127 }
 @trusted_rt
 fn __cfg_hex(b: i64) -> i64 {
   if b >= 48 && b <= 57 { return b - 48 }
@@ -331,9 +329,7 @@ fn __cfg_dom_resolve_path(d: CfgDom, path: str) -> i64 {
       var k_i: i64 = 0
       while c >= 0 && k_i < idx { c = d.n_next[c]; k_i = k_i + 1 }
       cur = c
-    } else {
-      return -1
-    }
+    } else { return -1 }
   }
   cur
 }

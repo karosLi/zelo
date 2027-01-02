@@ -963,9 +963,7 @@ fn emit_simd_cfg_helpers_for(mut dst: RtByteBuf, target_arch: i64) with ffi {
     emit_line(mut dst, "  %pm = call <16 x i8> @llvm.aarch64.neon.pmull64(i64 %quote_mask, i64 -1)")
     emit_line(mut dst, "  %pm_i = bitcast <16 x i8> %pm to i128")
     emit_line(mut dst, "  %in_str_raw = trunc i128 %pm_i to i64")
-  } else {
-    emit_line(mut dst, "  %in_str_raw = call i64 @__zl_hw_prefix_xor64(i64 %quote_mask)")
-  }
+  } else { emit_line(mut dst, "  %in_str_raw = call i64 @__zl_hw_prefix_xor64(i64 %quote_mask)") }
   emit_line(mut dst, "  %prev_in_str = load i64, ptr %inout_in_str, align 8")
   emit_line(mut dst, "  %in_str = xor i64 %in_str_raw, %prev_in_str")
   emit_line(mut dst, "  %next_in_str = ashr i64 %in_str, 63")
@@ -1164,6 +1162,4 @@ fn emit_simd_runtime_ir_for(mut dst: RtByteBuf, target_arch: i64) with ffi {
     emit_simd_cfg_helpers_for(mut dst, 1)
   }
 }
-fn emit_simd_runtime_ir(mut dst: RtByteBuf) with ffi {
-  emit_simd_runtime_ir_for(mut dst, 0)
-}
+fn emit_simd_runtime_ir(mut dst: RtByteBuf) with ffi { emit_simd_runtime_ir_for(mut dst, 0) }

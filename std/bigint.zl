@@ -1,44 +1,45 @@
 struct BigInt {
-  limbs: Vec<u64>,
+  limbs: Vec<u32>,
 }
 fn std_bigint__zero() -> BigInt {
-  var v = Vec<u64>::new()
-  v.push(0)
+  var v = Vec<u32>::new()
+  v.push(0 as u32)
   BigInt { limbs: v }
 }
 fn std_bigint__one() -> BigInt {
-  var v = Vec<u64>::new()
-  v.push(1)
+  var v = Vec<u32>::new()
+  v.push(1 as u32)
   BigInt { limbs: v }
 }
 fn std_bigint__from_u64(v: u64) -> BigInt {
   let base: u64 = 1000000000
-  var out = Vec<u64>::with_capacity(3)
+  var out = Vec<u32>::with_capacity(3)
   var x = v
   if x == 0 {
-    out.push(0)
+    out.push(0 as u32)
   } else {
     while x > 0 {
-      out.push(x % base)
+      out.push((x % base) as u32)
       x = x / base
     }
   }
   BigInt { limbs: out }
 }
 impl BigInt {
-  fn is_zero(self) -> bool {
-    self.limbs.len() == 1 && self.limbs[0] == 0
-  }
+  fn is_zero(self) -> bool { self.limbs.len() == 1 && self.limbs[0] == (0 as u32) }
   fn add_u64(self, add: u64) -> BigInt {
     let base: u64 = 1000000000
     let n = self.limbs.len()
-    var out = Vec<u64>::with_capacity(n + 2)
-    var carry = add
-    var i: i64 = 0
+    var out = Vec<u32>::with_capacity(n + 2)
+    let av0: u64 = if n > 0 { self.limbs[0] as u64 } else { 0 }
+    let cur0 = av0 + (add % base)
+    out.push((cur0 % base) as u32)
+    var carry = (add / base) + (cur0 / base)
+    var i: i64 = 1
     while i < n || carry > 0 {
-      let av: u64 = if i < n { self.limbs[i] } else { 0 }
+      let av: u64 = if i < n { self.limbs[i] as u64 } else { 0 }
       let cur = av + carry
-      out.push(cur % base)
+      out.push((cur % base) as u32)
       carry = cur / base
       i = i + 1
     }
@@ -49,14 +50,14 @@ impl BigInt {
     let na = self.limbs.len()
     let nb = other.limbs.len()
     let nm = if na > nb { na } else { nb }
-    var out = Vec<u64>::with_capacity(nm + 1)
+    var out = Vec<u32>::with_capacity(nm + 1)
     var carry: u64 = 0
     var i: i64 = 0
     while i < nm || carry > 0 {
-      let av: u64 = if i < na { self.limbs[i] } else { 0 }
-      let bv: u64 = if i < nb { other.limbs[i] } else { 0 }
+      let av: u64 = if i < na { self.limbs[i] as u64 } else { 0 }
+      let bv: u64 = if i < nb { other.limbs[i] as u64 } else { 0 }
       let cur = av + bv + carry
-      out.push(cur % base)
+      out.push((cur % base) as u32)
       carry = cur / base
       i = i + 1
     }
@@ -66,48 +67,67 @@ impl BigInt {
     let base: u64 = 1000000000
     if m == 0 || self.is_zero() { return std_bigint__zero() }
     let n = self.limbs.len()
-    var out = Vec<u64>::with_capacity(n + 2)
+    if m < (18446744073 as u64) {
+      var out = Vec<u32>::with_capacity(n + 2)
+      var carry: u64 = 0
+      for i in 0..n {
+        let cur = (self.limbs[i] as u64) * m + carry
+        out.push((cur % base) as u32)
+        carry = cur / base
+      }
+      while carry > 0 { out.push((carry % base) as u32); carry = carry / base }
+      return BigInt { limbs: out }
+    }
+    let m0 = m % base; let t = m / base; let m1 = t % base; let m2 = t / base
+    var out = Vec<u32>::with_capacity(n + 3)
     var carry: u64 = 0
-    for i in 0..n {
-      let cur = self.limbs[i] * m + carry
-      out.push(cur % base)
+    for k in 0..(n + 3) {
+      var cur = carry
+      if k < n { cur = cur + (self.limbs[k] as u64) * m0 }
+      if k >= 1 && k - 1 < n { cur = cur + (self.limbs[k - 1] as u64) * m1 }
+      if k >= 2 && k - 2 < n { cur = cur + (self.limbs[k - 2] as u64) * m2 }
+      out.push((cur % base) as u32)
       carry = cur / base
     }
-    while carry > 0 {
-      out.push(carry % base)
-      carry = carry / base
-    }
+    while out.len() > 1 && out[out.len() - 1] == (0 as u32) { let _ = out.pop() }
     BigInt { limbs: out }
   }
   fn mul(self, other: BigInt) -> BigInt {
     let base: u64 = 1000000000
-    if self.is_zero() || other.is_zero() { return std_bigint__zero() }
     let na = self.limbs.len()
     let nb = other.limbs.len()
     let nt = na + nb
-    var out = Vec<u64>::zeroed(nt)
-    var c0: u64 = 0
-    for col in 0..nt {
-      let lo = if col >= nb - 1 { col - (nb - 1) } else { 0 }
-      let hi = if col < na { col + 1 } else { na }
-      var c1: u64 = c0 / base
-      var acc: u64 = c0 % base
-      var i = lo
-      var cnt: i64 = 0
-      while i < hi {
-        acc = acc + self.limbs[i] * other.limbs[col - i]
-        i = i + 1
-        cnt = cnt + 1
-        if cnt == 16 {
-          c1 = c1 + acc / base
-          acc = acc % base
-          cnt = 0
+    if (na == 1 && self.limbs[0] == (0 as u32)) || (nb == 1 && other.limbs[0] == (0 as u32)) { return std_bigint__zero() }
+    var acc = Vec<u64>::zeroed(nt + 1)
+    var b0: i64 = 0
+    while b0 < na {
+      let bhi = if b0 + 16 < na { b0 + 16 } else { na }
+      for i in b0..bhi {
+        let ai = self.limbs[i] as u64
+        if ai != 0 {
+          for j in 0..nb { acc[i + j] = acc[i + j] + ai * (other.limbs[j] as u64) }
         }
       }
-      out[col] = acc % base
-      c0 = c1 + acc / base
+      var carry: u64 = 0
+      let chi = if bhi + nb < nt + 1 { bhi + nb } else { nt + 1 }
+      for k in b0..chi {
+        let v = acc[k] + carry
+        acc[k] = v % base
+        carry = v / base
+      }
+      var kp = chi
+      while carry > 0 && kp < nt + 1 {
+        let v = acc[kp] + carry
+        acc[kp] = v % base
+        carry = v / base
+        kp = kp + 1
+      }
+      b0 = bhi
     }
-    while out.len() > 1 && out[out.len() - 1] == 0 { let _ = out.pop() }
+    var len = nt
+    while len > 1 && acc[len - 1] == 0 { len = len - 1 }
+    var out = Vec<u32>::with_capacity(len)
+    for k in 0..len { out.push(acc[k] as u32) }
     BigInt { limbs: out }
   }
   fn push_dec(self, mut out: Vec<u8>) {
@@ -115,37 +135,24 @@ impl BigInt {
     if n == 0 { out.push(48); return }
     out.reserve(n * 9)
     let top = n - 1
-    var x = self.limbs[top]
-    if x == 0 {
-      out.push(48)
-    } else {
+    var x = self.limbs[top] as u64
+    if x == 0 { out.push(48) } else {
       let start = out.len()
-      while x > 0 {
-        out.push((48 + ((x % 10) as i64)) as u8)
-        x = x / 10
-      }
-      var l = start
-      var r = out.len() - 1
-      while l < r {
-        let tmp = out[l]; out[l] = out[r]; out[r] = tmp
-        l = l + 1; r = r - 1
-      }
+      while x > 0 { out.push((48 + ((x % 10) as i64)) as u8); x = x / 10 }
+      var l = start; var r = out.len() - 1
+      while l < r { let tmp = out[l]; out[l] = out[r]; out[r] = tmp; l = l + 1; r = r - 1 }
     }
     var idx = top - 1
     while idx >= 0 {
-      let v = self.limbs[idx]
-      let hi = v / (100000 as u64)
-      let lo = v % (100000 as u64)
-      let h0 = hi / (100 as u64)
-      let h1 = hi % (100 as u64)
+      let v = self.limbs[idx] as u64
+      let hi = v / (100000 as u64); let lo = v % (100000 as u64)
+      let h0 = hi / (100 as u64); let h1 = hi % (100 as u64)
       out.push((48 + ((h0 / (10 as u64)) as i64)) as u8)
       out.push((48 + ((h0 % (10 as u64)) as i64)) as u8)
       out.push((48 + ((h1 / (10 as u64)) as i64)) as u8)
       out.push((48 + ((h1 % (10 as u64)) as i64)) as u8)
-      let l0 = lo / (10000 as u64)
-      let lr = lo % (10000 as u64)
-      let l1 = lr / (100 as u64)
-      let l2 = lr % (100 as u64)
+      let l0 = lo / (10000 as u64); let lr = lo % (10000 as u64)
+      let l1 = lr / (100 as u64); let l2 = lr % (100 as u64)
       out.push((48 + (l0 as i64)) as u8)
       out.push((48 + ((l1 / (10 as u64)) as i64)) as u8)
       out.push((48 + ((l1 % (10 as u64)) as i64)) as u8)

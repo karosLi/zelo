@@ -16,18 +16,14 @@ fn __zl_g_slots() -> MutPtr<i64> {
   MutPtr<i64>::cast(tbl)
 }
 @trusted_rt
-fn __zl_g_r_u8(base: Ptr<u8>, off: i64) -> i64 {
-  (base.read(off) as i64) & 255
-}
+fn __zl_g_r_u8(base: Ptr<u8>, off: i64) -> i64 { (base.read(off) as i64) & 255 }
 @trusted_rt
 fn __zl_g_r_i8(base: Ptr<u8>, off: i64) -> i64 {
   let b = __zl_g_r_u8(base, off)
   if b >= 128 { b - 256 } else { b }
 }
 @trusted_rt
-fn __zl_g_r_u16(base: Ptr<u8>, off: i64) -> i64 {
-  __zl_g_r_u8(base, off) | (__zl_g_r_u8(base, off + 1) << 8)
-}
+fn __zl_g_r_u16(base: Ptr<u8>, off: i64) -> i64 { __zl_g_r_u8(base, off) | (__zl_g_r_u8(base, off + 1) << 8) }
 @trusted_rt
 fn __zl_g_r_i16(base: Ptr<u8>, off: i64) -> i64 {
   let v = __zl_g_r_u16(base, off)
@@ -80,9 +76,7 @@ fn __zl_g_make_str(src: Ptr<u8>, n: i64) -> str {
   str_from_ptr(dst.as_const())
 }
 @trusted_rt
-fn __zl_g_r_f16_f32(base: Ptr<u8>, off: i64) -> f32 {
-  Ptr<f16>::cast(base.offset(off)).read(0) as f32
-}
+fn __zl_g_r_f16_f32(base: Ptr<u8>, off: i64) -> f32 { Ptr<f16>::cast(base.offset(off)).read(0) as f32 }
 @trusted_rt
 fn __zl_g_skip_val(base: Ptr<u8>, fsize: i64, pos_in: i64, vtype: i64) -> i64 {
   var pos = pos_in
@@ -358,9 +352,7 @@ fn gguf_meta_str(h: i64, key: str) -> str {
   __zl_g_make_str(base.offset(voff + 8), slen)
 }
 @trusted_rt
-fn gguf_has_tensor(h: i64, name: str) -> bool {
-  __zl_g_find_tensor(h, name) >= 0
-}
+fn gguf_has_tensor(h: i64, name: str) -> bool { __zl_g_find_tensor(h, name) >= 0 }
 @trusted_rt
 fn gguf_tensor_dim(h: i64, name: str, axis: i64) -> i64 {
   let idx = __zl_g_find_tensor(h, name)
@@ -779,9 +771,7 @@ fn gguf_load_bpe_into(
         } else if (c0 & 248) == 240 && u + 3 < slen {
           cp = ((c0 & 7) << 18) | ((__zl_g_r_u8(base, toff + u + 1) & 63) << 12) | ((__zl_g_r_u8(base, toff + u + 2) & 63) << 6) | (__zl_g_r_u8(base, toff + u + 3) & 63)
           u = u + 4
-        } else {
-          u = u + 1
-        }
+        } else { u = u + 1 }
         let b = __zl_g_gpt2_cp_to_byte(cp)
         if b >= 0 {
           scratch.write(out_len, b as u8)

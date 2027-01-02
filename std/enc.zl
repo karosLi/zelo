@@ -97,12 +97,8 @@ fn __rt_base64_decode_slice(data: Slice<u8>) -> Vec<u8> {
   }
   out
 }
-fn std_enc__base64_encode(data: Slice<u8>) -> Vec<u8> {
-  __rt_base64_encode_slice(data)
-}
-fn std_enc__base64_decode(data: Slice<u8>) -> Vec<u8> {
-  __rt_base64_decode_slice(data)
-}
+fn std_enc__base64_encode(data: Slice<u8>) -> Vec<u8> { __rt_base64_encode_slice(data) }
+fn std_enc__base64_decode(data: Slice<u8>) -> Vec<u8> { __rt_base64_decode_slice(data) }
 fn std_enc__hex_nibble(ch: i64) -> i64 {
   if ch >= 48 && ch <= 57 { return ch - 48 }
   if ch >= 97 && ch <= 102 { return ch - 87 }

@@ -28,9 +28,7 @@ impl<T> View2D<T> {
     let d = self.data
     d[start..(start + self.cols)]
   }
-  fn len(self) -> i64 {
-    self.rows * self.cols
-  }
+  fn len(self) -> i64 { self.rows * self.cols }
 }
 impl<T> View3D<T> {
   fn get(self, i: i64, j: i64, k: i64) -> T
@@ -44,9 +42,7 @@ impl<T> View3D<T> {
     var d = self.data
     d[(i * self.d1 + j) * self.d2 + k] = val
   }
-  fn len(self) -> i64 {
-    self.d0 * self.d1 * self.d2
-  }
+  fn len(self) -> i64 { self.d0 * self.d1 * self.d2 }
 }
 fn std_tensor__view2d<T>(data: Slice<T>, rows: i64, cols: i64) -> View2D<T>
   requires rows >= 0 && cols >= 0 && rows <= 3037000499 && cols <= 3037000499 && data.len() >= rows * cols

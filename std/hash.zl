@@ -50,9 +50,7 @@ fn std_hash__fnv1a_i64(x: i64) -> i64 {
   }
   h
 }
-fn std_hash__wyhash64(x: i64, seed: i64) -> i64 {
-  splitmix64(x ^ (seed * 11400714819323198485))
-}
+fn std_hash__wyhash64(x: i64, seed: i64) -> i64 { splitmix64(x ^ (seed * 11400714819323198485)) }
 fn std_hash__fnv1a_bytes(data: Slice<u8>) -> i64 {
   var h: i64 = 0xcbf29ce484222325
   let n = data.len()
@@ -62,6 +60,4 @@ fn std_hash__fnv1a_bytes(data: Slice<u8>) -> i64 {
   }
   h
 }
-fn std_hash__crc32c_bytes(data: Slice<u8>) -> u32 {
-  __rt_crc32c_slice(data)
-}
+fn std_hash__crc32c_bytes(data: Slice<u8>) -> u32 { __rt_crc32c_slice(data) }

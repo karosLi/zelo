@@ -4,9 +4,7 @@ struct CivilDate {
   day: i64,
   valid: bool,
 }
-fn __dt_is_leap(y: i64) -> bool {
-  (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
-}
+fn __dt_is_leap(y: i64) -> bool { (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0) }
 fn __dt_days_in_month(y: i64, m: i64) -> i64 {
   if m == 2 { return if __dt_is_leap(y) { 29 } else { 28 } }
   if m == 4 || m == 6 || m == 9 || m == 11 { return 30 }
@@ -58,9 +56,7 @@ fn std_datetime__parse_iso_date(text: str) -> CivilDate {
 }
 impl CivilDate {
   fn is_valid(self) -> bool { self.valid }
-  fn iso_weekday(self) -> i64 {
-    std_datetime__iso_weekday(std_datetime__days_from_civil(self.year, self.month, self.day))
-  }
+  fn iso_weekday(self) -> i64 { std_datetime__iso_weekday(std_datetime__days_from_civil(self.year, self.month, self.day)) }
   @trusted_rt
   fn to_iso_date(self) -> str {
     let dst = __zl_str_alloc_with_len(10)

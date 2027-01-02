@@ -32,9 +32,7 @@ fn ui_cmd_len(base_addr: i32) -> i32 {
   let hdr = MutPtr<i32>::from_addr(base_addr as i64)
   hdr.read(0)
 }
-fn ui_cmd_ptr(base_addr: i32) -> i32 {
-  base_addr
-}
+fn ui_cmd_ptr(base_addr: i32) -> i32 { base_addr }
 fn ui_alloc_id(base_addr: i32) -> i32 {
   let hdr = MutPtr<i32>::from_addr(base_addr as i64)
   let id = hdr.read(1)
@@ -91,9 +89,7 @@ fn ui_create_svg(base_addr: i32, tag_code: i32) -> i32 {
   ui_emit3(base_addr, ui_op_create_svg(), id, tag_code)
   id
 }
-fn ui_append(base_addr: i32, parent_id: i32, child_id: i32) {
-  ui_emit3(base_addr, ui_op_append(), parent_id, child_id)
-}
+fn ui_append(base_addr: i32, parent_id: i32, child_id: i32) { ui_emit3(base_addr, ui_op_append(), parent_id, child_id) }
 fn ui_set_text(base_addr: i32, node_id: i32, text_ptr: i32, text_len: i32) {
   ui_emit4(base_addr, ui_op_set_text(), node_id, text_ptr, text_len)
 }
@@ -115,15 +111,9 @@ fn ui_patch_text(base_addr: i32, node_id: i32, text_ptr: i32, text_len: i32) {
 fn ui_patch_style(base_addr: i32, node_id: i32, prop_code: i32, value_i32: i32) {
   ui_emit4(base_addr, ui_op_patch_style(), node_id, prop_code, value_i32)
 }
-fn ui_remove_el(base_addr: i32, node_id: i32) {
-  ui_emit2(base_addr, ui_op_remove_el(), node_id)
-}
+fn ui_remove_el(base_addr: i32, node_id: i32) { ui_emit2(base_addr, ui_op_remove_el(), node_id) }
 fn ui_set_prop(base_addr: i32, node_id: i32, prop_code: i32, value_i32: i32) {
   ui_emit4(base_addr, ui_op_set_prop(), node_id, prop_code, value_i32)
 }
-fn ui_focus(base_addr: i32, node_id: i32) {
-  ui_emit2(base_addr, ui_op_focus(), node_id)
-}
-fn ui_commit_frame(base_addr: i32) {
-  ui_emit1(base_addr, ui_op_commit_frame())
-}
+fn ui_focus(base_addr: i32, node_id: i32) { ui_emit2(base_addr, ui_op_focus(), node_id) }
+fn ui_commit_frame(base_addr: i32) { ui_emit1(base_addr, ui_op_commit_frame()) }

@@ -47,9 +47,7 @@ fn std_str__push_i64_dec(mut dst: Vec<u8>, v: i64) {
   if v < 0 {
     dst.push(45)
     std_str__push_u64_dec(mut dst, (0 as u64) - (v as u64))
-  } else {
-    std_str__push_u64_dec(mut dst, v as u64)
-  }
+  } else { std_str__push_u64_dec(mut dst, v as u64) }
 }
 @trusted_rt
 fn std_str__from_u64(v: u64) -> str {

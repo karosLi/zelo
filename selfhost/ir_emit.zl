@@ -141,12 +141,8 @@ fn emit_coerce(mut e: irb.Emitter, a: ast.Ast, val_t: i64, from_ty: i64, to_ty: 
     if fw < tw {
       if ast.ty_is_unsigned(from_ty) || from_ty == ast.ty_bool() {
         rt.buf_push_str(mut e.body, "zext ")
-      } else {
-        rt.buf_push_str(mut e.body, "sext ")
-      }
-    } else {
-      rt.buf_push_str(mut e.body, "trunc ")
-    }
+      } else { rt.buf_push_str(mut e.body, "sext ") }
+    } else { rt.buf_push_str(mut e.body, "trunc ") }
     irb.push_ty(mut e.body, a, from_ty)
     rt.buf_push_str(mut e.body, " ")
     irb.push_tval(mut e.body, val_t)
@@ -180,9 +176,7 @@ fn emit_coerce(mut e: irb.Emitter, a: ast.Ast, val_t: i64, from_ty: i64, to_ty: 
     let tw = flt_bit_width(to_ty)
     if fw < tw {
       rt.buf_push_str(mut e.body, "fpext ")
-    } else {
-      rt.buf_push_str(mut e.body, "fptrunc ")
-    }
+    } else { rt.buf_push_str(mut e.body, "fptrunc ") }
     irb.push_ty(mut e.body, a, from_ty)
     rt.buf_push_str(mut e.body, " ")
     irb.push_tval(mut e.body, val_t)
@@ -302,9 +296,7 @@ fn emit_lval_addr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
       }
       let dp = irb.em_fld_ptr(mut e, agg_ty, addr, 0)
       data_ptr = irb.emit_load_val(mut e, a, ast.ty_str(), dp)
-    } else {
-      data_ptr = emit_expr(mut e, a, obj)
-    }
+    } else { data_ptr = emit_expr(mut e, a, obj) }
     let gp = irb.em_gep_inbounds_ty(mut e, a, elem_ty, data_ptr, iv)
     return gp
   }
@@ -349,9 +341,7 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
     irb.push_tval(mut e.body, r)
     if b != 0 {
       rt.buf_push_str(mut e.body, " = or i1 true, false\n")
-    } else {
-      rt.buf_push_str(mut e.body, " = or i1 false, false\n")
-    }
+    } else { rt.buf_push_str(mut e.body, " = or i1 false, false\n") }
     return r
   }
   if k == ast.nk_str() {
@@ -667,9 +657,7 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
       let slot = irb.emit_alloca(mut e, a, ptr_ty)
       if op == ast.pso_vec_zeroed() {
         rt.buf_push_str(mut e.body, "  call void @__zl_vec_zeroed(ptr ")
-      } else {
-        rt.buf_push_str(mut e.body, "  call void @__zl_vec_with_capacity(ptr ")
-      }
+      } else { rt.buf_push_str(mut e.body, "  call void @__zl_vec_with_capacity(ptr ") }
       irb.push_tval(mut e.body, slot)
       rt.buf_push_str(mut e.body, ", i64 ")
       irb.push_tval(mut e.body, nv)
@@ -1064,9 +1052,7 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
           irb.push_tval(mut e.body, vv0)
           rt.buf_push_str(mut e.body, " to i64\n")
           pt
-        } else {
-          emit_coerce(mut e, a, vv0, rt.ibuf_get(a.ntype, ve), ast.ty_i64())
-        }
+        } else { emit_coerce(mut e, a, vv0, rt.ibuf_get(a.ntype, ve), ast.ty_i64()) }
         if is_str_k {
           rt.buf_push_str(mut e.body, "  call void @zl___zl_smap_insert(ptr ")
           irb.push_tval(mut e.body, mv)
@@ -1138,9 +1124,7 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
           irb.push_tval(mut e.body, dv0)
           rt.buf_push_str(mut e.body, " to i64\n")
           pt
-        } else {
-          emit_coerce(mut e, a, dv0, rt.ibuf_get(a.ntype, de), ast.ty_i64())
-        }
+        } else { emit_coerce(mut e, a, dv0, rt.ibuf_get(a.ntype, de), ast.ty_i64()) }
       } else {
         dv = irb.fresh_tmp(mut e)
         rt.buf_push_str(mut e.body, "  ")
@@ -1554,9 +1538,7 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
         rt.buf_push_str(mut e.body, " = ptrtoint ptr ")
         irb.push_tval(mut e.body, hp)
         rt.buf_push_str(mut e.body, " to i64\n")
-      } else {
-        pv = emit_coerce(mut e, a, pv0, p_ty, ast.ty_i64())
-      }
+      } else { pv = emit_coerce(mut e, a, pv0, p_ty, ast.ty_i64()) }
       let pp = irb.em_fld_ptr(mut e, "{ i64, i64 }".as_ptr(), slot, 1)
       irb.emit_store_val(mut e, a, ast.ty_i64(), pv, pp)
     }
@@ -1664,9 +1646,7 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
       }
       let dp = irb.em_fld_ptr(mut e, "{ ptr, i64 }".as_ptr(), saddr, 0)
       base_ptr = irb.emit_load_val(mut e, a, ast.ty_str(), dp)
-    } else {
-      base_ptr = emit_expr(mut e, a, obj)
-    }
+    } else { base_ptr = emit_expr(mut e, a, obj) }
     let sp = irb.em_gep_inbounds_ty(mut e, a, elem_ty, base_ptr, lv)
     let slen = irb.em_bin_c(mut e, "sub".as_ptr(), "i64".as_ptr(), hv, lv)
     let slot = irb.emit_alloca(mut e, a, ty)
@@ -1781,9 +1761,7 @@ fn emit_match(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
     tag_val = irb.emit_load_val(mut e, a, ast.ty_i64(), tp)
     let pp = irb.em_fld_ptr(mut e, "{ i64, i64 }".as_ptr(), sslot, 1)
     pay_val = irb.emit_load_val(mut e, a, ast.ty_i64(), pp)
-  } else {
-    tag_val = emit_coerce(mut e, a, sv, scrut_ty, ast.ty_i64())
-  }
+  } else { tag_val = emit_coerce(mut e, a, sv, scrut_ty, ast.ty_i64()) }
   let has_val = res_ty != ast.ty_void()
   let rslot = if has_val { irb.emit_alloca(mut e, a, res_ty) } else { 0 }
   let merge_bb = irb.fresh_bb(mut e)
@@ -2113,9 +2091,7 @@ fn try_emit_for_argmin_i64(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> bool wit
   let hit_b = if has_filter {
     let h = irb.em_bin_c(mut e, "and".as_ptr(), "i1".as_ptr(), p_cond_val, c_lt)
     h
-  } else {
-    c_lt
-  }
+  } else { c_lt }
   let hit_i32 = irb.fresh_tmp(mut e)
   let old_any = irb.fresh_tmp(mut e)
   let new_any = irb.fresh_tmp(mut e)
@@ -2832,9 +2808,7 @@ fn try_emit_for_vec_fill(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> bool with 
   if !has_outer_assign && !has_call {
     e.used_argmin_loop_md = true
     rt.buf_push_str(mut e.body, ", !llvm.loop !0\n")
-  } else {
-    rt.buf_push_str(mut e.body, "\n")
-  }
+  } else { rt.buf_push_str(mut e.body, "\n") }
   irb.emit_bb(mut e, fast_done_bb)
   pj = 0
   while pj < push_n {
@@ -3029,9 +3003,7 @@ fn emit_stmt(mut e: irb.Emitter, a: ast.Ast, nid: i64) with ffi {
     }
     if ret_ty == e.cur_ret && ckind == ast.ck_fn() && !any_ptr_abi {
       rt.buf_push_str(mut e.body, "musttail call ")
-    } else {
-      rt.buf_push_str(mut e.body, "tail call ")
-    }
+    } else { rt.buf_push_str(mut e.body, "tail call ") }
     irb.push_ty(mut e.body, a, ret_ty)
     if ckind == ast.ck_extern() {
       rt.buf_push_str(mut e.body, " @")
@@ -3063,9 +3035,7 @@ fn emit_stmt(mut e: irb.Emitter, a: ast.Ast, nid: i64) with ffi {
       rt.buf_push_str(mut e.body, " ")
       irb.push_tval(mut e.body, r)
       rt.buf_push_str(mut e.body, "\n")
-    } else {
-      rt.buf_push_str(mut e.body, "  ret void\n")
-    }
+    } else { rt.buf_push_str(mut e.body, "  ret void\n") }
     e.terminated = true
     return
   }

@@ -6,9 +6,7 @@ fn w_i64() -> i64 { 0x7e }
 fn w_f32() -> i64 { 0x7d }
 fn w_f64() -> i64 { 0x7c }
 fn w_void() -> i64 { 0x40 }
-fn emit_u8(mut b: RtByteBuf, v: i64) with ffi {
-  rt.buf_push_u8(mut b, (v & 255) as u8)
-}
+fn emit_u8(mut b: RtByteBuf, v: i64) with ffi { rt.buf_push_u8(mut b, (v & 255) as u8) }
 fn emit_uleb128(mut b: RtByteBuf, val_in: i64) with ffi {
   var v = val_in
   while true {
@@ -54,9 +52,7 @@ fn emit_name_bytes(mut b: RtByteBuf, ptr: Ptr<u8>, len: i64) with ffi {
     i = i + 1
   }
 }
-fn emit_name_cstr(mut b: RtByteBuf, s: Ptr<u8>) with ffi {
-  emit_name_bytes(mut b, s, rt.cstr_len(s))
-}
+fn emit_name_cstr(mut b: RtByteBuf, s: Ptr<u8>) with ffi { emit_name_bytes(mut b, s, rt.cstr_len(s)) }
 fn wasm_valtype(a: ast.Ast, ty: i64) -> i64 with ffi {
   if ty == ast.ty_void() { return w_void() }
   if ty == ast.ty_i64() || ty == ast.ty_u64() { return w_i64() }
@@ -64,9 +60,7 @@ fn wasm_valtype(a: ast.Ast, ty: i64) -> i64 with ffi {
   if ty == ast.ty_f64() { return w_f64() }
   w_i32()
 }
-fn wasm_is_i64(ty: i64) -> bool {
-  ty == ast.ty_i64() || ty == ast.ty_u64()
-}
+fn wasm_is_i64(ty: i64) -> bool { ty == ast.ty_i64() || ty == ast.ty_u64() }
 struct WasmState {
   data_buf: RtByteBuf,
   str_sids: RtI64Buf,
@@ -445,12 +439,8 @@ fn emit_expr_w(mut s: WasmState, a: ast.Ast, mut code: RtByteBuf, nid: i64, want
       emit_u8(mut code, 0x42); emit_sleb128(mut code, ast.ty_byte_size(a, elem_ty))
     } else if op == ast.pso_align() {
       emit_u8(mut code, 0x42); emit_sleb128(mut code, ast.ty_byte_align(a, elem_ty))
-    } else {
-      emit_expr_w(mut s, a, mut code, arg, w_i32())
-    }
-    if want_wty != w_void() && op != ast.pso_size() && op != ast.pso_align() {
-      emit_coerce_w(mut code, w_i32(), want_wty, true)
-    }
+    } else { emit_expr_w(mut s, a, mut code, arg, w_i32()) }
+    if want_wty != w_void() && op != ast.pso_size() && op != ast.pso_align() { emit_coerce_w(mut code, w_i32(), want_wty, true) }
     return
   }
   if k == ast.nk_method_call() {

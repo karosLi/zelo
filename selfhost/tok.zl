@@ -88,24 +88,16 @@ fn tok_pipe() -> i64 { 222 }
 fn tok_caret() -> i64 { 223 }
 fn tok_tilde() -> i64 { 224 }
 fn tok_unknown() -> i64 { 255 }
-fn is_digit(b: i64) -> bool {
-  b >= 48 && b <= 57
-}
-fn is_hex_digit(b: i64) -> bool {
-  (b >= 48 && b <= 57) || (b >= 97 && b <= 102) || (b >= 65 && b <= 70)
-}
+fn is_digit(b: i64) -> bool { b >= 48 && b <= 57 }
+fn is_hex_digit(b: i64) -> bool { (b >= 48 && b <= 57) || (b >= 97 && b <= 102) || (b >= 65 && b <= 70) }
 fn hex_val(b: i64) -> i64 {
   if b >= 48 && b <= 57 { return b - 48 }
   if b >= 97 && b <= 102 { return b - 87 }
   if b >= 65 && b <= 70 { return b - 55 }
   0
 }
-fn is_alpha(b: i64) -> bool {
-  (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || b == 95
-}
-fn is_alnum(b: i64) -> bool {
-  is_alpha(b) || is_digit(b)
-}
+fn is_alpha(b: i64) -> bool { (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || b == 95 }
+fn is_alnum(b: i64) -> bool { is_alpha(b) || is_digit(b) }
 fn span_eq_cstr(src: RtByteBuf, start: i64, len: i64, lit: Ptr<u8>) -> bool with ffi {
   let llen = rt.cstr_len(lit)
   if len != llen { return false }
@@ -497,15 +489,11 @@ fn str_intern_bytes(mut p: StrPool, ptr: Ptr<u8>, len: i64) -> i64 with ffi {
   rt.ibuf_set(mut p.buckets, bi, sid)
   sid
 }
-fn str_intern_cstr(mut p: StrPool, s: Ptr<u8>) -> i64 with ffi {
-  str_intern_bytes(mut p, s, rt.cstr_len(s))
-}
+fn str_intern_cstr(mut p: StrPool, s: Ptr<u8>) -> i64 with ffi { str_intern_bytes(mut p, s, rt.cstr_len(s)) }
 fn str_intern_span(mut p: StrPool, src: RtByteBuf, start: i64, len: i64) -> i64 with ffi {
   str_intern_bytes(mut p, src.data.as_const().offset(start), len)
 }
-fn str_intern_buf(mut p: StrPool, b: RtByteBuf) -> i64 with ffi {
-  str_intern_bytes(mut p, b.data.as_const(), b.len)
-}
+fn str_intern_buf(mut p: StrPool, b: RtByteBuf) -> i64 with ffi { str_intern_bytes(mut p, b.data.as_const(), b.len) }
 fn str_intern_escaped_lit(mut p: StrPool, src: RtByteBuf, start: i64, len: i64) -> i64 with ffi {
   var tmp = rt.buf_new(len + 16)
   var i: i64 = start + 1
@@ -535,9 +523,7 @@ fn str_ptr(p: StrPool, sid: i64) -> Ptr<u8> with ffi {
   let off = rt.ibuf_get(p.offs, sid)
   p.bytes.data.as_const().offset(off)
 }
-fn str_len(p: StrPool, sid: i64) -> i64 with ffi {
-  rt.ibuf_get(p.lens, sid)
-}
+fn str_len(p: StrPool, sid: i64) -> i64 with ffi { rt.ibuf_get(p.lens, sid) }
 fn str_eq_cstr(p: StrPool, sid: i64, lit: Ptr<u8>) -> bool with ffi {
   let n = str_len(p, sid)
   let ln = rt.cstr_len(lit)

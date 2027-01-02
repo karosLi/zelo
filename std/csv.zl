@@ -11,9 +11,7 @@ fn __csv_raw(d: CsvDoc) -> Ptr<u8> {
   if d.owned.len() > 0 { d.owned.as_ptr() } else { d.view.as_ptr() }
 }
 @trusted_rt
-fn __csv_u8(rp: Ptr<u8>, i: i64) -> i64 {
-  (rp.read(i) as i64) & 255
-}
+fn __csv_u8(rp: Ptr<u8>, i: i64) -> i64 { (rp.read(i) as i64) & 255 }
 @trusted_rt
 fn __csv_str_from_slice(rp: Ptr<u8>, off: i64, len: i64) -> str {
   let out = __zl_str_alloc_with_len(len)
@@ -64,9 +62,7 @@ fn __csv_parse_raw(view: Slice<u8>, owned: Vec<u8>) -> CsvDoc {
       if re > row_start { rows.push(((re & 0xffffffff) << 32) | (row_start & 0xffffffff)) }
       p = p + 1
       row_start = p
-    } else {
-      p = p + 1
-    }
+    } else { p = p + 1 }
   }
   if in_q {
     return CsvDoc { view: view, owned: owned, rows: rows, cols: 0, valid: 0 }
@@ -236,9 +232,7 @@ fn __csv_b_field_str(mut b: Vec<u8>, col: i64, val: str) {
       j = j + 1
     }
     b.push(34 as u8)
-  } else {
-    __csv_b_push_str(mut b, val)
-  }
+  } else { __csv_b_push_str(mut b, val) }
 }
 impl CsvBuilder {
   fn field_str(mut self, val: str) {
@@ -254,19 +248,11 @@ impl CsvBuilder {
     self.buf.push(10 as u8)
     self.col = 0
   }
-  fn finish(self) -> str {
-    __csv_str_from_slice(self.buf.as_ptr(), 0, self.buf.len())
-  }
+  fn finish(self) -> str { __csv_str_from_slice(self.buf.as_ptr(), 0, self.buf.len()) }
 }
 fn std_csv__builder() -> CsvBuilder {
   CsvBuilder { buf: Vec<u8>::with_capacity(256), col: 0 }
 }
-fn std_csv__parse_bytes(data: Slice<u8>) -> CsvDoc {
-  __csv_parse_raw(data, Vec<u8>::new())
-}
-fn std_csv__parse_file(path: str) -> CsvDoc with fs.Read {
-  __csv_parse_raw(__rt_empty_u8_slice(), fs_mmap_ro_u8(path))
-}
-fn std_csv__parse(s: str) -> CsvDoc {
-  __csv_parse_raw(__rt_empty_u8_slice(), __rt_str_to_u8_vec(s))
-}
+fn std_csv__parse_bytes(data: Slice<u8>) -> CsvDoc { __csv_parse_raw(data, Vec<u8>::new()) }
+fn std_csv__parse_file(path: str) -> CsvDoc with fs.Read { __csv_parse_raw(__rt_empty_u8_slice(), fs_mmap_ro_u8(path)) }
+fn std_csv__parse(s: str) -> CsvDoc { __csv_parse_raw(__rt_empty_u8_slice(), __rt_str_to_u8_vec(s)) }

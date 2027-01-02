@@ -160,9 +160,7 @@ extern "C" fn __zl_hw_prefix_xor64(m: i64) -> i64
 @link_name("__zl_hw_atomic_add_i64")
 extern "C" fn __zl_hw_atomic_add_i64(p: MutPtr<i64>, v: i64) -> i64
 @trusted_rt
-fn atomic_add_i64(p: MutPtr<i64>, v: i64) -> i64 {
-  __zl_hw_atomic_add_i64(p, v)
-}
+fn atomic_add_i64(p: MutPtr<i64>, v: i64) -> i64 { __zl_hw_atomic_add_i64(p, v) }
 @trusted_rt
 fn splitmix64(x: i64) -> i64 {
   var z = x - 7046029254386353131
@@ -279,9 +277,7 @@ fn str_find(haystack: Ptr<u8>, needle: Ptr<u8>, start: i64) -> i64 {
     i = i + 64
   }
   while i <= limit {
-    if haystack.read(i) == first && (nn == 1 || __zl_c_memcmp(haystack.offset(i), needle, nn as u64) == (0 as i32)) {
-      return i
-    }
+    if haystack.read(i) == first && (nn == 1 || __zl_c_memcmp(haystack.offset(i), needle, nn as u64) == (0 as i32)) { return i }
     i = i + 1
   }
   -1
@@ -306,9 +302,7 @@ fn str_to_i64(s: Ptr<u8>) -> i64 {
     if c >= 48 && c <= 57 {
       acc = acc * 10 + (c - 48)
       i = i + 1
-    } else {
-      break
-    }
+    } else { break }
   }
   if neg { 0 - acc } else { acc }
 }
@@ -436,9 +430,7 @@ fn __zl_write_fd(fd: i32, p: Ptr<u8>, len: i64) {
   }
 }
 @trusted_rt
-fn print_str(s: Ptr<u8>) with io {
-  __zl_write_fd(1 as i32, s, str_len(s))
-}
+fn print_str(s: Ptr<u8>) with io { __zl_write_fd(1 as i32, s, str_len(s)) }
 @trusted_rt
 fn println_str(s: Ptr<u8>) with io {
   __zl_write_fd(1 as i32, s, str_len(s))
@@ -808,9 +800,7 @@ fn __zl_map_get_or_i64(m: Ptr<ZlSwissMap>, key: i64, def: i64) -> i64 {
   Ptr<i64>::cast(pp.read(1).as_const()).read(slot * 2 + 1)
 }
 @trusted_rt
-fn __zl_map_contains_i64(m: Ptr<ZlSwissMap>, key: i64) -> bool {
-  __zl_map_find_slot_i64(m, key) >= 0
-}
+fn __zl_map_contains_i64(m: Ptr<ZlSwissMap>, key: i64) -> bool { __zl_map_find_slot_i64(m, key) >= 0 }
 @trusted_rt
 fn __zl_map_remove_i64(m: MutPtr<ZlSwissMap>, key: i64) -> bool {
   let slot = __zl_map_find_slot_i64(m.as_const(), key)
@@ -834,17 +824,11 @@ fn __zl_smap_insert(m: MutPtr<ZlSwissMap>, key: Ptr<u8>, val: i64) {
   let _ = k
 }
 @trusted_rt
-fn __zl_smap_get_or(m: Ptr<ZlSwissMap>, key: Ptr<u8>, def: i64) -> i64 {
-  __zl_map_get_or_i64(m, str_hash(key), def)
-}
+fn __zl_smap_get_or(m: Ptr<ZlSwissMap>, key: Ptr<u8>, def: i64) -> i64 { __zl_map_get_or_i64(m, str_hash(key), def) }
 @trusted_rt
-fn __zl_smap_contains(m: Ptr<ZlSwissMap>, key: Ptr<u8>) -> bool {
-  __zl_map_contains_i64(m, str_hash(key))
-}
+fn __zl_smap_contains(m: Ptr<ZlSwissMap>, key: Ptr<u8>) -> bool { __zl_map_contains_i64(m, str_hash(key)) }
 @trusted_rt
-fn __zl_smap_remove(m: MutPtr<ZlSwissMap>, key: Ptr<u8>) -> bool {
-  __zl_map_remove_i64(m, str_hash(key))
-}
+fn __zl_smap_remove(m: MutPtr<ZlSwissMap>, key: Ptr<u8>) -> bool { __zl_map_remove_i64(m, str_hash(key)) }
 @trusted_rt
 fn __zl_smap_len(m: Ptr<ZlSwissMap>) -> i64 { __zl_map_len(m) }
 @trusted_rt

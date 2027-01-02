@@ -69,9 +69,7 @@ fn arch_count_lines_and_max(b: RtByteBuf, is_msl: bool, mut max_line_out: RtI64B
       lines = lines + 1
       if !is_msl && cur > mx { mx = cur }
       cur = 0
-    } else {
-      cur = cur + 1
-    }
+    } else { cur = cur + 1 }
     i = i + 1
   }
   if cur > 0 {

@@ -3,22 +3,14 @@ struct BinaryHeap<T> {
   size: i64,
 }
 impl<T: Ord> BinaryHeap<T> {
-  fn len(self) -> i64 {
-    self.size
-  }
-  fn is_empty(self) -> bool {
-    self.size <= 0
-  }
-  fn clear(mut self) {
-    self.size = 0
-  }
+  fn len(self) -> i64 { self.size }
+  fn is_empty(self) -> bool { self.size <= 0 }
+  fn clear(mut self) { self.size = 0 }
   fn push(mut self, val: T) {
     var idx = self.size
     if idx < self.data.len() {
       self.data[idx] = val
-    } else {
-      self.data.push(val)
-    }
+    } else { self.data.push(val) }
     self.size = idx + 1
     while idx > 0 {
       let parent = (idx - 1) >> 2
@@ -145,11 +137,15 @@ fn __col_hash_i64(k: i64) -> i64 {
 struct LruCache {
   ht_keys: Vec<i64>,
   ht_slots: Vec<i32>,
+  ht_pos: Vec<i32>,
   ht_mask: i64,
   keys: Vec<i64>,
   vals: Vec<i64>,
   prev: Vec<i32>,
   next: Vec<i32>,
+  born: Vec<i64>,
+  ttl: i64,
+  clock: i64,
   free_head: i64,
   used: i64,
   count: i64,
@@ -157,38 +153,28 @@ struct LruCache {
   miss_key: i64,
   has_miss: bool,
 }
-fn std_collections__lru_new(cap: i64) -> LruCache {
+fn std_collections__lru_with_ttl(cap: i64, ttl: i64) -> LruCache {
   let c = if cap > 0 { cap } else { 1 }
   var hcap: i64 = 32
   while hcap < c * 4 { hcap = hcap * 2 }
   let empty = __col_empty_key()
   var hk = Vec<i64>::with_capacity(hcap)
   for _ in 0..hcap { hk.push(empty) }
-  var pv = Vec<i32>::zeroed(c + 1)
-  var nx = Vec<i32>::zeroed(c + 1)
-  pv[0] = 0 as i32
-  nx[0] = 0 as i32
+  var pv = Vec<i32>::zeroed(c + 1); var nx = Vec<i32>::zeroed(c + 1)
+  pv[0] = 0 as i32; nx[0] = 0 as i32
   LruCache {
-    ht_keys: hk,
-    ht_slots: Vec<i32>::zeroed(hcap),
-    ht_mask: hcap - 1,
-    keys: Vec<i64>::zeroed(c + 1),
-    vals: Vec<i64>::zeroed(c + 1),
-    prev: pv,
-    next: nx,
-    free_head: 0,
-    used: 0,
-    count: 0,
-    cap: c,
-    miss_key: 0,
-    has_miss: false,
+    ht_keys: hk, ht_slots: Vec<i32>::zeroed(hcap), ht_pos: Vec<i32>::zeroed(c + 1), ht_mask: hcap - 1,
+    keys: Vec<i64>::zeroed(c + 1), vals: Vec<i64>::zeroed(c + 1), prev: pv, next: nx,
+    born: if ttl > 0 { Vec<i64>::zeroed(c + 1) } else { Vec<i64>::new() },
+    ttl: if ttl > 0 { ttl } else { 0 }, clock: 0,
+    free_head: 0, used: 0, count: 0, cap: c, miss_key: 0, has_miss: false,
   }
 }
+fn std_collections__lru_new(cap: i64) -> LruCache { std_collections__lru_with_ttl(cap, 0) }
 impl LruCache {
   fn len(self) -> i64 { self.count }
   fn __ht_find(self, key: i64) -> i64 {
-    let empty = __col_empty_key()
-    let mask = self.ht_mask
+    let empty = __col_empty_key(); let mask = self.ht_mask
     var p = __col_hash_i64(key) & mask
     while true {
       let k = self.ht_keys[p]
@@ -199,54 +185,53 @@ impl LruCache {
     0
   }
   fn __ht_insert(mut self, key: i64, slot: i64) {
-    let empty = __col_empty_key()
-    let mask = self.ht_mask
+    let empty = __col_empty_key(); let mask = self.ht_mask
     var p = __col_hash_i64(key) & mask
     while self.ht_keys[p] != empty && self.ht_keys[p] != key { p = (p + 1) & mask }
     self.ht_keys[p] = key
     self.ht_slots[p] = slot as i32
+    self.ht_pos[slot] = p as i32
   }
-  fn __ht_remove(mut self, key: i64) {
-    let empty = __col_empty_key()
-    let mask = self.ht_mask
-    var p = __col_hash_i64(key) & mask
-    while self.ht_keys[p] != key {
-      if self.ht_keys[p] == empty { return }
-      p = (p + 1) & mask
-    }
-    var i = p
+  fn __ht_remove_slot(mut self, slot: i64) {
+    let empty = __col_empty_key(); let mask = self.ht_mask
+    var i = self.ht_pos[slot] as i64
     var j = (i + 1) & mask
     while self.ht_keys[j] != empty {
       let k = self.ht_keys[j]
       let home = __col_hash_i64(k) & mask
       if ((j - home) & mask) >= ((j - i) & mask) {
-        self.ht_keys[i] = k
-        self.ht_slots[i] = self.ht_slots[j]
+        let mv = self.ht_slots[j]
+        self.ht_keys[i] = k; self.ht_slots[i] = mv; self.ht_pos[mv as i64] = i as i32
         i = j
       }
       j = (j + 1) & mask
     }
-    self.ht_keys[i] = empty
-    self.ht_slots[i] = 0 as i32
+    self.ht_keys[i] = empty; self.ht_slots[i] = 0 as i32
+  }
+  fn __unlink_free(mut self, idx: i64) {
+    self.__ht_remove_slot(idx)
+    let pr = self.prev[idx]; let nx = self.next[idx]
+    self.next[pr as i64] = nx; self.prev[nx as i64] = pr
+    self.next[idx] = self.free_head as i32
+    self.free_head = idx; self.count = self.count - 1
   }
   fn __move_to_tail(mut self, idx: i64) {
     let tl = self.prev[0] as i64
     if idx == tl { return }
-    let pr = self.prev[idx]
-    let nx = self.next[idx]
-    self.next[pr as i64] = nx
-    self.prev[nx as i64] = pr
-    self.prev[idx] = tl as i32
-    self.next[idx] = 0 as i32
-    self.next[tl] = idx as i32
-    self.prev[0] = idx as i32
+    let pr = self.prev[idx]; let nx = self.next[idx]
+    self.next[pr as i64] = nx; self.prev[nx as i64] = pr
+    self.prev[idx] = tl as i32; self.next[idx] = 0 as i32
+    self.next[tl] = idx as i32; self.prev[0] = idx as i32
   }
   fn get_or(mut self, key: i64, def: i64) -> i64 {
     if key == __col_empty_key() { return def }
+    var now: i64 = 0
+    if self.ttl > 0 { now = self.clock; self.clock = now + 1 }
     let idx = self.__ht_find(key)
-    if idx == 0 {
-      self.has_miss = true
-      self.miss_key = key
+    if idx == 0 { self.has_miss = true; self.miss_key = key; return def }
+    if self.ttl > 0 && now - self.born[idx] >= self.ttl {
+      self.__unlink_free(idx)
+      self.has_miss = true; self.miss_key = key
       return def
     }
     self.has_miss = false
@@ -257,55 +242,43 @@ impl LruCache {
     if key == __col_empty_key() { return }
     let idx = if self.has_miss && self.miss_key == key { 0 } else { self.__ht_find(key) }
     self.has_miss = false
+    let stamp = if self.ttl > 0 && self.clock > 0 { self.clock - 1 } else { 0 }
     if idx != 0 {
       self.vals[idx] = val
+      if self.ttl > 0 { self.born[idx] = stamp }
       self.__move_to_tail(idx)
       return
     }
     var slot: i64 = 0
     if self.free_head != 0 {
-      slot = self.free_head
-      self.free_head = self.next[slot] as i64
-      self.count = self.count + 1
+      slot = self.free_head; self.free_head = self.next[slot] as i64; self.count = self.count + 1
     } else if self.used < self.cap {
-      self.used = self.used + 1
-      slot = self.used
-      self.count = self.count + 1
+      self.used = self.used + 1; slot = self.used; self.count = self.count + 1
     } else {
       slot = self.next[0] as i64
-      self.__ht_remove(self.keys[slot])
-      let nh = self.next[slot]
-      self.next[0] = nh
-      self.prev[nh as i64] = 0 as i32
+      self.__ht_remove_slot(slot)
+      let nh = self.next[slot]; self.next[0] = nh; self.prev[nh as i64] = 0 as i32
     }
-    self.keys[slot] = key
-    self.vals[slot] = val
+    self.keys[slot] = key; self.vals[slot] = val
+    if self.ttl > 0 { self.born[slot] = stamp }
     self.__ht_insert(key, slot)
     let tl = self.prev[0]
-    self.prev[slot] = tl
-    self.next[slot] = 0 as i32
-    self.next[tl as i64] = slot as i32
-    self.prev[0] = slot as i32
+    self.prev[slot] = tl; self.next[slot] = 0 as i32
+    self.next[tl as i64] = slot as i32; self.prev[0] = slot as i32
   }
   fn remove(mut self, key: i64) -> bool {
     self.has_miss = false
     if key == __col_empty_key() { return false }
     let idx = self.__ht_find(key)
     if idx == 0 { return false }
-    self.__ht_remove(key)
-    let pr = self.prev[idx]
-    let nx = self.next[idx]
-    self.next[pr as i64] = nx
-    self.prev[nx as i64] = pr
-    self.next[idx] = self.free_head as i32
-    self.free_head = idx
-    self.count = self.count - 1
+    self.__unlink_free(idx)
     true
   }
 }
 struct Counter {
   keys: Vec<i64>,
   cnts: Vec<u32>,
+  used_slots: Vec<i32>,
   mask: i64,
   used: i64,
 }
@@ -313,83 +286,97 @@ fn std_collections__counter_with_capacity(cap: i64) -> Counter {
   var sz: i64 = 64
   let need = (if cap > 0 { cap } else { 16 }) * 4 / 3 + 1
   while sz < need { sz = sz * 2 }
-  let empty = __col_empty_key()
-  var ks = Vec<i64>::with_capacity(sz)
-  for _ in 0..sz { ks.push(empty) }
-  Counter { keys: ks, cnts: Vec<u32>::zeroed(sz), mask: sz - 1, used: 0 }
+  Counter {
+    keys: Vec<i64>::zeroed(sz), cnts: Vec<u32>::zeroed(sz),
+    used_slots: Vec<i32>::with_capacity(if cap > 0 { cap } else { 16 }),
+    mask: sz - 1, used: 0,
+  }
 }
 impl Counter {
   fn len(self) -> i64 { self.used }
   fn cap(self) -> i64 { self.mask + 1 }
+  fn used_len(self) -> i64 { self.used_slots.len() }
+  fn used_slot(self, i: i64) -> i64 { self.used_slots[i] as i64 }
   fn slot_key(self, slot: i64) -> i64 { self.keys[slot] }
   fn slot_count(self, slot: i64) -> u32 { self.cnts[slot] }
   fn clear_slot(mut self, slot: i64) {
-    if self.cnts[slot] != (0 as u32) {
-      self.cnts[slot] = 0 as u32
-      self.used = self.used - 1
+    if self.cnts[slot] == (0 as u32) { return }
+    let mask = self.mask
+    var i = slot
+    var j = (i + 1) & mask
+    while self.cnts[j] != (0 as u32) {
+      let k = self.keys[j]
+      let home = __col_hash_i64(k) & mask
+      if ((j - home) & mask) >= ((j - i) & mask) {
+        self.keys[i] = k; self.cnts[i] = self.cnts[j]
+        i = j
+      }
+      j = (j + 1) & mask
     }
+    self.keys[i] = 0; self.cnts[i] = 0 as u32
+    self.used = self.used - 1
+    var nu = Vec<i32>::with_capacity(self.used)
+    for ui in 0..self.used_slots.len() {
+      let s = self.used_slots[ui] as i64
+      if s != i && self.cnts[s] != (0 as u32) { nu.push(s as i32) }
+    }
+    self.used_slots = nu
   }
   fn most_common_slots(self, limit: i64) -> Vec<i64> {
-    let cap = self.mask + 1
     let k = if limit < self.used { limit } else { self.used }
+    let ulen = self.used_slots.len()
+    var seen = Vec<u8>::zeroed(ulen)
     var out = Vec<i64>::with_capacity(if k > 0 { k } else { 0 })
-    var seen = Vec<u8>::zeroed(cap)
     for _ in 0..k {
-      var bs: i64 = -1; var bc: u32 = 0; var bk: i64 = 0
-      for s in 0..cap {
+      var bu: i64 = -1; var bs: i64 = -1; var bc: u32 = 0; var bk: i64 = 0
+      for ui in 0..ulen {
+        if seen[ui] != (0 as u8) { continue }
+        let s = self.used_slots[ui] as i64
         let c = self.cnts[s]
-        if c == (0 as u32) || seen[s] != (0 as u8) { continue }
+        if c == (0 as u32) { continue }
         let ky = self.keys[s]
-        if bs < 0 || c > bc || (c == bc && ky < bk) { bs = s; bc = c; bk = ky }
+        if bu < 0 || c > bc || (c == bc && ky < bk) { bu = ui; bs = s; bc = c; bk = ky }
       }
-      if bs < 0 { break }
-      seen[bs] = 1 as u8
+      if bu < 0 { break }
+      seen[bu] = 1 as u8
       out.push(bs)
     }
     out
   }
   fn __grow(mut self) {
-    let old_n = self.mask + 1
-    let new_n = old_n * 2
+    let new_n = (self.mask + 1) * 2
     let nmask = new_n - 1
-    let empty = __col_empty_key()
-    var nk = Vec<i64>::with_capacity(new_n)
-    for _ in 0..new_n { nk.push(empty) }
+    var nk = Vec<i64>::zeroed(new_n)
     var nc = Vec<u32>::zeroed(new_n)
+    var nu = Vec<i32>::with_capacity(self.used)
     var live: i64 = 0
-    for i in 0..old_n {
-      let c = self.cnts[i]
+    for ui in 0..self.used_slots.len() {
+      let s = self.used_slots[ui] as i64
+      let c = self.cnts[s]
       if c != (0 as u32) {
-        let k = self.keys[i]
+        let k = self.keys[s]
         var p = __col_hash_i64(k) & nmask
-        while nk[p] != empty { p = (p + 1) & nmask }
-        nk[p] = k
-        nc[p] = c
-        live = live + 1
+        while nc[p] != (0 as u32) { p = (p + 1) & nmask }
+        nk[p] = k; nc[p] = c; nu.push(p as i32); live = live + 1
       }
     }
-    self.keys = nk
-    self.cnts = nc
-    self.mask = nmask
-    self.used = live
+    self.keys = nk; self.cnts = nc; self.used_slots = nu; self.mask = nmask; self.used = live
   }
   fn inc(mut self, key: i64) -> u32 {
-    let empty = __col_empty_key()
     if self.used * 4 >= (self.mask + 1) * 3 { self.__grow() }
     let mask = self.mask
     var p = __col_hash_i64(key) & mask
     while true {
-      let k = self.keys[p]
-      if k == key {
-        let nv = self.cnts[p] + (1 as u32)
+      let c = self.cnts[p]
+      if c == (0 as u32) {
+        self.keys[p] = key; self.cnts[p] = 1 as u32
+        self.used_slots.push(p as i32); self.used = self.used + 1
+        return 1 as u32
+      }
+      if self.keys[p] == key {
+        let nv = c + (1 as u32)
         self.cnts[p] = nv
         return nv
-      }
-      if k == empty {
-        self.keys[p] = key
-        self.cnts[p] = 1 as u32
-        self.used = self.used + 1
-        return 1 as u32
       }
       p = (p + 1) & mask
     }

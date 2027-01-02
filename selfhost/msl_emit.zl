@@ -76,15 +76,11 @@ fn msl_emit_expr(mut dst: RtByteBuf, a: ast.Ast, id: i64, sh_names: RtI64Buf, sh
       rt.buf_push_str(mut dst, ") * (")
       if dim1 >= 0 {
         msl_emit_expr(mut dst, a, dim1, sh_names, sh_dim1s)
-      } else {
-        rt.buf_push_str(mut dst, "1")
-      }
+      } else { rt.buf_push_str(mut dst, "1") }
       rt.buf_push_str(mut dst, ") + (")
       msl_emit_expr(mut dst, a, fc, sh_names, sh_dim1s)
       rt.buf_push_str(mut dst, ")")
-    } else {
-      msl_emit_expr(mut dst, a, fb, sh_names, sh_dim1s)
-    }
+    } else { msl_emit_expr(mut dst, a, fb, sh_names, sh_dim1s) }
     rt.buf_push_str(mut dst, "]")
     return
   }
@@ -177,9 +173,7 @@ fn msl_emit_stmt(mut dst: RtByteBuf, a: ast.Ast, id: i64, depth: i64, mut sh_nam
       rt.buf_push_str(mut dst, ") * (")
       msl_emit_expr(mut dst, a, fd, sh_names, sh_dim1s)
       rt.buf_push_str(mut dst, ")")
-    } else {
-      msl_emit_expr(mut dst, a, fc, sh_names, sh_dim1s)
-    }
+    } else { msl_emit_expr(mut dst, a, fc, sh_names, sh_dim1s) }
     rt.buf_push_str(mut dst, "];\n")
     return
   }

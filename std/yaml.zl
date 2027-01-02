@@ -45,9 +45,7 @@ fn __yl_scan_dq_end(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
       if b == 92 {
         if pos + 1 >= end { return -1 }
         p = pos + 2
-      } else {
-        return -1
-      }
+      } else { return -1 }
     }
   }
   while p < end {
@@ -58,9 +56,7 @@ fn __yl_scan_dq_end(rp: Ptr<u8>, p0: i64, end: i64) -> i64 {
       p = p + 2
     } else if __cfg_bad_ctrl(b) {
       return -1
-    } else {
-      p = p + 1
-    }
+    } else { p = p + 1 }
   }
   -1
 }
@@ -389,9 +385,7 @@ fn __yl_try_flat_seq(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
             tpl_pm1.write(ti, m1)
             tpl_pw0.write(ti, Ptr<i64>::cast(rp.offset(ls)).read(0) & m0)
             tpl_pw1.write(ti, if plen > 8 { Ptr<i64>::cast(rp.offset(ls + 8)).read(0) & m1 } else { 0 })
-          } else {
-            tpl_plen.write(ti, 0)
-          }
+          } else { tpl_plen.write(ti, 0) }
         }
         let vok = __yl_tier1_val_ok(rp, vp, le)
         if vok < 0 { res = vok; break }
@@ -420,9 +414,7 @@ fn __yl_try_flat_seq(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
             tpl_pm1.write(0, m1)
             tpl_pw0.write(0, Ptr<i64>::cast(rp.offset(ls)).read(0) & m0)
             tpl_pw1.write(0, if plen0 > 8 { Ptr<i64>::cast(rp.offset(ls + 8)).read(0) & m1 } else { 0 })
-          } else {
-            tpl_plen.write(0, 0)
-          }
+          } else { tpl_plen.write(0, 0) }
         }
         n_keys = 1
         schema_ok = has_tpl && tpl_len > 0 && kw0 != 0 && tpl_kw.read(0) == kw0
@@ -466,9 +458,7 @@ fn __yl_try_flat_seq(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
             let dkw = kw_arr.read(di)
             let dup = if kw != 0 && dkw != 0 {
               dkw == kw
-            } else {
-              kh_arr.read(di) == kh && __cfg_bytes_eq(rp, ko_arr.read(di), kl_arr.read(di), p, klen)
-            }
+            } else { kh_arr.read(di) == kh && __cfg_bytes_eq(rp, ko_arr.read(di), kl_arr.read(di), p, klen) }
             if dup {
               res = -1
               break
@@ -496,9 +486,7 @@ fn __yl_try_flat_seq(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
             tpl_pm1.write(ti, m1)
             tpl_pw0.write(ti, Ptr<i64>::cast(rp.offset(ls)).read(0) & m0)
             tpl_pw1.write(ti, if plen > 8 { Ptr<i64>::cast(rp.offset(ls + 8)).read(0) & m1 } else { 0 })
-          } else {
-            tpl_plen.write(ti, 0)
-          }
+          } else { tpl_plen.write(ti, 0) }
         }
         let vok = __yl_tier1_val_ok(rp, vp, le)
         if vok < 0 { res = vok; break }
@@ -513,9 +501,7 @@ fn __yl_try_flat_seq(rp: Ptr<u8>, n: i64, mut spans: Vec<i64>, mut sec_out: Vec<
           blk = blk + 1
         }
         next_ls = next_ls + 2
-      } else {
-        next_ls = next_ls + 1
-      }
+      } else { next_ls = next_ls + 1 }
     } else if next_ls < n && __cfg_u8(rp, next_ls) == 10 {
       next_ls = next_ls + 1
     }
@@ -556,9 +542,7 @@ fn __yl_span_scan_range(rp: Ptr<u8>, start: i64, end: i64, map_indent: i64, kp: 
     if __cfg_u8(rp, p) == kp0 && p + kn < end {
       let matched = if kn >= 1 && kn <= 7 && p + 8 <= end {
         (Ptr<i64>::cast(rp.offset(p)).read(0) & kmask) == kword
-      } else {
-        kn == 0 || __zl_c_memcmp(rp.offset(p), kp, kn as u64) == (0 as i32)
-      }
+      } else { kn == 0 || __zl_c_memcmp(rp.offset(p), kp, kn as u64) == (0 as i32) }
       if matched && __cfg_u8(rp, p + kn) == 58 {
         var vp = p + kn + 1
         while vp < end && __cfg_u8(rp, vp) == 32 { vp = vp + 1 }
@@ -886,9 +870,7 @@ fn __yl_dom_make_plain_scalar(mut d: CfgDom, off: i64, len: i64, koff: i64, klen
       } else if (b == 101 || b == 69) && p + 1 < off + len {
         is_int = false; is_flt = true; p = p + 1
         if p < off + len && (__cfg_u8(rp, p) == 43 || __cfg_u8(rp, p) == 45) { p = p + 1 }
-      } else {
-        is_int = false; is_flt = false; break
-      }
+      } else { is_int = false; is_flt = false; break }
     }
     if is_int {
       return __cfg_dom_add(mut d, 2, 0, if neg { 0 - acc } else { acc }, 0, 0, koff, klen, kin_ar)
@@ -1130,9 +1112,7 @@ fn __yl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
         let _ = stk_node.pop(); let _ = stk_ind.pop(); let _ = stk_kind.pop(); let _ = stk_merge.pop()
       } else if ind == ti && tk == 7 && !(b0 == 45 && (q + 1 == le || __cfg_u8(rp, q + 1) == 32)) {
         let _ = stk_node.pop(); let _ = stk_ind.pop(); let _ = stk_kind.pop(); let _ = stk_merge.pop()
-      } else {
-        break
-      }
+      } else { break }
     }
     let is_seq_item = b0 == 45 && (q + 1 == le || __cfg_u8(rp, q + 1) == 32)
     if is_seq_item {
@@ -1490,9 +1470,7 @@ fn __yl_b_needs_quote(s: str) -> bool {
 fn __yl_b_push_val_str(mut buf: Vec<u8>, s: str) {
   if __yl_b_needs_quote(s) {
     __cfg_json_esc_push(mut buf, s.as_ptr(), str_len(s))
-  } else {
-    __cfg_push_raw_str(mut buf, s)
-  }
+  } else { __cfg_push_raw_str(mut buf, s) }
 }
 impl YamlBuilder {
   fn comment(mut self, text: str) {
@@ -1566,22 +1544,14 @@ impl YamlBuilder {
   fn end_map(mut self) {
     if self.indent >= 2 { self.indent = self.indent - 2 }
   }
-  fn finish(self) -> str {
-    __cfg_str_from_slice(self.buf.as_ptr(), 0, self.buf.len())
-  }
+  fn finish(self) -> str { __cfg_str_from_slice(self.buf.as_ptr(), 0, self.buf.len()) }
 }
 fn std_yaml__builder() -> YamlBuilder {
   YamlBuilder { buf: Vec<u8>::with_capacity(256), indent: 0 }
 }
-fn std_yaml__parse_bytes(data: Slice<u8>) -> YamlDoc {
-  __yl_parse_raw_slice(data, Vec<u8>::new())
-}
-fn std_yaml__parse_file(path: str) -> YamlDoc with fs.Read {
-  __yl_parse_raw_slice(__rt_empty_u8_slice(), fs_mmap_ro_u8(path))
-}
-fn std_yaml__parse(s: str) -> YamlDoc {
-  __yl_parse_raw_slice(__rt_empty_u8_slice(), __rt_str_to_u8_vec(s))
-}
+fn std_yaml__parse_bytes(data: Slice<u8>) -> YamlDoc { __yl_parse_raw_slice(data, Vec<u8>::new()) }
+fn std_yaml__parse_file(path: str) -> YamlDoc with fs.Read { __yl_parse_raw_slice(__rt_empty_u8_slice(), fs_mmap_ro_u8(path)) }
+fn std_yaml__parse(s: str) -> YamlDoc { __yl_parse_raw_slice(__rt_empty_u8_slice(), __rt_str_to_u8_vec(s)) }
 fn std_yaml__validate(s: str) -> bool {
   let doc = std_yaml__parse(s)
   doc.is_valid()

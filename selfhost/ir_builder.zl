@@ -162,9 +162,7 @@ fn push_ty(mut dst: RtByteBuf, a: ast.Ast, ty: i64) with ffi {
         rt.buf_push_i64_dec(mut dst, slots)
         rt.buf_push_str(mut dst, " x i64] }")
       }
-    } else {
-      rt.buf_push_str(mut dst, "i64")
-    }
+    } else { rt.buf_push_str(mut dst, "i64") }
     return
   }
   rt.buf_push_str(mut dst, "i64")
@@ -182,9 +180,7 @@ fn push_zero_lit(mut dst: RtByteBuf, a: ast.Ast, ty: i64) with ffi {
     let en_id = rt.ibuf_get(a.ty_elem, ty)
     if ast.ast_enum_has_payload(a, en_id) {
       rt.buf_push_str(mut dst, "zeroinitializer")
-    } else {
-      rt.buf_push_str(mut dst, "0")
-    }
+    } else { rt.buf_push_str(mut dst, "0") }
     return
   }
   rt.buf_push_str(mut dst, "0")
@@ -635,9 +631,7 @@ fn emit_fn_decl(mut dst: RtByteBuf, a: ast.Ast, fi: i64) with ffi {
       rt.buf_push_str(mut dst, "ptr noalias nonnull align 8")
     } else if ty_pass_by_const_ptr(a, pty) {
       rt.buf_push_str(mut dst, "ptr readonly nonnull align 8")
-    } else {
-      push_ty(mut dst, a, pty)
-    }
+    } else { push_ty(mut dst, a, pty) }
     pi = pi + 1
   }
   rt.buf_push_str(mut dst, ")\n")

@@ -135,9 +135,7 @@ fn __zl_mtl_get_state() -> MutPtr<i64> {
   st
 }
 @trusted_rt
-fn __zl_mtl_has_device(st: MutPtr<i64>) -> bool {
-  st.read(0) != 0 && st.read(14) == 0
-}
+fn __zl_mtl_has_device(st: MutPtr<i64>) -> bool { st.read(0) != 0 && st.read(14) == 0 }
 @trusted_rt
 fn __zl_mtl_retain_inflight(st: MutPtr<i64>, buf: Ptr<u8>) {
   let n = st.read(11)
@@ -452,9 +450,7 @@ fn __zl_mtl_get_pso_ex(st: MutPtr<i64>, msl_src: Ptr<u8>, kname: Ptr<u8>, use_m4
   pso
 }
 @trusted_rt
-fn __zl_mtl_params_ptr(st: MutPtr<i64>) -> MutPtr<u8> {
-  MutPtr<u8>::from_addr(st.read(24) as u64)
-}
+fn __zl_mtl_params_ptr(st: MutPtr<i64>) -> MutPtr<u8> { MutPtr<u8>::from_addr(st.read(24) as u64) }
 @trusted_rt
 fn __zl_mtl_begin(st: MutPtr<i64>, msl_src: Ptr<u8>, kname: Ptr<u8>, use_m4: i64) -> bool {
   let pso = __zl_mtl_get_pso_ex(st, msl_src, kname, use_m4)
@@ -703,9 +699,7 @@ fn gpu_matmul_f16_off(
       __zl_mtl_enc_set_bytes(st, dims_raw.as_const(), 32, 3)
       if use128 {
         __zl_mtl_dispatch_tg(st, (n - 1) / 128 + 1, (m - 1) / 128 + 1, 1, 256, 1, 1)
-      } else {
-        __zl_mtl_dispatch_tg(st, (n - 1) / 64 + 1, (m - 1) / 64 + 1, 1, 128, 1, 1)
-      }
+      } else { __zl_mtl_dispatch_tg(st, (n - 1) / 64 + 1, (m - 1) / 64 + 1, 1, 128, 1, 1) }
       __zl_mtl_free(dims_raw)
       __zl_autorelease_pop(pool)
       return
@@ -723,9 +717,7 @@ fn gpu_matmul_f16_off(
   __zl_autorelease_pop(pool)
 }
 @trusted_rt
-fn gpu_matmul_f16(c: Vec<f32>, a: Vec<f16>, b: Vec<f16>, m: i64, n: i64, k: i64) {
-  gpu_matmul_f16_off(c, 0, a, 0, b, 0, m, n, k)
-}
+fn gpu_matmul_f16(c: Vec<f32>, a: Vec<f16>, b: Vec<f16>, m: i64, n: i64, k: i64) { gpu_matmul_f16_off(c, 0, a, 0, b, 0, m, n, k) }
 @trusted_rt
 fn __zl_gpu_matmul_qblock_off(
   c: Vec<f32>, c_off: i64,
@@ -770,9 +762,7 @@ fn __zl_gpu_matmul_qblock_off(
           __zl_mtl_enc_set_bytes(st, dims_raw.as_const(), 32, 3)
           if use128 {
             __zl_mtl_dispatch_tg(st, (n - 1) / 128 + 1, (m - 1) / 128 + 1, 1, 256, 1, 1)
-          } else {
-            __zl_mtl_dispatch_tg(st, (n - 1) / 64 + 1, (m - 1) / 64 + 1, 1, 128, 1, 1)
-          }
+          } else { __zl_mtl_dispatch_tg(st, (n - 1) / 64 + 1, (m - 1) / 64 + 1, 1, 128, 1, 1) }
           __zl_mtl_free(dims_raw)
           __zl_autorelease_pop(pool)
           return
@@ -784,15 +774,11 @@ fn __zl_gpu_matmul_qblock_off(
   let kname = if is_q4 {
     if m == 1 {
       if use_sk { "zl_gemv_q4_sk32".as_ptr() } else { "zl_gemv_q4_vec8".as_ptr() }
-    } else {
-      "zl_gemm_q4_vec8".as_ptr()
-    }
+    } else { "zl_gemm_q4_vec8".as_ptr() }
   } else {
     if m == 1 {
       if use_sk { "zl_gemv_q8_sk32".as_ptr() } else { "zl_gemv_q8_vec4".as_ptr() }
-    } else {
-      "zl_gemm_q8_vec4".as_ptr()
-    }
+    } else { "zl_gemm_q8_vec4".as_ptr() }
   }
   if __zl_mtl_begin(st, __zl_msl_gemm(), kname, 0) {
     __zl_mtl_enc_set_buf(st, ba.as_const(), 0)
@@ -964,9 +950,7 @@ fn gpu_matmul_gguf_off(
         __zl_mtl_dispatch_tg(st, (n - 1) / 128 + 1, (m - 1) / 128 + 1, 1, 256, 1, 1)
       } else if use64x128 {
         __zl_mtl_dispatch_tg(st, (n - 1) / 128 + 1, (m - 1) / 64 + 1, 1, 256, 1, 1)
-      } else {
-        __zl_mtl_dispatch_tg(st, (n - 1) / 64 + 1, (m - 1) / 32 + 1, 1, 128, 1, 1)
-      }
+      } else { __zl_mtl_dispatch_tg(st, (n - 1) / 64 + 1, (m - 1) / 32 + 1, 1, 128, 1, 1) }
     }
     return
   }
@@ -997,9 +981,7 @@ fn gpu_matmul_gguf_off(
         __zl_mtl_dispatch_tg(st, (n - 1) / 64 + 1, (m - 1) / 128 + 1, 1, 128, 1, 1)
       } else if use64x128 {
         __zl_mtl_dispatch_tg(st, (n - 1) / 128 + 1, (m - 1) / 64 + 1, 1, 256, 1, 1)
-      } else {
-        __zl_mtl_dispatch_tg(st, (n - 1) / 64 + 1, (m - 1) / 32 + 1, 1, 128, 1, 1)
-      }
+      } else { __zl_mtl_dispatch_tg(st, (n - 1) / 64 + 1, (m - 1) / 32 + 1, 1, 128, 1, 1) }
       return
     }
   }
@@ -1260,9 +1242,7 @@ fn gpu_matmul_gguf_qkv_rope_f16(
           let qbuf = __zl_mtl_quantize_q8_1(st, ba.as_const(), a_off, d_model)
           if !qbuf.is_null() {
             in_buf = qbuf
-          } else {
-            return
-          }
+          } else { return }
         }
         let bw = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(w.as_ptr()), w.len(), 0)
         let bq_out = __zl_mtl_wrap_buf(st, Ptr<u8>::cast(q_out.as_ptr()), q_out.len() * 4, 1)
@@ -1428,9 +1408,7 @@ fn __zl_gpu_flash_attn_impl(
   let eff_kv = if pos_offset + 1 < kv_len { pos_offset + 1 } else { kv_len }
   let fa_tg = if seq_len == 1 && head_dim <= 128 {
     if eff_kv <= 48 { 32 } else if eff_kv <= 128 { 64 } else if eff_kv <= 384 { 128 } else { 256 }
-  } else {
-    256
-  }
+  } else { 256 }
   __zl_mtl_dispatch_tg(st, seq_len * n_heads, 1, 1, fa_tg, 1, 1)
 }
 @trusted_rt

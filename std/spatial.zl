@@ -460,9 +460,7 @@ impl DynamicGrid2D {
         if old_h >= (0 as i32) { prev_p.write(old_h as i64, i as i32) }
         head_p.write(b, i as i32); ub_p.write(i, b as i32)
         uxy_p.write(i, (row & 4294967295) as u32)
-      } else {
-        prev_p.write(i, -1 as i32); next_p.write(i, -1 as i32); ub_p.write(i, -1 as i32)
-      }
+      } else { prev_p.write(i, -1 as i32); next_p.write(i, -1 as i32); ub_p.write(i, -1 as i32) }
       i = i + 1
     }
   }
