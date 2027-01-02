@@ -5,6 +5,8 @@ use ./parser as parser
 use ./mono as mono
 use ./sema as sema
 use ./verify as verify
+use ./ir_builder as irb
+use ./ir_loop_match as ilm
 use ./ir_emit as ir_emit
 use ./wasm_emit as wasm_emit
 use ./arm64_emit as arm64_emit
@@ -449,7 +451,7 @@ fn is_env_no_cache() -> bool with ffi {
 }
 fn hash_compiler_fingerprint(st4: MutPtr<u64>, mode_tag: i64) with ffi {
   rt.hash256_init(st4)
-  let ver = "zeloc-v0.6.1-fastiter".as_ptr()
+  let ver = "zeloc-v0.6.2-arch-a64".as_ptr()
   rt.hash256_update(st4, ver, rt.cstr_len(ver))
   let sd = rt.getenv_cstr("ZELO_STDLIB_DIR".as_ptr())
   if !sd.is_null() && rt.cstr_len(sd) > 0 { rt.hash256_update(st4, sd, rt.cstr_len(sd)) }
@@ -640,6 +642,21 @@ fn ast_has_proc_extern(a: ast.Ast) -> bool with ffi {
   }
   false
 }
+fn push_stat_row(mut mb: RtByteBuf, sz: i64, sec: i64, nsec: i64, path: Ptr<u8>) with ffi {
+  rt.buf_push_str(mut mb, "F\t"); rt.buf_push_i64_dec(mut mb, sz)
+  rt.buf_push_u8(mut mb, 9 as u8); rt.buf_push_i64_dec(mut mb, sec)
+  rt.buf_push_u8(mut mb, 9 as u8); rt.buf_push_i64_dec(mut mb, nsec)
+  rt.buf_push_u8(mut mb, 9 as u8); rt.buf_push_cstr(mut mb, path); rt.buf_push_u8(mut mb, 10 as u8)
+}
+fn push_smap_row(mut mb: RtByteBuf, own: i64, pre_stats: RtI64Buf, mi: i64, a: ast.Ast, opath: Ptr<u8>) with ffi {
+  rt.buf_push_i64_dec(mut mb, own); rt.buf_push_u8(mut mb, 9 as u8)
+  rt.buf_push_i64_dec(mut mb, rt.ibuf_get(pre_stats, mi * 3)); rt.buf_push_u8(mut mb, 9 as u8)
+  rt.buf_push_i64_dec(mut mb, rt.ibuf_get(pre_stats, mi * 3 + 1)); rt.buf_push_u8(mut mb, 9 as u8)
+  rt.buf_push_i64_dec(mut mb, rt.ibuf_get(pre_stats, mi * 3 + 2)); rt.buf_push_u8(mut mb, 9 as u8)
+  tok.buf_push_sid(mut mb, a.pool, rt.ibuf_get(a.mod_path, mi)); rt.buf_push_u8(mut mb, 9 as u8)
+  if !opath.is_null() { rt.buf_push_cstr(mut mb, opath) }
+  rt.buf_push_u8(mut mb, 10 as u8)
+}
 fn append_or_hash_test_extra_deps(a: ast.Ast, st4: MutPtr<u64>, do_hash: bool, mut mb: RtByteBuf, do_mb: bool) with ffi {
   var st_e = rt.buf_new(32); let pe = MutPtr<i64>::cast(st_e.data)
   var di: i64 = 0
@@ -647,12 +664,7 @@ fn append_or_hash_test_extra_deps(a: ast.Ast, st4: MutPtr<u64>, do_hash: bool, m
     let ep = if di == 0 { "./build/zeloc".as_ptr() } else { "examples/c_abi_embed/kernel.zl".as_ptr() }
     if rt.file_stat_info(ep, pe) == 0 {
       if do_hash { rt.hash256_u64(st4, pe.read(0) as u64); rt.hash256_u64(st4, pe.read(1) as u64); rt.hash256_u64(st4, pe.read(2) as u64) }
-      if do_mb {
-        rt.buf_push_str(mut mb, "F\t"); rt.buf_push_i64_dec(mut mb, pe.read(0)); rt.buf_push_u8(mut mb, 9 as u8)
-        rt.buf_push_i64_dec(mut mb, pe.read(1)); rt.buf_push_u8(mut mb, 9 as u8)
-        rt.buf_push_i64_dec(mut mb, pe.read(2)); rt.buf_push_u8(mut mb, 9 as u8)
-        rt.buf_push_cstr(mut mb, ep); rt.buf_push_u8(mut mb, 10 as u8)
-      }
+      if do_mb { push_stat_row(mut mb, pe.read(0), pe.read(1), pe.read(2), ep) }
     }
     di = di + 1
   }
@@ -664,12 +676,7 @@ fn append_or_hash_test_extra_deps(a: ast.Ast, st4: MutPtr<u64>, do_hash: bool, m
         let fp = db.data.as_const().offset(rt.ibuf_get(doffs, si))
         if rt.file_stat_info(fp, pe) == 0 {
           if do_hash { rt.hash256_u64(st4, pe.read(0) as u64); rt.hash256_u64(st4, pe.read(1) as u64); rt.hash256_u64(st4, pe.read(2) as u64) }
-          if do_mb {
-            rt.buf_push_str(mut mb, "F\t"); rt.buf_push_i64_dec(mut mb, pe.read(0)); rt.buf_push_u8(mut mb, 9 as u8)
-            rt.buf_push_i64_dec(mut mb, pe.read(1)); rt.buf_push_u8(mut mb, 9 as u8)
-            rt.buf_push_i64_dec(mut mb, pe.read(2)); rt.buf_push_u8(mut mb, 9 as u8)
-            rt.buf_push_cstr(mut mb, fp); rt.buf_push_u8(mut mb, 10 as u8)
-          }
+          if do_mb { push_stat_row(mut mb, pe.read(0), pe.read(1), pe.read(2), fp) }
         }
         si = si + 1
       }
@@ -691,11 +698,8 @@ fn write_stat_manifest_ex(man_path: Ptr<u8>, art_hex: RtByteBuf, a: ast.Ast, pre
   }
   var mi: i64 = 0
   while mi < a.mod_path.len {
-    rt.buf_push_str(mut mb, "F\t"); rt.buf_push_i64_dec(mut mb, rt.ibuf_get(pre_stats, mi * 3))
-    rt.buf_push_u8(mut mb, 9 as u8); rt.buf_push_i64_dec(mut mb, rt.ibuf_get(pre_stats, mi * 3 + 1))
-    rt.buf_push_u8(mut mb, 9 as u8); rt.buf_push_i64_dec(mut mb, rt.ibuf_get(pre_stats, mi * 3 + 2))
-    rt.buf_push_u8(mut mb, 9 as u8); tok.buf_push_sid(mut mb, a.pool, rt.ibuf_get(a.mod_path, mi))
-    rt.buf_push_u8(mut mb, 10 as u8); mi = mi + 1
+    push_stat_row(mut mb, rt.ibuf_get(pre_stats, mi * 3), rt.ibuf_get(pre_stats, mi * 3 + 1), rt.ibuf_get(pre_stats, mi * 3 + 2), tok.str_ptr(a.pool, rt.ibuf_get(a.mod_path, mi)))
+    mi = mi + 1
   }
   if is_test_man { append_or_hash_test_extra_deps(a, MutPtr<u64>::null(), false, mut mb, true) }
   let _ = rt.write_file_atomic(man_path, mb.data.as_const(), mb.len, false)
@@ -971,11 +975,23 @@ fn compute_dev_api_hash(a: ast.Ast, cg_level: i64, pre_stats: RtI64Buf, mut out_
       hash_sid_val(st4, a, rt.ibuf_get(a.fn_name, fi))
       let pl = rt.ibuf_get(a.fn_plen, fi)
       let ps = rt.ibuf_get(a.fn_pstart, fi)
+      let req_l = rt.ibuf_get(a.fn_req_len, fi)
+      let ens_l = rt.ibuf_get(a.fn_ens_len, fi)
+      if (req_l > 0 || ens_l > 0) && fmod >= 0 && fmod * 3 + 2 < pre_stats.len {
+        hash_i64_val(st4, rt.ibuf_get(pre_stats, fmod * 3))
+        hash_i64_val(st4, rt.ibuf_get(pre_stats, fmod * 3 + 1))
+        hash_i64_val(st4, rt.ibuf_get(pre_stats, fmod * 3 + 2))
+      }
+      let ret_ty = rt.ibuf_get(a.fn_ret, fi)
       hash_i64_val(st4, pl)
       var pj: i64 = 0
       while pj < pl {
-        hash_ty_val(st4, a, rt.ibuf_get(a.param_items, ps + pj * 3 + 1))
-        hash_i64_val(st4, rt.ibuf_get(a.param_items, ps + pj * 3 + 2))
+        let p_ty = rt.ibuf_get(a.param_items, ps + pj * 3 + 1)
+        let p_mut = rt.ibuf_get(a.param_items, ps + pj * 3 + 2)
+        hash_ty_val(st4, a, p_ty)
+        hash_i64_val(st4, p_mut)
+        let esc = if p_mut == 0 && irb.ty_needs_drop(a, p_ty) && !ilm.can_drop_call_rvalue_arg(a, fi, ps, pj, ret_ty) { 1 } else { 0 }
+        hash_i64_val(st4, esc)
         pj = pj + 1
       }
     }
@@ -1094,33 +1110,14 @@ fn compile_program_slices(
     let cached_own = if smap_loaded { rt.ibuf_get(smap_owned, mi) } else { -1 }
     if cached_own >= 0 {
       if cached_own == 0 && mi != 0 {
-        if use_smap {
-          rt.buf_push_str(mut new_smap, "0\t"); rt.buf_push_i64_dec(mut new_smap, rt.ibuf_get(pre_stats, mi * 3))
-          rt.buf_push_u8(mut new_smap, 9 as u8)
-          rt.buf_push_i64_dec(mut new_smap, rt.ibuf_get(pre_stats, mi * 3 + 1))
-          rt.buf_push_u8(mut new_smap, 9 as u8)
-          rt.buf_push_i64_dec(mut new_smap, rt.ibuf_get(pre_stats, mi * 3 + 2))
-          rt.buf_push_u8(mut new_smap, 9 as u8)
-          tok.buf_push_sid(mut new_smap, a.pool, rt.ibuf_get(a.mod_path, mi))
-          rt.buf_push_u8(mut new_smap, 9 as u8); rt.buf_push_u8(mut new_smap, 10 as u8)
-        }
+        if use_smap { push_smap_row(mut new_smap, 0, pre_stats, mi, a, Ptr<u8>::null()) }
         mi = mi + 1
         continue
       }
       let cp = rt.ibuf_get(smap_optr, mi)
       rt.ibuf_set(mut smap_optr, mi, 0)
       rt.ibuf_push(mut all_obj_ptrs, cp)
-      if use_smap {
-        rt.buf_push_i64_dec(mut new_smap, cached_own); rt.buf_push_u8(mut new_smap, 9 as u8)
-        rt.buf_push_i64_dec(mut new_smap, rt.ibuf_get(pre_stats, mi * 3)); rt.buf_push_u8(mut new_smap, 9 as u8)
-        rt.buf_push_i64_dec(mut new_smap, rt.ibuf_get(pre_stats, mi * 3 + 1))
-        rt.buf_push_u8(mut new_smap, 9 as u8)
-        rt.buf_push_i64_dec(mut new_smap, rt.ibuf_get(pre_stats, mi * 3 + 2))
-        rt.buf_push_u8(mut new_smap, 9 as u8)
-        tok.buf_push_sid(mut new_smap, a.pool, rt.ibuf_get(a.mod_path, mi))
-        rt.buf_push_u8(mut new_smap, 9 as u8); rt.buf_push_cstr(mut new_smap, Ptr<u8>::from_addr(cp as u64))
-        rt.buf_push_u8(mut new_smap, 10 as u8)
-      }
+      if use_smap { push_smap_row(mut new_smap, cached_own, pre_stats, mi, a, Ptr<u8>::from_addr(cp as u64)) }
       mi = mi + 1
       continue
     }
@@ -1149,17 +1146,7 @@ fn compile_program_slices(
           rt.ibuf_push(mut tmp_objs_to_unlink, opath.data.addr() as i64)
         }
         rt.ibuf_push(mut all_obj_ptrs, opath.data.addr() as i64)
-        if use_smap {
-          rt.buf_push_str(mut new_smap, "1\t"); rt.buf_push_i64_dec(mut new_smap, rt.ibuf_get(pre_stats, mi * 3))
-          rt.buf_push_u8(mut new_smap, 9 as u8)
-          rt.buf_push_i64_dec(mut new_smap, rt.ibuf_get(pre_stats, mi * 3 + 1))
-          rt.buf_push_u8(mut new_smap, 9 as u8)
-          rt.buf_push_i64_dec(mut new_smap, rt.ibuf_get(pre_stats, mi * 3 + 2))
-          rt.buf_push_u8(mut new_smap, 9 as u8)
-          tok.buf_push_sid(mut new_smap, a.pool, rt.ibuf_get(a.mod_path, mi))
-          rt.buf_push_u8(mut new_smap, 9 as u8); rt.buf_push_cstr(mut new_smap, opath.data.as_const())
-          rt.buf_push_u8(mut new_smap, 10 as u8)
-        }
+        if use_smap { push_smap_row(mut new_smap, 1, pre_stats, mi, a, opath.data.as_const()) }
         rt.buf_free(mut elf_obj)
         mi = mi + 1
         continue
@@ -1170,16 +1157,7 @@ fn compile_program_slices(
     let n_owned = ir_emit.emit_module_slice_ir(a, mi, is_dev, mut slice_ir)
     if n_owned == 0 && mi != 0 {
       rt.buf_free(mut slice_ir)
-      if use_smap {
-        rt.buf_push_str(mut new_smap, "0\t"); rt.buf_push_i64_dec(mut new_smap, rt.ibuf_get(pre_stats, mi * 3))
-        rt.buf_push_u8(mut new_smap, 9 as u8)
-        rt.buf_push_i64_dec(mut new_smap, rt.ibuf_get(pre_stats, mi * 3 + 1))
-        rt.buf_push_u8(mut new_smap, 9 as u8)
-        rt.buf_push_i64_dec(mut new_smap, rt.ibuf_get(pre_stats, mi * 3 + 2))
-        rt.buf_push_u8(mut new_smap, 9 as u8)
-        tok.buf_push_sid(mut new_smap, a.pool, rt.ibuf_get(a.mod_path, mi))
-        rt.buf_push_u8(mut new_smap, 9 as u8); rt.buf_push_u8(mut new_smap, 10 as u8)
-      }
+      if use_smap { push_smap_row(mut new_smap, 0, pre_stats, mi, a, Ptr<u8>::null()) }
       mi = mi + 1
       continue
     }
@@ -1201,15 +1179,7 @@ fn compile_program_slices(
       rt.ibuf_push(mut tmp_objs_to_unlink, opath.data.addr() as i64)
     }
     rt.ibuf_push(mut all_obj_ptrs, opath.data.addr() as i64)
-    if use_smap {
-      rt.buf_push_i64_dec(mut new_smap, n_owned); rt.buf_push_u8(mut new_smap, 9 as u8)
-      rt.buf_push_i64_dec(mut new_smap, rt.ibuf_get(pre_stats, mi * 3)); rt.buf_push_u8(mut new_smap, 9 as u8)
-      rt.buf_push_i64_dec(mut new_smap, rt.ibuf_get(pre_stats, mi * 3 + 1)); rt.buf_push_u8(mut new_smap, 9 as u8)
-      rt.buf_push_i64_dec(mut new_smap, rt.ibuf_get(pre_stats, mi * 3 + 2)); rt.buf_push_u8(mut new_smap, 9 as u8)
-      tok.buf_push_sid(mut new_smap, a.pool, rt.ibuf_get(a.mod_path, mi))
-      rt.buf_push_u8(mut new_smap, 9 as u8); rt.buf_push_cstr(mut new_smap, opath.data.as_const())
-      rt.buf_push_u8(mut new_smap, 10 as u8)
-    }
+    if use_smap { push_smap_row(mut new_smap, n_owned, pre_stats, mi, a, opath.data.as_const()) }
     if !no_cache && rt.file_exists(opath.data.as_const()) {
       rt.buf_free(mut slice_ir)
     } else {
@@ -1896,7 +1866,7 @@ fn main() -> i64 with ffi {
   }
   let cmd = rt.argv_cstr(1)
   if cstr_eq(cmd, "--version".as_ptr()) || cstr_eq(cmd, "-V".as_ptr()) {
-    rt.println_s("zeloc 0.6.1 (stage2 pure-zelo 5-ring clean-arch, builtin-elf64-ld, lazy-llvm, arm64-elf-slice, unified-dev-tests, nolibc-static, cabi-lib, zelo-toml, lsp-3.17, linux-x64-arm64, octagon-dbm, wasm32)")
+    rt.println_s("zeloc 0.6.2 (stage2 pure-zelo 5-ring clean-arch, builtin-elf64-ld, lazy-llvm, arm64-elf-slice, unified-dev-tests, nolibc-static, cabi-lib, zelo-toml, lsp-3.17, linux-x64-arm64, octagon-dbm, wasm32)")
     return 0
   }
   if cstr_eq(cmd, "arch".as_ptr()) {

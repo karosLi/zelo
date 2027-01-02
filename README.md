@@ -68,6 +68,10 @@ sh bootstrap/bootstrap.sh --verify
 
 ![Zelo v0.5.1 Clean Complete Benchmark Matrix (Apple M5 Pro)](docs/assets/zelo_complete_benchmark_matrix.png)
 
+### Engineering Iteration & Memory (`v0.6.1` vs `v0.6.0` — 100×–457× Faster Loops)
+
+![Zelo v0.6.1 Engineering Iteration & Memory Benchmark](docs/assets/zelo_v061_iteration_benchmark.png)
+
 <details>
 <summary>Detailed Track Posters (CPU + Metal 4 LLM · TOML &amp; YAML)</summary>
 

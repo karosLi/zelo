@@ -89,3 +89,8 @@ fn test_large_struct_const_ptr_and_rvalue() {
       let rc = ic_sys("printf 'fn dup_x() -> i64 { 1 }\\nfn dup_x() -> i64 { 2 }\\n' > /tmp/zl_dup_chk.zl && ./build/zeloc check --no-cache /tmp/zl_dup_chk.zl > /tmp/zl_dup_chk.err 2>&1; R=$?; grep -q 'E0203' /tmp/zl_dup_chk.err && grep -q 'duplicate function definition' /tmp/zl_dup_chk.err; G=$?; rm -f /tmp/zl_dup_chk.zl /tmp/zl_dup_chk.err; test $R -ne 0 && test $G -eq 0".as_ptr())
       assert(rc == (0 as i32))
     }
+    @trusted_rt
+    fn test_dev_callee_escape_invalidation() {
+      let cmd = "D=/tmp/zl_esc_inv; C=/tmp/zl_esc_inv_c; rm -rf $D $C && mkdir -p $D && printf 'fn pick(x: Vec<i64>) -> Vec<i64> { var y = Vec<i64>::new(); y.push(11); y.push(22); y }\\n' > $D/callee.zl && printf 'use ./callee as c\\nfn mk() -> Vec<i64> { var v = Vec<i64>::new(); v.push(77); v.push(88); v }\\nfn main() -> i64 { let r = c.pick(mk()); if r[0] == 11 && r[1] == 22 { 0 } else { 1 } }\\n' > $D/main.zl && ZELO_CACHE_DIR=$C ./build/zeloc build --dev $D/main.zl -o $D/app && $D/app && sleep 0.05 && printf 'fn pick(x: Vec<i64>) -> Vec<i64> { x }\\n' > $D/callee.zl && printf 'use ./callee as c\\nfn mk() -> Vec<i64> { var v = Vec<i64>::new(); v.push(77); v.push(88); v }\\nfn main() -> i64 { let r = c.pick(mk()); if r[0] == 77 && r[1] == 88 { 0 } else { 1 } }\\n' > $D/main.zl && ZELO_CACHE_DIR=$C ./build/zeloc build --dev $D/main.zl -o $D/app && $D/app; R=$?; rm -rf $D $C; exit $R".as_ptr()
+      assert(ic_sys(cmd) == (0 as i32))
+    }

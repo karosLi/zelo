@@ -88,3 +88,10 @@ fn test_json_ndjson_filter_sum() {
   __append_rep_str(mut big, "{\"status\":\"ok\",\"latency\":7}\n{\"status\":\"err\",\"latency\":9}\n", 11000)
   assert(json.par_ndjson_filter_sum_i64(big.as_slice(), "status", "ok", "latency") == 77000)
 }
+@link_name("system")
+extern "C" fn rg_sys(cmd: Ptr<u8>) -> i32
+@trusted_rt
+fn test_zelo_loggrep_cli() {
+  let cmd = "C=/tmp/zl_lg.toml; L=/tmp/zl_lg.ndjson; O=/tmp/zl_lg.out; printf 'pattern = \"api|edge\"\\nstatus = \"ok\"\\nlatency_field = \"ms\"\\nmin_ms = 10\\n' > $C && printf '{\"svc\":\"api\",\"status\":\"ok\",\"ms\":12}\\n{\"svc\":\"worker\",\"status\":\"ok\",\"ms\":99}\\n{\"svc\":\"edge\",\"status\":\"err\",\"ms\":500}\\n{\"svc\":\"api\",\"status\":\"ok\",\"ms\":5}\\n{\"svc\":\"edge\",\"status\":\"ok\",\"ms\":40}\\n{\"svc\":\"api\",\"status\":\"ok\",\"ms\":100}\\n{\"svc\":\"edge\",\"status\":\"ok\",\"ms\":28}\\n' > $L && ./build/zeloc run --dev --no-cache examples/zelo_loggrep.zl -- $C $L > $O && grep -q '\"matched\":4' $O && grep -q '\"min_ms\":12' $O && grep -q '\"max_ms\":100' $O && grep -q '\"avg_ms\":45' $O; R=$?; rm -f $C $L $O; exit $R".as_ptr()
+  assert(rg_sys(cmd) == (0 as i32))
+}

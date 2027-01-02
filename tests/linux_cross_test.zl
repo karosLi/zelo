@@ -122,3 +122,10 @@ fn test_linux_nolibc_elf64_emit() {
   lc_remove("/tmp/zl_nolibc_x64.o".as_ptr())
   lc_remove("/tmp/zl_nolibc_arm64.o".as_ptr())
 }
+@link_name("system")
+extern "C" fn lc_sys(cmd: Ptr<u8>) -> i32
+@trusted_rt
+fn test_linux_arm64_native_dev_rodata_link() {
+  let cmd = "D=/tmp/zl_a64_nat; rm -rf $D && mkdir -p $D && printf 'fn greet(k: i64) -> i64 { var s = \"hi\"; var x = k; x *= 3; x /= 2; if s == \"hi\" && s != \"no\" && str_len(s) == 2 { x + str_len(s + \"!\") } else { 0 } }\\n' > $D/helper.zl && printf 'use ./helper as h\\nfn main() -> i64 { h.greet(10) }\\n' > $D/main.zl && ./build/zeloc build --dev --no-c-runtime --no-cache --target linux-arm64 $D/main.zl -o $D/app && test -s $D/app; R=$?; rm -rf $D; exit $R".as_ptr()
+  assert(lc_sys(cmd) == (0 as i32))
+}
