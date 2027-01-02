@@ -31,6 +31,7 @@ struct Emitter {
   used_argmin_loop_md: bool,
   used_exit: bool,
   used_malloc: bool,
+  has_pthread_self: bool,
   in_trusted_rt: bool,
   track_refs: bool,
   ref_fns: RtI64Buf,
@@ -66,6 +67,7 @@ fn em_new() -> Emitter with ffi {
     used_argmin_loop_md: false,
     used_exit: false,
     used_malloc: false,
+    has_pthread_self: false,
     in_trusted_rt: false,
     track_refs: false,
     ref_fns: rt.ibuf_new(32),
@@ -118,17 +120,31 @@ fn em_ibuf_contains(b: RtI64Buf, v: i64) -> bool with ffi {
 fn em_ibuf_push_unique(mut b: RtI64Buf, v: i64) with ffi {
   if !em_ibuf_contains(b, v) { rt.ibuf_push(mut b, v) }
 }
+fn str_has_prefix(a: ast.Ast, sid: i64, pref: Ptr<u8>) -> bool with ffi {
+  let pn = rt.cstr_len(pref)
+  if sid < 0 || tok.str_len(a.pool, sid) < pn { return false }
+  let p = tok.str_ptr(a.pool, sid)
+  var i: i64 = 0
+  while i < pn {
+    if ((p.read(i) as i64) & 255) != ((pref.read(i) as i64) & 255) { return false }
+    i = i + 1
+  }
+  true
+}
+fn str_has_suffix(a: ast.Ast, sid: i64, suf: Ptr<u8>) -> bool with ffi {
+  let sn = rt.cstr_len(suf)
+  let n = if sid >= 0 { tok.str_len(a.pool, sid) } else { 0 }
+  if n < sn { return false }
+  let p = tok.str_ptr(a.pool, sid)
+  var i: i64 = 0
+  while i < sn {
+    if ((p.read(n - sn + i) as i64) & 255) != ((suf.read(i) as i64) & 255) { return false }
+    i = i + 1
+  }
+  true
+}
 fn is_hw_csym(a: ast.Ast, csym: i64) -> bool with ffi {
-  if tok.str_len(a.pool, csym) < 8 { return false }
-  let p = tok.str_ptr(a.pool, csym)
-  ((p.read(0) as i64) & 255) == 95
-    && ((p.read(1) as i64) & 255) == 95
-    && ((p.read(2) as i64) & 255) == 122
-    && ((p.read(3) as i64) & 255) == 108
-    && ((p.read(4) as i64) & 255) == 95
-    && ((p.read(5) as i64) & 255) == 104
-    && ((p.read(6) as i64) & 255) == 119
-    && ((p.read(7) as i64) & 255) == 95
+  str_has_prefix(a, csym, "__zl_hw_".as_ptr())
 }
 fn push_ty(mut dst: RtByteBuf, a: ast.Ast, ty: i64) with ffi {
   if ty == ast.ty_void() { rt.buf_push_str(mut dst, "void"); return }
@@ -222,9 +238,7 @@ fn emit_store_val(mut e: Emitter, a: ast.Ast, ty: i64, val_t: i64, ptr_t: i64) w
   rt.buf_push_str(mut e.body, "\n")
 }
 fn emit_load_val(mut e: Emitter, a: ast.Ast, ty: i64, ptr_t: i64) -> i64 with ffi {
-  let r = fresh_tmp(mut e)
-  rt.buf_push_str(mut e.body, "  ")
-  push_tval(mut e.body, r)
+  let r = em_lhs(mut e)
   rt.buf_push_str(mut e.body, " = load ")
   push_ty(mut e.body, a, ty)
   rt.buf_push_str(mut e.body, ", ptr ")
@@ -279,10 +293,11 @@ fn ty_pass_by_const_ptr(a: ast.Ast, ty: i64) -> bool with ffi {
   if st_id < 0 || st_id >= a.st_name.len { return false }
   rt.ibuf_get(a.st_flen, st_id) > 2
 }
+fn em_lhs(mut e: Emitter) -> i64 with ffi {
+  let r = fresh_tmp(mut e); rt.buf_push_str(mut e.body, "  "); push_tval(mut e.body, r); r
+}
 fn em_bin_c(mut e: Emitter, op: Ptr<u8>, ty_cstr: Ptr<u8>, lhs: i64, rhs: i64) -> i64 with ffi {
-  let r = fresh_tmp(mut e)
-  rt.buf_push_str(mut e.body, "  ")
-  push_tval(mut e.body, r)
+  let r = em_lhs(mut e)
   rt.buf_push_str(mut e.body, " = ")
   rt.buf_push_cstr(mut e.body, op)
   rt.buf_push_str(mut e.body, " ")
@@ -295,9 +310,7 @@ fn em_bin_c(mut e: Emitter, op: Ptr<u8>, ty_cstr: Ptr<u8>, lhs: i64, rhs: i64) -
   r
 }
 fn em_bin_imm(mut e: Emitter, op: Ptr<u8>, ty_cstr: Ptr<u8>, lhs: i64, imm: i64) -> i64 with ffi {
-  let r = fresh_tmp(mut e)
-  rt.buf_push_str(mut e.body, "  ")
-  push_tval(mut e.body, r)
+  let r = em_lhs(mut e)
   rt.buf_push_str(mut e.body, " = ")
   rt.buf_push_cstr(mut e.body, op)
   rt.buf_push_str(mut e.body, " ")
@@ -310,9 +323,7 @@ fn em_bin_imm(mut e: Emitter, op: Ptr<u8>, ty_cstr: Ptr<u8>, lhs: i64, imm: i64)
   r
 }
 fn em_icmp(mut e: Emitter, a: ast.Ast, pred: Ptr<u8>, ty: i64, lhs: i64, rhs: i64) -> i64 with ffi {
-  let r = fresh_tmp(mut e)
-  rt.buf_push_str(mut e.body, "  ")
-  push_tval(mut e.body, r)
+  let r = em_lhs(mut e)
   rt.buf_push_str(mut e.body, " = icmp ")
   rt.buf_push_cstr(mut e.body, pred)
   rt.buf_push_str(mut e.body, " ")
@@ -325,9 +336,7 @@ fn em_icmp(mut e: Emitter, a: ast.Ast, pred: Ptr<u8>, ty: i64, lhs: i64, rhs: i6
   r
 }
 fn em_icmp_imm(mut e: Emitter, pred: Ptr<u8>, ty_cstr: Ptr<u8>, lhs: i64, imm: i64) -> i64 with ffi {
-  let r = fresh_tmp(mut e)
-  rt.buf_push_str(mut e.body, "  ")
-  push_tval(mut e.body, r)
+  let r = em_lhs(mut e)
   rt.buf_push_str(mut e.body, " = icmp ")
   rt.buf_push_cstr(mut e.body, pred)
   rt.buf_push_str(mut e.body, " ")
@@ -340,9 +349,7 @@ fn em_icmp_imm(mut e: Emitter, pred: Ptr<u8>, ty_cstr: Ptr<u8>, lhs: i64, imm: i
   r
 }
 fn em_select(mut e: Emitter, a: ast.Ast, cond: i64, ty: i64, tv: i64, fv: i64) -> i64 with ffi {
-  let r = fresh_tmp(mut e)
-  rt.buf_push_str(mut e.body, "  ")
-  push_tval(mut e.body, r)
+  let r = em_lhs(mut e)
   rt.buf_push_str(mut e.body, " = select i1 ")
   push_tval(mut e.body, cond)
   rt.buf_push_str(mut e.body, ", ")
@@ -373,9 +380,7 @@ fn em_br_cond(mut e: Emitter, cond: i64, t_bb: i64, f_bb: i64) with ffi {
   e.terminated = true
 }
 fn em_gep_inbounds_ty(mut e: Emitter, a: ast.Ast, elem_ty: i64, base_ptr: i64, idx_val: i64) -> i64 with ffi {
-  let r = fresh_tmp(mut e)
-  rt.buf_push_str(mut e.body, "  ")
-  push_tval(mut e.body, r)
+  let r = em_lhs(mut e)
   rt.buf_push_str(mut e.body, " = getelementptr inbounds ")
   push_ty(mut e.body, a, elem_ty)
   rt.buf_push_str(mut e.body, ", ptr ")
@@ -386,9 +391,7 @@ fn em_gep_inbounds_ty(mut e: Emitter, a: ast.Ast, elem_ty: i64, base_ptr: i64, i
   r
 }
 fn em_fld_ptr(mut e: Emitter, agg_cstr: Ptr<u8>, base_ptr: i64, fld_idx: i64) -> i64 with ffi {
-  let r = fresh_tmp(mut e)
-  rt.buf_push_str(mut e.body, "  ")
-  push_tval(mut e.body, r)
+  let r = em_lhs(mut e)
   rt.buf_push_str(mut e.body, " = getelementptr inbounds ")
   rt.buf_push_cstr(mut e.body, agg_cstr)
   rt.buf_push_str(mut e.body, ", ptr ")
@@ -399,9 +402,7 @@ fn em_fld_ptr(mut e: Emitter, agg_cstr: Ptr<u8>, base_ptr: i64, fld_idx: i64) ->
   r
 }
 fn em_fld_ptr_ty(mut e: Emitter, a: ast.Ast, ty: i64, base_ptr: i64, fld_idx: i64) -> i64 with ffi {
-  let r = fresh_tmp(mut e)
-  rt.buf_push_str(mut e.body, "  ")
-  push_tval(mut e.body, r)
+  let r = em_lhs(mut e)
   rt.buf_push_str(mut e.body, " = getelementptr inbounds ")
   push_ty(mut e.body, a, ty)
   rt.buf_push_str(mut e.body, ", ptr ")
@@ -412,18 +413,14 @@ fn em_fld_ptr_ty(mut e: Emitter, a: ast.Ast, ty: i64, base_ptr: i64, fld_idx: i6
   r
 }
 fn em_const_i64(mut e: Emitter, val: i64) -> i64 with ffi {
-  let r = fresh_tmp(mut e)
-  rt.buf_push_str(mut e.body, "  ")
-  push_tval(mut e.body, r)
+  let r = em_lhs(mut e)
   rt.buf_push_str(mut e.body, " = add i64 ")
   rt.buf_push_i64_dec(mut e.body, val)
   rt.buf_push_str(mut e.body, ", 0\n")
   r
 }
 fn em_load_c(mut e: Emitter, ty_cstr: Ptr<u8>, ptr_t: i64) -> i64 with ffi {
-  let r = fresh_tmp(mut e)
-  rt.buf_push_str(mut e.body, "  ")
-  push_tval(mut e.body, r)
+  let r = em_lhs(mut e)
   rt.buf_push_str(mut e.body, " = load ")
   rt.buf_push_cstr(mut e.body, ty_cstr)
   rt.buf_push_str(mut e.body, ", ptr ")
@@ -437,9 +434,7 @@ fn em_br_raw(mut e: Emitter, bb: i64) with ffi {
   rt.buf_push_str(mut e.body, "\n")
 }
 fn em_extract_val(mut e: Emitter, agg_cstr: Ptr<u8>, val: i64, fld_idx: i64) -> i64 with ffi {
-  let r = fresh_tmp(mut e)
-  rt.buf_push_str(mut e.body, "  ")
-  push_tval(mut e.body, r)
+  let r = em_lhs(mut e)
   rt.buf_push_str(mut e.body, " = extractvalue ")
   rt.buf_push_cstr(mut e.body, agg_cstr)
   rt.buf_push_str(mut e.body, " ")
@@ -450,9 +445,7 @@ fn em_extract_val(mut e: Emitter, agg_cstr: Ptr<u8>, val: i64, fld_idx: i64) -> 
   r
 }
 fn em_insert_val(mut e: Emitter, agg_cstr: Ptr<u8>, base_val: i64, elem_ty_cstr: Ptr<u8>, elem_val: i64, fld_idx: i64) -> i64 with ffi {
-  let r = fresh_tmp(mut e)
-  rt.buf_push_str(mut e.body, "  ")
-  push_tval(mut e.body, r)
+  let r = em_lhs(mut e)
   rt.buf_push_str(mut e.body, " = insertvalue ")
   rt.buf_push_cstr(mut e.body, agg_cstr)
   rt.buf_push_str(mut e.body, " ")
@@ -509,18 +502,7 @@ fn emit_extern_decl(mut dst: RtByteBuf, a: ast.Ast, ei: i64) with ffi {
   if is_hw_csym(a, csym) { return }
   if tok.str_eq_cstr(a.pool, csym, "__zl_jit_call_main".as_ptr())
     || tok.str_eq_cstr(a.pool, csym, "__zl_jit_call_i64".as_ptr())
-    || (tok.str_len(a.pool, csym) >= 11
-      && ((tok.str_ptr(a.pool, csym).read(0) as i64) & 255) == 95
-      && ((tok.str_ptr(a.pool, csym).read(1) as i64) & 255) == 95
-      && ((tok.str_ptr(a.pool, csym).read(2) as i64) & 255) == 122
-      && ((tok.str_ptr(a.pool, csym).read(3) as i64) & 255) == 108
-      && ((tok.str_ptr(a.pool, csym).read(4) as i64) & 255) == 95
-      && ((tok.str_ptr(a.pool, csym).read(5) as i64) & 255) == 116
-      && ((tok.str_ptr(a.pool, csym).read(6) as i64) & 255) == 114
-      && ((tok.str_ptr(a.pool, csym).read(7) as i64) & 255) == 97
-      && ((tok.str_ptr(a.pool, csym).read(8) as i64) & 255) == 109
-      && ((tok.str_ptr(a.pool, csym).read(9) as i64) & 255) == 112
-      && ((tok.str_ptr(a.pool, csym).read(10) as i64) & 255) == 95)
+    || str_has_prefix(a, csym, "__zl_tramp_".as_ptr())
     || tok.str_eq_cstr(a.pool, csym, "__zl_host_cache_ptr".as_ptr())
     || tok.str_eq_cstr(a.pool, csym, "__zl_get_argc".as_ptr())
     || tok.str_eq_cstr(a.pool, csym, "__zl_get_argv".as_ptr())
@@ -661,6 +643,7 @@ fn emit_slice_types_and_externs(mut e: Emitter, a: ast.Ast) with ffi {
     let csym = rt.ibuf_get(a.ex_csym, ei)
     if tok.str_eq_cstr(a.pool, csym, "exit".as_ptr()) { has_exit = true }
     if tok.str_eq_cstr(a.pool, csym, "malloc".as_ptr()) { has_malloc = true }
+    if tok.str_eq_cstr(a.pool, csym, "pthread_self".as_ptr()) { e.has_pthread_self = true }
     if !em_ibuf_contains(seen_csym, csym) { rt.ibuf_push(mut seen_csym, csym); emit_extern_decl(mut ext_buf, a, ei) }
     rx = rx + 1
   }
@@ -776,6 +759,7 @@ fn emit_ir_header_structs_externs(mut e: Emitter, a: ast.Ast, emit_argv_globals:
   var ei: i64 = 0
   while ei < a.ex_name.len {
     let csym = rt.ibuf_get(a.ex_csym, ei)
+    if tok.str_eq_cstr(a.pool, csym, "pthread_self".as_ptr()) { e.has_pthread_self = true }
     if !em_ibuf_contains(seen_csym, csym) { rt.ibuf_push(mut seen_csym, csym); emit_extern_decl(mut e.globals, a, ei) }
     ei = ei + 1
   }
@@ -784,6 +768,7 @@ fn emit_ir_header_structs_externs(mut e: Emitter, a: ast.Ast, emit_argv_globals:
 }
 fn emit_ir_finalize(mut e: Emitter, a: ast.Ast, emit_main: bool, mut out: RtByteBuf) with ffi {
   if a.needs_std_runtime != 0 && e.used_simd_ir {
+    if !e.has_pthread_self { rt.buf_push_str(mut e.globals, "declare i64 @pthread_self()\n") }
     let simd_arch = if a.target_os < 0 { 1 } else if a.target_arch == 0 { 0 } else { 2 }
     simd_ir.emit_simd_runtime_ir_for(mut e.fns, simd_arch)
   }
@@ -871,6 +856,15 @@ fn emit_ir_finalize(mut e: Emitter, a: ast.Ast, emit_main: bool, mut out: RtByte
   append_buf_into(mut out, e.globals)
   append_buf_into(mut out, e.fns)
 }
+fn fn_count_list(a: ast.Ast, base: i64, cnt: i64, stride: i64, off: i64, limit: i64) -> i64 with ffi {
+  var total: i64 = 0
+  var i: i64 = 0
+  while i < cnt && total <= limit {
+    total = total + fn_count_nodes(a, rt.ibuf_get(a.list_items, base + i * stride + off), limit - total)
+    i = i + 1
+  }
+  total
+}
 fn fn_count_nodes(a: ast.Ast, nid: i64, limit: i64) -> i64 with ffi {
   if nid < 0 || nid >= a.nk.len { return 0 }
   let k = rt.ibuf_get(a.nk, nid)
@@ -882,21 +876,17 @@ fn fn_count_nodes(a: ast.Ast, nid: i64, limit: i64) -> i64 with ffi {
   var total: i64 = 1
   if total > limit { return total }
   if k == ast.nk_block() {
-    var i: i64 = 0
-    while i < fb && total <= limit {
-      total = total + fn_count_nodes(a, rt.ibuf_get(a.list_items, fa + i), limit - total)
-      i = i + 1
-    }
+    total = total + fn_count_list(a, fa, fb, 1, 0, limit - total)
     if total <= limit { total = total + fn_count_nodes(a, fc, limit - total) }
     return total
   }
-  if k == ast.nk_if() {
+  if k == ast.nk_if() || k == ast.nk_slice() {
     total = total + fn_count_nodes(a, fa, limit - total)
     if total <= limit { total = total + fn_count_nodes(a, fb, limit - total) }
     if total <= limit { total = total + fn_count_nodes(a, fc, limit - total) }
     return total
   }
-  if k == ast.nk_while() || k == ast.nk_assign() {
+  if k == ast.nk_while() || k == ast.nk_assign() || k == ast.nk_index() {
     total = total + fn_count_nodes(a, fa, limit - total)
     if total <= limit { total = total + fn_count_nodes(a, fb, limit - total) }
     return total
@@ -908,11 +898,24 @@ fn fn_count_nodes(a: ast.Ast, nid: i64, limit: i64) -> i64 with ffi {
     return total
   }
   if k == ast.nk_call() || k == ast.nk_become() {
-    if fd == ast.ck_extern() && is_hw_csym(a, rt.ibuf_get(a.ex_csym, fa)) { return limit + 1 }
+    if fd == ast.ck_prefetch_vec() && a.needs_std_runtime == 0 { return limit + 1 }
+    if fd == ast.ck_extern() && a.needs_std_runtime == 0 && is_hw_csym(a, rt.ibuf_get(a.ex_csym, fa)) { return limit + 1 }
     if fd == ast.ck_extern() && tok.str_eq_cstr(a.pool, rt.ibuf_get(a.ex_csym, fa), "__zl_jit_call_main".as_ptr()) { return limit + 1 }
+    return total + fn_count_list(a, fb, fc, 2, 1, limit - total)
+  }
+  if k == ast.nk_method_call() {
+    total = total + fn_count_nodes(a, fa, limit - total)
+    return total + fn_count_list(a, fc, fd, 2, 1, limit - total)
+  }
+  if k == ast.nk_struct_lit() { return total + fn_count_list(a, fb, fc, 2, 1, limit - total) }
+  if k == ast.nk_match() {
+    total = total + fn_count_nodes(a, fa, limit - total)
+    return total + fn_count_list(a, fb, fc, 5, 4, limit - total)
+  }
+  if k == ast.nk_fstr() {
     var i: i64 = 0
-    while i < fc && total <= limit {
-      total = total + fn_count_nodes(a, rt.ibuf_get(a.list_items, fb + i * 2 + 1), limit - total)
+    while i < fb && total <= limit {
+      if rt.ibuf_get(a.list_items, fa + i * 2) != 0 { total = total + fn_count_nodes(a, rt.ibuf_get(a.list_items, fa + i * 2 + 1), limit - total) }
       i = i + 1
     }
     return total
@@ -923,12 +926,12 @@ fn fn_count_nodes(a: ast.Ast, nid: i64, limit: i64) -> i64 with ffi {
     return total
   }
   if k == ast.nk_unary() { return total + fn_count_nodes(a, fb, limit - total) }
-  if k == ast.nk_let() { return total + fn_count_nodes(a, fc, limit - total) }
-  if k == ast.nk_return() || k == ast.nk_expr_stmt() || k == ast.nk_cast() || k == ast.nk_field() { return total + fn_count_nodes(a, fa, limit - total) }
+  if k == ast.nk_let() || k == ast.nk_enum_val() || k == ast.nk_ptr_static() { return total + fn_count_nodes(a, fc, limit - total) }
+  if k == ast.nk_return() || k == ast.nk_expr_stmt() || k == ast.nk_cast() || k == ast.nk_field() || k == ast.nk_assert() || k == ast.nk_try() { return total + fn_count_nodes(a, fa, limit - total) }
   total
 }
 fn fn_can_inline_across_mod(a: ast.Ast, fi: i64) -> bool with ffi {
   if fi < 0 || fi >= a.fn_name.len { return false }
   if rt.ibuf_get(a.fn_tparam_len, fi) > 0 { return false }
-  fn_count_nodes(a, rt.ibuf_get(a.fn_body, fi), 28) <= 28
+  fn_count_nodes(a, rt.ibuf_get(a.fn_body, fi), 120) <= 120
 }

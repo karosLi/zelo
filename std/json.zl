@@ -1,4 +1,16 @@
 @trusted_rt
+fn __jb(rp: Ptr<u8>, i: i64) -> i64 { (rp.read(i) as i64) & 255 }
+@trusted_rt
+fn __zl_j_fast_uint(rp: Ptr<u8>, p0: i64, n: i64, close_ch: i64) -> i64 {
+  var q = p0 + 1
+  let vc = __jb(rp, p0)
+  if vc != 48 {
+    while q < n { let d = __jb(rp, q); if d < 48 || d > 57 { break }; q = q + 1 }
+  }
+  let tc = if q < n { __jb(rp, q) } else { -1 }
+  if tc == 44 || tc == close_ch || tc == 32 || tc == 9 || tc == 10 || tc == 13 { q } else { __zl_j_skip_num_strict_ptr(rp, p0, n) }
+}
+@trusted_rt
 fn __zl_j_ws_ptr(rp: Ptr<u8>, p0: i64, n: i64) -> i64 {
   var p = p0
   while p < n {
@@ -42,7 +54,7 @@ fn __zl_j_skip_str_ptr(rp: Ptr<u8>, p0: i64, n: i64) -> i64 {
         continue
       }
       p = p + (__zl_hw_ctz64(m) >> 3)
-      if ((rp.read(p) as i64) & 255) == 34 { return p + 1 }
+      if __jb(rp, p) == 34 { return p + 1 }
       break
     }
     if p >= n { return -1 }
@@ -59,10 +71,10 @@ fn __zl_j_skip_str_ptr(rp: Ptr<u8>, p0: i64, n: i64) -> i64 {
       p = p + 2
     } else if e == 117 {
       if p + 5 >= n { return -1 }
-      if !__zl_j_is_hex((rp.read(p + 2) as i64) & 255)
-        || !__zl_j_is_hex((rp.read(p + 3) as i64) & 255)
-        || !__zl_j_is_hex((rp.read(p + 4) as i64) & 255)
-        || !__zl_j_is_hex((rp.read(p + 5) as i64) & 255) {
+      if !__zl_j_is_hex(__jb(rp, p + 2))
+        || !__zl_j_is_hex(__jb(rp, p + 3))
+        || !__zl_j_is_hex(__jb(rp, p + 4))
+        || !__zl_j_is_hex(__jb(rp, p + 5)) {
         return -1
       }
       p = p + 6
@@ -73,7 +85,7 @@ fn __zl_j_skip_str_ptr(rp: Ptr<u8>, p0: i64, n: i64) -> i64 {
 @trusted_rt
 fn __zl_j_skip_num_strict_ptr(rp: Ptr<u8>, p0: i64, n: i64) -> i64 {
   var p = p0
-  if p < n && ((rp.read(p) as i64) & 255) == 45 { p = p + 1 }
+  if p < n && __jb(rp, p) == 45 { p = p + 1 }
   if p >= n { return -1 }
   let d0 = (rp.read(p) as i64) & 255
   if d0 == 48 {
@@ -89,7 +101,7 @@ fn __zl_j_skip_num_strict_ptr(rp: Ptr<u8>, p0: i64, n: i64) -> i64 {
       if d >= 48 && d <= 57 { p = p + 1 } else { break }
     }
   } else { return -1 }
-  if p < n && ((rp.read(p) as i64) & 255) == 46 {
+  if p < n && __jb(rp, p) == 46 {
     p = p + 1
     if p >= n { return -1 }
     let df = (rp.read(p) as i64) & 255
@@ -118,7 +130,7 @@ fn __zl_j_skip_num_strict_ptr(rp: Ptr<u8>, p0: i64, n: i64) -> i64 {
       }
     }
   }
-  if p < n && !__zl_j_is_delim((rp.read(p) as i64) & 255) { return -1 }
+  if p < n && !__zl_j_is_delim(__jb(rp, p)) { return -1 }
   p
 }
 @trusted_rt
@@ -159,45 +171,33 @@ fn __zl_j_validate_strict_ptr(rp: Ptr<u8>, p0: i64, n: i64) -> i64 {
   let c = (rp.read(p) as i64) & 255
   if c == 34 { return __zl_j_skip_str_ptr(rp, p, n) }
   if c == 116 {
-    if p + 4 > n || ((rp.read(p + 1) as i64) & 255) != 114 || ((rp.read(p + 2) as i64) & 255) != 117 || ((rp.read(p + 3) as i64) & 255) != 101 { return -1 }
-    if p + 4 < n && !__zl_j_is_delim((rp.read(p + 4) as i64) & 255) { return -1 }
+    if p + 4 > n || __jb(rp, p + 1) != 114 || __jb(rp, p + 2) != 117 || __jb(rp, p + 3) != 101 { return -1 }
+    if p + 4 < n && !__zl_j_is_delim(__jb(rp, p + 4)) { return -1 }
     return p + 4
   }
   if c == 102 {
-    if p + 5 > n || ((rp.read(p + 1) as i64) & 255) != 97 || ((rp.read(p + 2) as i64) & 255) != 108 || ((rp.read(p + 3) as i64) & 255) != 115 || ((rp.read(p + 4) as i64) & 255) != 101 { return -1 }
-    if p + 5 < n && !__zl_j_is_delim((rp.read(p + 5) as i64) & 255) { return -1 }
+    if p + 5 > n || __jb(rp, p + 1) != 97 || __jb(rp, p + 2) != 108 || __jb(rp, p + 3) != 115 || __jb(rp, p + 4) != 101 { return -1 }
+    if p + 5 < n && !__zl_j_is_delim(__jb(rp, p + 5)) { return -1 }
     return p + 5
   }
   if c == 110 {
-    if p + 4 > n || ((rp.read(p + 1) as i64) & 255) != 117 || ((rp.read(p + 2) as i64) & 255) != 108 || ((rp.read(p + 3) as i64) & 255) != 108 { return -1 }
-    if p + 4 < n && !__zl_j_is_delim((rp.read(p + 4) as i64) & 255) { return -1 }
+    if p + 4 > n || __jb(rp, p + 1) != 117 || __jb(rp, p + 2) != 108 || __jb(rp, p + 3) != 108 { return -1 }
+    if p + 4 < n && !__zl_j_is_delim(__jb(rp, p + 4)) { return -1 }
     return p + 4
   }
   if c == 91 {
     p = __zl_j_ws_ptr(rp, p + 1, n)
-    if p < n && ((rp.read(p) as i64) & 255) == 93 { return p + 1 }
+    if p < n && __jb(rp, p) == 93 { return p + 1 }
     while p < n {
       let vc = (rp.read(p) as i64) & 255
-      if vc == 34 {
-        p = __zl_j_skip_str_ptr(rp, p, n)
-      } else if vc >= 49 && vc <= 57 {
-        var q = p + 1
-        while q < n {
-          let d = (rp.read(q) as i64) & 255
-          if d < 48 || d > 57 { break }
-          q = q + 1
-        }
-        let tc = if q < n { (rp.read(q) as i64) & 255 } else { -1 }
-        p = if tc == 44 || tc == 93 || tc == 32 || tc == 9 || tc == 10 || tc == 13 { q } else { __zl_j_skip_num_strict_ptr(rp, p, n) }
-      } else if vc == 48 {
-        let tc = if p + 1 < n { (rp.read(p + 1) as i64) & 255 } else { -1 }
-        p = if tc == 44 || tc == 93 || tc == 32 || tc == 9 || tc == 10 || tc == 13 { p + 1 } else { __zl_j_skip_num_strict_ptr(rp, p, n) }
-      } else { p = __zl_j_validate_strict_ptr(rp, p, n) }
+      if vc == 34 { p = __zl_j_skip_str_ptr(rp, p, n) }
+      else if vc >= 48 && vc <= 57 { p = __zl_j_fast_uint(rp, p, n, 93) }
+      else { p = __zl_j_validate_strict_ptr(rp, p, n) }
       if p < 0 { return -1 }
       p = __zl_j_ws_ptr(rp, p, n)
-      if p < n && ((rp.read(p) as i64) & 255) == 44 {
+      if p < n && __jb(rp, p) == 44 {
         p = __zl_j_ws_ptr(rp, p + 1, n)
-      } else if p < n && ((rp.read(p) as i64) & 255) == 93 {
+      } else if p < n && __jb(rp, p) == 93 {
         return p + 1
       } else { return -1 }
     }
@@ -205,34 +205,22 @@ fn __zl_j_validate_strict_ptr(rp: Ptr<u8>, p0: i64, n: i64) -> i64 {
   }
   if c == 123 {
     p = __zl_j_ws_ptr(rp, p + 1, n)
-    if p < n && ((rp.read(p) as i64) & 255) == 125 { return p + 1 }
+    if p < n && __jb(rp, p) == 125 { return p + 1 }
     while p < n {
-      if p >= n || ((rp.read(p) as i64) & 255) != 34 { return -1 }
+      if p >= n || __jb(rp, p) != 34 { return -1 }
       p = __zl_j_skip_str_ptr(rp, p, n)
       if p < 0 { return -1 }
       p = __zl_j_ws_ptr(rp, p, n)
-      if p >= n || ((rp.read(p) as i64) & 255) != 58 { return -1 }
+      if p >= n || __jb(rp, p) != 58 { return -1 }
       let vp = __zl_j_ws_ptr(rp, p + 1, n)
       if vp >= n { return -1 }
       let vc = (rp.read(vp) as i64) & 255
-      if vc == 34 {
-        p = __zl_j_skip_str_ptr(rp, vp, n)
-      } else if vc >= 49 && vc <= 57 {
-        var q = vp + 1
-        while q < n {
-          let d = (rp.read(q) as i64) & 255
-          if d < 48 || d > 57 { break }
-          q = q + 1
-        }
-        let tc = if q < n { (rp.read(q) as i64) & 255 } else { -1 }
-        p = if tc == 44 || tc == 125 || tc == 32 || tc == 9 || tc == 10 || tc == 13 { q } else { __zl_j_skip_num_strict_ptr(rp, vp, n) }
-      } else if vc == 48 {
-        let tc = if vp + 1 < n { (rp.read(vp + 1) as i64) & 255 } else { -1 }
-        p = if tc == 44 || tc == 125 || tc == 32 || tc == 9 || tc == 10 || tc == 13 { vp + 1 } else { __zl_j_skip_num_strict_ptr(rp, vp, n) }
-      } else if vc == 116 && vp + 4 < n && (Ptr<u32>::cast(rp.offset(vp)).read(0) as i64) == 0x65757274 {
+      if vc == 34 { p = __zl_j_skip_str_ptr(rp, vp, n) }
+      else if vc >= 48 && vc <= 57 { p = __zl_j_fast_uint(rp, vp, n, 125) }
+      else if vc == 116 && vp + 4 < n && (Ptr<u32>::cast(rp.offset(vp)).read(0) as i64) == 0x65757274 {
         let tc = (rp.read(vp + 4) as i64) & 255
         p = if tc == 44 || tc == 125 || tc == 32 || tc == 9 || tc == 10 || tc == 13 { vp + 4 } else { -1 }
-      } else if vc == 102 && vp + 5 < n && (Ptr<u32>::cast(rp.offset(vp)).read(0) as i64) == 0x736c6166 && ((rp.read(vp + 4) as i64) & 255) == 101 {
+      } else if vc == 102 && vp + 5 < n && (Ptr<u32>::cast(rp.offset(vp)).read(0) as i64) == 0x736c6166 && __jb(rp, vp + 4) == 101 {
         let tc = (rp.read(vp + 5) as i64) & 255
         p = if tc == 44 || tc == 125 || tc == 32 || tc == 9 || tc == 10 || tc == 13 { vp + 5 } else { -1 }
       } else if vc == 110 && vp + 4 < n && (Ptr<u32>::cast(rp.offset(vp)).read(0) as i64) == 0x6c6c756e {
@@ -241,9 +229,9 @@ fn __zl_j_validate_strict_ptr(rp: Ptr<u8>, p0: i64, n: i64) -> i64 {
       } else { p = __zl_j_validate_strict_ptr(rp, vp, n) }
       if p < 0 { return -1 }
       p = __zl_j_ws_ptr(rp, p, n)
-      if p < n && ((rp.read(p) as i64) & 255) == 44 {
+      if p < n && __jb(rp, p) == 44 {
         p = __zl_j_ws_ptr(rp, p + 1, n)
-      } else if p < n && ((rp.read(p) as i64) & 255) == 125 {
+      } else if p < n && __jb(rp, p) == 125 {
         return p + 1
       } else { return -1 }
     }
@@ -266,7 +254,7 @@ fn __zl_j_fnv_key_str(s: str) -> i64 {
 }
 @trusted_rt
 fn __zl_j_fnv_key_raw(rp: Ptr<u8>, n: i64, off: i64) -> i64 {
-  if off < 0 || off >= n || ((rp.read(off) as i64) & 255) != 34 { return -1 }
+  if off < 0 || off >= n || __jb(rp, off) != 34 { return -1 }
   var h: i64 = 0x811c9dc5; var p = off + 1
   while p < n {
     let c = (rp.read(p) as i64) & 255
@@ -281,7 +269,7 @@ fn __zl_j_raw_keys_eq(rp: Ptr<u8>, n: i64, a: i64, b: i64) -> bool {
   var pa = a + 1; var pb = b + 1
   while pa < n && pb < n {
     let ca = (rp.read(pa) as i64) & 255
-    if ca != ((rp.read(pb) as i64) & 255) { return false }
+    if ca != __jb(rp, pb) { return false }
     if ca == 34 { return true }
     pa += 1; pb += 1
   }
@@ -337,20 +325,20 @@ fn __zl_j_parse_node(raw: Slice<u8>, p0: i64, n: i64, mut tape: Vec<i64>) -> i64
     return end
   }
   if c == 116 {
-    if p + 4 > n || ((rp.read(p + 1) as i64) & 255) != 114 || ((rp.read(p + 2) as i64) & 255) != 117 || ((rp.read(p + 3) as i64) & 255) != 101 { return -1 }
-    if p + 4 < n && !__zl_j_is_delim((rp.read(p + 4) as i64) & 255) { return -1 }
+    if p + 4 > n || __jb(rp, p + 1) != 114 || __jb(rp, p + 2) != 117 || __jb(rp, p + 3) != 101 { return -1 }
+    if p + 4 < n && !__zl_j_is_delim(__jb(rp, p + 4)) { return -1 }
     tape.push(4 << 56)
     return p + 4
   }
   if c == 102 {
-    if p + 5 > n || ((rp.read(p + 1) as i64) & 255) != 97 || ((rp.read(p + 2) as i64) & 255) != 108 || ((rp.read(p + 3) as i64) & 255) != 115 || ((rp.read(p + 4) as i64) & 255) != 101 { return -1 }
-    if p + 5 < n && !__zl_j_is_delim((rp.read(p + 5) as i64) & 255) { return -1 }
+    if p + 5 > n || __jb(rp, p + 1) != 97 || __jb(rp, p + 2) != 108 || __jb(rp, p + 3) != 115 || __jb(rp, p + 4) != 101 { return -1 }
+    if p + 5 < n && !__zl_j_is_delim(__jb(rp, p + 5)) { return -1 }
     tape.push(5 << 56)
     return p + 5
   }
   if c == 110 {
-    if p + 4 > n || ((rp.read(p + 1) as i64) & 255) != 117 || ((rp.read(p + 2) as i64) & 255) != 108 || ((rp.read(p + 3) as i64) & 255) != 108 { return -1 }
-    if p + 4 < n && !__zl_j_is_delim((rp.read(p + 4) as i64) & 255) { return -1 }
+    if p + 4 > n || __jb(rp, p + 1) != 117 || __jb(rp, p + 2) != 108 || __jb(rp, p + 3) != 108 { return -1 }
+    if p + 4 < n && !__zl_j_is_delim(__jb(rp, p + 4)) { return -1 }
     tape.push(6 << 56)
     return p + 4
   }
@@ -359,7 +347,7 @@ fn __zl_j_parse_node(raw: Slice<u8>, p0: i64, n: i64, mut tape: Vec<i64>) -> i64
     tape.push(0)
     p = __zl_j_ws_ptr(rp, p + 1, n)
     var cnt: i64 = 0
-    if p < n && ((rp.read(p) as i64) & 255) == 93 {
+    if p < n && __jb(rp, p) == 93 {
       tape[hdr_idx] = (8 << 56) | ((tape.len() & 0x0fffffff) << 28)
       return p + 1
     }
@@ -388,9 +376,9 @@ fn __zl_j_parse_node(raw: Slice<u8>, p0: i64, n: i64, mut tape: Vec<i64>) -> i64
       }
       cnt = cnt + 1
       p = __zl_j_ws_ptr(rp, p, n)
-      if p < n && ((rp.read(p) as i64) & 255) == 44 {
+      if p < n && __jb(rp, p) == 44 {
         p = p + 1
-      } else if p < n && ((rp.read(p) as i64) & 255) == 93 {
+      } else if p < n && __jb(rp, p) == 93 {
         let arr_tag: i64 = if all_flat { 8 } else { 1 }
         __zl_j_finalize_arr(mut tape, hdr_idx, cnt, arr_tag)
         return p + 1
@@ -403,24 +391,24 @@ fn __zl_j_parse_node(raw: Slice<u8>, p0: i64, n: i64, mut tape: Vec<i64>) -> i64
     tape.push(0)
     p = __zl_j_ws_ptr(rp, p + 1, n)
     var cnt: i64 = 0
-    if p < n && ((rp.read(p) as i64) & 255) == 125 {
+    if p < n && __jb(rp, p) == 125 {
       tape[hdr_idx] = (2 << 56) | ((tape.len() & 0x0fffffff) << 28)
       return p + 1
     }
     while p < n {
-      if p >= n || ((rp.read(p) as i64) & 255) != 34 { return -1 }
+      if p >= n || __jb(rp, p) != 34 { return -1 }
       let k_end = __zl_j_skip_str_ptr(rp, p, n)
       if k_end < 0 { return -1 }
       tape.push((3 << 56) | p)
       p = __zl_j_ws_ptr(rp, k_end, n)
-      if p >= n || ((rp.read(p) as i64) & 255) != 58 { return -1 }
+      if p >= n || __jb(rp, p) != 58 { return -1 }
       p = __zl_j_parse_node(raw, p + 1, n, mut tape)
       if p < 0 { return -1 }
       cnt = cnt + 1
       p = __zl_j_ws_ptr(rp, p, n)
-      if p < n && ((rp.read(p) as i64) & 255) == 44 {
+      if p < n && __jb(rp, p) == 44 {
         p = __zl_j_ws_ptr(rp, p + 1, n)
-      } else if p < n && ((rp.read(p) as i64) & 255) == 125 {
+      } else if p < n && __jb(rp, p) == 125 {
         __zl_j_finalize_obj(rp, n, mut tape, hdr_idx, cnt)
         return p + 1
       } else { return -1 }
@@ -435,7 +423,7 @@ fn __zl_j_parse_node(raw: Slice<u8>, p0: i64, n: i64, mut tape: Vec<i64>) -> i64
 @trusted_rt
 fn __zl_j_try_parse_flat_array_simd(rp: Ptr<u8>, p0: i64, n: i64, mut tape: Vec<i64>) -> i64 {
   var p = __zl_j_ws_ptr(rp, p0, n)
-  if p >= n || ((rp.read(p) as i64) & 255) != 91 { return -2 }
+  if p >= n || __jb(rp, p) != 91 { return -2 }
   if n < 256 || n > 0x7fffffff { return -2 }
   p = p + 1
   let raw_m = __zl_c_malloc(96 as u64)
@@ -490,10 +478,10 @@ fn __zl_j_try_parse_flat_array_simd(rp: Ptr<u8>, p0: i64, n: i64, mut tape: Vec<
           } else if ec == 117 {
             let ep = idx + b
             if ep + 4 >= n { __zl_c_free(raw_m); return -1 }
-            if !__zl_j_is_hex((rp.read(ep + 1) as i64) & 255)
-              || !__zl_j_is_hex((rp.read(ep + 2) as i64) & 255)
-              || !__zl_j_is_hex((rp.read(ep + 3) as i64) & 255)
-              || !__zl_j_is_hex((rp.read(ep + 4) as i64) & 255) {
+            if !__zl_j_is_hex(__jb(rp, ep + 1))
+              || !__zl_j_is_hex(__jb(rp, ep + 2))
+              || !__zl_j_is_hex(__jb(rp, ep + 3))
+              || !__zl_j_is_hex(__jb(rp, ep + 4)) {
               __zl_c_free(raw_m); return -1
             }
           } else { __zl_c_free(raw_m); return -1 }
@@ -525,7 +513,7 @@ fn __zl_j_try_parse_flat_array_simd(rp: Ptr<u8>, p0: i64, n: i64, mut tape: Vec<
         if state == 3 || state == 4 {
           if tok_m != 0 && (struct_m & (tok_m & (0 - tok_m))) != 0 {
             let nb = __zl_hw_ctz64(tok_m)
-            if ((rp.read(idx + nb) as i64) & 255) == 58 {
+            if __jb(rp, idx + nb) == 58 {
               tok_m = tok_m & (tok_m - 1)
               state = 1
               if depth > 1 && tok_m != 0 && (open_q & (tok_m & (0 - tok_m))) != 0 {
@@ -533,7 +521,7 @@ fn __zl_j_try_parse_flat_array_simd(rp: Ptr<u8>, p0: i64, n: i64, mut tape: Vec<
                 state = 2
                 if tok_m != 0 && (struct_m & (tok_m & (0 - tok_m))) != 0 {
                   let cb = __zl_hw_ctz64(tok_m)
-                  if ((rp.read(idx + cb) as i64) & 255) == 44 {
+                  if __jb(rp, idx + cb) == 44 {
                     tok_m = tok_m & (tok_m - 1)
                     state = 4
                   }
@@ -628,7 +616,7 @@ fn __zl_j_try_parse_flat_array_simd(rp: Ptr<u8>, p0: i64, n: i64, mut tape: Vec<
           if !ok_d && __zl_j_skip_num_strict_ptr(rp, tp, n) < 0 { __zl_c_free(raw_m); return -1 }
           if tok_m != 0 && (stack_obj & (1 << (depth - 1))) != 0 && (struct_m & (tok_m & (0 - tok_m))) != 0 {
             let cb = __zl_hw_ctz64(tok_m)
-            if ((rp.read(idx + cb) as i64) & 255) == 44 {
+            if __jb(rp, idx + cb) == 44 {
               tok_m = tok_m & (tok_m - 1)
               state = 4
               continue
@@ -637,24 +625,24 @@ fn __zl_j_try_parse_flat_array_simd(rp: Ptr<u8>, p0: i64, n: i64, mut tape: Vec<
         } else if ch == 116 && alen == 4 && tp + 4 <= n {
           let w = Ptr<u32>::cast(rp.offset(tp)).read(0) as i64
           if (w & 0xffffffff) != 0x65757274 { __zl_c_free(raw_m); return -1 }
-          if tp + 4 < n && !__zl_j_is_delim((rp.read(tp + 4) as i64) & 255) { __zl_c_free(raw_m); return -1 }
+          if tp + 4 < n && !__zl_j_is_delim(__jb(rp, tp + 4)) { __zl_c_free(raw_m); return -1 }
         } else if ch == 110 && alen == 4 && tp + 4 <= n {
           let w = Ptr<u32>::cast(rp.offset(tp)).read(0) as i64
           if (w & 0xffffffff) != 0x6c6c756e { __zl_c_free(raw_m); return -1 }
-          if tp + 4 < n && !__zl_j_is_delim((rp.read(tp + 4) as i64) & 255) { __zl_c_free(raw_m); return -1 }
+          if tp + 4 < n && !__zl_j_is_delim(__jb(rp, tp + 4)) { __zl_c_free(raw_m); return -1 }
         } else if ch == 102 && alen == 5 && tp + 5 <= n {
           let w = Ptr<u32>::cast(rp.offset(tp)).read(0) as i64
-          if (w & 0xffffffff) != 0x736c6166 || ((rp.read(tp + 4) as i64) & 255) != 101 { __zl_c_free(raw_m); return -1 }
-          if tp + 5 < n && !__zl_j_is_delim((rp.read(tp + 5) as i64) & 255) { __zl_c_free(raw_m); return -1 }
+          if (w & 0xffffffff) != 0x736c6166 || __jb(rp, tp + 4) != 101 { __zl_c_free(raw_m); return -1 }
+          if tp + 5 < n && !__zl_j_is_delim(__jb(rp, tp + 5)) { __zl_c_free(raw_m); return -1 }
         } else if ch == 116 {
-          if tp + 4 > n || ((rp.read(tp + 1) as i64) & 255) != 114 || ((rp.read(tp + 2) as i64) & 255) != 117 || ((rp.read(tp + 3) as i64) & 255) != 101 { __zl_c_free(raw_m); return -1 }
-          if tp + 4 < n && !__zl_j_is_delim((rp.read(tp + 4) as i64) & 255) { __zl_c_free(raw_m); return -1 }
+          if tp + 4 > n || __jb(rp, tp + 1) != 114 || __jb(rp, tp + 2) != 117 || __jb(rp, tp + 3) != 101 { __zl_c_free(raw_m); return -1 }
+          if tp + 4 < n && !__zl_j_is_delim(__jb(rp, tp + 4)) { __zl_c_free(raw_m); return -1 }
         } else if ch == 102 {
-          if tp + 5 > n || ((rp.read(tp + 1) as i64) & 255) != 97 || ((rp.read(tp + 2) as i64) & 255) != 108 || ((rp.read(tp + 3) as i64) & 255) != 115 || ((rp.read(tp + 4) as i64) & 255) != 101 { __zl_c_free(raw_m); return -1 }
-          if tp + 5 < n && !__zl_j_is_delim((rp.read(tp + 5) as i64) & 255) { __zl_c_free(raw_m); return -1 }
+          if tp + 5 > n || __jb(rp, tp + 1) != 97 || __jb(rp, tp + 2) != 108 || __jb(rp, tp + 3) != 115 || __jb(rp, tp + 4) != 101 { __zl_c_free(raw_m); return -1 }
+          if tp + 5 < n && !__zl_j_is_delim(__jb(rp, tp + 5)) { __zl_c_free(raw_m); return -1 }
         } else if ch == 110 {
-          if tp + 4 > n || ((rp.read(tp + 1) as i64) & 255) != 117 || ((rp.read(tp + 2) as i64) & 255) != 108 || ((rp.read(tp + 3) as i64) & 255) != 108 { __zl_c_free(raw_m); return -1 }
-          if tp + 4 < n && !__zl_j_is_delim((rp.read(tp + 4) as i64) & 255) { __zl_c_free(raw_m); return -1 }
+          if tp + 4 > n || __jb(rp, tp + 1) != 117 || __jb(rp, tp + 2) != 108 || __jb(rp, tp + 3) != 108 { __zl_c_free(raw_m); return -1 }
+          if tp + 4 < n && !__zl_j_is_delim(__jb(rp, tp + 4)) { __zl_c_free(raw_m); return -1 }
         } else if __zl_j_skip_num_strict_ptr(rp, tp, n) < 0 {
           __zl_c_free(raw_m); return -1
         }
@@ -720,10 +708,10 @@ fn __zl_j_parse_simd_general(rp: Ptr<u8>, p0: i64, n: i64, mut tape: Vec<i64>) -
           } else if ec == 117 {
             let ep = idx + b
             if ep + 4 >= n { __zl_c_free(raw_m); return -1 }
-            if !__zl_j_is_hex((rp.read(ep + 1) as i64) & 255)
-              || !__zl_j_is_hex((rp.read(ep + 2) as i64) & 255)
-              || !__zl_j_is_hex((rp.read(ep + 3) as i64) & 255)
-              || !__zl_j_is_hex((rp.read(ep + 4) as i64) & 255) {
+            if !__zl_j_is_hex(__jb(rp, ep + 1))
+              || !__zl_j_is_hex(__jb(rp, ep + 2))
+              || !__zl_j_is_hex(__jb(rp, ep + 3))
+              || !__zl_j_is_hex(__jb(rp, ep + 4)) {
               __zl_c_free(raw_m); return -1
             }
           } else { __zl_c_free(raw_m); return -1 }
@@ -812,16 +800,16 @@ fn __zl_j_parse_simd_general(rp: Ptr<u8>, p0: i64, n: i64, mut tape: Vec<i64>) -
         if state != 0 && state != 1 { __zl_c_free(raw_m); return -1 }
         if (stack_obj & (1 << (depth - 1))) == 0 { stk_cnt.write(depth - 1, stk_cnt.read(depth - 1) + 1) }
         if ch == 116 {
-          if tp + 4 > n || ((rp.read(tp + 1) as i64) & 255) != 114 || ((rp.read(tp + 2) as i64) & 255) != 117 || ((rp.read(tp + 3) as i64) & 255) != 101 { __zl_c_free(raw_m); return -1 }
-          if tp + 4 < n && !__zl_j_is_delim((rp.read(tp + 4) as i64) & 255) { __zl_c_free(raw_m); return -1 }
+          if tp + 4 > n || __jb(rp, tp + 1) != 114 || __jb(rp, tp + 2) != 117 || __jb(rp, tp + 3) != 101 { __zl_c_free(raw_m); return -1 }
+          if tp + 4 < n && !__zl_j_is_delim(__jb(rp, tp + 4)) { __zl_c_free(raw_m); return -1 }
           tape.push(4 << 56)
         } else if ch == 102 {
-          if tp + 5 > n || ((rp.read(tp + 1) as i64) & 255) != 97 || ((rp.read(tp + 2) as i64) & 255) != 108 || ((rp.read(tp + 3) as i64) & 255) != 115 || ((rp.read(tp + 4) as i64) & 255) != 101 { __zl_c_free(raw_m); return -1 }
-          if tp + 5 < n && !__zl_j_is_delim((rp.read(tp + 5) as i64) & 255) { __zl_c_free(raw_m); return -1 }
+          if tp + 5 > n || __jb(rp, tp + 1) != 97 || __jb(rp, tp + 2) != 108 || __jb(rp, tp + 3) != 115 || __jb(rp, tp + 4) != 101 { __zl_c_free(raw_m); return -1 }
+          if tp + 5 < n && !__zl_j_is_delim(__jb(rp, tp + 5)) { __zl_c_free(raw_m); return -1 }
           tape.push(5 << 56)
         } else if ch == 110 {
-          if tp + 4 > n || ((rp.read(tp + 1) as i64) & 255) != 117 || ((rp.read(tp + 2) as i64) & 255) != 108 || ((rp.read(tp + 3) as i64) & 255) != 108 { __zl_c_free(raw_m); return -1 }
-          if tp + 4 < n && !__zl_j_is_delim((rp.read(tp + 4) as i64) & 255) { __zl_c_free(raw_m); return -1 }
+          if tp + 4 > n || __jb(rp, tp + 1) != 117 || __jb(rp, tp + 2) != 108 || __jb(rp, tp + 3) != 108 { __zl_c_free(raw_m); return -1 }
+          if tp + 4 < n && !__zl_j_is_delim(__jb(rp, tp + 4)) { __zl_c_free(raw_m); return -1 }
           tape.push(6 << 56)
         } else {
           if __zl_j_skip_num_strict_ptr(rp, tp, n) < 0 { __zl_c_free(raw_m); return -1 }
@@ -865,7 +853,7 @@ fn __rt_json_parse_tape(data: Slice<u8>) -> Vec<i64> {
 }
 @trusted_rt
 fn __zl_j_key_eq_ptr(rp: Ptr<u8>, n: i64, byte_off: i64, key: str) -> bool {
-  if byte_off < 0 || byte_off >= n || ((rp.read(byte_off) as i64) & 255) != 34 { return false }
+  if byte_off < 0 || byte_off >= n || __jb(rp, byte_off) != 34 { return false }
   let kn = str_len(key)
   let kp = key.as_ptr()
   var p = byte_off + 1
@@ -884,7 +872,7 @@ fn __zl_j_key_eq_ptr(rp: Ptr<u8>, n: i64, byte_off: i64, key: str) -> bool {
 fn __rt_json_tape_key_eq(raw: Slice<u8>, byte_off: i64, key: str) -> bool {
   let n = raw.len()
   let rp = raw.as_ptr()
-  if byte_off < 0 || byte_off >= n || ((rp.read(byte_off) as i64) & 255) != 34 { return false }
+  if byte_off < 0 || byte_off >= n || __jb(rp, byte_off) != 34 { return false }
   let kn = str_len(key)
   let kp = key.as_ptr()
   var p = byte_off + 1
@@ -910,7 +898,7 @@ fn __zl_j_hex_val(c: i64) -> i64 {
 fn __rt_json_tape_unescape(raw: Slice<u8>, byte_off: i64) -> str {
   let n = raw.len()
   let rp = raw.as_ptr()
-  if byte_off < 0 || byte_off >= n || ((rp.read(byte_off) as i64) & 255) != 34 { return "" }
+  if byte_off < 0 || byte_off >= n || __jb(rp, byte_off) != 34 { return "" }
   var p = byte_off + 1
   var has_esc = false
   while p < n {
@@ -942,18 +930,18 @@ fn __rt_json_tape_unescape(raw: Slice<u8>, byte_off: i64) -> str {
       else if e == 98 { buf.write(w, 8 as u8); w = w + 1; q = q + 2 }
       else if e == 102 { buf.write(w, 12 as u8); w = w + 1; q = q + 2 }
       else if e == 117 && q + 5 < end {
-        let h0 = __zl_j_hex_val((rp.read(q + 2) as i64) & 255)
-        let h1 = __zl_j_hex_val((rp.read(q + 3) as i64) & 255)
-        let h2 = __zl_j_hex_val((rp.read(q + 4) as i64) & 255)
-        let h3 = __zl_j_hex_val((rp.read(q + 5) as i64) & 255)
+        let h0 = __zl_j_hex_val(__jb(rp, q + 2))
+        let h1 = __zl_j_hex_val(__jb(rp, q + 3))
+        let h2 = __zl_j_hex_val(__jb(rp, q + 4))
+        let h3 = __zl_j_hex_val(__jb(rp, q + 5))
         if (h0 | h1 | h2 | h3) >= 0 {
           let cp = (h0 << 12) | (h1 << 8) | (h2 << 4) | h3
           if cp >= 55296 && cp <= 56319 && q + 11 < end
-            && ((rp.read(q + 6) as i64) & 255) == 92 && ((rp.read(q + 7) as i64) & 255) == 117 {
-            let l0 = __zl_j_hex_val((rp.read(q + 8) as i64) & 255)
-            let l1 = __zl_j_hex_val((rp.read(q + 9) as i64) & 255)
-            let l2 = __zl_j_hex_val((rp.read(q + 10) as i64) & 255)
-            let l3 = __zl_j_hex_val((rp.read(q + 11) as i64) & 255)
+            && __jb(rp, q + 6) == 92 && __jb(rp, q + 7) == 117 {
+            let l0 = __zl_j_hex_val(__jb(rp, q + 8))
+            let l1 = __zl_j_hex_val(__jb(rp, q + 9))
+            let l2 = __zl_j_hex_val(__jb(rp, q + 10))
+            let l3 = __zl_j_hex_val(__jb(rp, q + 11))
             let lo = (l0 << 12) | (l1 << 8) | (l2 << 4) | l3
             if (l0 | l1 | l2 | l3) >= 0 && lo >= 56320 && lo <= 57343 {
               let full = 65536 + ((cp - 55296) << 10) + (lo - 56320)
@@ -992,7 +980,7 @@ fn __rt_json_tape_unescape(raw: Slice<u8>, byte_off: i64) -> str {
 fn __rt_json_tape_str_len(raw: Slice<u8>, byte_off: i64, def: i64) -> i64 {
   let n = raw.len()
   let rp = raw.as_ptr()
-  if byte_off < 0 || byte_off >= n || ((rp.read(byte_off) as i64) & 255) != 34 { return def }
+  if byte_off < 0 || byte_off >= n || __jb(rp, byte_off) != 34 { return def }
   var p = byte_off + 1
   var has_esc = false
   while p < n {
@@ -1010,18 +998,18 @@ fn __rt_json_tape_str_len(raw: Slice<u8>, byte_off: i64, def: i64) -> i64 {
     if c == 92 && q + 1 < end {
       let e = (rp.read(q + 1) as i64) & 255
       if e == 117 && q + 5 < end {
-        let h0 = __zl_j_hex_val((rp.read(q + 2) as i64) & 255)
-        let h1 = __zl_j_hex_val((rp.read(q + 3) as i64) & 255)
-        let h2 = __zl_j_hex_val((rp.read(q + 4) as i64) & 255)
-        let h3 = __zl_j_hex_val((rp.read(q + 5) as i64) & 255)
+        let h0 = __zl_j_hex_val(__jb(rp, q + 2))
+        let h1 = __zl_j_hex_val(__jb(rp, q + 3))
+        let h2 = __zl_j_hex_val(__jb(rp, q + 4))
+        let h3 = __zl_j_hex_val(__jb(rp, q + 5))
         if (h0 | h1 | h2 | h3) >= 0 {
           let cp = (h0 << 12) | (h1 << 8) | (h2 << 4) | h3
           if cp >= 55296 && cp <= 56319 && q + 11 < end
-            && ((rp.read(q + 6) as i64) & 255) == 92 && ((rp.read(q + 7) as i64) & 255) == 117 {
-            let l0 = __zl_j_hex_val((rp.read(q + 8) as i64) & 255)
-            let l1 = __zl_j_hex_val((rp.read(q + 9) as i64) & 255)
-            let l2 = __zl_j_hex_val((rp.read(q + 10) as i64) & 255)
-            let l3 = __zl_j_hex_val((rp.read(q + 11) as i64) & 255)
+            && __jb(rp, q + 6) == 92 && __jb(rp, q + 7) == 117 {
+            let l0 = __zl_j_hex_val(__jb(rp, q + 8))
+            let l1 = __zl_j_hex_val(__jb(rp, q + 9))
+            let l2 = __zl_j_hex_val(__jb(rp, q + 10))
+            let l3 = __zl_j_hex_val(__jb(rp, q + 11))
             let lo = (l0 << 12) | (l1 << 8) | (l2 << 4) | l3
             if (l0 | l1 | l2 | l3) >= 0 && lo >= 56320 && lo <= 57343 { w = w + 4; q = q + 12; continue }
           }
@@ -1039,7 +1027,7 @@ fn __zl_j_i64_ptr(rp: Ptr<u8>, n: i64, byte_off: i64, def: i64) -> i64 {
   if byte_off < 0 || byte_off >= n { return def }
   var p = byte_off
   var neg = false
-  if ((rp.read(p) as i64) & 255) == 45 { neg = true; p = p + 1 }
+  if __jb(rp, p) == 45 { neg = true; p = p + 1 }
   var acc: i64 = 0
   var seen = false
   while p < n {
@@ -1087,25 +1075,25 @@ fn __rt_json_lazy_obj_get_i64(raw: Slice<u8>, off: i64, span_len: i64, key: str,
   }
   var p = __zl_j_ws_ptr(rp, off + 1, end)
   while p < end {
-    if ((rp.read(p) as i64) & 255) != 34 { return def }
+    if __jb(rp, p) != 34 { return def }
     let koff = p
-    if key_simple && koff + 1 + kn < end && ((rp.read(koff + 1 + kn) as i64) & 255) == 34
+    if key_simple && koff + 1 + kn < end && __jb(rp, koff + 1 + kn) == 34
       && (kn == 0 || (rp.read(koff + 1) == kp.read(0) && (kn == 1 || __zl_c_memcmp(rp.offset(koff + 1), kp, kn as u64) == (0 as i32)))) {
       p = __zl_j_ws_ptr(rp, koff + 2 + kn, end)
-      if p >= end || ((rp.read(p) as i64) & 255) != 58 { return def }
+      if p >= end || __jb(rp, p) != 58 { return def }
       let vstart = __zl_j_ws_ptr(rp, p + 1, end)
       return __zl_j_i64_ptr(rp, end, vstart, def)
     }
     p = __zl_j_skip_str_ptr(rp, p, end)
     if p < 0 { return def }
     p = __zl_j_ws_ptr(rp, p, end)
-    if p >= end || ((rp.read(p) as i64) & 255) != 58 { return def }
+    if p >= end || __jb(rp, p) != 58 { return def }
     let vstart = __zl_j_ws_ptr(rp, p + 1, end)
     if !key_simple && __zl_j_key_eq_ptr(rp, end, koff, key) { return __zl_j_i64_ptr(rp, end, vstart, def) }
     p = __zl_j_skip_val_ptr(rp, vstart, end)
     if p < 0 { return def }
     p = __zl_j_ws_ptr(rp, p, end)
-    if p < end && ((rp.read(p) as i64) & 255) == 44 {
+    if p < end && __jb(rp, p) == 44 {
       p = __zl_j_ws_ptr(rp, p + 1, end)
     } else { return def }
   }
@@ -1286,20 +1274,20 @@ fn __rt_ndjson_find_key_val(rp: Ptr<u8>, ls: i64, le: i64, kp: Ptr<u8>, kn: i64)
     }
     if q < 0 {
       while p < le {
-        if ((rp.read(p) as i64) & 255) == 34 { q = p; break }
+        if __jb(rp, p) == 34 { q = p; break }
         p = p + 1
       }
     }
     if q < 0 { return -1 }
     let ks = q + 1
-    if ks + kn < le && ((rp.read(ks + kn) as i64) & 255) == 34
+    if ks + kn < le && __jb(rp, ks + kn) == 34
       && (kn == 0 || __zl_c_memcmp(rp.offset(ks), kp, kn as u64) == (0 as i32)) {
       var cp = ks + kn + 1
       while cp < le {
         let b = (rp.read(cp) as i64) & 255
         if b == 32 || b == 9 { cp = cp + 1 } else { break }
       }
-      if cp < le && ((rp.read(cp) as i64) & 255) == 58 {
+      if cp < le && __jb(rp, cp) == 58 {
         cp = cp + 1
         while cp < le {
           let b = (rp.read(cp) as i64) & 255
@@ -1329,7 +1317,7 @@ fn __rt_ndjson_line_boundary(rp: Ptr<u8>, n: i64, hint: i64) -> i64 {
     p = p + 64
   }
   while p < n {
-    if ((rp.read(p) as i64) & 255) == 10 { return p + 1 }
+    if __jb(rp, p) == 10 { return p + 1 }
     p = p + 1
   }
   n
@@ -1367,7 +1355,7 @@ fn __rt_json_ndjson_range_filter_sum_i64(data: Slice<u8>, start_hint: i64, end_h
       } else {
         var p = if blk > ls { blk } else { ls }
         while p < b1 {
-          if ((rp.read(p) as i64) & 255) == 10 { le = p; blk = p + 1; break }
+          if __jb(rp, p) == 10 { le = p; blk = p + 1; break }
           p = p + 1
         }
         if le < 0 { le = b1; blk = b1 }
@@ -1375,8 +1363,8 @@ fn __rt_json_ndjson_range_filter_sum_i64(data: Slice<u8>, start_hint: i64, end_h
     }
     if le > ls {
       let vp = __rt_ndjson_find_key_val(rp, ls, le, fkp, fkn)
-      if vp >= 0 && vp + fvn + 2 <= le && ((rp.read(vp) as i64) & 255) == 34
-        && ((rp.read(vp + 1 + fvn) as i64) & 255) == 34
+      if vp >= 0 && vp + fvn + 2 <= le && __jb(rp, vp) == 34
+        && __jb(rp, vp + 1 + fvn) == 34
         && (fvn == 0 || __zl_c_memcmp(rp.offset(vp + 1), fvp, fvn as u64) == (0 as i32)) {
         var sp = __rt_ndjson_find_key_val(rp, ls, le, skp, skn)
         if sp >= 0 && sp < le {
@@ -1583,9 +1571,7 @@ fn std_json__next_idx(tape: Slice<i64>, idx: i64) -> i64 {
   } else { idx + 1 }
 }
 struct JsonVal {
-  tape: Slice<i64>,
-  raw: Slice<u8>,
-  idx: i64,
+  tape: Slice<i64>, raw: Slice<u8>, idx: i64,
   inline_entry: i64,
 }
 impl JsonVal {
@@ -1791,9 +1777,7 @@ impl JsonVal {
   }
 }
 struct JsonDoc {
-  tape: Vec<i64>,
-  view: Slice<u8>,
-  owned: Vec<u8>,
+  tape: Vec<i64>, view: Slice<u8>, owned: Vec<u8>,
 }
 impl JsonDoc {
   fn is_valid(self) -> bool { self.tape.len() > 0 }
@@ -1926,64 +1910,88 @@ struct JsonCursor {
   pos: i64,
 }
 impl JsonCursor {
-  fn skip_ws(mut self) {
-    self.pos = __zl_j_ws_ptr(self.raw.as_ptr(), self.pos, self.raw.len())
-  }
+  @trusted_rt
+  fn skip_ws(mut self) { self.pos = __zl_j_ws_ptr(self.raw.as_ptr(), self.pos, self.raw.len()) }
+  @trusted_rt
   fn peek(mut self) -> i64 {
-    self.skip_ws()
-    if self.pos < self.raw.len() { (self.raw[self.pos] as i64) & 255 } else { -1 }
+    let rp = self.raw.as_ptr(); let n = self.raw.len()
+    let p = __zl_j_ws_ptr(rp, self.pos, n); self.pos = p
+    if p < n { __jb(rp, p) } else { -1 }
   }
+  @trusted_rt
   fn consume(mut self, ch: i64) -> bool {
-    self.skip_ws()
-    if self.pos < self.raw.len() && ((self.raw[self.pos] as i64) & 255) == ch {
-      self.pos = self.pos + 1
-      return true
-    }
+    let rp = self.raw.as_ptr(); let n = self.raw.len()
+    let p = __zl_j_ws_ptr(rp, self.pos, n); self.pos = p
+    if p < n && __jb(rp, p) == ch { self.pos = p + 1; return true }
     false
   }
+  @trusted_rt
   fn match_str(mut self, target: str) -> bool {
-    self.skip_ws()
-    if self.pos >= self.raw.len() || ((self.raw[self.pos] as i64) & 255) != 34 { return false }
-    if !__rt_json_tape_key_eq(self.raw, self.pos, target) { return false }
-    let nx = __zl_j_skip_str_ptr(self.raw.as_ptr(), self.pos, self.raw.len())
+    let rp = self.raw.as_ptr(); let n = self.raw.len()
+    let p = __zl_j_ws_ptr(rp, self.pos, n); self.pos = p
+    if p >= n || __jb(rp, p) != 34 { return false }
+    let tn = str_len(target); let tp = target.as_ptr()
+    if p + 1 + tn < n && __jb(rp, p + 1 + tn) == 34 {
+      var k: i64 = 0; var ok = true; var has_esc = false
+      while k < tn {
+        let c = __jb(rp, p + 1 + k)
+        if c == 92 { has_esc = true; ok = false; break }
+        if c == 34 || c < 32 || c != __jb(tp, k) { ok = false; break }
+        k = k + 1
+      }
+      if ok { self.pos = p + 2 + tn; return true }
+      if !has_esc { return false }
+    }
+    if !__rt_json_tape_key_eq(self.raw, p, target) { return false }
+    let nx = __zl_j_skip_str_ptr(rp, p, n)
     if nx < 0 { return false }
     self.pos = nx
     true
   }
+  @trusted_rt
   fn skip_str(mut self) -> bool {
-    self.skip_ws()
-    if self.pos >= self.raw.len() || ((self.raw[self.pos] as i64) & 255) != 34 { return false }
-    let nx = __zl_j_skip_str_ptr(self.raw.as_ptr(), self.pos, self.raw.len())
-    if nx <= self.pos { return false }
+    let rp = self.raw.as_ptr(); let n = self.raw.len()
+    let p = __zl_j_ws_ptr(rp, self.pos, n); self.pos = p
+    if p >= n || __jb(rp, p) != 34 { return false }
+    let nx = __zl_j_skip_str_ptr(rp, p, n)
+    if nx <= p { return false }
     self.pos = nx
     true
   }
+  @trusted_rt
   fn read_str_len(mut self) -> i64 {
-    self.skip_ws()
-    let p0 = self.pos
-    if p0 >= self.raw.len() || ((self.raw[p0] as i64) & 255) != 34 { return -1 }
-    let nx = __zl_j_skip_str_ptr(self.raw.as_ptr(), p0, self.raw.len())
-    if nx < 0 { return -1 }
-    self.pos = nx
-    __rt_json_tape_str_len(self.raw, p0, -1)
+    let rp = self.raw.as_ptr(); let n = self.raw.len()
+    let p0 = __zl_j_ws_ptr(rp, self.pos, n); self.pos = p0
+    if p0 >= n || __jb(rp, p0) != 34 { return -1 }
+    var q = p0 + 1
+    while q < n {
+      let c = __jb(rp, q)
+      if c == 34 { self.pos = q + 1; return q - p0 - 1 }
+      if c < 32 { return -1 }
+      if c == 92 {
+        let nx = __zl_j_skip_str_ptr(rp, p0, n)
+        if nx < 0 { return -1 }
+        self.pos = nx
+        return __rt_json_tape_str_len(self.raw, p0, -1)
+      }
+      q = q + 1
+    }
+    -1
   }
+  @trusted_rt
   fn read_i64(mut self, def: i64) -> i64 {
-    self.skip_ws()
-    let n = self.raw.len()
-    var p = self.pos
+    let rp = self.raw.as_ptr(); let n = self.raw.len()
+    var p = __zl_j_ws_ptr(rp, self.pos, n); self.pos = p
     if p >= n { return def }
     var neg = false
-    if ((self.raw[p] as i64) & 255) == 45 { neg = true; p = p + 1 }
+    if __jb(rp, p) == 45 { neg = true; p = p + 1 }
     if p >= n { return def }
-    let c0 = (self.raw[p] as i64) & 255
+    let c0 = __jb(rp, p)
     if c0 < 48 || c0 > 57 { return def }
-    if c0 == 48 && p + 1 < n {
-      let c1 = (self.raw[p + 1] as i64) & 255
-      if c1 >= 48 && c1 <= 57 { return def }
-    }
+    if c0 == 48 && p + 1 < n { let c1 = __jb(rp, p + 1); if c1 >= 48 && c1 <= 57 { return def } }
     var acc: i64 = 0
     while p < n {
-      let c = (self.raw[p] as i64) & 255
+      let c = __jb(rp, p)
       if c < 48 || c > 57 { break }
       let d = c - 48
       if neg {
@@ -1995,40 +2003,27 @@ impl JsonCursor {
       }
       p = p + 1
     }
-    if p < n && !__zl_j_is_delim((self.raw[p] as i64) & 255) { return def }
+    if p < n && !__zl_j_is_delim(__jb(rp, p)) { return def }
     self.pos = p
     acc
   }
+  @trusted_rt
   fn read_bool(mut self, def: bool) -> bool {
-    self.skip_ws()
-    let n = self.raw.len()
-    let p = self.pos
-    if p + 4 <= n
-      && ((self.raw[p] as i64) & 255) == 116
-      && ((self.raw[p + 1] as i64) & 255) == 114
-      && ((self.raw[p + 2] as i64) & 255) == 117
-      && ((self.raw[p + 3] as i64) & 255) == 101
-      && (p + 4 == n || __zl_j_is_delim((self.raw[p + 4] as i64) & 255)) {
-      self.pos = p + 4
-      return true
-    }
-    if p + 5 <= n
-      && ((self.raw[p] as i64) & 255) == 102
-      && ((self.raw[p + 1] as i64) & 255) == 97
-      && ((self.raw[p + 2] as i64) & 255) == 108
-      && ((self.raw[p + 3] as i64) & 255) == 115
-      && ((self.raw[p + 4] as i64) & 255) == 101
-      && (p + 5 == n || __zl_j_is_delim((self.raw[p + 5] as i64) & 255)) {
-      self.pos = p + 5
-      return false
-    }
+    let rp = self.raw.as_ptr(); let n = self.raw.len()
+    let p = __zl_j_ws_ptr(rp, self.pos, n); self.pos = p
+    if p + 4 <= n && (Ptr<u32>::cast(rp.offset(p)).read(0) as i64) == 0x65757274
+      && (p + 4 == n || __zl_j_is_delim(__jb(rp, p + 4))) { self.pos = p + 4; return true }
+    if p + 5 <= n && (Ptr<u32>::cast(rp.offset(p)).read(0) as i64) == 0x736c6166 && __jb(rp, p + 4) == 101
+      && (p + 5 == n || __zl_j_is_delim(__jb(rp, p + 5))) { self.pos = p + 5; return false }
     def
   }
+  @trusted_rt
   fn skip_val(mut self) -> bool {
-    self.skip_ws()
-    if self.pos >= self.raw.len() { return false }
-    let nx = __zl_j_validate_strict_ptr(self.raw.as_ptr(), self.pos, self.raw.len())
-    if nx <= self.pos { return false }
+    let rp = self.raw.as_ptr(); let n = self.raw.len()
+    let p = __zl_j_ws_ptr(rp, self.pos, n); self.pos = p
+    if p >= n { return false }
+    let nx = __zl_j_validate_strict_ptr(rp, p, n)
+    if nx <= p { return false }
     self.pos = nx
     true
   }

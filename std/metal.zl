@@ -65,9 +65,7 @@ extern "C" fn __zl_mtl_memcpy(dst: MutPtr<u8>, src: Ptr<u8>, n: u64) -> MutPtr<u
 @link_name("strlen")
 extern "C" fn __zl_mtl_strlen(s: Ptr<u8>) -> u64
 struct MtlSize {
-  w: i64,
-  h: i64,
-  d: i64,
+  w: i64, h: i64, d: i64,
 }
 @trusted_rt
 fn __zl_mtl_fnv1a_cstr(s: Ptr<u8>) -> i64 {

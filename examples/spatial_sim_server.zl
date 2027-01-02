@@ -206,9 +206,7 @@ fn main() -> i64 with fs, io, net {
     }
     i = i + 1
   }
-  if headless {
-    return run_headless_verify(wasm_bytes)
-  }
+  if headless { return run_headless_verify(wasm_bytes) }
   let srv = http.listen(port)
   if srv < 0 {
     println_str("error: failed to listen on port " + int_to_str(port))

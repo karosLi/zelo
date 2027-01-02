@@ -134,95 +134,128 @@ fn __col_hash_i64(k: i64) -> i64 {
   let u = (k as u64) * (11400714819323198485 as u64)
   (u ^ (u >> (32 as u64))) as i64
 }
-struct LruCache {
-  ht_keys: Vec<i64>,
-  ht_slots: Vec<i32>,
-  ht_pos: Vec<i32>,
-  ht_mask: i64,
-  keys: Vec<i64>,
-  vals: Vec<i64>,
-  prev: Vec<i32>,
-  next: Vec<i32>,
-  born: Vec<i64>,
-  ttl: i64,
-  clock: i64,
-  free_head: i64,
-  used: i64,
-  count: i64,
-  cap: i64,
-  miss_key: i64,
-  has_miss: bool,
+@trusted_rt
+fn __lru_set_prev(np: MutPtr<i64>, idx: i64, pr: i64) {
+  let lk = np.read(idx * 3 + 1)
+  np.write(idx * 3 + 1, (pr << 32) | (lk & 4294967295))
 }
+@trusted_rt
+fn __lru_set_next(np: MutPtr<i64>, idx: i64, nx: i64) {
+  let lk = np.read(idx * 3 + 1)
+  np.write(idx * 3 + 1, (lk & (-4294967296)) | (nx & 4294967295))
+}
+struct LruCache {
+  ht: Vec<i64>, nodes: Vec<i64>, born: Vec<i64>,
+  ht_mask: i64, ttl: i64, clock: i64, free_head: i64,
+  used: i64, count: i64, cap: i64, miss_key: i64, has_miss: bool,
+}
+@trusted_rt
 fn std_collections__lru_with_ttl(cap: i64, ttl: i64) -> LruCache {
   let c = if cap > 0 { cap } else { 1 }
   var hcap: i64 = 32
   while hcap < c * 4 { hcap = hcap * 2 }
   let empty = __col_empty_key()
-  var hk = Vec<i64>::with_capacity(hcap)
-  for _ in 0..hcap { hk.push(empty) }
-  var pv = Vec<i32>::zeroed(c + 1); var nx = Vec<i32>::zeroed(c + 1)
-  pv[0] = 0 as i32; nx[0] = 0 as i32
+  var ht = Vec<i64>::zeroed(hcap * 2)
+  let hp = ht.as_mut_ptr()
+  for i in 0..hcap { hp.write(i * 2, empty) }
   LruCache {
-    ht_keys: hk, ht_slots: Vec<i32>::zeroed(hcap), ht_pos: Vec<i32>::zeroed(c + 1), ht_mask: hcap - 1,
-    keys: Vec<i64>::zeroed(c + 1), vals: Vec<i64>::zeroed(c + 1), prev: pv, next: nx,
+    ht: ht, nodes: Vec<i64>::zeroed((c + 1) * 3),
     born: if ttl > 0 { Vec<i64>::zeroed(c + 1) } else { Vec<i64>::new() },
-    ttl: if ttl > 0 { ttl } else { 0 }, clock: 0,
+    ht_mask: hcap - 1, ttl: if ttl > 0 { ttl } else { 0 }, clock: 0,
     free_head: 0, used: 0, count: 0, cap: c, miss_key: 0, has_miss: false,
   }
 }
 fn std_collections__lru_new(cap: i64) -> LruCache { std_collections__lru_with_ttl(cap, 0) }
 impl LruCache {
   fn len(self) -> i64 { self.count }
+  @trusted_rt
   fn __ht_find(self, key: i64) -> i64 {
     let empty = __col_empty_key(); let mask = self.ht_mask
+    let hp = self.ht.as_ptr()
     var p = __col_hash_i64(key) & mask
     while true {
-      let k = self.ht_keys[p]
-      if k == key { return self.ht_slots[p] as i64 }
+      let k = hp.read(p * 2)
+      if k == key { return hp.read(p * 2 + 1) }
       if k == empty { return 0 }
       p = (p + 1) & mask
     }
     0
   }
+  @trusted_rt
   fn __ht_insert(mut self, key: i64, slot: i64) {
     let empty = __col_empty_key(); let mask = self.ht_mask
+    let hp = self.ht.as_mut_ptr(); let np = self.nodes.as_mut_ptr()
     var p = __col_hash_i64(key) & mask
-    while self.ht_keys[p] != empty && self.ht_keys[p] != key { p = (p + 1) & mask }
-    self.ht_keys[p] = key
-    self.ht_slots[p] = slot as i32
-    self.ht_pos[slot] = p as i32
+    while true {
+      let k = hp.read(p * 2)
+      if k == empty || k == key { break }
+      p = (p + 1) & mask
+    }
+    hp.write(p * 2, key); hp.write(p * 2 + 1, slot)
+    np.write(slot * 3 + 2, p)
   }
+  @trusted_rt
   fn __ht_remove_slot(mut self, slot: i64) {
     let empty = __col_empty_key(); let mask = self.ht_mask
-    var i = self.ht_pos[slot] as i64
+    let hp = self.ht.as_mut_ptr(); let np = self.nodes.as_mut_ptr()
+    var i = np.read(slot * 3 + 2)
     var j = (i + 1) & mask
-    while self.ht_keys[j] != empty {
-      let k = self.ht_keys[j]
+    while true {
+      let k = hp.read(j * 2)
+      if k == empty { break }
       let home = __col_hash_i64(k) & mask
       if ((j - home) & mask) >= ((j - i) & mask) {
-        let mv = self.ht_slots[j]
-        self.ht_keys[i] = k; self.ht_slots[i] = mv; self.ht_pos[mv as i64] = i as i32
+        let mv = hp.read(j * 2 + 1)
+        hp.write(i * 2, k); hp.write(i * 2 + 1, mv); np.write(mv * 3 + 2, i)
         i = j
       }
       j = (j + 1) & mask
     }
-    self.ht_keys[i] = empty; self.ht_slots[i] = 0 as i32
+    hp.write(i * 2, empty); hp.write(i * 2 + 1, 0)
   }
+  @trusted_rt
   fn __unlink_free(mut self, idx: i64) {
     self.__ht_remove_slot(idx)
-    let pr = self.prev[idx]; let nx = self.next[idx]
-    self.next[pr as i64] = nx; self.prev[nx as i64] = pr
-    self.next[idx] = self.free_head as i32
+    let np = self.nodes.as_mut_ptr()
+    let lk = np.read(idx * 3 + 1)
+    let pr = lk >> 32; let nx = lk & 4294967295
+    __lru_set_next(np, pr, nx); __lru_set_prev(np, nx, pr)
+    np.write(idx * 3 + 1, self.free_head)
     self.free_head = idx; self.count = self.count - 1
   }
+  @trusted_rt
   fn __move_to_tail(mut self, idx: i64) {
-    let tl = self.prev[0] as i64
+    let np = self.nodes.as_mut_ptr()
+    let tl = np.read(1) >> 32
     if idx == tl { return }
-    let pr = self.prev[idx]; let nx = self.next[idx]
-    self.next[pr as i64] = nx; self.prev[nx as i64] = pr
-    self.prev[idx] = tl as i32; self.next[idx] = 0 as i32
-    self.next[tl] = idx as i32; self.prev[0] = idx as i32
+    let lk = np.read(idx * 3 + 1)
+    let pr = lk >> 32; let nx = lk & 4294967295
+    __lru_set_next(np, pr, nx); __lru_set_prev(np, nx, pr)
+    np.write(idx * 3 + 1, tl << 32)
+    __lru_set_next(np, tl, idx); __lru_set_prev(np, 0, idx)
   }
+  @trusted_rt
+  fn __insert_new(mut self, key: i64, val: i64, stamp: i64) {
+    let np = self.nodes.as_mut_ptr()
+    var slot: i64 = 0
+    if self.free_head != 0 {
+      slot = self.free_head; self.free_head = np.read(slot * 3 + 1) & 4294967295; self.count = self.count + 1
+    } else if self.used < self.cap {
+      self.used = self.used + 1; slot = self.used; self.count = self.count + 1
+    } else {
+      slot = np.read(1) & 4294967295
+      self.__ht_remove_slot(slot)
+      let nh = np.read(slot * 3 + 1) & 4294967295
+      __lru_set_next(np, 0, nh); __lru_set_prev(np, nh, 0)
+    }
+    np.write(slot * 3, val)
+    if self.ttl > 0 { self.born[slot] = stamp }
+    self.__ht_insert(key, slot)
+    let tl = np.read(1) >> 32
+    np.write(slot * 3 + 1, tl << 32)
+    __lru_set_next(np, tl, slot); __lru_set_prev(np, 0, slot)
+  }
+  @trusted_rt
   fn get_or(mut self, key: i64, def: i64) -> i64 {
     if key == __col_empty_key() { return def }
     var now: i64 = 0
@@ -230,41 +263,42 @@ impl LruCache {
     let idx = self.__ht_find(key)
     if idx == 0 { self.has_miss = true; self.miss_key = key; return def }
     if self.ttl > 0 && now - self.born[idx] >= self.ttl {
-      self.__unlink_free(idx)
-      self.has_miss = true; self.miss_key = key
-      return def
+      self.__unlink_free(idx); self.has_miss = true; self.miss_key = key; return def
     }
-    self.has_miss = false
-    self.__move_to_tail(idx)
-    self.vals[idx]
+    self.has_miss = false; self.__move_to_tail(idx)
+    self.nodes.as_ptr().read(idx * 3)
   }
+  @trusted_rt
   fn put(mut self, key: i64, val: i64) {
     if key == __col_empty_key() { return }
     let idx = if self.has_miss && self.miss_key == key { 0 } else { self.__ht_find(key) }
     self.has_miss = false
     let stamp = if self.ttl > 0 && self.clock > 0 { self.clock - 1 } else { 0 }
     if idx != 0 {
-      self.vals[idx] = val
+      self.nodes.as_mut_ptr().write(idx * 3, val)
       if self.ttl > 0 { self.born[idx] = stamp }
       self.__move_to_tail(idx)
       return
     }
-    var slot: i64 = 0
-    if self.free_head != 0 {
-      slot = self.free_head; self.free_head = self.next[slot] as i64; self.count = self.count + 1
-    } else if self.used < self.cap {
-      self.used = self.used + 1; slot = self.used; self.count = self.count + 1
-    } else {
-      slot = self.next[0] as i64
-      self.__ht_remove_slot(slot)
-      let nh = self.next[slot]; self.next[0] = nh; self.prev[nh as i64] = 0 as i32
+    self.__insert_new(key, val, stamp)
+  }
+  @trusted_rt
+  fn get_or_put(mut self, key: i64, val: i64, miss_ret: i64) -> i64 {
+    if key == __col_empty_key() { return miss_ret }
+    var now: i64 = 0
+    if self.ttl > 0 { now = self.clock; self.clock = now + 1 }
+    self.has_miss = false
+    let idx = self.__ht_find(key)
+    if idx != 0 {
+      if self.ttl > 0 && now - self.born[idx] >= self.ttl {
+        self.__unlink_free(idx)
+      } else {
+        self.__move_to_tail(idx)
+        return self.nodes.as_ptr().read(idx * 3)
+      }
     }
-    self.keys[slot] = key; self.vals[slot] = val
-    if self.ttl > 0 { self.born[slot] = stamp }
-    self.__ht_insert(key, slot)
-    let tl = self.prev[0]
-    self.prev[slot] = tl; self.next[slot] = 0 as i32
-    self.next[tl as i64] = slot as i32; self.prev[0] = slot as i32
+    self.__insert_new(key, val, now)
+    miss_ret
   }
   fn remove(mut self, key: i64) -> bool {
     self.has_miss = false
@@ -275,19 +309,13 @@ impl LruCache {
     true
   }
 }
-struct Counter {
-  keys: Vec<i64>,
-  cnts: Vec<u32>,
-  used_slots: Vec<i32>,
-  mask: i64,
-  used: i64,
-}
+struct Counter { slots: Vec<i64>, used_slots: Vec<i32>, mask: i64, used: i64 }
 fn std_collections__counter_with_capacity(cap: i64) -> Counter {
   var sz: i64 = 64
-  let need = (if cap > 0 { cap } else { 16 }) * 4 / 3 + 1
+  let need = (if cap > 0 { cap } else { 16 }) * 2
   while sz < need { sz = sz * 2 }
   Counter {
-    keys: Vec<i64>::zeroed(sz), cnts: Vec<u32>::zeroed(sz),
+    slots: Vec<i64>::zeroed(sz * 2),
     used_slots: Vec<i32>::with_capacity(if cap > 0 { cap } else { 16 }),
     mask: sz - 1, used: 0,
   }
@@ -297,28 +325,33 @@ impl Counter {
   fn cap(self) -> i64 { self.mask + 1 }
   fn used_len(self) -> i64 { self.used_slots.len() }
   fn used_slot(self, i: i64) -> i64 { self.used_slots[i] as i64 }
-  fn slot_key(self, slot: i64) -> i64 { self.keys[slot] }
-  fn slot_count(self, slot: i64) -> u32 { self.cnts[slot] }
+  @trusted_rt
+  fn slot_key(self, slot: i64) -> i64 { if slot < 0 || slot > self.mask { return 0 }; self.slots.as_ptr().read(slot * 2) }
+  @trusted_rt
+  fn slot_count(self, slot: i64) -> u32 { if slot < 0 || slot > self.mask { return 0 as u32 }; self.slots.as_ptr().read(slot * 2 + 1) as u32 }
+  @trusted_rt
   fn clear_slot(mut self, slot: i64) {
-    if self.cnts[slot] == (0 as u32) { return }
+    if slot < 0 || slot > self.mask { return }
+    let sp = self.slots.as_mut_ptr()
+    if sp.read(slot * 2 + 1) == 0 { return }
     let mask = self.mask
     var i = slot
     var j = (i + 1) & mask
-    while self.cnts[j] != (0 as u32) {
-      let k = self.keys[j]
+    while sp.read(j * 2 + 1) != 0 {
+      let k = sp.read(j * 2)
       let home = __col_hash_i64(k) & mask
       if ((j - home) & mask) >= ((j - i) & mask) {
-        self.keys[i] = k; self.cnts[i] = self.cnts[j]
+        sp.write(i * 2, k); sp.write(i * 2 + 1, sp.read(j * 2 + 1))
         i = j
       }
       j = (j + 1) & mask
     }
-    self.keys[i] = 0; self.cnts[i] = 0 as u32
+    sp.write(i * 2, 0); sp.write(i * 2 + 1, 0)
     self.used = self.used - 1
     var nu = Vec<i32>::with_capacity(self.used)
     for ui in 0..self.used_slots.len() {
       let s = self.used_slots[ui] as i64
-      if s != i && self.cnts[s] != (0 as u32) { nu.push(s as i32) }
+      if s != i && sp.read(s * 2 + 1) != 0 { nu.push(s as i32) }
     }
     self.used_slots = nu
   }
@@ -332,9 +365,9 @@ impl Counter {
       for ui in 0..ulen {
         if seen[ui] != (0 as u8) { continue }
         let s = self.used_slots[ui] as i64
-        let c = self.cnts[s]
+        let c = self.slot_count(s)
         if c == (0 as u32) { continue }
-        let ky = self.keys[s]
+        let ky = self.slot_key(s)
         if bu < 0 || c > bc || (c == bc && ky < bk) { bu = ui; bs = s; bc = c; bk = ky }
       }
       if bu < 0 { break }
@@ -343,40 +376,43 @@ impl Counter {
     }
     out
   }
+  @trusted_rt
   fn __grow(mut self) {
     let new_n = (self.mask + 1) * 2
     let nmask = new_n - 1
-    var nk = Vec<i64>::zeroed(new_n)
-    var nc = Vec<u32>::zeroed(new_n)
+    var ns = Vec<i64>::zeroed(new_n * 2)
+    let nsp = ns.as_mut_ptr(); let osp = self.slots.as_ptr()
     var nu = Vec<i32>::with_capacity(self.used)
     var live: i64 = 0
     for ui in 0..self.used_slots.len() {
       let s = self.used_slots[ui] as i64
-      let c = self.cnts[s]
-      if c != (0 as u32) {
-        let k = self.keys[s]
+      let c = osp.read(s * 2 + 1)
+      if c != 0 {
+        let k = osp.read(s * 2)
         var p = __col_hash_i64(k) & nmask
-        while nc[p] != (0 as u32) { p = (p + 1) & nmask }
-        nk[p] = k; nc[p] = c; nu.push(p as i32); live = live + 1
+        while nsp.read(p * 2 + 1) != 0 { p = (p + 1) & nmask }
+        nsp.write(p * 2, k); nsp.write(p * 2 + 1, c); nu.push(p as i32); live = live + 1
       }
     }
-    self.keys = nk; self.cnts = nc; self.used_slots = nu; self.mask = nmask; self.used = live
+    self.slots = ns; self.used_slots = nu; self.mask = nmask; self.used = live
   }
+  @trusted_rt
   fn inc(mut self, key: i64) -> u32 {
-    if self.used * 4 >= (self.mask + 1) * 3 { self.__grow() }
+    if self.used * 2 >= self.mask + 1 { self.__grow() }
     let mask = self.mask
+    let sp = self.slots.as_mut_ptr()
     var p = __col_hash_i64(key) & mask
     while true {
-      let c = self.cnts[p]
-      if c == (0 as u32) {
-        self.keys[p] = key; self.cnts[p] = 1 as u32
+      let c = sp.read(p * 2 + 1)
+      if c == 0 {
+        sp.write(p * 2, key); sp.write(p * 2 + 1, 1)
         self.used_slots.push(p as i32); self.used = self.used + 1
         return 1 as u32
       }
-      if self.keys[p] == key {
-        let nv = c + (1 as u32)
-        self.cnts[p] = nv
-        return nv
+      if sp.read(p * 2) == key {
+        let nv = c + 1
+        sp.write(p * 2 + 1, nv)
+        return nv as u32
       }
       p = (p + 1) & mask
     }
@@ -384,38 +420,38 @@ impl Counter {
   }
 }
 struct BucketQueue {
-  heads: Vec<i32>,
-  next: Vec<i32>,
-  vals: Vec<u32>,
-  mask: i64,
-  cur_dist: i64,
-  last_d: i64,
-  count: i64,
+  heads: Vec<i32>, entries: Vec<u64>,
+  mask: i64, cur_dist: i64, last_d: i64, count: i64,
 }
 impl BucketQueue {
   fn is_empty(self) -> bool { self.count <= 0 }
   fn len(self) -> i64 { self.count }
   fn last_dist(self) -> i64 { self.last_d }
+  @trusted_rt
   fn push(mut self, dist: i64, val: u32) {
     if dist < 0 { return }
     let b = dist & self.mask
-    let id = self.vals.len() as i32
-    self.vals.push(val)
-    self.next.push(self.heads[b])
-    self.heads[b] = id + (1 as i32)
+    let hp = self.heads.as_mut_ptr()
+    let id = self.entries.len() as i32
+    let nxt = hp.read(b) as u32
+    self.entries.push(((val as u64) << 32) | (nxt as u64))
+    hp.write(b, id + (1 as i32))
     if self.count == 0 || dist < self.cur_dist { self.cur_dist = dist }
     self.count = self.count + 1
   }
+  @trusted_rt
   fn pop_val(mut self) -> u32 {
     if self.count <= 0 { return 0 as u32 }
     let m = self.mask
-    while self.heads[self.cur_dist & m] == (0 as i32) { self.cur_dist = self.cur_dist + 1 }
+    let hp = self.heads.as_mut_ptr()
+    while hp.read(self.cur_dist & m) == (0 as i32) { self.cur_dist = self.cur_dist + 1 }
     let b = self.cur_dist & m
-    let id = (self.heads[b] - (1 as i32)) as i64
-    self.heads[b] = self.next[id]
+    let id = (hp.read(b) - (1 as i32)) as i64
+    let ent = self.entries.as_ptr().read(id)
+    hp.write(b, ent as i32)
     self.count = self.count - 1
     self.last_d = self.cur_dist
-    self.vals[id]
+    return (ent >> 32) as u32
   }
 }
 fn std_collections__bucket_queue_new(max_delta: i64, cap: i64) -> BucketQueue {
@@ -424,12 +460,7 @@ fn std_collections__bucket_queue_new(max_delta: i64, cap: i64) -> BucketQueue {
   while nb <= lim && nb < 33554432 { nb = nb << 1 }
   let c = if cap > 16 { cap } else { 16 }
   BucketQueue {
-    heads: Vec<i32>::zeroed(nb),
-    next: Vec<i32>::with_capacity(c),
-    vals: Vec<u32>::with_capacity(c),
-    mask: nb - 1,
-    cur_dist: 0,
-    last_d: 0,
-    count: 0,
+    heads: Vec<i32>::zeroed(nb), entries: Vec<u64>::with_capacity(c),
+    mask: nb - 1, cur_dist: 0, last_d: 0, count: 0,
   }
 }

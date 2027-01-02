@@ -3,9 +3,7 @@ use std.hash as hash
 use std.sort as sort
 use std.metal
 fn tail_lcg(steps: i64, state: i64) -> i64 {
-    if steps <= 0 {
-        return state
-    }
+    if steps <= 0 {   return state }
     let next = (state * 1103515245 + 12345) & 2147483647
     become tail_lcg(steps - 1, next)
 }

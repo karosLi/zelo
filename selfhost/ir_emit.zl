@@ -1013,9 +1013,9 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
     }
     let r = irb.fresh_tmp(mut e)
     beq(mut e, r, "")
-    if op == ast.bop_add() { bs(mut e, if is_flt { "fadd " } else { "add " }) }
-    else if op == ast.bop_sub() { bs(mut e, if is_flt { "fsub " } else { "sub " }) }
-    else if op == ast.bop_mul() { bs(mut e, if is_flt { "fmul " } else { "mul " }) }
+    if op == ast.bop_add() { bs(mut e, if is_flt { "fadd contract " } else { "add " }) }
+    else if op == ast.bop_sub() { bs(mut e, if is_flt { "fsub contract " } else { "sub " }) }
+    else if op == ast.bop_mul() { bs(mut e, if is_flt { "fmul contract " } else { "mul " }) }
     else if op == ast.bop_div() { bs(mut e, if is_flt { "fdiv " } else if is_uns || is_proved_nonneg { "udiv " } else { "sdiv " }) }
     else if op == ast.bop_mod() { bs(mut e, if is_flt { "frem " } else if is_uns || is_proved_nonneg { "urem " } else { "srem " }) }
     else if op == ast.bop_bitand() { bs(mut e, "and ") }
@@ -1412,9 +1412,9 @@ fn emit_branchless_assign_val(mut e: irb.Emitter, a: ast.Ast, st: i64, lty: i64,
   let r = irb.fresh_tmp(mut e)
   bs(mut e, "  "); tv(mut e, r)
   if op == ast.aop_add_eq() {
-    bs(mut e, if ast.ty_is_float(lty) { " = fadd " } else { " = add " })
+    bs(mut e, if ast.ty_is_float(lty) { " = fadd contract " } else { " = add " })
   } else {
-    bs(mut e, if ast.ty_is_float(lty) { " = fsub " } else { " = sub " })
+    bs(mut e, if ast.ty_is_float(lty) { " = fsub contract " } else { " = sub " })
   }
   bty(mut e, a, lty)
   bs(mut e, " "); tv(mut e, old_v); bs(mut e, ", "); tv(mut e, rv); bs(mut e, "\n")
@@ -2853,11 +2853,11 @@ fn emit_stmt(mut e: irb.Emitter, a: ast.Ast, nid: i64) with ffi {
       let next = irb.fresh_tmp(mut e)
       bs(mut e, "  "); tv(mut e, next)
       if op == ast.aop_add_eq() {
-        bs(mut e, if ast.ty_is_float(tty) { " = fadd " } else { " = add " })
+        bs(mut e, if ast.ty_is_float(tty) { " = fadd contract " } else { " = add " })
       } else if op == ast.aop_sub_eq() {
-        bs(mut e, if ast.ty_is_float(tty) { " = fsub " } else { " = sub " })
+        bs(mut e, if ast.ty_is_float(tty) { " = fsub contract " } else { " = sub " })
       } else if op == ast.aop_mul_eq() {
-        bs(mut e, if ast.ty_is_float(tty) { " = fmul " } else { " = mul " })
+        bs(mut e, if ast.ty_is_float(tty) { " = fmul contract " } else { " = mul " })
       } else {
         bs(mut e, if ast.ty_is_float(tty) { " = fdiv " } else if ast.ty_is_unsigned(tty) { " = udiv " } else { " = sdiv " })
       }
@@ -3269,15 +3269,42 @@ fn emit_module_slice_ir(a: ast.Ast, slice_mod: i64, is_dev: bool, mut out: RtByt
   var avail = rt.ibuf_new(32)
   if !is_dev {
     var ri: i64 = 0
-    while ri < e.ref_fns.len {
+    while ri < e.ref_fns.len && avail.len < 48 {
       let cf = ig(e.ref_fns, ri)
-      if ig(a.fn_mod, cf) != slice_mod && irb.fn_can_inline_across_mod(a, cf) { rt.ibuf_push(mut avail, cf) }
+      if ig(a.fn_mod, cf) != slice_mod && !irb.em_ibuf_contains(avail, cf) && irb.fn_can_inline_across_mod(a, cf) {
+        rt.ibuf_push(mut avail, cf)
+        emit_fn_def(mut e, a, cf, "define available_externally ")
+      }
       ri = ri + 1
     }
-    var ai: i64 = 0
-    while ai < avail.len {
-      emit_fn_def(mut e, a, ig(avail, ai), "define available_externally ")
-      ai = ai + 1
+  }
+  if a.needs_std_runtime != 0 {
+    var hi: i64 = 0
+    while hi < a.fn_name.len {
+      if ig(a.fn_tparam_len, hi) == 0
+        && ig(a.fn_mod, hi) != slice_mod
+        && !irb.em_ibuf_contains(avail, hi) {
+        let hmod = ig(a.fn_mod, hi)
+        let msid = if hmod >= 0 && hmod < a.mod_path.len { ig(a.mod_path, hmod) } else { -1 }
+        let is_rt_mod = irb.str_has_suffix(a, msid, "runtime.zl".as_ptr())
+        let is_metal_mod = a.needs_metal != 0 && irb.str_has_suffix(a, msid, "metal.zl".as_ptr())
+        if is_rt_mod || is_metal_mod {
+          let hsid = ig(a.fn_name, hi)
+          let is_zl_rt = irb.str_has_prefix(a, hsid, "__zl_".as_ptr())
+          if !is_dev && (seq(a, hsid, "str_len".as_ptr()) || seq(a, hsid, "str_eq".as_ptr())) {
+            rt.ibuf_push(mut avail, hi)
+            emit_fn_def(mut e, a, hi, "define available_externally ")
+          } else if is_zl_rt
+            || seq(a, hsid, "str_len".as_ptr())
+            || seq(a, hsid, "str_eq".as_ptr())
+            || seq(a, hsid, "str_cmp".as_ptr())
+            || seq(a, hsid, "str_concat".as_ptr())
+            || (a.needs_metal != 0 && seq(a, hsid, "gpu_sync".as_ptr())) {
+            irb.em_ibuf_push_unique(mut e.ref_fns, hi)
+          }
+        }
+      }
+      hi = hi + 1
     }
   }
   var di: i64 = 0
@@ -3285,60 +3312,6 @@ fn emit_module_slice_ir(a: ast.Ast, slice_mod: i64, is_dev: bool, mut out: RtByt
     let cf = ig(e.ref_fns, di)
     if ig(a.fn_mod, cf) != slice_mod && !irb.em_ibuf_contains(avail, cf) { irb.emit_fn_decl(mut e.globals, a, cf) }
     di = di + 1
-  }
-  if a.needs_std_runtime != 0 {
-    var hi: i64 = 0
-    while hi < a.fn_name.len {
-      if ig(a.fn_tparam_len, hi) == 0
-        && ig(a.fn_mod, hi) != slice_mod
-        && !irb.em_ibuf_contains(e.ref_fns, hi)
-        && !irb.em_ibuf_contains(avail, hi) {
-        let hmod = ig(a.fn_mod, hi)
-        let msid = if hmod >= 0 && hmod < a.mod_path.len { ig(a.mod_path, hmod) } else { -1 }
-        let mlen = if msid >= 0 { tok.str_len(a.pool, msid) } else { 0 }
-        let mp = if msid >= 0 { tok.str_ptr(a.pool, msid) } else { Ptr<u8>::null() }
-        let is_rt_mod = mlen >= 10
-          && ((mp.read(mlen - 10) as i64) & 255) == 114
-          && ((mp.read(mlen - 9) as i64) & 255) == 117
-          && ((mp.read(mlen - 8) as i64) & 255) == 110
-          && ((mp.read(mlen - 7) as i64) & 255) == 116
-          && ((mp.read(mlen - 6) as i64) & 255) == 105
-          && ((mp.read(mlen - 5) as i64) & 255) == 109
-          && ((mp.read(mlen - 4) as i64) & 255) == 101
-          && ((mp.read(mlen - 3) as i64) & 255) == 46
-          && ((mp.read(mlen - 2) as i64) & 255) == 122
-          && ((mp.read(mlen - 1) as i64) & 255) == 108
-        let is_metal_mod = a.needs_metal != 0 && mlen >= 8
-          && ((mp.read(mlen - 8) as i64) & 255) == 109
-          && ((mp.read(mlen - 7) as i64) & 255) == 101
-          && ((mp.read(mlen - 6) as i64) & 255) == 116
-          && ((mp.read(mlen - 5) as i64) & 255) == 97
-          && ((mp.read(mlen - 4) as i64) & 255) == 108
-          && ((mp.read(mlen - 3) as i64) & 255) == 46
-          && ((mp.read(mlen - 2) as i64) & 255) == 122
-          && ((mp.read(mlen - 1) as i64) & 255) == 108
-        if is_rt_mod || is_metal_mod {
-          let hsid = ig(a.fn_name, hi)
-          let hn = tok.str_len(a.pool, hsid)
-          let hp = tok.str_ptr(a.pool, hsid)
-          let is_zl_rt = hn >= 5
-            && ((hp.read(0) as i64) & 255) == 95
-            && ((hp.read(1) as i64) & 255) == 95
-            && ((hp.read(2) as i64) & 255) == 122
-            && ((hp.read(3) as i64) & 255) == 108
-            && ((hp.read(4) as i64) & 255) == 95
-          if is_zl_rt
-            || seq(a, hsid, "str_len".as_ptr())
-            || seq(a, hsid, "str_eq".as_ptr())
-            || seq(a, hsid, "str_cmp".as_ptr())
-            || seq(a, hsid, "str_concat".as_ptr())
-            || (a.needs_metal != 0 && seq(a, hsid, "gpu_sync".as_ptr())) {
-            irb.emit_fn_decl(mut e.globals, a, hi)
-          }
-        }
-      }
-      hi = hi + 1
-    }
   }
   irb.emit_slice_types_and_externs(mut e, a)
   rt.buf_push_str(mut e.globals, "\n")
@@ -3348,7 +3321,7 @@ fn emit_module_slice_ir(a: ast.Ast, slice_mod: i64, is_dev: bool, mut out: RtByt
     while mf < a.fn_name.len {
       if ig(a.fn_tparam_len, mf) == 0
         && seq(a, ig(a.fn_name, mf), "main".as_ptr()) {
-        if ig(a.fn_mod, mf) != 0 { main_in_other = true }
+        if ig(a.fn_mod, mf) != 0 && !irb.em_ibuf_contains(e.ref_fns, mf) && !irb.em_ibuf_contains(avail, mf) { main_in_other = true }
         break
       }
       mf = mf + 1

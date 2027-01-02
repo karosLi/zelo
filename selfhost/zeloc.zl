@@ -453,7 +453,7 @@ fn is_env_no_cache() -> bool with ffi {
 }
 fn hash_compiler_fingerprint(st4: MutPtr<u64>, mode_tag: i64) with ffi {
   rt.hash256_init(st4)
-  let ver = "zeloc-v0.6.2-arch-a64".as_ptr()
+  let ver = "zeloc-v0.6.3-arch-a64".as_ptr()
   rt.hash256_update(st4, ver, rt.cstr_len(ver))
   let sd = rt.getenv_cstr("ZELO_STDLIB_DIR".as_ptr())
   if !sd.is_null() && rt.cstr_len(sd) > 0 { rt.hash256_update(st4, sd, rt.cstr_len(sd)) }
@@ -2487,7 +2487,7 @@ fn main() -> i64 with ffi {
   }
   let cmd = rt.argv_cstr(1)
   if cstr_eq(cmd, "--version".as_ptr()) || cstr_eq(cmd, "-V".as_ptr()) {
-    rt.println_s("zeloc 0.6.2 (stage2 pure-zelo 5-ring clean-arch, builtin-elf64-ld, lazy-llvm, arm64-elf-slice, unified-dev-tests, nolibc-static, cabi-lib, zelo-toml, lsp-3.17, linux-x64-arm64, octagon-dbm, wasm32)")
+    rt.println_s("zeloc 0.6.3 (stage2 pure-zelo 5-ring clean-arch, builtin-elf64-ld, lazy-llvm, arm64-elf-slice, unified-dev-tests, nolibc-static, cabi-lib, zelo-toml, lsp-3.17, linux-x64-arm64, octagon-dbm, wasm32)")
     return 0
   }
   if cstr_eq(cmd, "arch".as_ptr()) {

@@ -28,20 +28,37 @@ fn std_str__push_str(mut dst: Vec<u8>, s: str) {
   let _ = __zl_c_memcpy(dst.as_mut_ptr().offset(old), s.as_ptr(), n as u64)
   dst.set_len(old + n)
 }
+@trusted_rt
 fn std_str__push_u64_dec(mut dst: Vec<u8>, v: u64) {
-  if v == 0 { dst.push(48); return }
-  let start = dst.len()
-  var x = v
-  while x > 0 {
-    dst.push((48 + ((x % 10) as i64)) as u8)
-    x = x / 10
+  let old = dst.len()
+  dst.reserve(20)
+  let dp = dst.as_mut_ptr().offset(old)
+  if v == 0 { dp.write(0, 48 as u8); dst.set_len(old + 1); return }
+  var x = v; var n: i64 = 0
+  while x > 0 { dp.write(n, (48 + ((x % 10) as i64)) as u8); x = x / 10; n = n + 1 }
+  var l: i64 = 0; var r = n - 1
+  while l < r { let t = dp.read(l); dp.write(l, dp.read(r)); dp.write(r, t); l = l + 1; r = r - 1 }
+  dst.set_len(old + n)
+}
+@trusted_rt
+fn std_str__find_byte(data: Slice<u8>, ch: u8, from: i64, to: i64) -> i64 {
+  let n = data.len()
+  let lo = if from < 0 { 0 } else if from > n { n } else { from }
+  let hi = if to < lo { lo } else if to > n { n } else { to }
+  let rp = data.as_ptr()
+  var i = lo
+  while i < hi {
+    if rp.read(i) == ch { return i }
+    i = i + 1
   }
-  var l = start
-  var r = dst.len() - 1
-  while l < r {
-    let t = dst[l]; dst[l] = dst[r]; dst[r] = t
-    l = l + 1; r = r - 1
-  }
+  hi
+}
+@trusted_rt
+fn std_str__starts_with_at(data: Slice<u8>, pos: i64, pat: str) -> bool {
+  let pn = str_len(pat)
+  if pos < 0 || pos > data.len() - pn { return false }
+  if pn == 0 { return true }
+  __zl_c_memcmp(data.as_ptr().offset(pos), pat.as_ptr(), pn as u64) == (0 as i32)
 }
 fn std_str__push_i64_dec(mut dst: Vec<u8>, v: i64) {
   if v < 0 {

@@ -251,9 +251,7 @@ fn bpe_decode(ids: Vec<i64>, start_idx: i64, id_to_tok: Vec<str>) -> str {
   var i = start_idx
   while i < n {
     let tid = ids[i]
-    if tid >= 0 && tid < vlen {
-      out = out + id_to_tok[tid]
-    }
+    if tid >= 0 && tid < vlen { out = out + id_to_tok[tid] }
     i += 1
   }
   out

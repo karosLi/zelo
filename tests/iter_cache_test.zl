@@ -1,12 +1,7 @@
 struct Big8 {
-  a: i64,
-  b: i64,
-  c: i64,
-  d: i64,
-  e: i64,
-  f: i64,
-  g: i64,
-  h: i64,
+  a: i64, b: i64, c: i64,
+  d: i64, e: i64, f: i64,
+  g: i64, h: i64,
 }
 struct Big32 {
   x0: i64, x1: i64, x2: i64, x3: i64,
@@ -19,9 +14,7 @@ struct Big32 {
   x28: i64, x29: i64, x30: i64, x31: i64,
 }
 struct RaiiBox {
-  id: i64,
-  tag: i64,
-  data: Vec<i64>,
+  id: i64, tag: i64, data: Vec<i64>,
 }
 fn sum_big8(s: Big8) -> i64 {
   s.a + s.b + s.c + s.d + s.e + s.f + s.g + s.h

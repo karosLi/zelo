@@ -69,9 +69,7 @@ fn causal_mha_to_f16(
     var max_v: f32 = -1000000.0
     for k_pos in 0..=q_pos {
       let s = scores[row_base + k_pos]
-      if s > max_v {
-        max_v = s
-      }
+      if s > max_v { max_v = s }
     }
     var denom: f32 = 0.0
     for k_pos in 0..=q_pos {

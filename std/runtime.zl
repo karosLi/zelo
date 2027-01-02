@@ -612,12 +612,8 @@ fn __zl_vec_drop_cap(ptr: MutPtr<u8>, byte_cap: i64) {
   __zl_c_free(ptr)
 }
 struct ZlSwissMap {
-  ctrl: MutPtr<u8>,
-  kv: MutPtr<i64>,
-  slab_bytes: i64,
-  cap: i64,
-  len: i64,
-  tombstones: i64,
+  ctrl: MutPtr<u8>, kv: MutPtr<i64>, slab_bytes: i64,
+  cap: i64, len: i64, tombstones: i64,
 }
 @trusted_rt
 fn __zl_map_with_cap_i64(init_cap: i64) -> MutPtr<ZlSwissMap> {

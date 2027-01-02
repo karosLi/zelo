@@ -242,9 +242,7 @@ fn sim_query_nearest(qx: i32, qy: i32, enemy_team: i32) -> i32 with ffi {
         let d = if qy < lo { lo - qy } else { 0 }
         if d < min_d { min_d = d }
       }
-      if min_d * min_d > st.read(3) {
-        break
-      }
+      if min_d * min_d > st.read(3) { break }
     }
     var visited = st.read(4)
     var x0 = cx - r
@@ -296,9 +294,7 @@ fn draw_line(fb: MutPtr<i32>, x0_in: i32, y0_in: i32, x1: i32, y1: i32, color: i
   var err = dx - dy
   var steps: i32 = 0
   while steps < 768 {
-    if x0 >= 0 && x0 < 512 && y0 >= 0 && y0 < 512 {
-      fb.write(((y0 << 9) + x0) as i64, color)
-    }
+    if x0 >= 0 && x0 < 512 && y0 >= 0 && y0 < 512 { fb.write(((y0 << 9) + x0) as i64, color) }
     if x0 == x1 && y0 == y1 { break }
     let e2 = err << 1
     if e2 > 0 - dy { err = err - dy; x0 = x0 + sx }

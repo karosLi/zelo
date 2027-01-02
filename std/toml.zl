@@ -1460,14 +1460,9 @@ fn __tl_dom_parse_all(rp: Ptr<u8>, n: i64) -> CfgDom {
   d
 }
 struct TomlDoc {
-  mode: i64,
-  view: Slice<u8>,
-  owned: Vec<u8>,
-  spans: Vec<i64>,
-  hints: Vec<i64>,
-  sec_off: i64,
-  sec_len: i64,
-  dom: CfgDom,
+  mode: i64, view: Slice<u8>, owned: Vec<u8>,
+  spans: Vec<i64>, hints: Vec<i64>, sec_off: i64,
+  sec_len: i64, dom: CfgDom,
 }
 @trusted_rt
 fn __tl_doc_raw(doc: TomlDoc) -> Ptr<u8> {

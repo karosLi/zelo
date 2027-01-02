@@ -5,9 +5,7 @@ use std.http
 use std.json
 use std.str
 struct ServerStats {
-  requests: i64,
-  total_prompt_tokens: i64,
-  total_gen_tokens: i64,
+  requests: i64, total_prompt_tokens: i64, total_gen_tokens: i64,
 }
 impl ServerStats {
   fn record(mut self, prompt_toks: i64, gen_toks: i64) {
@@ -23,13 +21,9 @@ fn validate_model_file(path: str) -> Result<i64, str> with fs.Read {
   if !fs.exists(path) {
     return Result<i64, str>::Err(f"model file not found: {path}")
   }
-  if eng.is_gguf_file(path) {
-    return Result<i64, str>::Ok(1)
-  }
+  if eng.is_gguf_file(path) { return Result<i64, str>::Ok(1) }
   let hlen = st.st_header_len(path)
-  if hlen <= 0 {
-    return Result<i64, str>::Err("invalid safetensors header length")
-  }
+  if hlen <= 0 { return Result<i64, str>::Err("invalid safetensors header length") }
   Result<i64, str>::Ok(hlen)
 }
 fn bind_server(port: i64) -> Result<i64, str> with net.Listen {
@@ -46,13 +40,9 @@ fn startup_check(model_path: str, port: i64) -> Result<i64, str> with fs.Read, n
 }
 fn parse_prompt_field(body: str) -> Result<str, str> {
   let doc = json.parse(body)
-  if !doc.is_valid() {
-    return Result<str, str>::Err("invalid JSON request body")
-  }
+  if !doc.is_valid() { return Result<str, str>::Err("invalid JSON request body") }
   let p = doc.get_str("prompt", "")
-  if p.len() == 0 {
-    return Result<str, str>::Err("missing non-empty `prompt` field")
-  }
+  if p.len() == 0 { return Result<str, str>::Err("missing non-empty `prompt` field") }
   Result<str, str>::Ok(p)
 }
 fn json_skip_ws(s: str, start: i64) -> i64 {
@@ -97,9 +87,7 @@ fn json_unescape_slice(s: str, lo: i64, hi: i64) -> str {
   out
 }
 fn parse_chat_messages(body: str, mut roles: Vec<str>, mut contents: Vec<str>) -> Result<i64, str> {
-  if !json.validate(body) {
-    return Result<i64, str>::Err("invalid JSON request body")
-  }
+  if !json.validate(body) { return Result<i64, str>::Err("invalid JSON request body") }
   let n = body.len()
   var i: i64 = 0
   var cur_role = "user"

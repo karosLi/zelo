@@ -1,12 +1,8 @@
 struct View2D<T> {
-  data: Slice<T>,
-  rows: i64,
-  cols: i64,
+  data: Slice<T>, rows: i64, cols: i64,
 }
 struct View3D<T> {
-  data: Slice<T>,
-  d0: i64,
-  d1: i64,
+  data: Slice<T>, d0: i64, d1: i64,
   d2: i64,
 }
 impl<T> View2D<T> {

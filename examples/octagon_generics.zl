@@ -13,9 +13,7 @@ fn binary_search(arr: Vec<i64>, target: i64) -> i64 {
   while lo < hi {
     let mid = lo + (hi - lo) / 2
     let v = arr[mid]
-    if v == target {
-      return mid
-    }
+    if v == target { return mid }
     if v < target {
       lo = mid + 1
     } else {

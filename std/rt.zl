@@ -88,14 +88,10 @@ extern "C" fn __zl_rt_readdir(dirp: MutPtr<u8>) -> Ptr<u8>
 @link_name("closedir")
 extern "C" fn __zl_rt_closedir(dirp: MutPtr<u8>) -> i32
 struct RtByteBuf {
-  data: MutPtr<u8>,
-  len: i64,
-  cap: i64,
+  data: MutPtr<u8>, len: i64, cap: i64,
 }
 struct RtI64Buf {
-  data: MutPtr<i64>,
-  len: i64,
-  cap: i64,
+  data: MutPtr<i64>, len: i64, cap: i64,
 }
 fn std_rt__buf_new(cap: i64) -> RtByteBuf with ffi {
   let init_cap = if cap < 64 { 64 } else { cap }
