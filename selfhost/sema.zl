@@ -1114,6 +1114,7 @@ fn sema_prepare_types_and_consts(mut a: ast.Ast) with ffi {
   sema_free(mut s)
 }
 fn sema_check_from(mut a: ast.Ast, fn_start: i64, cn_start: i64) with ffi {
+  sema_check_dup_fns_from(mut a, fn_start)
   resolve_struct_types(mut a)
   var s = sema_new()
   var ci = cn_start
@@ -1198,6 +1199,29 @@ fn sema_check_from(mut a: ast.Ast, fn_start: i64, cn_start: i64) with ffi {
     fi = fi + 1
   }
   sema_free(mut s)
+}
+fn sema_check_dup_fns_from(mut a: ast.Ast, fn_start: i64) with ffi {
+  let nf = a.fn_name.len
+  var fi = if fn_start > 0 { fn_start } else { 0 }
+  while fi < nf {
+    let fmod = rt.ibuf_get(a.fn_mod, fi)
+    if fmod >= 0 && rt.ibuf_get(a.fn_tparam_len, fi) == 0 {
+      let fn_s = rt.ibuf_get(a.fn_name, fi)
+      var fj: i64 = 0
+      while fj < nf {
+        if fj != fi && rt.ibuf_get(a.fn_name, fj) == fn_s && rt.ibuf_get(a.fn_mod, fj) == fmod && rt.ibuf_get(a.fn_tparam_len, fj) == 0 {
+          if fj > fi || fi >= fn_start {
+            a.cur_diag_mod = fmod
+            let fb = rt.ibuf_get(a.fn_body, if fj > fi { fj } else { fi })
+            ast.ast_err(mut a, if fb >= 0 { rt.ibuf_get(a.nline, fb) } else { 0 }, "E0203".as_ptr(), "duplicate function definition".as_ptr())
+            break
+          }
+        }
+        fj = fj + 1
+      }
+    }
+    fi = fi + 1
+  }
 }
 fn sema_check(mut a: ast.Ast) with ffi {
   sema_prepare_types_and_consts(mut a)

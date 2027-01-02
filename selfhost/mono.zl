@@ -636,7 +636,6 @@ fn rewrite_handles_in_node(mut a: ast.Ast, nid: i64, empty_targs: RtI64Buf) with
     return
   }
 }
-fn monomorphize(mut a: ast.Ast) with ffi { monomorphize_from(mut a, 0, 0, 0) }
 fn specialize_handles(mut a: ast.Ast) with ffi {
   var empty_targs = rt.ibuf_new(1)
   let n_fn = a.fn_name.len
@@ -921,7 +920,6 @@ fn vf_rewrite_v_idx(mut a: ast.Ast, nid: i64, vsid: i64, c_var: i64, val_sid: i6
     vf_rewrite_v_idx(mut a, rt.ibuf_get(a.nd, nid), vsid, c_var, val_sid, depth + 1)
   }
 }
-fn monomorphize(mut a: ast.Ast) with ffi { monomorphize_from(mut a, 0, 0, 0) }
 fn vf_fuse_block(mut a: ast.Ast, blk_id: i64, push_sid: i64, len_sid: i64, mut uid: RtI64Buf, depth: i64) with ffi {
   if blk_id < 0 || depth > 64 { return }
   let bk = rt.ibuf_get(a.nk, blk_id)
@@ -1222,4 +1220,3 @@ fn monomorphize_from(mut a: ast.Ast, gty_start: i64, nk_start: i64, fn_start: i6
     }
   }
 }
-fn monomorphize(mut a: ast.Ast) with ffi { monomorphize_from(mut a, 0, 0, 0) }

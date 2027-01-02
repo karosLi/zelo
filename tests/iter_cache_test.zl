@@ -82,3 +82,10 @@ fn test_large_struct_const_ptr_and_rvalue() {
       assert(oct_safe_div(100, 4) == 25)
       assert(oct_safe_div(0, 7) == 0)
     }
+    @link_name("system")
+    extern "C" fn ic_sys(cmd: Ptr<u8>) -> i32
+    @trusted_rt
+    fn test_dup_fn_rejected() {
+      let rc = ic_sys("printf 'fn dup_x() -> i64 { 1 }\\nfn dup_x() -> i64 { 2 }\\n' > /tmp/zl_dup_chk.zl && ./build/zeloc check --no-cache /tmp/zl_dup_chk.zl > /tmp/zl_dup_chk.err 2>&1; R=$?; grep -q 'E0203' /tmp/zl_dup_chk.err && grep -q 'duplicate function definition' /tmp/zl_dup_chk.err; G=$?; rm -f /tmp/zl_dup_chk.zl /tmp/zl_dup_chk.err; test $R -ne 0 && test $G -eq 0".as_ptr())
+      assert(rc == (0 as i32))
+    }

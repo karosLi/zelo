@@ -57,20 +57,30 @@ else
     SYS_LIBS="-lm"
 fi
 
+FORCE_CLEAN=0
+for arg in "$@"; do
+    case "$arg" in
+        --verify|--clean) FORCE_CLEAN=1 ;;
+    esac
+done
+
 mkdir -p build build/s3
-echo "[zelo bootstrap] decompressing portable LLVM IR seed bootstrap/zeloc_stage2.ll.gz..."
-gzip -dc bootstrap/zeloc_stage2.ll.gz > build/stage0.ll
-if grep -qE '^target triple|^  call void @dispatch_apply_f' build/stage0.ll; then
-    echo "error: bootstrap/zeloc_stage2.ll.gz is non-portable (regenerate with: zeloc emit-ir --portable selfhost/zeloc.zl)" >&2
-    exit 1
+if [ "$FORCE_CLEAN" = "1" ] || [ ! -x build/zeloc_stage0 ] || [ bootstrap/zeloc_stage2.ll.gz -nt build/zeloc_stage0 ]; then
+    echo "[zelo bootstrap] decompressing portable LLVM IR seed bootstrap/zeloc_stage2.ll.gz..."
+    gzip -dc bootstrap/zeloc_stage2.ll.gz > build/stage0.ll
+    if grep -qE '^target triple|^  call void @dispatch_apply_f' build/stage0.ll; then
+        echo "error: bootstrap/zeloc_stage2.ll.gz is non-portable (regenerate with: zeloc emit-ir --portable selfhost/zeloc.zl)" >&2
+        exit 1
+    fi
+    echo "[zelo bootstrap] compiling seed -> build/zeloc_stage0 ($OS/$ARCH, $LLVM_LIB)..."
+    # shellcheck disable=SC2086
+    "$CC_BIN" -O0 -Wno-override-module "$CPU_FLAG" build/stage0.ll -o build/zeloc_stage0 "$LLVM_LIB" $SYS_LIBS
 fi
 
-echo "[zelo bootstrap] compiling seed -> build/zeloc_stage0 ($OS/$ARCH, $LLVM_LIB)..."
-# shellcheck disable=SC2086
-"$CC_BIN" -O1 -Wno-override-module "$CPU_FLAG" build/stage0.ll -o build/zeloc_stage0 "$LLVM_LIB" $SYS_LIBS
-
-echo "[zelo bootstrap] compiling pure-Zelo bootstrapper bootstrap/bootstrap.zl -> build/bootstrap..."
-./build/zeloc_stage0 build --release --no-cache bootstrap/bootstrap.zl -o build/bootstrap
+if [ "$FORCE_CLEAN" = "1" ] || [ ! -x build/bootstrap ] || [ bootstrap/bootstrap.zl -nt build/bootstrap ] || [ std/rt.zl -nt build/bootstrap ] || [ build/zeloc_stage0 -nt build/bootstrap ]; then
+    echo "[zelo bootstrap] compiling pure-Zelo bootstrapper bootstrap/bootstrap.zl -> build/bootstrap..."
+    ./build/zeloc_stage0 build --release --no-cache bootstrap/bootstrap.zl -o build/bootstrap
+fi
 
 ./build/bootstrap "$@"
 ./build/zeloc --version

@@ -69,8 +69,16 @@ extern "C" fn __zl_rt_chmod(path: Ptr<u8>, mode: u32) -> i32
 extern "C" fn __zl_rt_rename(old: Ptr<u8>, new_p: Ptr<u8>) -> i32
 @link_name("getpid")
 extern "C" fn __zl_rt_getpid() -> i32
+@link_name("fork")
+extern "C" fn __zl_rt_fork() -> i32
+@link_name("dup2")
+extern "C" fn __zl_rt_dup2(oldfd: i32, newfd: i32) -> i32
+@link_name("_exit")
+extern "C" fn __zl_rt__exit(code: i32)
 @link_name("execv")
 extern "C" fn __zl_rt_execv(path: Ptr<u8>, argv: Ptr<Ptr<u8>>) -> i32
+@link_name("execvp")
+extern "C" fn __zl_rt_execvp(file: Ptr<u8>, argv: Ptr<Ptr<u8>>) -> i32
 @link_name("dlopen")
 extern "C" fn __zl_rt_dlopen(path: Ptr<u8>, mode: i32) -> MutPtr<u8>
 @link_name("opendir")
@@ -395,6 +403,33 @@ fn std_rt__spawn_wait(prog: Ptr<u8>, argv: Ptr<Ptr<u8> >) -> i64 with ffi {
   if sig == 0 {
     (st >> 8) & 255
   } else { 128 + sig }
+}
+fn std_rt__getpid() -> i64 with ffi { __zl_rt_getpid() as i64 }
+fn std_rt__spawn_redirect_out(prog: Ptr<u8>, argv: Ptr<Ptr<u8> >, out_path: Ptr<u8>) -> i32 with ffi {
+  if prog.is_null() || out_path.is_null() { return -1 as i32 }
+  let pid = __zl_rt_fork()
+  if pid == (0 as i32) {
+    let fd = __zl_rt_creat(out_path, 420 as u32)
+    if fd < (0 as i32) { __zl_rt__exit(126 as i32) }
+    let _ = __zl_rt_dup2(fd, 1 as i32)
+    if fd > (2 as i32) { let _ = __zl_rt_close(fd) }
+    let _ = __zl_rt_execvp(prog, argv)
+    __zl_rt__exit(127 as i32)
+  }
+  pid
+}
+fn std_rt__wait_pid(pid: i32) -> i64 with ffi {
+  if pid <= (0 as i32) { return -1 }
+  let raw = __zl_rt_malloc(8 as u64)
+  if raw.is_null() { return -1 }
+  let st_ptr = MutPtr<i32>::cast(raw)
+  st_ptr.write(0, 0 as i32)
+  let wr = __zl_rt_waitpid(pid, st_ptr, 0 as i32)
+  let st = st_ptr.read(0) as i64
+  __zl_rt_free(raw)
+  if wr < (0 as i32) { return -1 }
+  let sig = st & 127
+  if sig == 0 { (st >> 8) & 255 } else { 128 + sig }
 }
 fn std_rt__read_u16_le(p: Ptr<u8>, off: i64) -> i64 with ffi {
   let b0 = (p.read(off) as i64) & 255

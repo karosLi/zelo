@@ -29,20 +29,18 @@ fn test_zelo_toml_bin_and_lib() {
   let lib_dir = "/tmp/zelo_pkg_demo_lib"
   let _ = run_sh(f"rm -rf {app_dir} {lib_dir}")
   assert(run_sh(f"./build/zeloc init {app_dir}") == (0 as i32))
+  assert(run_sh(f"./build/zeloc init --lib {lib_dir}") == (0 as i32))
   assert(path_exists(f"{app_dir}/zelo.toml"))
   assert(path_exists(f"{app_dir}/src/main.zl"))
   assert(path_exists(f"{app_dir}/tests/basic_test.zl"))
-  let wf_cmd = f"Z=$(pwd)/build/zeloc && cd {app_dir} && $Z check && $Z test --no-cache && $Z build --no-cache && ./build/zelo_pkg_demo_app > /tmp/zelo_pkg_out.txt && $Z run --no-cache > /tmp/zelo_pkg_run.txt"
+  assert(path_exists(f"{lib_dir}/zelo.toml"))
+  assert(path_exists(f"{lib_dir}/src/lib.zl"))
+  let wf_cmd = f"Z=$(pwd)/build/zeloc; (cd {app_dir} && $Z check && $Z test --no-cache && $Z build --dev --no-cache && ./build/zelo_pkg_demo_app > /tmp/zelo_pkg_out.txt && $Z run --dev --no-cache > /tmp/zelo_pkg_run.txt) & P1=$!; (cd {lib_dir} && $Z check && $Z test --no-cache && $Z build --dev --no-cache) & P2=$!; wait $P1; R1=$?; wait $P2; R2=$?; test $R1 -eq 0 && test $R2 -eq 0"
   assert(run_sh(wf_cmd) == (0 as i32))
   let out1 = t_read_all("/tmp/zelo_pkg_out.txt")
   let out2 = t_read_all("/tmp/zelo_pkg_run.txt")
   assert(str.find(out1, "hello from zelo", 0) >= 0)
   assert(str.find(out2, "hello from zelo", 0) >= 0)
-  assert(run_sh(f"./build/zeloc init --lib {lib_dir}") == (0 as i32))
-  assert(path_exists(f"{lib_dir}/zelo.toml"))
-  assert(path_exists(f"{lib_dir}/src/lib.zl"))
-  let lib_cmd = f"Z=$(pwd)/build/zeloc && cd {lib_dir} && $Z check && $Z test --no-cache && $Z build --no-cache"
-  assert(run_sh(lib_cmd) == (0 as i32))
   let has_so = path_exists(f"{lib_dir}/build/libzelo_pkg_demo_lib.so")
   let has_dylib = path_exists(f"{lib_dir}/build/libzelo_pkg_demo_lib.dylib")
   assert(has_so || has_dylib)

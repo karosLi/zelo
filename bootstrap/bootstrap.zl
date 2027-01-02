@@ -26,12 +26,12 @@ fn bufs_equal(a: RtByteBuf, b: RtByteBuf) -> bool with ffi {
     }
     true
 }
-fn run_zeloc_build(zeloc_bin: Ptr<u8>, src_path: Ptr<u8>, out_path: Ptr<u8>) -> i64 with ffi {
+fn run_zeloc_build(zeloc_bin: Ptr<u8>, src_path: Ptr<u8>, out_path: Ptr<u8>, no_cache: bool) -> i64 with ffi {
     var argv_buf = rt.buf_new(128)
     argv_push(mut argv_buf, zeloc_bin)
     argv_push(mut argv_buf, "build".as_ptr())
     argv_push(mut argv_buf, "--release".as_ptr())
-    argv_push(mut argv_buf, "--no-cache".as_ptr())
+    if no_cache { argv_push(mut argv_buf, "--no-cache".as_ptr()) }
     argv_push(mut argv_buf, src_path)
     argv_push(mut argv_buf, "-o".as_ptr())
     argv_push(mut argv_buf, out_path)
@@ -42,23 +42,24 @@ fn run_zeloc_build(zeloc_bin: Ptr<u8>, src_path: Ptr<u8>, out_path: Ptr<u8>) -> 
 }
 fn main() -> i64 with ffi {
     var verify = false
+    var clean = false
     let argc = rt.argc()
     var i: i64 = 1
     while i < argc {
-        if cstr_eq(rt.argv_cstr(i), "--verify".as_ptr()) {
-            verify = true
-        }
+        if cstr_eq(rt.argv_cstr(i), "--verify".as_ptr()) { verify = true }
+        else if cstr_eq(rt.argv_cstr(i), "--clean".as_ptr()) { clean = true }
         i = i + 1
     }
+    let no_cache = verify || clean
     rt.println_s("[zelo bootstrap] Stage-1 (from portable LLVM IR seed) compiling selfhost/zeloc.zl -> build/zeloc...")
-    let rc1 = run_zeloc_build("build/zeloc_stage0".as_ptr(), "selfhost/zeloc.zl".as_ptr(), "build/zeloc".as_ptr())
+    let rc1 = run_zeloc_build("build/zeloc_stage0".as_ptr(), "selfhost/zeloc.zl".as_ptr(), "build/zeloc".as_ptr(), no_cache)
     if rc1 != 0 {
         rt.println_s("[zelo bootstrap] FAILED: Stage-1 build")
         return 1
     }
     if verify {
         rt.println_s("[zelo bootstrap] Stage-2 (self-hosted build/zeloc) compiling selfhost/zeloc.zl -> build/s3/zeloc...")
-        let rc2 = run_zeloc_build("build/zeloc".as_ptr(), "selfhost/zeloc.zl".as_ptr(), "build/s3/zeloc".as_ptr())
+        let rc2 = run_zeloc_build("build/zeloc".as_ptr(), "selfhost/zeloc.zl".as_ptr(), "build/s3/zeloc".as_ptr(), true)
         if rc2 != 0 {
             rt.println_s("[zelo bootstrap] FAILED: Stage-2 build")
             return 1

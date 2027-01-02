@@ -54,42 +54,41 @@ fn check_elf64_obj(path: Ptr<u8>, expect_machine: i64) -> bool {
   ok
 }
 @trusted_rt
-fn run_emit_obj(target: Ptr<u8>, out_path: Ptr<u8>) -> i64 {
+fn lc_wait_pid(pid: i32) -> i64 {
+  if pid <= (0 as i32) { return -1 }
+  let st_raw = __zl_c_malloc(8 as u64)
+  let st_p = MutPtr<i32>::cast(st_raw)
+  st_p.write(0, 0 as i32)
+  let wr = lc_waitpid(pid, st_p, 0 as i32)
+  let st = st_p.read(0) as i64
+  __zl_c_free(st_raw)
+  if wr >= (0 as i32) && (st & 127) == 0 { (st >> 8) & 255 } else { -1 }
+}
+@trusted_rt
+fn spawn_emit_obj(target: Ptr<u8>, out_path: Ptr<u8>) -> i32 {
   let argv_raw = __zl_c_malloc(96 as u64)
   let argv = MutPtr<Ptr<u8> >::cast(argv_raw)
   let p_zeloc = "./build/zeloc".as_ptr()
-  argv.write(0, p_zeloc)
-  argv.write(1, "build".as_ptr())
-  argv.write(2, "--release".as_ptr())
-  argv.write(3, "--no-cache".as_ptr())
-  argv.write(4, "--emit-obj".as_ptr())
-  argv.write(5, "--target".as_ptr())
-  argv.write(6, target)
-  argv.write(7, "/tmp/zl_cross_src.zl".as_ptr())
-  argv.write(8, "-o".as_ptr())
-  argv.write(9, out_path)
-  argv.write(10, Ptr<u8>::null())
+  argv.write(0, p_zeloc); argv.write(1, "build".as_ptr()); argv.write(2, "--release".as_ptr())
+  argv.write(3, "--no-cache".as_ptr()); argv.write(4, "--emit-obj".as_ptr()); argv.write(5, "--target".as_ptr())
+  argv.write(6, target); argv.write(7, "/tmp/zl_cross_src.zl".as_ptr()); argv.write(8, "-o".as_ptr())
+  argv.write(9, out_path); argv.write(10, Ptr<u8>::null())
   let pid_raw = __zl_c_malloc(8 as u64)
-  let pid_p = MutPtr<i32>::cast(pid_raw)
-  let st_p = pid_p.offset(1)
-  pid_p.write(0, 0 as i32)
-  st_p.write(0, 0 as i32)
+  let pid_p = MutPtr<i32>::cast(pid_raw); pid_p.write(0, 0 as i32)
   let sp = lc_spawn(pid_p, p_zeloc, Ptr<u8>::null(), Ptr<u8>::null(), argv.as_const(), lc_envp())
-  var rc: i64 = -1
-  if sp == (0 as i32) {
-    let wr = lc_waitpid(pid_p.read(0), st_p, 0 as i32)
-    let st = st_p.read(0) as i64
-    if wr >= (0 as i32) && (st & 127) == 0 { rc = (st >> 8) & 255 }
-  }
-  __zl_c_free(pid_raw)
-  __zl_c_free(argv_raw)
-  rc
+  let pid = if sp == (0 as i32) { pid_p.read(0) } else { -1 as i32 }
+  __zl_c_free(pid_raw); __zl_c_free(argv_raw)
+  pid
 }
 fn test_linux_x64_and_arm64_elf64_emit() {
   let src = "use std.json as json\nuse std.crypto as crypto\nuse std.enc as enc\nuse std.hash as hash\nuse std.regex as regex\nfn main() -> i64 {\n  var v = Vec<i64>::zeroed(64)\n  par for i in 0..64 { v[i] = i * 2 }\n  let m = Map<i64, i64>::new()\n  m.insert(1, v[10])\n  let _ = json_get_i64(\"{\\\"k\\\":7}\", \"k\", 0)\n  var raw = Vec<u8>::zeroed(3)\n  raw[0] = 97 as u8; raw[1] = 98 as u8; raw[2] = 99 as u8\n  let _ = hash.crc32c_bytes(raw.as_slice())\n  let _ = crypto.sha256_hex(raw.as_slice())\n  let _ = enc.base64_encode(raw.as_slice())\n  let _ = regex.is_match(\"world\", \"hello world\")\n  m.get_or(1, 0)\n}\n"
   assert(lc_write_src("/tmp/zl_cross_src.zl".as_ptr(), src))
-  assert(run_emit_obj("linux-x64".as_ptr(), "/tmp/zl_cross_x64.o".as_ptr()) == 0)
-  assert(run_emit_obj("linux-arm64".as_ptr(), "/tmp/zl_cross_arm64.o".as_ptr()) == 0)
+  let p1 = spawn_emit_obj("linux-x64".as_ptr(), "/tmp/zl_cross_x64.o".as_ptr())
+  let p2 = spawn_emit_obj("linux-arm64".as_ptr(), "/tmp/zl_cross_arm64.o".as_ptr())
+  let r1 = lc_wait_pid(p1)
+  let r2 = lc_wait_pid(p2)
+  assert(r1 == 0)
+  assert(r2 == 0)
   assert(check_elf64_obj("/tmp/zl_cross_x64.o".as_ptr(), 62))
   assert(check_elf64_obj("/tmp/zl_cross_arm64.o".as_ptr(), 183))
   lc_remove("/tmp/zl_cross_src.zl".as_ptr())
@@ -97,39 +96,27 @@ fn test_linux_x64_and_arm64_elf64_emit() {
   lc_remove("/tmp/zl_cross_arm64.o".as_ptr())
 }
 @trusted_rt
-fn run_emit_nolibc_obj(target: Ptr<u8>, out_path: Ptr<u8>) -> i64 {
+fn spawn_emit_nolibc_obj(target: Ptr<u8>, out_path: Ptr<u8>) -> i32 {
   let argv_raw = __zl_c_malloc(88 as u64)
   let argv = MutPtr<Ptr<u8> >::cast(argv_raw)
   let p_zeloc = "./build/zeloc".as_ptr()
-  argv.write(0, p_zeloc)
-  argv.write(1, "build".as_ptr())
-  argv.write(2, "--release".as_ptr())
-  argv.write(3, "--no-cache".as_ptr())
-  argv.write(4, "--emit-nolibc-obj".as_ptr())
-  argv.write(5, "--target".as_ptr())
-  argv.write(6, target)
-  argv.write(7, "-o".as_ptr())
-  argv.write(8, out_path)
-  argv.write(9, Ptr<u8>::null())
+  argv.write(0, p_zeloc); argv.write(1, "build".as_ptr()); argv.write(2, "--release".as_ptr())
+  argv.write(3, "--no-cache".as_ptr()); argv.write(4, "--emit-nolibc-obj".as_ptr()); argv.write(5, "--target".as_ptr())
+  argv.write(6, target); argv.write(7, "-o".as_ptr()); argv.write(8, out_path); argv.write(9, Ptr<u8>::null())
   let pid_raw = __zl_c_malloc(8 as u64)
-  let pid_p = MutPtr<i32>::cast(pid_raw)
-  let st_p = pid_p.offset(1)
-  pid_p.write(0, 0 as i32)
-  st_p.write(0, 0 as i32)
+  let pid_p = MutPtr<i32>::cast(pid_raw); pid_p.write(0, 0 as i32)
   let sp = lc_spawn(pid_p, p_zeloc, Ptr<u8>::null(), Ptr<u8>::null(), argv.as_const(), lc_envp())
-  var rc: i64 = -1
-  if sp == (0 as i32) {
-    let wr = lc_waitpid(pid_p.read(0), st_p, 0 as i32)
-    let st = st_p.read(0) as i64
-    if wr >= (0 as i32) && (st & 127) == 0 { rc = (st >> 8) & 255 }
-  }
-  __zl_c_free(pid_raw)
-  __zl_c_free(argv_raw)
-  rc
+  let pid = if sp == (0 as i32) { pid_p.read(0) } else { -1 as i32 }
+  __zl_c_free(pid_raw); __zl_c_free(argv_raw)
+  pid
 }
 fn test_linux_nolibc_elf64_emit() {
-  assert(run_emit_nolibc_obj("linux-x64".as_ptr(), "/tmp/zl_nolibc_x64.o".as_ptr()) == 0)
-  assert(run_emit_nolibc_obj("linux-arm64".as_ptr(), "/tmp/zl_nolibc_arm64.o".as_ptr()) == 0)
+  let p1 = spawn_emit_nolibc_obj("linux-x64".as_ptr(), "/tmp/zl_nolibc_x64.o".as_ptr())
+  let p2 = spawn_emit_nolibc_obj("linux-arm64".as_ptr(), "/tmp/zl_nolibc_arm64.o".as_ptr())
+  let r1 = lc_wait_pid(p1)
+  let r2 = lc_wait_pid(p2)
+  assert(r1 == 0)
+  assert(r2 == 0)
   assert(check_elf64_obj("/tmp/zl_nolibc_x64.o".as_ptr(), 62))
   assert(check_elf64_obj("/tmp/zl_nolibc_arm64.o".as_ptr(), 183))
   lc_remove("/tmp/zl_nolibc_x64.o".as_ptr())

@@ -998,7 +998,7 @@ fn jit_exec_objs(
   }
   if !orc_ok {
     rt.println_s("zeloc: OrcJIT is unavailable in this libLLVM build")
-    return 1
+    return -1
   }
   var slots = rt.buf_new(64)
   let pp_jit = MutPtr<MutPtr<u8> >::cast(slots.data)
@@ -1013,7 +1013,7 @@ fn jit_exec_objs(
     print_err_msg("zeloc: LLJIT create failed: ".as_ptr(), em)
     if !em.is_null() { llvm_dispose_error_message(em) }
     rt.buf_free(mut slots)
-    return 1
+    return -1
   }
   let jit = pp_jit.read(0)
   let jd = llvm_orc_get_main_jd(jit)
@@ -1026,7 +1026,7 @@ fn jit_exec_objs(
     let derr = llvm_orc_dispose_lljit(jit)
     if !derr.is_null() { llvm_consume_error(derr) }
     rt.buf_free(mut slots)
-    return 1
+    return -1
   }
   llvm_orc_jd_add_gen(jd, pp_gen.read(0))
   var oi: i64 = 0
