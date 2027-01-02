@@ -181,11 +181,6 @@ fn lsp_json_get_str(src: RtByteBuf, key: Ptr<u8>, mut out: RtByteBuf) -> bool wi
   if vp < 0 { return false }
   lsp_json_decode_str(src, vp, src.len, mut out)
 }
-fn lsp_json_get_str_from(src: RtByteBuf, start: i64, key: Ptr<u8>, mut out: RtByteBuf) -> bool with ffi {
-  let vp = lsp_json_find_key(src, start, src.len, key)
-  if vp < 0 { return false }
-  lsp_json_decode_str(src, vp, src.len, mut out)
-}
 fn lsp_json_get_int_from(src: RtByteBuf, start: i64, key: Ptr<u8>, def: i64) -> i64 with ffi {
   let vp = lsp_json_find_key(src, start, src.len, key)
   if vp < 0 || vp >= src.len { return def }

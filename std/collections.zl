@@ -383,3 +383,53 @@ impl Counter {
     0 as u32
   }
 }
+struct BucketQueue {
+  heads: Vec<i32>,
+  next: Vec<i32>,
+  vals: Vec<u32>,
+  mask: i64,
+  cur_dist: i64,
+  last_d: i64,
+  count: i64,
+}
+impl BucketQueue {
+  fn is_empty(self) -> bool { self.count <= 0 }
+  fn len(self) -> i64 { self.count }
+  fn last_dist(self) -> i64 { self.last_d }
+  fn push(mut self, dist: i64, val: u32) {
+    if dist < 0 { return }
+    let b = dist & self.mask
+    let id = self.vals.len() as i32
+    self.vals.push(val)
+    self.next.push(self.heads[b])
+    self.heads[b] = id + (1 as i32)
+    if self.count == 0 || dist < self.cur_dist { self.cur_dist = dist }
+    self.count = self.count + 1
+  }
+  fn pop_val(mut self) -> u32 {
+    if self.count <= 0 { return 0 as u32 }
+    let m = self.mask
+    while self.heads[self.cur_dist & m] == (0 as i32) { self.cur_dist = self.cur_dist + 1 }
+    let b = self.cur_dist & m
+    let id = (self.heads[b] - (1 as i32)) as i64
+    self.heads[b] = self.next[id]
+    self.count = self.count - 1
+    self.last_d = self.cur_dist
+    self.vals[id]
+  }
+}
+fn std_collections__bucket_queue_new(max_delta: i64, cap: i64) -> BucketQueue {
+  var nb: i64 = 16
+  let lim = if max_delta < 16777216 { max_delta } else { 16777216 }
+  while nb <= lim && nb < 33554432 { nb = nb << 1 }
+  let c = if cap > 16 { cap } else { 16 }
+  BucketQueue {
+    heads: Vec<i32>::zeroed(nb),
+    next: Vec<i32>::with_capacity(c),
+    vals: Vec<u32>::with_capacity(c),
+    mask: nb - 1,
+    cur_dist: 0,
+    last_d: 0,
+    count: 0,
+  }
+}

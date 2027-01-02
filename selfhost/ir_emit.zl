@@ -4,29 +4,37 @@ use ./ast as ast
 use ./msl_emit as msl_emit
 use ./ir_loop_match as ilm
 use ./ir_builder as irb
+fn vf_fail(mut s: RtI64Buf, mut a: RtI64Buf, mut b: RtI64Buf, mut c: RtI64Buf, mut d: RtI64Buf) -> bool with ffi { rt.ibuf_free(mut s); fi4(mut a, mut b, mut c, mut d); false }
+fn ig(b: RtI64Buf, i: i64) -> i64 with ffi { rt.ibuf_get(b, i) }
+fn seq(a: ast.Ast, sid: i64, s: Ptr<u8>) -> bool with ffi { tok.str_eq_cstr(a.pool, sid, s) }
 fn bs(mut e: irb.Emitter, s: str) with ffi { rt.buf_push_str(mut e.body, s) }
+fn es(mut e: irb.Emitter, s: str) with ffi { rt.buf_push_str(mut e.entry, s) }
+fn bty(mut e: irb.Emitter, a: ast.Ast, ty: i64) with ffi { irb.push_ty(mut e.body, a, ty) }
+fn fi4(mut a: RtI64Buf, mut b: RtI64Buf, mut c: RtI64Buf, mut d: RtI64Buf) with ffi {
+  rt.ibuf_free(mut a); rt.ibuf_free(mut b); rt.ibuf_free(mut c); rt.ibuf_free(mut d)
+}
 fn tv(mut e: irb.Emitter, t: i64) with ffi { irb.push_tval(mut e.body, t) }
 fn beq(mut e: irb.Emitter, r: i64, rhs: str) with ffi { bs(mut e, "  "); tv(mut e, r); bs(mut e, " = "); bs(mut e, rhs) }
 fn b_vfp(mut e: irb.Emitter, addr: i64, fld: i64) -> i64 with ffi { irb.em_fld_ptr(mut e, "{ ptr, i64, i64 }".as_ptr(), addr, fld) }
 fn maybe_move_zero_var(mut e: irb.Emitter, a: ast.Ast, expr_nid: i64) with ffi {
   if e.terminated || expr_nid < 0 { return }
-  if rt.ibuf_get(a.nk, expr_nid) != ast.nk_var() { return }
-  if rt.ibuf_get(a.nb, expr_nid) != 1 { return }
-  let name_sid = rt.ibuf_get(a.na, expr_nid)
+  if ig(a.nk, expr_nid) != ast.nk_var() { return }
+  if ig(a.nb, expr_nid) != 1 { return }
+  let name_sid = ig(a.na, expr_nid)
   let li = irb.em_find_local(e, name_sid)
   if li < 0 { return }
-  if rt.ibuf_get(e.loc_ismutp, li) != 0 { return }
-  let lty = rt.ibuf_get(e.loc_ty, li)
+  if ig(e.loc_ismutp, li) != 0 { return }
+  let lty = ig(e.loc_ty, li)
   if !irb.ty_needs_drop(a, lty) { return }
-  let slot = rt.ibuf_get(e.loc_slot, li)
+  let slot = ig(e.loc_slot, li)
   bs(mut e, "  store ")
-  irb.push_ty(mut e.body, a, lty)
+  bty(mut e, a, lty)
   bs(mut e, " zeroinitializer, ptr "); tv(mut e, slot); bs(mut e, "\n")
 }
 fn emit_drop_slot(mut e: irb.Emitter, a: ast.Ast, ty: i64, slot: i64) with ffi {
   if e.terminated { return }
   if ast.ty_is_vec(a, ty) {
-    let elem_ty = rt.ibuf_get(a.ty_elem, ty)
+    let elem_ty = ig(a.ty_elem, ty)
     let esz = ast.ty_byte_size(a, elem_ty)
     let vv = irb.emit_load_val(mut e, a, ty, slot)
     let dp = irb.em_extract_val(mut e, "{ ptr, i64, i64 }".as_ptr(), vv, 0)
@@ -45,9 +53,9 @@ fn emit_drop_slot(mut e: irb.Emitter, a: ast.Ast, ty: i64, slot: i64) with ffi {
     return
   }
   if ast.ty_is_struct(a, ty) {
-    let st_id = rt.ibuf_get(a.ty_elem, ty)
+    let st_id = ig(a.ty_elem, ty)
     if st_id >= 0 && st_id < a.st_name.len {
-      let flen = rt.ibuf_get(a.st_flen, st_id)
+      let flen = ig(a.st_flen, st_id)
       var i: i64 = 0
       while i < flen {
         let fty = ast.ast_struct_field_ty(a, st_id, i)
@@ -63,20 +71,20 @@ fn emit_drop_slot(mut e: irb.Emitter, a: ast.Ast, ty: i64, slot: i64) with ffi {
 fn emit_drop_all_locals(mut e: irb.Emitter, a: ast.Ast) with ffi {
   var idx = e.loc_depth.len - 1
   while idx >= 0 {
-    if rt.ibuf_get(e.loc_ismutp, idx) == 0 {
-      let lty = rt.ibuf_get(e.loc_ty, idx)
-      if irb.ty_needs_drop(a, lty) { emit_drop_slot(mut e, a, lty, rt.ibuf_get(e.loc_slot, idx)) }
+    if ig(e.loc_ismutp, idx) == 0 {
+      let lty = ig(e.loc_ty, idx)
+      if irb.ty_needs_drop(a, lty) { emit_drop_slot(mut e, a, lty, ig(e.loc_slot, idx)) }
     }
     idx = idx - 1
   }
 }
 fn em_pop_scope_with_drop(mut e: irb.Emitter, a: ast.Ast) with ffi {
-  while e.loc_depth.len > 0 && rt.ibuf_get(e.loc_depth, e.loc_depth.len - 1) == e.depth {
+  while e.loc_depth.len > 0 && ig(e.loc_depth, e.loc_depth.len - 1) == e.depth {
     let idx = e.loc_depth.len - 1
-    let is_mutp = rt.ibuf_get(e.loc_ismutp, idx)
+    let is_mutp = ig(e.loc_ismutp, idx)
     if is_mutp == 0 {
-      let lty = rt.ibuf_get(e.loc_ty, idx)
-      let slot = rt.ibuf_get(e.loc_slot, idx)
+      let lty = ig(e.loc_ty, idx)
+      let slot = ig(e.loc_slot, idx)
       if irb.ty_needs_drop(a, lty) { emit_drop_slot(mut e, a, lty, slot) }
     }
     e.loc_name.len = idx
@@ -118,7 +126,7 @@ fn emit_coerce(mut e: irb.Emitter, a: ast.Ast, val_t: i64, from_ty: i64, to_ty: 
   if f_int && t_int {
     if to_ty == ast.ty_bool() {
       bs(mut e, "icmp ne ")
-      irb.push_ty(mut e.body, a, from_ty)
+      bty(mut e, a, from_ty)
       bs(mut e, " "); tv(mut e, val_t); bs(mut e, ", 0\n")
       return r
     }
@@ -126,7 +134,7 @@ fn emit_coerce(mut e: irb.Emitter, a: ast.Ast, val_t: i64, from_ty: i64, to_ty: 
     let tw = int_bit_width(to_ty)
     if fw == tw {
       bs(mut e, "add ")
-      irb.push_ty(mut e.body, a, to_ty)
+      bty(mut e, a, to_ty)
       bs(mut e, " "); tv(mut e, val_t); bs(mut e, ", 0\n")
       return r
     }
@@ -135,25 +143,25 @@ fn emit_coerce(mut e: irb.Emitter, a: ast.Ast, val_t: i64, from_ty: i64, to_ty: 
         bs(mut e, "zext ")
       } else { bs(mut e, "sext ") }
     } else { bs(mut e, "trunc ") }
-    irb.push_ty(mut e.body, a, from_ty)
+    bty(mut e, a, from_ty)
     bs(mut e, " "); tv(mut e, val_t); bs(mut e, " to ")
-    irb.push_ty(mut e.body, a, to_ty)
+    bty(mut e, a, to_ty)
     bs(mut e, "\n")
     return r
   }
   if f_int && t_flt {
     if ast.ty_is_unsigned(from_ty) { bs(mut e, "uitofp ") } else { bs(mut e, "sitofp ") }
-    irb.push_ty(mut e.body, a, from_ty)
+    bty(mut e, a, from_ty)
     bs(mut e, " "); tv(mut e, val_t); bs(mut e, " to ")
-    irb.push_ty(mut e.body, a, to_ty)
+    bty(mut e, a, to_ty)
     bs(mut e, "\n")
     return r
   }
   if f_flt && t_int {
     if ast.ty_is_unsigned(to_ty) { bs(mut e, "fptoui ") } else { bs(mut e, "fptosi ") }
-    irb.push_ty(mut e.body, a, from_ty)
+    bty(mut e, a, from_ty)
     bs(mut e, " "); tv(mut e, val_t); bs(mut e, " to ")
-    irb.push_ty(mut e.body, a, to_ty)
+    bty(mut e, a, to_ty)
     bs(mut e, "\n")
     return r
   }
@@ -163,21 +171,21 @@ fn emit_coerce(mut e: irb.Emitter, a: ast.Ast, val_t: i64, from_ty: i64, to_ty: 
     if fw < tw {
       bs(mut e, "fpext ")
     } else { bs(mut e, "fptrunc ") }
-    irb.push_ty(mut e.body, a, from_ty)
+    bty(mut e, a, from_ty)
     bs(mut e, " "); tv(mut e, val_t); bs(mut e, " to ")
-    irb.push_ty(mut e.body, a, to_ty)
+    bty(mut e, a, to_ty)
     bs(mut e, "\n")
     return r
   }
   if f_ptr && t_int {
     bs(mut e, "ptrtoint ptr "); tv(mut e, val_t); bs(mut e, " to ")
-    irb.push_ty(mut e.body, a, to_ty)
+    bty(mut e, a, to_ty)
     bs(mut e, "\n")
     return r
   }
   if f_int && t_ptr {
     bs(mut e, "inttoptr ")
-    irb.push_ty(mut e.body, a, from_ty)
+    bty(mut e, a, from_ty)
     bs(mut e, " "); tv(mut e, val_t); bs(mut e, " to ptr\n")
     return r
   }
@@ -218,33 +226,33 @@ fn emit_slice_bounds_trap(mut e: irb.Emitter, lo_v: i64, hi_v: i64, len_v: i64) 
   irb.emit_bb(mut e, ok_bb)
 }
 fn emit_lval_addr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
-  let k = rt.ibuf_get(a.nk, nid)
+  let k = ig(a.nk, nid)
   if k == ast.nk_var() {
-    let name = rt.ibuf_get(a.na, nid)
+    let name = ig(a.na, nid)
     let li = irb.em_find_local(e, name)
-    if li >= 0 { return rt.ibuf_get(e.loc_slot, li) }
+    if li >= 0 { return ig(e.loc_slot, li) }
   }
   if k == ast.nk_field() {
-    let obj = rt.ibuf_get(a.na, nid)
-    let fidx = rt.ibuf_get(a.nc, nid)
-    let obj_ty = rt.ibuf_get(a.ntype, obj)
+    let obj = ig(a.na, nid)
+    let fidx = ig(a.nc, nid)
+    let obj_ty = ig(a.ntype, obj)
     let base_ptr = emit_lval_addr(mut e, a, obj)
     let gp = irb.em_fld_ptr_ty(mut e, a, obj_ty, base_ptr, fidx)
     return gp
   }
   if k == ast.nk_index() {
-    let obj = rt.ibuf_get(a.na, nid)
-    let idx = rt.ibuf_get(a.nb, nid)
-    let obj_ty = rt.ibuf_get(a.ntype, obj)
-    let elem_ty = rt.ibuf_get(a.ntype, nid)
+    let obj = ig(a.na, nid)
+    let idx = ig(a.nb, nid)
+    let obj_ty = ig(a.ntype, obj)
+    let elem_ty = ig(a.ntype, nid)
     let iv0 = emit_expr(mut e, a, idx)
-    let iv = emit_coerce(mut e, a, iv0, rt.ibuf_get(a.ntype, idx), ast.ty_i64())
+    let iv = emit_coerce(mut e, a, iv0, ig(a.ntype, idx), ast.ty_i64())
     var data_ptr: i64 = 0
     if ast.ty_is_vec(a, obj_ty) || ast.ty_is_slice(a, obj_ty) {
       let is_vec = ast.ty_is_vec(a, obj_ty)
       let agg_ty = if is_vec { "{ ptr, i64, i64 }".as_ptr() } else { "{ ptr, i64 }".as_ptr() }
       let addr = emit_lval_addr(mut e, a, obj)
-      if !e.in_trusted_rt && (rt.ibuf_get(a.nproved, nid) & ast.proof_bounds()) == 0 {
+      if !e.in_trusted_rt && (ig(a.nproved, nid) & ast.proof_bounds()) == 0 {
         let lp = irb.em_fld_ptr(mut e, agg_ty, addr, 1)
         let vlen = irb.emit_load_val(mut e, a, ast.ty_i64(), lp)
         emit_bounds_trap_if_uge(mut e, iv, vlen)
@@ -255,24 +263,587 @@ fn emit_lval_addr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
     let gp = irb.em_gep_inbounds_ty(mut e, a, elem_ty, data_ptr, iv)
     return gp
   }
-  let ty = rt.ibuf_get(a.ntype, nid)
+  let ty = ig(a.ntype, nid)
   let v = emit_expr(mut e, a, nid)
   let slot = irb.emit_alloca(mut e, a, ty)
   irb.emit_store_val(mut e, a, ty, v, slot)
   slot
 }
 fn emit_const_val(mut e: irb.Emitter, a: ast.Ast, ci: i64) -> i64 with ffi {
-  let expr = rt.ibuf_get(a.cn_expr, ci)
+  let expr = ig(a.cn_expr, ci)
   let v = emit_expr(mut e, a, expr)
-  emit_coerce(mut e, a, v, rt.ibuf_get(a.ntype, expr), rt.ibuf_get(a.cn_ty, ci))
+  emit_coerce(mut e, a, v, ig(a.ntype, expr), ig(a.cn_ty, ci))
+}
+fn emit_expr_method_call(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
+  let recv = ig(a.na, nid)
+  let msid = ig(a.nb, nid)
+  let astart = ig(a.nc, nid)
+  let alen = ig(a.nd, nid)
+  let recv_ty = ig(a.ntype, recv)
+  if ast.ty_is_vec(a, recv_ty) {
+    let elem_ty = ig(a.ty_elem, recv_ty)
+    let esz = ast.ty_byte_size(a, elem_ty)
+    let vaddr = emit_lval_addr(mut e, a, recv)
+    if seq(a, msid, "len".as_ptr()) {
+      let lp = b_vfp(mut e, vaddr, 1)
+      return irb.emit_load_val(mut e, a, ast.ty_i64(), lp)
+    }
+    if seq(a, msid, "cap".as_ptr()) {
+      let cp = b_vfp(mut e, vaddr, 2)
+      return irb.emit_load_val(mut e, a, ast.ty_i64(), cp)
+    }
+    if seq(a, msid, "is_empty".as_ptr()) {
+      let lp = b_vfp(mut e, vaddr, 1)
+      let lv = irb.emit_load_val(mut e, a, ast.ty_i64(), lp)
+      let r = irb.em_icmp_imm(mut e, "eq".as_ptr(), "i64".as_ptr(), lv, 0)
+      return r
+    }
+    if seq(a, msid, "clear".as_ptr()) {
+      let lp = irb.fresh_tmp(mut e)
+      beq(mut e, lp, "getelementptr inbounds { ptr, i64, i64 }, ptr "); tv(mut e, vaddr)
+      bs(mut e, ", i32 0, i32 1\n  store i64 0, ptr "); tv(mut e, lp); bs(mut e, "\n")
+      return 0
+    }
+    if seq(a, msid, "set_len".as_ptr()) {
+      let arg0 = ig(a.list_items, astart + 1)
+      let nv0 = emit_expr(mut e, a, arg0)
+      let nv = emit_coerce(mut e, a, nv0, ig(a.ntype, arg0), ast.ty_i64())
+      let cp = b_vfp(mut e, vaddr, 2)
+      let cap_v = irb.emit_load_val(mut e, a, ast.ty_i64(), cp)
+      let pos = irb.em_icmp_imm(mut e, "sgt".as_ptr(), "i64".as_ptr(), nv, 0)
+      let c0 = irb.fresh_tmp(mut e)
+      beq(mut e, c0, "select i1 "); tv(mut e, pos); bs(mut e, ", i64 "); tv(mut e, nv); bs(mut e, ", i64 0\n")
+      let le = irb.em_bin_c(mut e, "icmp sle".as_ptr(), "i64".as_ptr(), c0, cap_v)
+      let c1 = irb.fresh_tmp(mut e)
+      beq(mut e, c1, "select i1 "); tv(mut e, le); bs(mut e, ", i64 "); tv(mut e, c0); bs(mut e, ", i64 ")
+      tv(mut e, cap_v); bs(mut e, "\n")
+      let lp = irb.fresh_tmp(mut e)
+      beq(mut e, lp, "getelementptr inbounds { ptr, i64, i64 }, ptr "); tv(mut e, vaddr)
+      bs(mut e, ", i32 0, i32 1\n  store i64 "); tv(mut e, c1); bs(mut e, ", ptr "); tv(mut e, lp)
+      bs(mut e, "\n")
+      return 0
+    }
+    if seq(a, msid, "reserve".as_ptr()) {
+      let arg0 = ig(a.list_items, astart + 1)
+      let ev0 = emit_expr(mut e, a, arg0)
+      let ev = emit_coerce(mut e, a, ev0, ig(a.ntype, arg0), ast.ty_i64())
+      let dp_a = b_vfp(mut e, vaddr, 0)
+      let lp_a = b_vfp(mut e, vaddr, 1)
+      let cp_a = b_vfp(mut e, vaddr, 2)
+      let lv = irb.emit_load_val(mut e, a, ast.ty_i64(), lp_a)
+      let cv = irb.emit_load_val(mut e, a, ast.ty_i64(), cp_a)
+      let pos = irb.em_icmp_imm(mut e, "sgt".as_ptr(), "i64".as_ptr(), ev, 0)
+      let add_v = irb.fresh_tmp(mut e)
+      beq(mut e, add_v, "select i1 "); tv(mut e, pos); bs(mut e, ", i64 "); tv(mut e, ev)
+      bs(mut e, ", i64 0\n")
+      let need_cap = irb.em_bin_c(mut e, "add".as_ptr(), "i64".as_ptr(), lv, add_v)
+      let need = irb.em_bin_c(mut e, "icmp ugt".as_ptr(), "i64".as_ptr(), need_cap, cv)
+      let grow_bb = irb.fresh_bb(mut e)
+      let done_bb = irb.fresh_bb(mut e)
+      irb.em_br_cond(mut e, need, grow_bb, done_bb)
+      irb.emit_bb(mut e, grow_bb)
+      let old_dp = irb.emit_load_val(mut e, a, ast.ty_str(), dp_a)
+      let is_small = irb.em_icmp_imm(mut e, "slt".as_ptr(), "i64".as_ptr(), cv, 8)
+      let dbl0 = irb.em_bin_imm(mut e, "mul".as_ptr(), "i64".as_ptr(), cv, 2)
+      let dbl = irb.fresh_tmp(mut e)
+      beq(mut e, dbl, "select i1 "); tv(mut e, is_small); bs(mut e, ", i64 8, i64 "); tv(mut e, dbl0)
+      bs(mut e, "\n")
+      let use_need = irb.em_bin_c(mut e, "icmp ugt".as_ptr(), "i64".as_ptr(), need_cap, dbl)
+      let ncap = irb.fresh_tmp(mut e)
+      beq(mut e, ncap, "select i1 "); tv(mut e, use_need); bs(mut e, ", i64 "); tv(mut e, need_cap)
+      bs(mut e, ", i64 "); tv(mut e, dbl); bs(mut e, "\n")
+      let old_b = irb.fresh_tmp(mut e)
+      beq(mut e, old_b, "mul i64 "); tv(mut e, cv); bs(mut e, ", ")
+      rt.buf_push_i64_dec(mut e.body, esz)
+      bs(mut e, "\n")
+      let new_b = irb.fresh_tmp(mut e)
+      beq(mut e, new_b, "mul i64 "); tv(mut e, ncap); bs(mut e, ", ")
+      rt.buf_push_i64_dec(mut e.body, esz)
+      bs(mut e, "\n")
+      let ndp = irb.fresh_tmp(mut e)
+      beq(mut e, ndp, "call ptr @zl___zl_vec_grow(ptr "); tv(mut e, old_dp); bs(mut e, ", i64 ")
+      tv(mut e, old_b); bs(mut e, ", i64 "); tv(mut e, new_b); bs(mut e, ")\n  store ptr "); tv(mut e, ndp)
+      bs(mut e, ", ptr "); tv(mut e, dp_a); bs(mut e, "\n  store i64 "); tv(mut e, ncap); bs(mut e, ", ptr ")
+      tv(mut e, cp_a); bs(mut e, "\n  br label %")
+      irb.push_bb_label(mut e.body, done_bb)
+      bs(mut e, "\n")
+      irb.emit_bb(mut e, done_bb)
+      return 0
+    }
+    if seq(a, msid, "as_ptr".as_ptr()) || seq(a, msid, "as_mut_ptr".as_ptr()) {
+      let dp = b_vfp(mut e, vaddr, 0)
+      return irb.emit_load_val(mut e, a, ast.ty_str(), dp)
+    }
+    if seq(a, msid, "as_slice".as_ptr()) {
+      let dp_a = b_vfp(mut e, vaddr, 0)
+      let dp = irb.emit_load_val(mut e, a, ast.ty_str(), dp_a)
+      let lp_a = b_vfp(mut e, vaddr, 1)
+      let lv = irb.emit_load_val(mut e, a, ast.ty_i64(), lp_a)
+      let s0 = irb.fresh_tmp(mut e)
+      beq(mut e, s0, "insertvalue { ptr, i64 } zeroinitializer, ptr "); tv(mut e, dp); bs(mut e, ", 0\n")
+      let s1 = irb.em_insert_val(mut e, "{ ptr, i64 }".as_ptr(), s0, "i64".as_ptr(), lv, 1)
+      return s1
+    }
+    if seq(a, msid, "get".as_ptr()) {
+      let ie = ig(a.list_items, astart + 1)
+      let iv0 = emit_expr(mut e, a, ie)
+      let iv = emit_coerce(mut e, a, iv0, ig(a.ntype, ie), ast.ty_i64())
+      if !e.in_trusted_rt && (ig(a.nproved, nid) & ast.proof_bounds()) == 0 {
+        let lp = b_vfp(mut e, vaddr, 1)
+        let vlen = irb.emit_load_val(mut e, a, ast.ty_i64(), lp)
+        emit_bounds_trap_if_uge(mut e, iv, vlen)
+      }
+      let dp_a = b_vfp(mut e, vaddr, 0)
+      let dp = irb.emit_load_val(mut e, a, ast.ty_str(), dp_a)
+      let gp = irb.em_gep_inbounds_ty(mut e, a, elem_ty, dp, iv)
+      return irb.emit_load_val(mut e, a, elem_ty, gp)
+    }
+    if seq(a, msid, "set".as_ptr()) {
+      let ie = ig(a.list_items, astart + 1)
+      let iv0 = emit_expr(mut e, a, ie)
+      let iv = emit_coerce(mut e, a, iv0, ig(a.ntype, ie), ast.ty_i64())
+      let ve = ig(a.list_items, astart + 3)
+      let vv0 = emit_expr(mut e, a, ve)
+      let vv = emit_coerce(mut e, a, vv0, ig(a.ntype, ve), elem_ty)
+      if !e.in_trusted_rt && (ig(a.nproved, nid) & ast.proof_bounds()) == 0 {
+        let lp = b_vfp(mut e, vaddr, 1)
+        let vlen = irb.emit_load_val(mut e, a, ast.ty_i64(), lp)
+        emit_bounds_trap_if_uge(mut e, iv, vlen)
+      }
+      let dp_a = b_vfp(mut e, vaddr, 0)
+      let dp = irb.emit_load_val(mut e, a, ast.ty_str(), dp_a)
+      let gp = irb.em_gep_inbounds_ty(mut e, a, elem_ty, dp, iv)
+      irb.emit_store_val(mut e, a, elem_ty, vv, gp)
+      return 0
+    }
+    if seq(a, msid, "push".as_ptr()) {
+      let ve = ig(a.list_items, astart + 1)
+      let vv0 = emit_expr(mut e, a, ve)
+      let vv = emit_coerce(mut e, a, vv0, ig(a.ntype, ve), elem_ty)
+      let dp_a = b_vfp(mut e, vaddr, 0)
+      let lp_a = b_vfp(mut e, vaddr, 1)
+      let cp_a = b_vfp(mut e, vaddr, 2)
+      let lv = irb.emit_load_val(mut e, a, ast.ty_i64(), lp_a)
+      let cv = irb.emit_load_val(mut e, a, ast.ty_i64(), cp_a)
+      let need = irb.em_bin_c(mut e, "icmp eq".as_ptr(), "i64".as_ptr(), lv, cv)
+      let grow_bb = irb.fresh_bb(mut e)
+      let push_bb = irb.fresh_bb(mut e)
+      irb.em_br_cond(mut e, need, grow_bb, push_bb)
+      irb.emit_bb(mut e, grow_bb)
+      let old_dp = irb.emit_load_val(mut e, a, ast.ty_str(), dp_a)
+      let is_small = irb.em_icmp_imm(mut e, "slt".as_ptr(), "i64".as_ptr(), cv, 8)
+      let dbl = irb.em_bin_imm(mut e, "mul".as_ptr(), "i64".as_ptr(), cv, 2)
+      let ncap = irb.fresh_tmp(mut e)
+      beq(mut e, ncap, "select i1 "); tv(mut e, is_small); bs(mut e, ", i64 8, i64 "); tv(mut e, dbl)
+      bs(mut e, "\n")
+      let old_b = irb.fresh_tmp(mut e)
+      beq(mut e, old_b, "mul i64 "); tv(mut e, cv); bs(mut e, ", ")
+      rt.buf_push_i64_dec(mut e.body, esz)
+      bs(mut e, "\n")
+      let new_b = irb.fresh_tmp(mut e)
+      beq(mut e, new_b, "mul i64 "); tv(mut e, ncap); bs(mut e, ", ")
+      rt.buf_push_i64_dec(mut e.body, esz)
+      bs(mut e, "\n")
+      let ndp = irb.fresh_tmp(mut e)
+      beq(mut e, ndp, "call ptr @zl___zl_vec_grow(ptr "); tv(mut e, old_dp); bs(mut e, ", i64 ")
+      tv(mut e, old_b); bs(mut e, ", i64 "); tv(mut e, new_b); bs(mut e, ")\n  store ptr "); tv(mut e, ndp)
+      bs(mut e, ", ptr "); tv(mut e, dp_a); bs(mut e, "\n  store i64 "); tv(mut e, ncap); bs(mut e, ", ptr ")
+      tv(mut e, cp_a); bs(mut e, "\n  br label %")
+      irb.push_bb_label(mut e.body, push_bb)
+      bs(mut e, "\n")
+      irb.emit_bb(mut e, push_bb)
+      let dp2 = irb.emit_load_val(mut e, a, ast.ty_str(), dp_a)
+      let gp = irb.em_gep_inbounds_ty(mut e, a, elem_ty, dp2, lv)
+      irb.emit_store_val(mut e, a, elem_ty, vv, gp)
+      let nlen = irb.fresh_tmp(mut e)
+      beq(mut e, nlen, "add i64 "); tv(mut e, lv); bs(mut e, ", 1\n  store i64 "); tv(mut e, nlen)
+      bs(mut e, ", ptr "); tv(mut e, lp_a); bs(mut e, "\n")
+      return 0
+    }
+    if seq(a, msid, "pop".as_ptr()) {
+      let dp_a = b_vfp(mut e, vaddr, 0)
+      let lp_a = b_vfp(mut e, vaddr, 1)
+      let lv = irb.emit_load_val(mut e, a, ast.ty_i64(), lp_a)
+      let nlen = irb.fresh_tmp(mut e)
+      beq(mut e, nlen, "sub i64 "); tv(mut e, lv); bs(mut e, ", 1\n  store i64 "); tv(mut e, nlen)
+      bs(mut e, ", ptr "); tv(mut e, lp_a); bs(mut e, "\n")
+      let dp = irb.emit_load_val(mut e, a, ast.ty_str(), dp_a)
+      let gp = irb.em_gep_inbounds_ty(mut e, a, elem_ty, dp, nlen)
+      return irb.emit_load_val(mut e, a, elem_ty, gp)
+    }
+    if seq(a, msid, "drop".as_ptr()) { emit_drop_slot(mut e, a, recv_ty, vaddr); return 0 }
+    return 0
+  }
+  if ast.ty_is_map(a, recv_ty) {
+    let mv = emit_expr(mut e, a, recv)
+    let is_str_k = ig(a.ty_elem, recv_ty) == ast.ty_str()
+    let vt = ig(a.ty_aux, recv_ty)
+    if seq(a, msid, "len".as_ptr()) {
+      let r = irb.fresh_tmp(mut e)
+      beq(mut e, r, "call i64 @zl___zl_map_len(ptr "); tv(mut e, mv); bs(mut e, ")\n")
+      return r
+    }
+    if seq(a, msid, "is_empty".as_ptr()) {
+      let ln = irb.fresh_tmp(mut e)
+      beq(mut e, ln, "call i64 @zl___zl_map_len(ptr "); tv(mut e, mv); bs(mut e, ")\n")
+      let r = irb.em_icmp_imm(mut e, "eq".as_ptr(), "i64".as_ptr(), ln, 0)
+      return r
+    }
+    if seq(a, msid, "clear".as_ptr()) {
+      bs(mut e, "  call void @zl___zl_map_clear(ptr "); tv(mut e, mv); bs(mut e, ")\n")
+      return 0
+    }
+    if seq(a, msid, "drop".as_ptr()) {
+      bs(mut e, "  call void @zl___zl_map_drop(ptr "); tv(mut e, mv); bs(mut e, ")\n")
+      return 0
+    }
+    let ke = ig(a.list_items, astart + 1)
+    let kv0 = emit_expr(mut e, a, ke)
+    if seq(a, msid, "insert".as_ptr()) {
+      let ve = ig(a.list_items, astart + 3)
+      let vv0 = emit_expr(mut e, a, ve)
+      let vv = if vt == ast.ty_str() {
+        let pt = irb.fresh_tmp(mut e)
+        beq(mut e, pt, "ptrtoint ptr "); tv(mut e, vv0); bs(mut e, " to i64\n")
+        pt
+      } else { emit_coerce(mut e, a, vv0, ig(a.ntype, ve), ast.ty_i64()) }
+      if is_str_k {
+        bs(mut e, "  call void @zl___zl_smap_insert(ptr "); tv(mut e, mv); bs(mut e, ", ptr "); tv(mut e, kv0)
+      } else {
+        let kv = emit_coerce(mut e, a, kv0, ig(a.ntype, ke), ast.ty_i64())
+        bs(mut e, "  call void @zl___zl_map_insert_i64(ptr "); tv(mut e, mv); bs(mut e, ", i64 ")
+        tv(mut e, kv)
+      }
+      bs(mut e, ", i64 "); tv(mut e, vv); bs(mut e, ")\n")
+      return 0
+    }
+    if seq(a, msid, "contains".as_ptr()) {
+      let r = irb.fresh_tmp(mut e)
+      if is_str_k {
+        beq(mut e, r, "call i1 @zl___zl_smap_contains(ptr "); tv(mut e, mv); bs(mut e, ", ptr ")
+        tv(mut e, kv0)
+      } else {
+        let kv = emit_coerce(mut e, a, kv0, ig(a.ntype, ke), ast.ty_i64())
+        beq(mut e, r, "call i1 @zl___zl_map_contains_i64(ptr "); tv(mut e, mv); bs(mut e, ", i64 ")
+        tv(mut e, kv)
+      }
+      bs(mut e, ")\n")
+      return r
+    }
+    if seq(a, msid, "remove".as_ptr()) {
+      let r = irb.fresh_tmp(mut e)
+      if is_str_k {
+        beq(mut e, r, "call i1 @zl___zl_smap_remove(ptr "); tv(mut e, mv); bs(mut e, ", ptr "); tv(mut e, kv0)
+      } else {
+        let kv = emit_coerce(mut e, a, kv0, ig(a.ntype, ke), ast.ty_i64())
+        beq(mut e, r, "call i1 @zl___zl_map_remove_i64(ptr "); tv(mut e, mv); bs(mut e, ", i64 ")
+        tv(mut e, kv)
+      }
+      bs(mut e, ")\n")
+      return r
+    }
+    var dv = 0
+    if alen >= 2 {
+      let de = ig(a.list_items, astart + 3)
+      let dv0 = emit_expr(mut e, a, de)
+      dv = if vt == ast.ty_str() {
+        let pt = irb.fresh_tmp(mut e)
+        beq(mut e, pt, "ptrtoint ptr "); tv(mut e, dv0); bs(mut e, " to i64\n")
+        pt
+      } else { emit_coerce(mut e, a, dv0, ig(a.ntype, de), ast.ty_i64()) }
+    } else {
+      dv = irb.fresh_tmp(mut e)
+      beq(mut e, dv, "add i64 0, 0\n")
+    }
+    let r = irb.fresh_tmp(mut e)
+    if is_str_k {
+      beq(mut e, r, "call i64 @zl___zl_smap_get_or(ptr "); tv(mut e, mv); bs(mut e, ", ptr "); tv(mut e, kv0)
+    } else {
+      let kv = emit_coerce(mut e, a, kv0, ig(a.ntype, ke), ast.ty_i64())
+      beq(mut e, r, "call i64 @zl___zl_map_get_or_i64(ptr "); tv(mut e, mv); bs(mut e, ", i64 ")
+      tv(mut e, kv)
+    }
+    bs(mut e, ", i64 "); tv(mut e, dv); bs(mut e, ")\n")
+    if vt == ast.ty_str() {
+      let rp = irb.fresh_tmp(mut e)
+      beq(mut e, rp, "inttoptr i64 "); tv(mut e, r); bs(mut e, " to ptr\n")
+      return rp
+    }
+    return emit_coerce(mut e, a, r, ast.ty_i64(), vt)
+  }
+  let rv = emit_expr(mut e, a, recv)
+  if recv_ty == ast.ty_str() {
+    if seq(a, msid, "len".as_ptr()) {
+      let r = irb.fresh_tmp(mut e)
+      beq(mut e, r, "call i64 @zl_str_len(ptr "); tv(mut e, rv); bs(mut e, ")\n")
+      return r
+    }
+    if seq(a, msid, "is_empty".as_ptr()) {
+      let ln = irb.fresh_tmp(mut e)
+      beq(mut e, ln, "call i64 @zl_str_len(ptr "); tv(mut e, rv); bs(mut e, ")\n")
+      let r = irb.em_icmp_imm(mut e, "eq".as_ptr(), "i64".as_ptr(), ln, 0)
+      return r
+    }
+    if seq(a, msid, "eq".as_ptr()) {
+      let oe = ig(a.list_items, astart + 1)
+      let ov = emit_expr(mut e, a, oe)
+      let r = irb.fresh_tmp(mut e)
+      beq(mut e, r, "call i1 @zl_str_eq(ptr "); tv(mut e, rv); bs(mut e, ", ptr "); tv(mut e, ov)
+      bs(mut e, ")\n")
+      return r
+    }
+  }
+  if ast.ty_is_slice(a, recv_ty) {
+    if seq(a, msid, "len".as_ptr()) {
+      let r = irb.em_extract_val(mut e, "{ ptr, i64 }".as_ptr(), rv, 1)
+      return r
+    }
+    if seq(a, msid, "is_empty".as_ptr()) {
+      let l = irb.em_extract_val(mut e, "{ ptr, i64 }".as_ptr(), rv, 1)
+      let r = irb.em_icmp_imm(mut e, "eq".as_ptr(), "i64".as_ptr(), l, 0)
+      return r
+    }
+    if seq(a, msid, "as_ptr".as_ptr()) || seq(a, msid, "as_mut_ptr".as_ptr()) {
+      let r = irb.em_extract_val(mut e, "{ ptr, i64 }".as_ptr(), rv, 0)
+      return r
+    }
+    if seq(a, msid, "get".as_ptr()) {
+      let elem_ty = ig(a.ty_elem, recv_ty)
+      let ie = ig(a.list_items, astart + 1)
+      let iv0 = emit_expr(mut e, a, ie)
+      let iv = emit_coerce(mut e, a, iv0, ig(a.ntype, ie), ast.ty_i64())
+      if !e.in_trusted_rt && (ig(a.nproved, nid) & ast.proof_bounds()) == 0 {
+        let slen = irb.em_extract_val(mut e, "{ ptr, i64 }".as_ptr(), rv, 1)
+        emit_bounds_trap_if_uge(mut e, iv, slen)
+      }
+      let dp = irb.em_extract_val(mut e, "{ ptr, i64 }".as_ptr(), rv, 0)
+      let gp = irb.em_gep_inbounds_ty(mut e, a, elem_ty, dp, iv)
+      return irb.emit_load_val(mut e, a, elem_ty, gp)
+    }
+  }
+  if seq(a, msid, "as_ptr".as_ptr()) || seq(a, msid, "as_const".as_ptr()) { return rv }
+  if seq(a, msid, "is_null".as_ptr()) {
+    let r = irb.fresh_tmp(mut e)
+    beq(mut e, r, "icmp eq ptr "); tv(mut e, rv); bs(mut e, ", null\n")
+    return r
+  }
+  if seq(a, msid, "addr".as_ptr()) {
+    let r = irb.fresh_tmp(mut e)
+    beq(mut e, r, "ptrtoint ptr "); tv(mut e, rv); bs(mut e, " to i64\n")
+    return r
+  }
+  let elem_ty = if ast.ty_is_ptr(a, recv_ty) { ig(a.ty_elem, recv_ty) } else { ast.ty_u8() }
+  let idx_e = ig(a.list_items, astart + 1)
+  let iv0 = emit_expr(mut e, a, idx_e)
+  let iv = emit_coerce(mut e, a, iv0, ig(a.ntype, idx_e), ast.ty_i64())
+  let gp = irb.em_gep_inbounds_ty(mut e, a, elem_ty, rv, iv)
+  if seq(a, msid, "offset".as_ptr()) { return gp }
+  if seq(a, msid, "read".as_ptr()) { return irb.emit_load_val(mut e, a, elem_ty, gp) }
+  let val_e = ig(a.list_items, astart + 3)
+  let vv0 = emit_expr(mut e, a, val_e)
+  let vv = emit_coerce(mut e, a, vv0, ig(a.ntype, val_e), elem_ty)
+  irb.emit_store_val(mut e, a, elem_ty, vv, gp)
+  return 0
+}
+fn emit_expr_call(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
+  let rid = ig(a.na, nid)
+  let astart = ig(a.nb, nid)
+  let alen = ig(a.nc, nid)
+  let ckind = ig(a.nd, nid)
+  if ckind == ast.ck_prefetch_vec() {
+    e.used_simd_ir = true
+    if alen >= 2 {
+      let ve = ig(a.list_items, astart + 1)
+      let ie = ig(a.list_items, astart + 3)
+      let vty = ig(a.ntype, ve)
+      let ety = if ast.ty_is_vec(a, vty) || ast.ty_is_slice(a, vty) { ig(a.ty_elem, vty) } else { ast.ty_i64() }
+      let vaddr = emit_lval_addr(mut e, a, ve)
+      let dp_a = irb.fresh_tmp(mut e)
+      beq(mut e, dp_a, "getelementptr inbounds ")
+      bty(mut e, a, vty)
+      bs(mut e, ", ptr "); tv(mut e, vaddr); bs(mut e, ", i32 0, i32 0\n")
+      let dp = irb.emit_load_val(mut e, a, ast.ty_str(), dp_a)
+      let iv0 = emit_expr(mut e, a, ie)
+      let iv = emit_coerce(mut e, a, iv0, ig(a.ntype, ie), ast.ty_i64())
+      let gp = irb.fresh_tmp(mut e)
+      beq(mut e, gp, "getelementptr inbounds ")
+      bty(mut e, a, ety)
+      bs(mut e, ", ptr "); tv(mut e, dp); bs(mut e, ", i64 "); tv(mut e, iv)
+      bs(mut e, "\n  call void @__zl_hw_prefetch(ptr "); tv(mut e, gp); bs(mut e, ")\n")
+    }
+    return 0
+  }
+  if ckind == ast.ck_ord_cmp() {
+    let e0 = ig(a.list_items, astart + 1)
+    let e1 = ig(a.list_items, astart + 3)
+    let ety = ig(a.ntype, e0)
+    let v0 = emit_expr(mut e, a, e0)
+    let v1 = emit_expr(mut e, a, e1)
+    if ety == ast.ty_str() {
+      let r = irb.fresh_tmp(mut e)
+      beq(mut e, r, "call i64 @zl_str_cmp(ptr "); tv(mut e, v0); bs(mut e, ", ptr "); tv(mut e, v1)
+      bs(mut e, ")\n")
+      return r
+    }
+    let gt = irb.fresh_tmp(mut e)
+    let lt = irb.fresh_tmp(mut e)
+    if ast.ty_is_float(ety) {
+      beq(mut e, gt, "fcmp ogt ")
+      bty(mut e, a, ety)
+      bs(mut e, " "); tv(mut e, v0); bs(mut e, ", "); tv(mut e, v1); bs(mut e, "\n  "); tv(mut e, lt)
+      bs(mut e, " = fcmp olt ")
+    } else {
+      bs(mut e, "  "); tv(mut e, gt)
+      bs(mut e, if ast.ty_is_unsigned(ety) { " = icmp ugt " } else { " = icmp sgt " })
+      bty(mut e, a, ety)
+      bs(mut e, " "); tv(mut e, v0); bs(mut e, ", "); tv(mut e, v1); bs(mut e, "\n  "); tv(mut e, lt)
+      bs(mut e, if ast.ty_is_unsigned(ety) { " = icmp ult " } else { " = icmp slt " })
+    }
+    bty(mut e, a, ety)
+    bs(mut e, " "); tv(mut e, v0); bs(mut e, ", "); tv(mut e, v1); bs(mut e, "\n")
+    let gz = irb.fresh_tmp(mut e)
+    let lz = irb.fresh_tmp(mut e)
+    let diff = irb.fresh_tmp(mut e)
+    beq(mut e, gz, "zext i1 "); tv(mut e, gt); bs(mut e, " to i64\n  "); tv(mut e, lz)
+    bs(mut e, " = zext i1 "); tv(mut e, lt); bs(mut e, " to i64\n  "); tv(mut e, diff)
+    bs(mut e, " = sub i64 "); tv(mut e, gz); bs(mut e, ", "); tv(mut e, lz); bs(mut e, "\n")
+    return diff
+  }
+  if ckind == ast.ck_gpu_local_r() || ckind == ast.ck_gpu_local_c() {
+    let z = irb.fresh_tmp(mut e)
+    beq(mut e, z, "add i64 0, 0\n")
+    return z
+  }
+  if ckind == ast.ck_gpu_barrier() { return 0 }
+  let pstart = if ckind == ast.ck_extern() { ig(a.ex_pstart, rid) } else { ig(a.fn_pstart, rid) }
+  let ret_ty = if ckind == ast.ck_extern() { ig(a.ex_ret, rid) } else { ig(a.fn_ret, rid) }
+  if ckind == ast.ck_extern() {
+    let cs = ig(a.ex_csym, rid)
+    if irb.is_hw_csym(a, cs) { e.used_simd_ir = true }
+    if seq(a, cs, "__zl_jit_call_main".as_ptr())
+      || seq(a, cs, "__zl_jit_call_i64".as_ptr())
+      || (tok.str_len(a.pool, cs) >= 11
+        && ((tok.str_ptr(a.pool, cs).read(0) as i64) & 255) == 95
+        && ((tok.str_ptr(a.pool, cs).read(1) as i64) & 255) == 95
+        && ((tok.str_ptr(a.pool, cs).read(2) as i64) & 255) == 122
+        && ((tok.str_ptr(a.pool, cs).read(3) as i64) & 255) == 108
+        && ((tok.str_ptr(a.pool, cs).read(4) as i64) & 255) == 95
+        && ((tok.str_ptr(a.pool, cs).read(5) as i64) & 255) == 116
+        && ((tok.str_ptr(a.pool, cs).read(6) as i64) & 255) == 114
+        && ((tok.str_ptr(a.pool, cs).read(7) as i64) & 255) == 97
+        && ((tok.str_ptr(a.pool, cs).read(8) as i64) & 255) == 109
+        && ((tok.str_ptr(a.pool, cs).read(9) as i64) & 255) == 112
+        && ((tok.str_ptr(a.pool, cs).read(10) as i64) & 255) == 95) {
+      e.used_jit_tramp = true
+    }
+    if e.track_refs { irb.em_ibuf_push_unique(mut e.ref_exs, rid) }
+  } else if ckind == ast.ck_fn() && e.track_refs {
+    irb.em_ibuf_push_unique(mut e.ref_fns, rid)
+  }
+  var arg_vals = rt.ibuf_new(8)
+  var drop_slots = rt.ibuf_new(4)
+  var drop_tys = rt.ibuf_new(4)
+  var i: i64 = 0
+  while i < alen {
+    let arg_e = ig(a.list_items, astart + i * 2 + 1)
+    let p_ty = ig(a.param_items, pstart + i * 3 + 1)
+    let p_mut = ig(a.param_items, pstart + i * 3 + 2)
+    if p_mut != 0 && ckind == ast.ck_fn() {
+      let addr = emit_lval_addr(mut e, a, arg_e)
+      rt.ibuf_push(mut arg_vals, addr)
+    } else if ckind == ast.ck_fn() && irb.ty_pass_by_const_ptr(a, p_ty) {
+      let rsid = lval_root_var_sid(a, arg_e)
+      if rsid > 0 && !call_mut_aliases_var(a, astart, pstart, alen, rsid, p_ty) {
+        let addr = emit_lval_addr(mut e, a, arg_e)
+        rt.ibuf_push(mut arg_vals, addr)
+      } else {
+        let v0 = emit_expr(mut e, a, arg_e)
+        let tmp = irb.emit_alloca(mut e, a, p_ty)
+        irb.emit_store_val(mut e, a, p_ty, v0, tmp)
+        rt.ibuf_push(mut arg_vals, tmp)
+      }
+    } else {
+      let v0 = emit_expr(mut e, a, arg_e)
+      let v = emit_coerce(mut e, a, v0, ig(a.ntype, arg_e), p_ty)
+      if ckind == ast.ck_fn() && p_mut == 0 && irb.ty_needs_drop(a, p_ty) && ilm.expr_is_owned_rvalue(a, arg_e) && ilm.can_drop_call_rvalue_arg(a, rid, pstart, i, ret_ty) {
+        let dslot = irb.emit_alloca(mut e, a, p_ty)
+        irb.emit_store_val(mut e, a, p_ty, v, dslot)
+        rt.ibuf_push(mut drop_slots, dslot)
+        rt.ibuf_push(mut drop_tys, p_ty)
+      }
+      rt.ibuf_push(mut arg_vals, v)
+    }
+    i = i + 1
+  }
+  var r: i64 = 0
+  bs(mut e, "  ")
+  if ret_ty != ast.ty_void() {
+    r = irb.fresh_tmp(mut e)
+    tv(mut e, r); bs(mut e, " = ")
+  }
+  bs(mut e, "call ")
+  let is_objc_msgsend = ckind == ast.ck_extern()
+    && seq(a, ig(a.ex_csym, rid), "objc_msgSend".as_ptr())
+  if is_objc_msgsend {
+    if ret_ty == ast.ty_bool() { bs(mut e, "zeroext i1") }
+    else if ret_ty == ast.ty_u8() { bs(mut e, "zeroext i8") }
+    else { bty(mut e, a, ret_ty) }
+    bs(mut e, " (")
+    var pj: i64 = 0
+    while pj < alen {
+      if pj > 0 { bs(mut e, ", ") }
+      let p_ty = ig(a.param_items, pstart + pj * 3 + 1)
+      bty(mut e, a, p_ty)
+      pj = pj + 1
+    }
+    bs(mut e, ") @objc_msgSend")
+  } else if ckind == ast.ck_extern() {
+    if ret_ty == ast.ty_bool() { bs(mut e, "zeroext i1") }
+    else if ret_ty == ast.ty_u8() { bs(mut e, "zeroext i8") }
+    else { bty(mut e, a, ret_ty) }
+    bs(mut e, " @")
+    tok.buf_push_sid(mut e.body, a.pool, ig(a.ex_csym, rid))
+  } else {
+    bty(mut e, a, ret_ty)
+    bs(mut e, " @zl_")
+    tok.buf_push_sid(mut e.body, a.pool, ig(a.fn_name, rid))
+  }
+  bs(mut e, "(")
+  var j: i64 = 0
+  while j < alen {
+    if j > 0 { bs(mut e, ", ") }
+    let p_ty = ig(a.param_items, pstart + j * 3 + 1)
+    let p_mut = ig(a.param_items, pstart + j * 3 + 2)
+    if ckind == ast.ck_fn() && param_is_ptr_abi(a, p_ty, p_mut) {
+      bs(mut e, "ptr ")
+    } else if ckind == ast.ck_extern() && !is_objc_msgsend && p_ty == ast.ty_bool() {
+      bs(mut e, "i1 zeroext ")
+    } else if ckind == ast.ck_extern() && !is_objc_msgsend && p_ty == ast.ty_u8() {
+      bs(mut e, "i8 zeroext ")
+    } else {
+      bty(mut e, a, p_ty)
+      bs(mut e, " ")
+    }
+    tv(mut e, ig(arg_vals, j))
+    j = j + 1
+  }
+  bs(mut e, ")\n")
+  var di: i64 = 0
+  while di < drop_slots.len {
+    emit_drop_slot(mut e, a, ig(drop_tys, di), ig(drop_slots, di))
+    di = di + 1
+  }
+  rt.ibuf_free(mut drop_slots); rt.ibuf_free(mut drop_tys)
+  rt.ibuf_free(mut arg_vals)
+  return r
 }
 fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
   if nid < 0 || e.terminated { return 0 }
-  let k = rt.ibuf_get(a.nk, nid)
-  let ty = rt.ibuf_get(a.ntype, nid)
+  let k = ig(a.nk, nid)
+  let ty = ig(a.ntype, nid)
   if k == ast.nk_int() {
     let r = irb.fresh_tmp(mut e)
-    let val = rt.ibuf_get(a.na, nid)
+    let val = ig(a.na, nid)
     beq(mut e, r, "add i64 ")
     rt.buf_push_i64_dec(mut e.body, val)
     bs(mut e, ", 0\n")
@@ -280,7 +851,7 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
   }
   if k == ast.nk_float() {
     let r = irb.fresh_tmp(mut e)
-    let fsid = rt.ibuf_get(a.na, nid)
+    let fsid = ig(a.na, nid)
     beq(mut e, r, "fadd double ")
     tok.buf_push_sid(mut e.body, a.pool, fsid)
     bs(mut e, ", 0.0\n")
@@ -288,7 +859,7 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
   }
   if k == ast.nk_bool() {
     let r = irb.fresh_tmp(mut e)
-    let b = rt.ibuf_get(a.na, nid)
+    let b = ig(a.na, nid)
     bs(mut e, "  "); tv(mut e, r)
     if b != 0 {
       bs(mut e, " = or i1 true, false\n")
@@ -296,7 +867,7 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
     return r
   }
   if k == ast.nk_str() {
-    let ssid = rt.ibuf_get(a.na, nid)
+    let ssid = ig(a.na, nid)
     let sidx = irb.intern_str_lit(mut e, a, ssid)
     let r = irb.fresh_tmp(mut e)
     beq(mut e, r, "getelementptr inbounds { i64, i64, [")
@@ -307,53 +878,53 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
     return r
   }
   if k == ast.nk_var() {
-    let rkind = rt.ibuf_get(a.nb, nid)
-    if rkind == 2 { return emit_const_val(mut e, a, rt.ibuf_get(a.nc, nid)) }
-    let name = rt.ibuf_get(a.na, nid)
+    let rkind = ig(a.nb, nid)
+    if rkind == 2 { return emit_const_val(mut e, a, ig(a.nc, nid)) }
+    let name = ig(a.na, nid)
     let li = irb.em_find_local(e, name)
     if li >= 0 {
-      let slot = rt.ibuf_get(e.loc_slot, li)
-      let lty = rt.ibuf_get(e.loc_ty, li)
+      let slot = ig(e.loc_slot, li)
+      let lty = ig(e.loc_ty, li)
       return irb.emit_load_val(mut e, a, lty, slot)
     }
     return 0
   }
   if k == ast.nk_unary() {
-    let op = rt.ibuf_get(a.na, nid)
-    let sub = rt.ibuf_get(a.nb, nid)
-    let sub_ty = rt.ibuf_get(a.ntype, sub)
+    let op = ig(a.na, nid)
+    let sub = ig(a.nb, nid)
+    let sub_ty = ig(a.ntype, sub)
     let v = emit_expr(mut e, a, sub)
     let r = irb.fresh_tmp(mut e)
     bs(mut e, "  "); tv(mut e, r)
     if op == ast.uop_neg() {
       if ast.ty_is_float(sub_ty) {
         bs(mut e, " = fneg ")
-        irb.push_ty(mut e.body, a, sub_ty)
+        bty(mut e, a, sub_ty)
         bs(mut e, " "); tv(mut e, v); bs(mut e, "\n")
       } else {
         bs(mut e, " = sub ")
-        irb.push_ty(mut e.body, a, sub_ty)
+        bty(mut e, a, sub_ty)
         bs(mut e, " 0, "); tv(mut e, v); bs(mut e, "\n")
       }
     } else if op == ast.uop_not() {
       bs(mut e, " = xor i1 "); tv(mut e, v); bs(mut e, ", true\n")
     } else {
       bs(mut e, " = xor ")
-      irb.push_ty(mut e.body, a, sub_ty)
+      bty(mut e, a, sub_ty)
       bs(mut e, " "); tv(mut e, v); bs(mut e, ", -1\n")
     }
     return r
   }
   if k == ast.nk_binary() {
-    let op = rt.ibuf_get(a.na, nid)
-    let lhs = rt.ibuf_get(a.nb, nid)
-    let rhs = rt.ibuf_get(a.nc, nid)
+    let op = ig(a.na, nid)
+    let lhs = ig(a.nb, nid)
+    let rhs = ig(a.nc, nid)
     if op == ast.bop_and() || op == ast.bop_or() {
       if ilm.expr_is_pure_trapfree_scalar(a, rhs, 0) {
         let lv = emit_expr(mut e, a, lhs)
-        let lv1 = emit_coerce(mut e, a, lv, rt.ibuf_get(a.ntype, lhs), ast.ty_bool())
+        let lv1 = emit_coerce(mut e, a, lv, ig(a.ntype, lhs), ast.ty_bool())
         let rv = emit_expr(mut e, a, rhs)
-        let rv1 = emit_coerce(mut e, a, rv, rt.ibuf_get(a.ntype, rhs), ast.ty_bool())
+        let rv1 = emit_coerce(mut e, a, rv, ig(a.ntype, rhs), ast.ty_bool())
         let r = irb.fresh_tmp(mut e)
         bs(mut e, "  "); tv(mut e, r); bs(mut e, if op == ast.bop_and() { " = and i1 " } else { " = or i1 " })
         tv(mut e, lv1); bs(mut e, ", "); tv(mut e, rv1); bs(mut e, "\n")
@@ -361,7 +932,7 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
       }
       let slot = irb.emit_alloca(mut e, a, ast.ty_bool())
       let lv = emit_expr(mut e, a, lhs)
-      let lv1 = emit_coerce(mut e, a, lv, rt.ibuf_get(a.ntype, lhs), ast.ty_bool())
+      let lv1 = emit_coerce(mut e, a, lv, ig(a.ntype, lhs), ast.ty_bool())
       let rhs_bb = irb.fresh_bb(mut e)
       let sc_bb = irb.fresh_bb(mut e)
       let end_bb = irb.fresh_bb(mut e)
@@ -378,13 +949,13 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
       bs(mut e, "\n")
       irb.emit_bb(mut e, rhs_bb)
       let rv = emit_expr(mut e, a, rhs)
-      let rv1 = emit_coerce(mut e, a, rv, rt.ibuf_get(a.ntype, rhs), ast.ty_bool())
+      let rv1 = emit_coerce(mut e, a, rv, ig(a.ntype, rhs), ast.ty_bool())
       if !e.terminated { irb.emit_store_val(mut e, a, ast.ty_bool(), rv1, slot); irb.em_br(mut e, end_bb) }
       irb.emit_bb(mut e, end_bb)
       return irb.emit_load_val(mut e, a, ast.ty_bool(), slot)
     }
-    let lt = rt.ibuf_get(a.ntype, lhs)
-    let rt_ = rt.ibuf_get(a.ntype, rhs)
+    let lt = ig(a.ntype, lhs)
+    let rt_ = ig(a.ntype, rhs)
     let lv0 = emit_expr(mut e, a, lhs)
     let rv0 = emit_expr(mut e, a, rhs)
     if (lt == ast.ty_str() || ast.ty_is_ptr(a, lt)) && (rt_ == ast.ty_str() || ast.ty_is_ptr(a, rt_)) && op == ast.bop_add() {
@@ -404,14 +975,14 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
         return ne
       }
     }
-    let nd_ty = rt.ibuf_get(a.nd, nid)
+    let nd_ty = ig(a.nd, nid)
     let is_shift = op == ast.bop_shl() || op == ast.bop_shr()
     let op_ty = if is_shift { lt } else if nd_ty > 0 { nd_ty } else { lt }
     let lv = emit_coerce(mut e, a, lv0, lt, op_ty)
     let rv = emit_coerce(mut e, a, rv0, rt_, op_ty)
     let is_flt = ast.ty_is_float(op_ty)
     let is_uns = ast.ty_is_unsigned(op_ty)
-    let pmask = rt.ibuf_get(a.nproved, nid)
+    let pmask = ig(a.nproved, nid)
     let is_proved_nonneg = (pmask & ast.proof_nonneg()) != 0
     let is_proved_u31 = (pmask & ast.proof_u31()) != 0
     let is_proved_i32 = (pmask & ast.proof_i32()) != 0
@@ -458,35 +1029,35 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
     else if op == ast.bop_le() { bs(mut e, if is_flt { "fcmp ole " } else if is_uns { "icmp ule " } else { "icmp sle " }) }
     else if op == ast.bop_gt() { bs(mut e, if is_flt { "fcmp ogt " } else if is_uns { "icmp ugt " } else { "icmp sgt " }) }
     else if op == ast.bop_ge() { bs(mut e, if is_flt { "fcmp oge " } else if is_uns { "icmp uge " } else { "icmp sge " }) }
-    irb.push_ty(mut e.body, a, op_ty)
+    bty(mut e, a, op_ty)
     bs(mut e, " "); tv(mut e, lv); bs(mut e, ", "); tv(mut e, rv); bs(mut e, "\n")
     return r
   }
   if k == ast.nk_cast() {
-    let sub = rt.ibuf_get(a.na, nid)
-    let target = rt.ibuf_get(a.nb, nid)
+    let sub = ig(a.na, nid)
+    let target = ig(a.nb, nid)
     let v = emit_expr(mut e, a, sub)
-    return emit_coerce(mut e, a, v, rt.ibuf_get(a.ntype, sub), target)
+    return emit_coerce(mut e, a, v, ig(a.ntype, sub), target)
   }
   if k == ast.nk_field() { let addr = emit_lval_addr(mut e, a, nid); return irb.emit_load_val(mut e, a, ty, addr) }
   if k == ast.nk_struct_lit() {
-    let st_id = rt.ibuf_get(a.nd, nid)
-    let fstart = rt.ibuf_get(a.nb, nid)
-    let flen = rt.ibuf_get(a.nc, nid)
+    let st_id = ig(a.nd, nid)
+    let fstart = ig(a.nb, nid)
+    let flen = ig(a.nc, nid)
     let slot = irb.emit_alloca(mut e, a, ty)
     bs(mut e, "  store ")
-    irb.push_ty(mut e.body, a, ty)
+    bty(mut e, a, ty)
     bs(mut e, " zeroinitializer, ptr "); tv(mut e, slot); bs(mut e, "\n")
     var i: i64 = 0
     while i < flen {
-      let fname = rt.ibuf_get(a.list_items, fstart + i * 2)
-      let fval_e = rt.ibuf_get(a.list_items, fstart + i * 2 + 1)
+      let fname = ig(a.list_items, fstart + i * 2)
+      let fval_e = ig(a.list_items, fstart + i * 2 + 1)
       let fidx = ast.ast_find_struct_field(a, st_id, fname)
       if fidx >= 0 {
         let fty = ast.ast_struct_field_ty(a, st_id, fidx)
         let fv0 = emit_expr(mut e, a, fval_e)
         maybe_move_zero_var(mut e, a, fval_e)
-        let fv = emit_coerce(mut e, a, fv0, rt.ibuf_get(a.ntype, fval_e), fty)
+        let fv = emit_coerce(mut e, a, fv0, ig(a.ntype, fval_e), fty)
         let gp = irb.em_fld_ptr_ty(mut e, a, ty, slot, fidx)
         irb.emit_store_val(mut e, a, fty, fv, gp)
       }
@@ -495,10 +1066,10 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
     return irb.emit_load_val(mut e, a, ty, slot)
   }
   if k == ast.nk_ptr_static() {
-    let ptr_ty = rt.ibuf_get(a.na, nid)
-    let op = rt.ibuf_get(a.nb, nid)
-    let arg = rt.ibuf_get(a.nc, nid)
-    let elem_ty = rt.ibuf_get(a.ty_elem, ptr_ty)
+    let ptr_ty = ig(a.na, nid)
+    let op = ig(a.nb, nid)
+    let arg = ig(a.nc, nid)
+    let elem_ty = ig(a.ty_elem, ptr_ty)
     if op == ast.pso_null() {
       let r = irb.fresh_tmp(mut e)
       beq(mut e, r, "getelementptr i8, ptr null, i64 0\n")
@@ -506,7 +1077,7 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
     }
     if op == ast.pso_from_addr() {
       let v = emit_expr(mut e, a, arg)
-      return emit_coerce(mut e, a, v, rt.ibuf_get(a.ntype, arg), ptr_ty)
+      return emit_coerce(mut e, a, v, ig(a.ntype, arg), ptr_ty)
     }
     if op == ast.pso_cast() { return emit_expr(mut e, a, arg) }
     if op == ast.pso_size() {
@@ -523,7 +1094,7 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
     }
     if op == ast.pso_vec_with_cap() || op == ast.pso_vec_zeroed() {
       let n0 = if arg >= 0 { emit_expr(mut e, a, arg) } else { 0 }
-      let nv = if arg >= 0 { emit_coerce(mut e, a, n0, rt.ibuf_get(a.ntype, arg), ast.ty_i64()) } else { 0 }
+      let nv = if arg >= 0 { emit_coerce(mut e, a, n0, ig(a.ntype, arg), ast.ty_i64()) } else { 0 }
       let esz = ast.ty_byte_size(a, elem_ty)
       let slot = irb.emit_alloca(mut e, a, ptr_ty)
       if op == ast.pso_vec_zeroed() {
@@ -537,7 +1108,7 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
     if op == ast.pso_map_new() || op == ast.pso_map_with_cap() {
       let cap_t = if arg >= 0 {
         let c0 = emit_expr(mut e, a, arg)
-        emit_coerce(mut e, a, c0, rt.ibuf_get(a.ntype, arg), ast.ty_i64())
+        emit_coerce(mut e, a, c0, ig(a.ntype, arg), ast.ty_i64())
       } else {
         let z = irb.fresh_tmp(mut e)
         beq(mut e, z, "add i64 16, 0\n")
@@ -545,7 +1116,7 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
       }
       let r = irb.fresh_tmp(mut e)
       bs(mut e, "  "); tv(mut e, r)
-      if rt.ibuf_get(a.ty_elem, ptr_ty) == ast.ty_str() {
+      if ig(a.ty_elem, ptr_ty) == ast.ty_str() {
         bs(mut e, " = call ptr @zl___zl_smap_new()\n")
         let _ = cap_t
       } else {
@@ -559,574 +1130,12 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
     bs(mut e, ", 0\n")
     return r
   }
-  if k == ast.nk_method_call() {
-    let recv = rt.ibuf_get(a.na, nid)
-    let msid = rt.ibuf_get(a.nb, nid)
-    let astart = rt.ibuf_get(a.nc, nid)
-    let alen = rt.ibuf_get(a.nd, nid)
-    let recv_ty = rt.ibuf_get(a.ntype, recv)
-    if ast.ty_is_vec(a, recv_ty) {
-      let elem_ty = rt.ibuf_get(a.ty_elem, recv_ty)
-      let esz = ast.ty_byte_size(a, elem_ty)
-      let vaddr = emit_lval_addr(mut e, a, recv)
-      if tok.str_eq_cstr(a.pool, msid, "len".as_ptr()) {
-        let lp = b_vfp(mut e, vaddr, 1)
-        return irb.emit_load_val(mut e, a, ast.ty_i64(), lp)
-      }
-      if tok.str_eq_cstr(a.pool, msid, "cap".as_ptr()) {
-        let cp = b_vfp(mut e, vaddr, 2)
-        return irb.emit_load_val(mut e, a, ast.ty_i64(), cp)
-      }
-      if tok.str_eq_cstr(a.pool, msid, "is_empty".as_ptr()) {
-        let lp = b_vfp(mut e, vaddr, 1)
-        let lv = irb.emit_load_val(mut e, a, ast.ty_i64(), lp)
-        let r = irb.em_icmp_imm(mut e, "eq".as_ptr(), "i64".as_ptr(), lv, 0)
-        return r
-      }
-      if tok.str_eq_cstr(a.pool, msid, "clear".as_ptr()) {
-        let lp = irb.fresh_tmp(mut e)
-        beq(mut e, lp, "getelementptr inbounds { ptr, i64, i64 }, ptr "); tv(mut e, vaddr)
-        bs(mut e, ", i32 0, i32 1\n  store i64 0, ptr "); tv(mut e, lp); bs(mut e, "\n")
-        return 0
-      }
-      if tok.str_eq_cstr(a.pool, msid, "set_len".as_ptr()) {
-        let arg0 = rt.ibuf_get(a.list_items, astart + 1)
-        let nv0 = emit_expr(mut e, a, arg0)
-        let nv = emit_coerce(mut e, a, nv0, rt.ibuf_get(a.ntype, arg0), ast.ty_i64())
-        let cp = b_vfp(mut e, vaddr, 2)
-        let cap_v = irb.emit_load_val(mut e, a, ast.ty_i64(), cp)
-        let pos = irb.em_icmp_imm(mut e, "sgt".as_ptr(), "i64".as_ptr(), nv, 0)
-        let c0 = irb.fresh_tmp(mut e)
-        beq(mut e, c0, "select i1 "); tv(mut e, pos); bs(mut e, ", i64 "); tv(mut e, nv); bs(mut e, ", i64 0\n")
-        let le = irb.em_bin_c(mut e, "icmp sle".as_ptr(), "i64".as_ptr(), c0, cap_v)
-        let c1 = irb.fresh_tmp(mut e)
-        beq(mut e, c1, "select i1 "); tv(mut e, le); bs(mut e, ", i64 "); tv(mut e, c0); bs(mut e, ", i64 ")
-        tv(mut e, cap_v); bs(mut e, "\n")
-        let lp = irb.fresh_tmp(mut e)
-        beq(mut e, lp, "getelementptr inbounds { ptr, i64, i64 }, ptr "); tv(mut e, vaddr)
-        bs(mut e, ", i32 0, i32 1\n  store i64 "); tv(mut e, c1); bs(mut e, ", ptr "); tv(mut e, lp)
-        bs(mut e, "\n")
-        return 0
-      }
-      if tok.str_eq_cstr(a.pool, msid, "reserve".as_ptr()) {
-        let arg0 = rt.ibuf_get(a.list_items, astart + 1)
-        let ev0 = emit_expr(mut e, a, arg0)
-        let ev = emit_coerce(mut e, a, ev0, rt.ibuf_get(a.ntype, arg0), ast.ty_i64())
-        let dp_a = b_vfp(mut e, vaddr, 0)
-        let lp_a = b_vfp(mut e, vaddr, 1)
-        let cp_a = b_vfp(mut e, vaddr, 2)
-        let lv = irb.emit_load_val(mut e, a, ast.ty_i64(), lp_a)
-        let cv = irb.emit_load_val(mut e, a, ast.ty_i64(), cp_a)
-        let pos = irb.em_icmp_imm(mut e, "sgt".as_ptr(), "i64".as_ptr(), ev, 0)
-        let add_v = irb.fresh_tmp(mut e)
-        beq(mut e, add_v, "select i1 "); tv(mut e, pos); bs(mut e, ", i64 "); tv(mut e, ev)
-        bs(mut e, ", i64 0\n")
-        let need_cap = irb.em_bin_c(mut e, "add".as_ptr(), "i64".as_ptr(), lv, add_v)
-        let need = irb.em_bin_c(mut e, "icmp ugt".as_ptr(), "i64".as_ptr(), need_cap, cv)
-        let grow_bb = irb.fresh_bb(mut e)
-        let done_bb = irb.fresh_bb(mut e)
-        irb.em_br_cond(mut e, need, grow_bb, done_bb)
-        irb.emit_bb(mut e, grow_bb)
-        let old_dp = irb.emit_load_val(mut e, a, ast.ty_str(), dp_a)
-        let is_small = irb.em_icmp_imm(mut e, "slt".as_ptr(), "i64".as_ptr(), cv, 8)
-        let dbl0 = irb.em_bin_imm(mut e, "mul".as_ptr(), "i64".as_ptr(), cv, 2)
-        let dbl = irb.fresh_tmp(mut e)
-        beq(mut e, dbl, "select i1 "); tv(mut e, is_small); bs(mut e, ", i64 8, i64 "); tv(mut e, dbl0)
-        bs(mut e, "\n")
-        let use_need = irb.em_bin_c(mut e, "icmp ugt".as_ptr(), "i64".as_ptr(), need_cap, dbl)
-        let ncap = irb.fresh_tmp(mut e)
-        beq(mut e, ncap, "select i1 "); tv(mut e, use_need); bs(mut e, ", i64 "); tv(mut e, need_cap)
-        bs(mut e, ", i64 "); tv(mut e, dbl); bs(mut e, "\n")
-        let old_b = irb.fresh_tmp(mut e)
-        beq(mut e, old_b, "mul i64 "); tv(mut e, cv); bs(mut e, ", ")
-        rt.buf_push_i64_dec(mut e.body, esz)
-        bs(mut e, "\n")
-        let new_b = irb.fresh_tmp(mut e)
-        beq(mut e, new_b, "mul i64 "); tv(mut e, ncap); bs(mut e, ", ")
-        rt.buf_push_i64_dec(mut e.body, esz)
-        bs(mut e, "\n")
-        let ndp = irb.fresh_tmp(mut e)
-        beq(mut e, ndp, "call ptr @zl___zl_vec_grow(ptr "); tv(mut e, old_dp); bs(mut e, ", i64 ")
-        tv(mut e, old_b); bs(mut e, ", i64 "); tv(mut e, new_b); bs(mut e, ")\n  store ptr "); tv(mut e, ndp)
-        bs(mut e, ", ptr "); tv(mut e, dp_a); bs(mut e, "\n  store i64 "); tv(mut e, ncap); bs(mut e, ", ptr ")
-        tv(mut e, cp_a); bs(mut e, "\n  br label %")
-        irb.push_bb_label(mut e.body, done_bb)
-        bs(mut e, "\n")
-        irb.emit_bb(mut e, done_bb)
-        return 0
-      }
-      if tok.str_eq_cstr(a.pool, msid, "as_ptr".as_ptr()) || tok.str_eq_cstr(a.pool, msid, "as_mut_ptr".as_ptr()) {
-        let dp = b_vfp(mut e, vaddr, 0)
-        return irb.emit_load_val(mut e, a, ast.ty_str(), dp)
-      }
-      if tok.str_eq_cstr(a.pool, msid, "as_slice".as_ptr()) {
-        let dp_a = b_vfp(mut e, vaddr, 0)
-        let dp = irb.emit_load_val(mut e, a, ast.ty_str(), dp_a)
-        let lp_a = b_vfp(mut e, vaddr, 1)
-        let lv = irb.emit_load_val(mut e, a, ast.ty_i64(), lp_a)
-        let s0 = irb.fresh_tmp(mut e)
-        beq(mut e, s0, "insertvalue { ptr, i64 } zeroinitializer, ptr "); tv(mut e, dp); bs(mut e, ", 0\n")
-        let s1 = irb.em_insert_val(mut e, "{ ptr, i64 }".as_ptr(), s0, "i64".as_ptr(), lv, 1)
-        return s1
-      }
-      if tok.str_eq_cstr(a.pool, msid, "get".as_ptr()) {
-        let ie = rt.ibuf_get(a.list_items, astart + 1)
-        let iv0 = emit_expr(mut e, a, ie)
-        let iv = emit_coerce(mut e, a, iv0, rt.ibuf_get(a.ntype, ie), ast.ty_i64())
-        if !e.in_trusted_rt && (rt.ibuf_get(a.nproved, nid) & ast.proof_bounds()) == 0 {
-          let lp = b_vfp(mut e, vaddr, 1)
-          let vlen = irb.emit_load_val(mut e, a, ast.ty_i64(), lp)
-          emit_bounds_trap_if_uge(mut e, iv, vlen)
-        }
-        let dp_a = b_vfp(mut e, vaddr, 0)
-        let dp = irb.emit_load_val(mut e, a, ast.ty_str(), dp_a)
-        let gp = irb.em_gep_inbounds_ty(mut e, a, elem_ty, dp, iv)
-        return irb.emit_load_val(mut e, a, elem_ty, gp)
-      }
-      if tok.str_eq_cstr(a.pool, msid, "set".as_ptr()) {
-        let ie = rt.ibuf_get(a.list_items, astart + 1)
-        let iv0 = emit_expr(mut e, a, ie)
-        let iv = emit_coerce(mut e, a, iv0, rt.ibuf_get(a.ntype, ie), ast.ty_i64())
-        let ve = rt.ibuf_get(a.list_items, astart + 3)
-        let vv0 = emit_expr(mut e, a, ve)
-        let vv = emit_coerce(mut e, a, vv0, rt.ibuf_get(a.ntype, ve), elem_ty)
-        if !e.in_trusted_rt && (rt.ibuf_get(a.nproved, nid) & ast.proof_bounds()) == 0 {
-          let lp = b_vfp(mut e, vaddr, 1)
-          let vlen = irb.emit_load_val(mut e, a, ast.ty_i64(), lp)
-          emit_bounds_trap_if_uge(mut e, iv, vlen)
-        }
-        let dp_a = b_vfp(mut e, vaddr, 0)
-        let dp = irb.emit_load_val(mut e, a, ast.ty_str(), dp_a)
-        let gp = irb.em_gep_inbounds_ty(mut e, a, elem_ty, dp, iv)
-        irb.emit_store_val(mut e, a, elem_ty, vv, gp)
-        return 0
-      }
-      if tok.str_eq_cstr(a.pool, msid, "push".as_ptr()) {
-        let ve = rt.ibuf_get(a.list_items, astart + 1)
-        let vv0 = emit_expr(mut e, a, ve)
-        let vv = emit_coerce(mut e, a, vv0, rt.ibuf_get(a.ntype, ve), elem_ty)
-        let dp_a = b_vfp(mut e, vaddr, 0)
-        let lp_a = b_vfp(mut e, vaddr, 1)
-        let cp_a = b_vfp(mut e, vaddr, 2)
-        let lv = irb.emit_load_val(mut e, a, ast.ty_i64(), lp_a)
-        let cv = irb.emit_load_val(mut e, a, ast.ty_i64(), cp_a)
-        let need = irb.em_bin_c(mut e, "icmp eq".as_ptr(), "i64".as_ptr(), lv, cv)
-        let grow_bb = irb.fresh_bb(mut e)
-        let push_bb = irb.fresh_bb(mut e)
-        irb.em_br_cond(mut e, need, grow_bb, push_bb)
-        irb.emit_bb(mut e, grow_bb)
-        let old_dp = irb.emit_load_val(mut e, a, ast.ty_str(), dp_a)
-        let is_small = irb.em_icmp_imm(mut e, "slt".as_ptr(), "i64".as_ptr(), cv, 8)
-        let dbl = irb.em_bin_imm(mut e, "mul".as_ptr(), "i64".as_ptr(), cv, 2)
-        let ncap = irb.fresh_tmp(mut e)
-        beq(mut e, ncap, "select i1 "); tv(mut e, is_small); bs(mut e, ", i64 8, i64 "); tv(mut e, dbl)
-        bs(mut e, "\n")
-        let old_b = irb.fresh_tmp(mut e)
-        beq(mut e, old_b, "mul i64 "); tv(mut e, cv); bs(mut e, ", ")
-        rt.buf_push_i64_dec(mut e.body, esz)
-        bs(mut e, "\n")
-        let new_b = irb.fresh_tmp(mut e)
-        beq(mut e, new_b, "mul i64 "); tv(mut e, ncap); bs(mut e, ", ")
-        rt.buf_push_i64_dec(mut e.body, esz)
-        bs(mut e, "\n")
-        let ndp = irb.fresh_tmp(mut e)
-        beq(mut e, ndp, "call ptr @zl___zl_vec_grow(ptr "); tv(mut e, old_dp); bs(mut e, ", i64 ")
-        tv(mut e, old_b); bs(mut e, ", i64 "); tv(mut e, new_b); bs(mut e, ")\n  store ptr "); tv(mut e, ndp)
-        bs(mut e, ", ptr "); tv(mut e, dp_a); bs(mut e, "\n  store i64 "); tv(mut e, ncap); bs(mut e, ", ptr ")
-        tv(mut e, cp_a); bs(mut e, "\n  br label %")
-        irb.push_bb_label(mut e.body, push_bb)
-        bs(mut e, "\n")
-        irb.emit_bb(mut e, push_bb)
-        let dp2 = irb.emit_load_val(mut e, a, ast.ty_str(), dp_a)
-        let gp = irb.em_gep_inbounds_ty(mut e, a, elem_ty, dp2, lv)
-        irb.emit_store_val(mut e, a, elem_ty, vv, gp)
-        let nlen = irb.fresh_tmp(mut e)
-        beq(mut e, nlen, "add i64 "); tv(mut e, lv); bs(mut e, ", 1\n  store i64 "); tv(mut e, nlen)
-        bs(mut e, ", ptr "); tv(mut e, lp_a); bs(mut e, "\n")
-        return 0
-      }
-      if tok.str_eq_cstr(a.pool, msid, "pop".as_ptr()) {
-        let dp_a = b_vfp(mut e, vaddr, 0)
-        let lp_a = b_vfp(mut e, vaddr, 1)
-        let lv = irb.emit_load_val(mut e, a, ast.ty_i64(), lp_a)
-        let nlen = irb.fresh_tmp(mut e)
-        beq(mut e, nlen, "sub i64 "); tv(mut e, lv); bs(mut e, ", 1\n  store i64 "); tv(mut e, nlen)
-        bs(mut e, ", ptr "); tv(mut e, lp_a); bs(mut e, "\n")
-        let dp = irb.emit_load_val(mut e, a, ast.ty_str(), dp_a)
-        let gp = irb.em_gep_inbounds_ty(mut e, a, elem_ty, dp, nlen)
-        return irb.emit_load_val(mut e, a, elem_ty, gp)
-      }
-      if tok.str_eq_cstr(a.pool, msid, "drop".as_ptr()) { emit_drop_slot(mut e, a, recv_ty, vaddr); return 0 }
-      return 0
-    }
-    if ast.ty_is_map(a, recv_ty) {
-      let mv = emit_expr(mut e, a, recv)
-      let is_str_k = rt.ibuf_get(a.ty_elem, recv_ty) == ast.ty_str()
-      let vt = rt.ibuf_get(a.ty_aux, recv_ty)
-      if tok.str_eq_cstr(a.pool, msid, "len".as_ptr()) {
-        let r = irb.fresh_tmp(mut e)
-        beq(mut e, r, "call i64 @zl___zl_map_len(ptr "); tv(mut e, mv); bs(mut e, ")\n")
-        return r
-      }
-      if tok.str_eq_cstr(a.pool, msid, "is_empty".as_ptr()) {
-        let ln = irb.fresh_tmp(mut e)
-        beq(mut e, ln, "call i64 @zl___zl_map_len(ptr "); tv(mut e, mv); bs(mut e, ")\n")
-        let r = irb.em_icmp_imm(mut e, "eq".as_ptr(), "i64".as_ptr(), ln, 0)
-        return r
-      }
-      if tok.str_eq_cstr(a.pool, msid, "clear".as_ptr()) {
-        bs(mut e, "  call void @zl___zl_map_clear(ptr "); tv(mut e, mv); bs(mut e, ")\n")
-        return 0
-      }
-      if tok.str_eq_cstr(a.pool, msid, "drop".as_ptr()) {
-        bs(mut e, "  call void @zl___zl_map_drop(ptr "); tv(mut e, mv); bs(mut e, ")\n")
-        return 0
-      }
-      let ke = rt.ibuf_get(a.list_items, astart + 1)
-      let kv0 = emit_expr(mut e, a, ke)
-      if tok.str_eq_cstr(a.pool, msid, "insert".as_ptr()) {
-        let ve = rt.ibuf_get(a.list_items, astart + 3)
-        let vv0 = emit_expr(mut e, a, ve)
-        let vv = if vt == ast.ty_str() {
-          let pt = irb.fresh_tmp(mut e)
-          beq(mut e, pt, "ptrtoint ptr "); tv(mut e, vv0); bs(mut e, " to i64\n")
-          pt
-        } else { emit_coerce(mut e, a, vv0, rt.ibuf_get(a.ntype, ve), ast.ty_i64()) }
-        if is_str_k {
-          bs(mut e, "  call void @zl___zl_smap_insert(ptr "); tv(mut e, mv); bs(mut e, ", ptr "); tv(mut e, kv0)
-        } else {
-          let kv = emit_coerce(mut e, a, kv0, rt.ibuf_get(a.ntype, ke), ast.ty_i64())
-          bs(mut e, "  call void @zl___zl_map_insert_i64(ptr "); tv(mut e, mv); bs(mut e, ", i64 ")
-          tv(mut e, kv)
-        }
-        bs(mut e, ", i64 "); tv(mut e, vv); bs(mut e, ")\n")
-        return 0
-      }
-      if tok.str_eq_cstr(a.pool, msid, "contains".as_ptr()) {
-        let r = irb.fresh_tmp(mut e)
-        if is_str_k {
-          beq(mut e, r, "call i1 @zl___zl_smap_contains(ptr "); tv(mut e, mv); bs(mut e, ", ptr ")
-          tv(mut e, kv0)
-        } else {
-          let kv = emit_coerce(mut e, a, kv0, rt.ibuf_get(a.ntype, ke), ast.ty_i64())
-          beq(mut e, r, "call i1 @zl___zl_map_contains_i64(ptr "); tv(mut e, mv); bs(mut e, ", i64 ")
-          tv(mut e, kv)
-        }
-        bs(mut e, ")\n")
-        return r
-      }
-      if tok.str_eq_cstr(a.pool, msid, "remove".as_ptr()) {
-        let r = irb.fresh_tmp(mut e)
-        if is_str_k {
-          beq(mut e, r, "call i1 @zl___zl_smap_remove(ptr "); tv(mut e, mv); bs(mut e, ", ptr "); tv(mut e, kv0)
-        } else {
-          let kv = emit_coerce(mut e, a, kv0, rt.ibuf_get(a.ntype, ke), ast.ty_i64())
-          beq(mut e, r, "call i1 @zl___zl_map_remove_i64(ptr "); tv(mut e, mv); bs(mut e, ", i64 ")
-          tv(mut e, kv)
-        }
-        bs(mut e, ")\n")
-        return r
-      }
-      var dv = 0
-      if alen >= 2 {
-        let de = rt.ibuf_get(a.list_items, astart + 3)
-        let dv0 = emit_expr(mut e, a, de)
-        dv = if vt == ast.ty_str() {
-          let pt = irb.fresh_tmp(mut e)
-          beq(mut e, pt, "ptrtoint ptr "); tv(mut e, dv0); bs(mut e, " to i64\n")
-          pt
-        } else { emit_coerce(mut e, a, dv0, rt.ibuf_get(a.ntype, de), ast.ty_i64()) }
-      } else {
-        dv = irb.fresh_tmp(mut e)
-        beq(mut e, dv, "add i64 0, 0\n")
-      }
-      let r = irb.fresh_tmp(mut e)
-      if is_str_k {
-        beq(mut e, r, "call i64 @zl___zl_smap_get_or(ptr "); tv(mut e, mv); bs(mut e, ", ptr "); tv(mut e, kv0)
-      } else {
-        let kv = emit_coerce(mut e, a, kv0, rt.ibuf_get(a.ntype, ke), ast.ty_i64())
-        beq(mut e, r, "call i64 @zl___zl_map_get_or_i64(ptr "); tv(mut e, mv); bs(mut e, ", i64 ")
-        tv(mut e, kv)
-      }
-      bs(mut e, ", i64 "); tv(mut e, dv); bs(mut e, ")\n")
-      if vt == ast.ty_str() {
-        let rp = irb.fresh_tmp(mut e)
-        beq(mut e, rp, "inttoptr i64 "); tv(mut e, r); bs(mut e, " to ptr\n")
-        return rp
-      }
-      return emit_coerce(mut e, a, r, ast.ty_i64(), vt)
-    }
-    let rv = emit_expr(mut e, a, recv)
-    if recv_ty == ast.ty_str() {
-      if tok.str_eq_cstr(a.pool, msid, "len".as_ptr()) {
-        let r = irb.fresh_tmp(mut e)
-        beq(mut e, r, "call i64 @zl_str_len(ptr "); tv(mut e, rv); bs(mut e, ")\n")
-        return r
-      }
-      if tok.str_eq_cstr(a.pool, msid, "is_empty".as_ptr()) {
-        let ln = irb.fresh_tmp(mut e)
-        beq(mut e, ln, "call i64 @zl_str_len(ptr "); tv(mut e, rv); bs(mut e, ")\n")
-        let r = irb.em_icmp_imm(mut e, "eq".as_ptr(), "i64".as_ptr(), ln, 0)
-        return r
-      }
-      if tok.str_eq_cstr(a.pool, msid, "eq".as_ptr()) {
-        let oe = rt.ibuf_get(a.list_items, astart + 1)
-        let ov = emit_expr(mut e, a, oe)
-        let r = irb.fresh_tmp(mut e)
-        beq(mut e, r, "call i1 @zl_str_eq(ptr "); tv(mut e, rv); bs(mut e, ", ptr "); tv(mut e, ov)
-        bs(mut e, ")\n")
-        return r
-      }
-    }
-    if ast.ty_is_slice(a, recv_ty) {
-      if tok.str_eq_cstr(a.pool, msid, "len".as_ptr()) {
-        let r = irb.em_extract_val(mut e, "{ ptr, i64 }".as_ptr(), rv, 1)
-        return r
-      }
-      if tok.str_eq_cstr(a.pool, msid, "is_empty".as_ptr()) {
-        let l = irb.em_extract_val(mut e, "{ ptr, i64 }".as_ptr(), rv, 1)
-        let r = irb.em_icmp_imm(mut e, "eq".as_ptr(), "i64".as_ptr(), l, 0)
-        return r
-      }
-      if tok.str_eq_cstr(a.pool, msid, "as_ptr".as_ptr()) || tok.str_eq_cstr(a.pool, msid, "as_mut_ptr".as_ptr()) {
-        let r = irb.em_extract_val(mut e, "{ ptr, i64 }".as_ptr(), rv, 0)
-        return r
-      }
-      if tok.str_eq_cstr(a.pool, msid, "get".as_ptr()) {
-        let elem_ty = rt.ibuf_get(a.ty_elem, recv_ty)
-        let ie = rt.ibuf_get(a.list_items, astart + 1)
-        let iv0 = emit_expr(mut e, a, ie)
-        let iv = emit_coerce(mut e, a, iv0, rt.ibuf_get(a.ntype, ie), ast.ty_i64())
-        if !e.in_trusted_rt && (rt.ibuf_get(a.nproved, nid) & ast.proof_bounds()) == 0 {
-          let slen = irb.em_extract_val(mut e, "{ ptr, i64 }".as_ptr(), rv, 1)
-          emit_bounds_trap_if_uge(mut e, iv, slen)
-        }
-        let dp = irb.em_extract_val(mut e, "{ ptr, i64 }".as_ptr(), rv, 0)
-        let gp = irb.em_gep_inbounds_ty(mut e, a, elem_ty, dp, iv)
-        return irb.emit_load_val(mut e, a, elem_ty, gp)
-      }
-    }
-    if tok.str_eq_cstr(a.pool, msid, "as_ptr".as_ptr()) || tok.str_eq_cstr(a.pool, msid, "as_const".as_ptr()) { return rv }
-    if tok.str_eq_cstr(a.pool, msid, "is_null".as_ptr()) {
-      let r = irb.fresh_tmp(mut e)
-      beq(mut e, r, "icmp eq ptr "); tv(mut e, rv); bs(mut e, ", null\n")
-      return r
-    }
-    if tok.str_eq_cstr(a.pool, msid, "addr".as_ptr()) {
-      let r = irb.fresh_tmp(mut e)
-      beq(mut e, r, "ptrtoint ptr "); tv(mut e, rv); bs(mut e, " to i64\n")
-      return r
-    }
-    let elem_ty = if ast.ty_is_ptr(a, recv_ty) { rt.ibuf_get(a.ty_elem, recv_ty) } else { ast.ty_u8() }
-    let idx_e = rt.ibuf_get(a.list_items, astart + 1)
-    let iv0 = emit_expr(mut e, a, idx_e)
-    let iv = emit_coerce(mut e, a, iv0, rt.ibuf_get(a.ntype, idx_e), ast.ty_i64())
-    let gp = irb.em_gep_inbounds_ty(mut e, a, elem_ty, rv, iv)
-    if tok.str_eq_cstr(a.pool, msid, "offset".as_ptr()) { return gp }
-    if tok.str_eq_cstr(a.pool, msid, "read".as_ptr()) { return irb.emit_load_val(mut e, a, elem_ty, gp) }
-    let val_e = rt.ibuf_get(a.list_items, astart + 3)
-    let vv0 = emit_expr(mut e, a, val_e)
-    let vv = emit_coerce(mut e, a, vv0, rt.ibuf_get(a.ntype, val_e), elem_ty)
-    irb.emit_store_val(mut e, a, elem_ty, vv, gp)
-    return 0
-  }
-  if k == ast.nk_call() {
-    let rid = rt.ibuf_get(a.na, nid)
-    let astart = rt.ibuf_get(a.nb, nid)
-    let alen = rt.ibuf_get(a.nc, nid)
-    let ckind = rt.ibuf_get(a.nd, nid)
-    if ckind == ast.ck_prefetch_vec() {
-      e.used_simd_ir = true
-      if alen >= 2 {
-        let ve = rt.ibuf_get(a.list_items, astart + 1)
-        let ie = rt.ibuf_get(a.list_items, astart + 3)
-        let vty = rt.ibuf_get(a.ntype, ve)
-        let ety = if ast.ty_is_vec(a, vty) || ast.ty_is_slice(a, vty) { rt.ibuf_get(a.ty_elem, vty) } else { ast.ty_i64() }
-        let vaddr = emit_lval_addr(mut e, a, ve)
-        let dp_a = irb.fresh_tmp(mut e)
-        beq(mut e, dp_a, "getelementptr inbounds ")
-        irb.push_ty(mut e.body, a, vty)
-        bs(mut e, ", ptr "); tv(mut e, vaddr); bs(mut e, ", i32 0, i32 0\n")
-        let dp = irb.emit_load_val(mut e, a, ast.ty_str(), dp_a)
-        let iv0 = emit_expr(mut e, a, ie)
-        let iv = emit_coerce(mut e, a, iv0, rt.ibuf_get(a.ntype, ie), ast.ty_i64())
-        let gp = irb.fresh_tmp(mut e)
-        beq(mut e, gp, "getelementptr inbounds ")
-        irb.push_ty(mut e.body, a, ety)
-        bs(mut e, ", ptr "); tv(mut e, dp); bs(mut e, ", i64 "); tv(mut e, iv)
-        bs(mut e, "\n  call void @__zl_hw_prefetch(ptr "); tv(mut e, gp); bs(mut e, ")\n")
-      }
-      return 0
-    }
-    if ckind == ast.ck_ord_cmp() {
-      let e0 = rt.ibuf_get(a.list_items, astart + 1)
-      let e1 = rt.ibuf_get(a.list_items, astart + 3)
-      let ety = rt.ibuf_get(a.ntype, e0)
-      let v0 = emit_expr(mut e, a, e0)
-      let v1 = emit_expr(mut e, a, e1)
-      if ety == ast.ty_str() {
-        let r = irb.fresh_tmp(mut e)
-        beq(mut e, r, "call i64 @zl_str_cmp(ptr "); tv(mut e, v0); bs(mut e, ", ptr "); tv(mut e, v1)
-        bs(mut e, ")\n")
-        return r
-      }
-      let gt = irb.fresh_tmp(mut e)
-      let lt = irb.fresh_tmp(mut e)
-      if ast.ty_is_float(ety) {
-        beq(mut e, gt, "fcmp ogt ")
-        irb.push_ty(mut e.body, a, ety)
-        bs(mut e, " "); tv(mut e, v0); bs(mut e, ", "); tv(mut e, v1); bs(mut e, "\n  "); tv(mut e, lt)
-        bs(mut e, " = fcmp olt ")
-      } else {
-        bs(mut e, "  "); tv(mut e, gt)
-        bs(mut e, if ast.ty_is_unsigned(ety) { " = icmp ugt " } else { " = icmp sgt " })
-        irb.push_ty(mut e.body, a, ety)
-        bs(mut e, " "); tv(mut e, v0); bs(mut e, ", "); tv(mut e, v1); bs(mut e, "\n  "); tv(mut e, lt)
-        bs(mut e, if ast.ty_is_unsigned(ety) { " = icmp ult " } else { " = icmp slt " })
-      }
-      irb.push_ty(mut e.body, a, ety)
-      bs(mut e, " "); tv(mut e, v0); bs(mut e, ", "); tv(mut e, v1); bs(mut e, "\n")
-      let gz = irb.fresh_tmp(mut e)
-      let lz = irb.fresh_tmp(mut e)
-      let diff = irb.fresh_tmp(mut e)
-      beq(mut e, gz, "zext i1 "); tv(mut e, gt); bs(mut e, " to i64\n  "); tv(mut e, lz)
-      bs(mut e, " = zext i1 "); tv(mut e, lt); bs(mut e, " to i64\n  "); tv(mut e, diff)
-      bs(mut e, " = sub i64 "); tv(mut e, gz); bs(mut e, ", "); tv(mut e, lz); bs(mut e, "\n")
-      return diff
-    }
-    if ckind == ast.ck_gpu_local_r() || ckind == ast.ck_gpu_local_c() {
-      let z = irb.fresh_tmp(mut e)
-      beq(mut e, z, "add i64 0, 0\n")
-      return z
-    }
-    if ckind == ast.ck_gpu_barrier() { return 0 }
-    let pstart = if ckind == ast.ck_extern() { rt.ibuf_get(a.ex_pstart, rid) } else { rt.ibuf_get(a.fn_pstart, rid) }
-    let ret_ty = if ckind == ast.ck_extern() { rt.ibuf_get(a.ex_ret, rid) } else { rt.ibuf_get(a.fn_ret, rid) }
-    if ckind == ast.ck_extern() {
-      let cs = rt.ibuf_get(a.ex_csym, rid)
-      if irb.is_hw_csym(a, cs) { e.used_simd_ir = true }
-      if tok.str_eq_cstr(a.pool, cs, "__zl_jit_call_main".as_ptr())
-        || tok.str_eq_cstr(a.pool, cs, "__zl_jit_call_i64".as_ptr())
-        || (tok.str_len(a.pool, cs) >= 11
-          && ((tok.str_ptr(a.pool, cs).read(0) as i64) & 255) == 95
-          && ((tok.str_ptr(a.pool, cs).read(1) as i64) & 255) == 95
-          && ((tok.str_ptr(a.pool, cs).read(2) as i64) & 255) == 122
-          && ((tok.str_ptr(a.pool, cs).read(3) as i64) & 255) == 108
-          && ((tok.str_ptr(a.pool, cs).read(4) as i64) & 255) == 95
-          && ((tok.str_ptr(a.pool, cs).read(5) as i64) & 255) == 116
-          && ((tok.str_ptr(a.pool, cs).read(6) as i64) & 255) == 114
-          && ((tok.str_ptr(a.pool, cs).read(7) as i64) & 255) == 97
-          && ((tok.str_ptr(a.pool, cs).read(8) as i64) & 255) == 109
-          && ((tok.str_ptr(a.pool, cs).read(9) as i64) & 255) == 112
-          && ((tok.str_ptr(a.pool, cs).read(10) as i64) & 255) == 95) {
-        e.used_jit_tramp = true
-      }
-      if e.track_refs { irb.em_ibuf_push_unique(mut e.ref_exs, rid) }
-    } else if ckind == ast.ck_fn() && e.track_refs {
-      irb.em_ibuf_push_unique(mut e.ref_fns, rid)
-    }
-    var arg_vals = rt.ibuf_new(8)
-    var drop_slots = rt.ibuf_new(4)
-    var drop_tys = rt.ibuf_new(4)
-    var i: i64 = 0
-    while i < alen {
-      let arg_e = rt.ibuf_get(a.list_items, astart + i * 2 + 1)
-      let p_ty = rt.ibuf_get(a.param_items, pstart + i * 3 + 1)
-      let p_mut = rt.ibuf_get(a.param_items, pstart + i * 3 + 2)
-      if p_mut != 0 && ckind == ast.ck_fn() {
-        let addr = emit_lval_addr(mut e, a, arg_e)
-        rt.ibuf_push(mut arg_vals, addr)
-      } else if ckind == ast.ck_fn() && irb.ty_pass_by_const_ptr(a, p_ty) {
-        let rsid = lval_root_var_sid(a, arg_e)
-        if rsid > 0 && !call_mut_aliases_var(a, astart, pstart, alen, rsid, p_ty) {
-          let addr = emit_lval_addr(mut e, a, arg_e)
-          rt.ibuf_push(mut arg_vals, addr)
-        } else {
-          let v0 = emit_expr(mut e, a, arg_e)
-          let tmp = irb.emit_alloca(mut e, a, p_ty)
-          irb.emit_store_val(mut e, a, p_ty, v0, tmp)
-          rt.ibuf_push(mut arg_vals, tmp)
-        }
-      } else {
-        let v0 = emit_expr(mut e, a, arg_e)
-        let v = emit_coerce(mut e, a, v0, rt.ibuf_get(a.ntype, arg_e), p_ty)
-        if ckind == ast.ck_fn() && p_mut == 0 && irb.ty_needs_drop(a, p_ty) && ilm.expr_is_owned_rvalue(a, arg_e) && ilm.can_drop_call_rvalue_arg(a, rid, pstart, i, ret_ty) {
-          let dslot = irb.emit_alloca(mut e, a, p_ty)
-          irb.emit_store_val(mut e, a, p_ty, v, dslot)
-          rt.ibuf_push(mut drop_slots, dslot)
-          rt.ibuf_push(mut drop_tys, p_ty)
-        }
-        rt.ibuf_push(mut arg_vals, v)
-      }
-      i = i + 1
-    }
-    var r: i64 = 0
-    bs(mut e, "  ")
-    if ret_ty != ast.ty_void() {
-      r = irb.fresh_tmp(mut e)
-      tv(mut e, r); bs(mut e, " = ")
-    }
-    bs(mut e, "call ")
-    let is_objc_msgsend = ckind == ast.ck_extern()
-      && tok.str_eq_cstr(a.pool, rt.ibuf_get(a.ex_csym, rid), "objc_msgSend".as_ptr())
-    if is_objc_msgsend {
-      if ret_ty == ast.ty_bool() { bs(mut e, "zeroext i1") }
-      else if ret_ty == ast.ty_u8() { bs(mut e, "zeroext i8") }
-      else { irb.push_ty(mut e.body, a, ret_ty) }
-      bs(mut e, " (")
-      var pj: i64 = 0
-      while pj < alen {
-        if pj > 0 { bs(mut e, ", ") }
-        let p_ty = rt.ibuf_get(a.param_items, pstart + pj * 3 + 1)
-        irb.push_ty(mut e.body, a, p_ty)
-        pj = pj + 1
-      }
-      bs(mut e, ") @objc_msgSend")
-    } else if ckind == ast.ck_extern() {
-      if ret_ty == ast.ty_bool() { bs(mut e, "zeroext i1") }
-      else if ret_ty == ast.ty_u8() { bs(mut e, "zeroext i8") }
-      else { irb.push_ty(mut e.body, a, ret_ty) }
-      bs(mut e, " @")
-      tok.buf_push_sid(mut e.body, a.pool, rt.ibuf_get(a.ex_csym, rid))
-    } else {
-      irb.push_ty(mut e.body, a, ret_ty)
-      bs(mut e, " @zl_")
-      tok.buf_push_sid(mut e.body, a.pool, rt.ibuf_get(a.fn_name, rid))
-    }
-    bs(mut e, "(")
-    var j: i64 = 0
-    while j < alen {
-      if j > 0 { bs(mut e, ", ") }
-      let p_ty = rt.ibuf_get(a.param_items, pstart + j * 3 + 1)
-      let p_mut = rt.ibuf_get(a.param_items, pstart + j * 3 + 2)
-      if ckind == ast.ck_fn() && param_is_ptr_abi(a, p_ty, p_mut) {
-        bs(mut e, "ptr ")
-      } else if ckind == ast.ck_extern() && !is_objc_msgsend && p_ty == ast.ty_bool() {
-        bs(mut e, "i1 zeroext ")
-      } else if ckind == ast.ck_extern() && !is_objc_msgsend && p_ty == ast.ty_u8() {
-        bs(mut e, "i8 zeroext ")
-      } else {
-        irb.push_ty(mut e.body, a, p_ty)
-        bs(mut e, " ")
-      }
-      tv(mut e, rt.ibuf_get(arg_vals, j))
-      j = j + 1
-    }
-    bs(mut e, ")\n")
-    var di: i64 = 0
-    while di < drop_slots.len {
-      emit_drop_slot(mut e, a, rt.ibuf_get(drop_tys, di), rt.ibuf_get(drop_slots, di))
-      di = di + 1
-    }
-    rt.ibuf_free(mut drop_slots)
-    rt.ibuf_free(mut drop_tys)
-    rt.ibuf_free(mut arg_vals)
-    return r
-  }
+  if k == ast.nk_method_call() { return emit_expr_method_call(mut e, a, nid) }
+  if k == ast.nk_call() { return emit_expr_call(mut e, a, nid) }
   if k == ast.nk_enum_val() {
-    let en_id = rt.ibuf_get(a.nd, nid)
-    let var_sid = rt.ibuf_get(a.nb, nid)
-    let payload_e = rt.ibuf_get(a.nc, nid)
+    let en_id = ig(a.nd, nid)
+    let var_sid = ig(a.nb, nid)
+    let payload_e = ig(a.nc, nid)
     let vidx = ast.ast_find_enum_variant(a, en_id, var_sid)
     let tag_val = if vidx >= 0 { ast.ast_enum_var_tag(a, en_id, vidx) } else { 0 }
     let has_pay = ast.ast_enum_has_payload(a, en_id)
@@ -1138,12 +1147,12 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
     irb.emit_store_val(mut e, a, ast.ty_i64(), tv, tp)
     if payload_e >= 0 {
       let pv0 = emit_expr(mut e, a, payload_e)
-      let p_ty = rt.ibuf_get(a.ntype, payload_e)
+      let p_ty = ig(a.ntype, payload_e)
       var pv: i64 = 0
       if ast.ty_is_struct(a, p_ty) {
         let sz_t = irb.fresh_tmp(mut e)
         beq(mut e, sz_t, "ptrtoint ptr getelementptr (")
-        irb.push_ty(mut e.body, a, p_ty)
+        bty(mut e, a, p_ty)
         bs(mut e, ", ptr null, i32 1) to i64\n")
         e.used_malloc = true
         let hp = irb.fresh_tmp(mut e)
@@ -1160,18 +1169,18 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
   if k == ast.nk_match() { return emit_match(mut e, a, nid) }
   if k == ast.nk_block() { return emit_block(mut e, a, nid) }
   if k == ast.nk_try() {
-    let inner = rt.ibuf_get(a.na, nid)
-    let ity = rt.ibuf_get(a.ntype, inner)
+    let inner = ig(a.na, nid)
+    let ity = ig(a.ntype, inner)
     let ev = emit_expr(mut e, a, inner)
     let tag = irb.fresh_tmp(mut e)
     beq(mut e, tag, "extractvalue ")
-    irb.push_ty(mut e.body, a, ity)
+    bty(mut e, a, ity)
     bs(mut e, " "); tv(mut e, ev); bs(mut e, ", 0\n")
     var is_opt = false
     if ast.ty_is_enum(a, ity) {
-      let eid = rt.ibuf_get(a.ty_elem, ity)
+      let eid = ig(a.ty_elem, ity)
       if eid >= 0 && eid < a.en_name.len {
-        if tok.str_eq_cstr(a.pool, rt.ibuf_get(a.en_name, eid), "Option".as_ptr()) { is_opt = true }
+        if seq(a, ig(a.en_name, eid), "Option".as_ptr()) { is_opt = true }
       }
     }
     let is_err = irb.fresh_tmp(mut e)
@@ -1187,30 +1196,30 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
     irb.emit_bb(mut e, err_bb)
     emit_drop_all_locals(mut e, a)
     bs(mut e, "  ret ")
-    irb.push_ty(mut e.body, a, e.cur_ret)
+    bty(mut e, a, e.cur_ret)
     bs(mut e, " "); tv(mut e, ev); bs(mut e, "\n")
     irb.emit_bb(mut e, ok_bb)
-    let out_ty = rt.ibuf_get(a.ntype, nid)
+    let out_ty = ig(a.ntype, nid)
     let eslot = irb.emit_alloca(mut e, a, ity)
     irb.emit_store_val(mut e, a, ity, ev, eslot)
     let pp = irb.fresh_tmp(mut e)
     beq(mut e, pp, "getelementptr ")
-    irb.push_ty(mut e.body, a, ity)
+    bty(mut e, a, ity)
     bs(mut e, ", ptr "); tv(mut e, eslot); bs(mut e, ", i32 0, i32 1\n")
     return irb.emit_load_val(mut e, a, out_ty, pp)
   }
   if k == ast.nk_if() { return emit_if(mut e, a, nid, ty != ast.ty_void()) }
   if k == ast.nk_index() { let addr = emit_lval_addr(mut e, a, nid); return irb.emit_load_val(mut e, a, ty, addr) }
   if k == ast.nk_slice() {
-    let obj = rt.ibuf_get(a.na, nid)
-    let lo = rt.ibuf_get(a.nb, nid)
-    let hi = rt.ibuf_get(a.nc, nid)
-    let obj_ty = rt.ibuf_get(a.ntype, obj)
-    let elem_ty = rt.ibuf_get(a.ty_elem, ty)
+    let obj = ig(a.na, nid)
+    let lo = ig(a.nb, nid)
+    let hi = ig(a.nc, nid)
+    let obj_ty = ig(a.ntype, obj)
+    let elem_ty = ig(a.ty_elem, ty)
     let lv0 = emit_expr(mut e, a, lo)
-    let lv = emit_coerce(mut e, a, lv0, rt.ibuf_get(a.ntype, lo), ast.ty_i64())
+    let lv = emit_coerce(mut e, a, lv0, ig(a.ntype, lo), ast.ty_i64())
     let hv0 = emit_expr(mut e, a, hi)
-    let hv = emit_coerce(mut e, a, hv0, rt.ibuf_get(a.ntype, hi), ast.ty_i64())
+    let hv = emit_coerce(mut e, a, hv0, ig(a.ntype, hi), ast.ty_i64())
     if obj_ty == ast.ty_str() {
       let sv = emit_expr(mut e, a, obj)
       let r = irb.fresh_tmp(mut e)
@@ -1252,14 +1261,14 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
     return irb.emit_load_val(mut e, a, ty, slot)
   }
   if k == ast.nk_fstr() {
-    let pstart = rt.ibuf_get(a.na, nid)
-    let plen = rt.ibuf_get(a.nb, nid)
+    let pstart = ig(a.na, nid)
+    let plen = ig(a.nb, nid)
     var acc: i64 = 0
     var has_acc = false
     var i: i64 = 0
     while i < plen {
-      let pk = rt.ibuf_get(a.list_items, pstart + i * 2)
-      let pv = rt.ibuf_get(a.list_items, pstart + i * 2 + 1)
+      let pk = ig(a.list_items, pstart + i * 2)
+      let pv = ig(a.list_items, pstart + i * 2 + 1)
       var part_t: i64 = 0
       if pk == 0 {
         let sidx = irb.intern_str_lit(mut e, a, pv)
@@ -1270,7 +1279,7 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
         rt.buf_push_i64_dec(mut e.body, sidx)
         bs(mut e, ", i32 0, i32 2\n")
       } else {
-        let ety = rt.ibuf_get(a.ntype, pv)
+        let ety = ig(a.ntype, pv)
         let ev = emit_expr(mut e, a, pv)
         if ety == ast.ty_str() {
           part_t = ev
@@ -1303,13 +1312,13 @@ fn emit_expr(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
   0
 }
 fn emit_match(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
-  let scrut = rt.ibuf_get(a.na, nid)
-  let astart = rt.ibuf_get(a.nb, nid)
-  let alen = rt.ibuf_get(a.nc, nid)
-  let scrut_ty = rt.ibuf_get(a.ntype, scrut)
-  let res_ty = rt.ibuf_get(a.ntype, nid)
+  let scrut = ig(a.na, nid)
+  let astart = ig(a.nb, nid)
+  let alen = ig(a.nc, nid)
+  let scrut_ty = ig(a.ntype, scrut)
+  let res_ty = ig(a.ntype, nid)
   let is_enum = ast.ty_is_enum(a, scrut_ty)
-  let en_id = if is_enum { rt.ibuf_get(a.ty_elem, scrut_ty) } else { -1 }
+  let en_id = if is_enum { ig(a.ty_elem, scrut_ty) } else { -1 }
   let has_pay = is_enum && ast.ast_enum_has_payload(a, en_id)
   let sv = emit_expr(mut e, a, scrut)
   var tag_val: i64 = 0
@@ -1328,11 +1337,11 @@ fn emit_match(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
   var ai: i64 = 0
   while ai < alen {
     let base = astart + ai * 5
-    let pat_kind = rt.ibuf_get(a.list_items, base)
-    let pat_en_sid = rt.ibuf_get(a.list_items, base + 1)
-    let pat_var_sid = rt.ibuf_get(a.list_items, base + 2)
-    let pat_aux = rt.ibuf_get(a.list_items, base + 3)
-    let arm_body = rt.ibuf_get(a.list_items, base + 4)
+    let pat_kind = ig(a.list_items, base)
+    let pat_en_sid = ig(a.list_items, base + 1)
+    let pat_var_sid = ig(a.list_items, base + 2)
+    let pat_aux = ig(a.list_items, base + 3)
+    let arm_body = ig(a.list_items, base + 4)
     let arm_bb = irb.fresh_bb(mut e)
     let next_bb = irb.fresh_bb(mut e)
     if pat_kind == ast.pat_wild() {
@@ -1377,7 +1386,7 @@ fn emit_match(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
     let av0 = emit_expr(mut e, a, arm_body)
     if !e.terminated {
       if has_val {
-        let av = emit_coerce(mut e, a, av0, rt.ibuf_get(a.ntype, arm_body), res_ty)
+        let av = emit_coerce(mut e, a, av0, ig(a.ntype, arm_body), res_ty)
         irb.emit_store_val(mut e, a, res_ty, av, rslot)
       }
       irb.em_br(mut e, merge_bb)
@@ -1392,12 +1401,12 @@ fn emit_match(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> i64 with ffi {
   0
 }
 fn emit_assign_rhs_val(mut e: irb.Emitter, a: ast.Ast, assign_nid: i64, lhs_ty: i64) -> i64 with ffi {
-  let rhs = rt.ibuf_get(a.nb, assign_nid)
+  let rhs = ig(a.nb, assign_nid)
   let rv0 = emit_expr(mut e, a, rhs)
-  emit_coerce(mut e, a, rv0, rt.ibuf_get(a.ntype, rhs), lhs_ty)
+  emit_coerce(mut e, a, rv0, ig(a.ntype, rhs), lhs_ty)
 }
 fn emit_branchless_assign_val(mut e: irb.Emitter, a: ast.Ast, st: i64, lty: i64, old_v: i64) -> i64 with ffi {
-  let op = rt.ibuf_get(a.nc, st)
+  let op = ig(a.nc, st)
   let rv = emit_assign_rhs_val(mut e, a, st, lty)
   if op == ast.aop_eq() { return rv }
   let r = irb.fresh_tmp(mut e)
@@ -1407,55 +1416,55 @@ fn emit_branchless_assign_val(mut e: irb.Emitter, a: ast.Ast, st: i64, lty: i64,
   } else {
     bs(mut e, if ast.ty_is_float(lty) { " = fsub " } else { " = sub " })
   }
-  irb.push_ty(mut e.body, a, lty)
+  bty(mut e, a, lty)
   bs(mut e, " "); tv(mut e, old_v); bs(mut e, ", "); tv(mut e, rv); bs(mut e, "\n")
   r
 }
 fn try_emit_branchless_if_assign(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> bool with ffi {
-  let cond = rt.ibuf_get(a.na, nid)
-  let then_blk = rt.ibuf_get(a.nb, nid)
-  let else_node = rt.ibuf_get(a.nc, nid)
+  let cond = ig(a.na, nid)
+  let then_blk = ig(a.nb, nid)
+  let else_node = ig(a.nc, nid)
   if !ilm.expr_is_pure_trapfree_scalar(a, cond, 0) { return false }
-  if then_blk < 0 || rt.ibuf_get(a.nk, then_blk) != ast.nk_block() { return false }
-  if rt.ibuf_get(a.nc, then_blk) >= 0 { return false }
-  let tstart = rt.ibuf_get(a.na, then_blk)
-  let tlen = rt.ibuf_get(a.nb, then_blk)
+  if then_blk < 0 || ig(a.nk, then_blk) != ast.nk_block() { return false }
+  if ig(a.nc, then_blk) >= 0 { return false }
+  let tstart = ig(a.na, then_blk)
+  let tlen = ig(a.nb, then_blk)
   if tlen < 1 || tlen > 4 { return false }
   if else_node < 0 {
     var i: i64 = 0
     while i < tlen {
-      let st = rt.ibuf_get(a.list_items, tstart + i)
-      if rt.ibuf_get(a.nk, st) != ast.nk_assign() { return false }
-      let op = rt.ibuf_get(a.nc, st)
+      let st = ig(a.list_items, tstart + i)
+      if ig(a.nk, st) != ast.nk_assign() { return false }
+      let op = ig(a.nc, st)
       if op != ast.aop_eq() && op != ast.aop_add_eq() && op != ast.aop_sub_eq() { return false }
-      let lhs = rt.ibuf_get(a.na, st)
-      let rhs = rt.ibuf_get(a.nb, st)
-      if rt.ibuf_get(a.nk, lhs) != ast.nk_var() { return false }
-      let lsid = rt.ibuf_get(a.na, lhs)
+      let lhs = ig(a.na, st)
+      let rhs = ig(a.nb, st)
+      if ig(a.nk, lhs) != ast.nk_var() { return false }
+      let lsid = ig(a.na, lhs)
       let li = irb.em_find_local(e, lsid)
       if li < 0 { return false }
-      let lty = rt.ibuf_get(e.loc_ty, li)
+      let lty = ig(e.loc_ty, li)
       if !(ast.ty_is_int(lty) || lty == ast.ty_bool() || ast.ty_is_float(lty)) { return false }
       if !ilm.expr_is_pure_trapfree_scalar(a, rhs, 0) { return false }
       if ilm.expr_reads_var(a, cond, lsid, 0) { return false }
       var j: i64 = 0
       while j < i {
-        let prev = rt.ibuf_get(a.list_items, tstart + j)
-        let psid = rt.ibuf_get(a.na, rt.ibuf_get(a.na, prev))
+        let prev = ig(a.list_items, tstart + j)
+        let psid = ig(a.na, ig(a.na, prev))
         if ilm.expr_reads_var(a, rhs, psid, 0) || psid == lsid { return false }
         j = j + 1
       }
       i = i + 1
     }
     let cv0 = emit_expr(mut e, a, cond)
-    let cv = emit_coerce(mut e, a, cv0, rt.ibuf_get(a.ntype, cond), ast.ty_bool())
+    let cv = emit_coerce(mut e, a, cv0, ig(a.ntype, cond), ast.ty_bool())
     i = 0
     while i < tlen {
-      let st = rt.ibuf_get(a.list_items, tstart + i)
-      let lhs = rt.ibuf_get(a.na, st)
-      let li = irb.em_find_local(e, rt.ibuf_get(a.na, lhs))
-      let lty = rt.ibuf_get(e.loc_ty, li)
-      let slot = rt.ibuf_get(e.loc_slot, li)
+      let st = ig(a.list_items, tstart + i)
+      let lhs = ig(a.na, st)
+      let li = irb.em_find_local(e, ig(a.na, lhs))
+      let lty = ig(e.loc_ty, li)
+      let slot = ig(e.loc_slot, li)
       let old_v = irb.emit_load_val(mut e, a, lty, slot)
       let new_v = emit_branchless_assign_val(mut e, a, st, lty, old_v)
       let sel = irb.em_select(mut e, a, cv, lty, new_v, old_v)
@@ -1464,32 +1473,32 @@ fn try_emit_branchless_if_assign(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> bo
     }
     return true
   }
-  if rt.ibuf_get(a.nk, else_node) != ast.nk_block() { return false }
-  if rt.ibuf_get(a.nc, else_node) >= 0 { return false }
-  let estart = rt.ibuf_get(a.na, else_node)
-  let elen = rt.ibuf_get(a.nb, else_node)
+  if ig(a.nk, else_node) != ast.nk_block() { return false }
+  if ig(a.nc, else_node) >= 0 { return false }
+  let estart = ig(a.na, else_node)
+  let elen = ig(a.nb, else_node)
   if elen != tlen || tlen != 1 { return false }
-  let ts = rt.ibuf_get(a.list_items, tstart)
-  let es = rt.ibuf_get(a.list_items, estart)
-  if rt.ibuf_get(a.nk, ts) != ast.nk_assign() || rt.ibuf_get(a.nk, es) != ast.nk_assign() { return false }
-  let tlhs = rt.ibuf_get(a.na, ts)
-  let elhs = rt.ibuf_get(a.na, es)
-  if rt.ibuf_get(a.nk, tlhs) != ast.nk_var() || rt.ibuf_get(a.nk, elhs) != ast.nk_var() { return false }
-  let lsid = rt.ibuf_get(a.na, tlhs)
-  if rt.ibuf_get(a.na, elhs) != lsid { return false }
+  let ts = ig(a.list_items, tstart)
+  let es = ig(a.list_items, estart)
+  if ig(a.nk, ts) != ast.nk_assign() || ig(a.nk, es) != ast.nk_assign() { return false }
+  let tlhs = ig(a.na, ts)
+  let elhs = ig(a.na, es)
+  if ig(a.nk, tlhs) != ast.nk_var() || ig(a.nk, elhs) != ast.nk_var() { return false }
+  let lsid = ig(a.na, tlhs)
+  if ig(a.na, elhs) != lsid { return false }
   let li = irb.em_find_local(e, lsid)
   if li < 0 { return false }
-  let lty = rt.ibuf_get(e.loc_ty, li)
+  let lty = ig(e.loc_ty, li)
   if !(ast.ty_is_int(lty) || lty == ast.ty_bool() || ast.ty_is_float(lty)) { return false }
-  if !ilm.expr_is_pure_trapfree_scalar(a, rt.ibuf_get(a.nb, ts), 0) { return false }
-  if !ilm.expr_is_pure_trapfree_scalar(a, rt.ibuf_get(a.nb, es), 0) { return false }
-  let top = rt.ibuf_get(a.nc, ts)
-  let eop = rt.ibuf_get(a.nc, es)
+  if !ilm.expr_is_pure_trapfree_scalar(a, ig(a.nb, ts), 0) { return false }
+  if !ilm.expr_is_pure_trapfree_scalar(a, ig(a.nb, es), 0) { return false }
+  let top = ig(a.nc, ts)
+  let eop = ig(a.nc, es)
   if top != ast.aop_eq() && top != ast.aop_add_eq() && top != ast.aop_sub_eq() { return false }
   if eop != ast.aop_eq() && eop != ast.aop_add_eq() && eop != ast.aop_sub_eq() { return false }
   let cv0 = emit_expr(mut e, a, cond)
-  let cv = emit_coerce(mut e, a, cv0, rt.ibuf_get(a.ntype, cond), ast.ty_bool())
-  let slot = rt.ibuf_get(e.loc_slot, li)
+  let cv = emit_coerce(mut e, a, cv0, ig(a.ntype, cond), ast.ty_bool())
+  let slot = ig(e.loc_slot, li)
   let old_v = irb.emit_load_val(mut e, a, lty, slot)
   let tv = emit_branchless_assign_val(mut e, a, ts, lty, old_v)
   let ev = emit_branchless_assign_val(mut e, a, es, lty, old_v)
@@ -1498,26 +1507,26 @@ fn try_emit_branchless_if_assign(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> bo
   true
 }
 fn try_emit_for_argmin_i64(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> bool with ffi {
-  let vname = rt.ibuf_get(a.na, nid)
-  let start_e = rt.ibuf_get(a.nb, nid)
-  let end_e = rt.ibuf_get(a.nc, nid)
-  let body = rt.ibuf_get(a.nd, nid)
-  if body < 0 || rt.ibuf_get(a.nk, body) != ast.nk_block() { return false }
-  let bstart = rt.ibuf_get(a.na, body)
-  let blen = rt.ibuf_get(a.nb, body)
-  let btail = rt.ibuf_get(a.nc, body)
+  let vname = ig(a.na, nid)
+  let start_e = ig(a.nb, nid)
+  let end_e = ig(a.nc, nid)
+  let body = ig(a.nd, nid)
+  if body < 0 || ig(a.nk, body) != ast.nk_block() { return false }
+  let bstart = ig(a.na, body)
+  let blen = ig(a.nb, body)
+  let btail = ig(a.nc, body)
   let pfx_len = if btail >= 0 { blen } else { blen - 1 }
   if pfx_len < 0 || pfx_len > 8 { return false }
   let last_st = if btail >= 0 { btail } else {
     if blen < 1 { return false }
-    rt.ibuf_get(a.list_items, bstart + blen - 1)
+    ig(a.list_items, bstart + blen - 1)
   }
-  if rt.ibuf_get(a.nk, last_st) != ast.nk_if() || rt.ibuf_get(a.nc, last_st) >= 0 { return false }
+  if ig(a.nk, last_st) != ast.nk_if() || ig(a.nc, last_st) >= 0 { return false }
   var j: i64 = 0
   while j < pfx_len {
-    let st = rt.ibuf_get(a.list_items, bstart + j)
-    if rt.ibuf_get(a.nk, st) != ast.nk_let() { return false }
-    if !ilm.expr_is_pure_trapfree_scalar(a, rt.ibuf_get(a.nc, st), 0) { return false }
+    let st = ig(a.list_items, bstart + j)
+    if ig(a.nk, st) != ast.nk_let() { return false }
+    if !ilm.expr_is_pure_trapfree_scalar(a, ig(a.nc, st), 0) { return false }
     j = j + 1
   }
   var has_filter = false
@@ -1526,25 +1535,25 @@ fn try_emit_for_argmin_i64(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> bool wit
   var inner_pfx_len: i64 = 0
   var upd_if = last_st
   if ilm.match_update_argmin_if(a, last_st, vname, -1, -1) < 0 {
-    let fc = rt.ibuf_get(a.na, last_st)
-    let fb = rt.ibuf_get(a.nb, last_st)
+    let fc = ig(a.na, last_st)
+    let fb = ig(a.nb, last_st)
     if !ilm.expr_is_pure_trapfree_scalar(a, fc, 0) { return false }
-    if fb < 0 || rt.ibuf_get(a.nk, fb) != ast.nk_block() { return false }
-    let fbs = rt.ibuf_get(a.na, fb)
-    let fbl = rt.ibuf_get(a.nb, fb)
-    let fbtail = rt.ibuf_get(a.nc, fb)
+    if fb < 0 || ig(a.nk, fb) != ast.nk_block() { return false }
+    let fbs = ig(a.na, fb)
+    let fbl = ig(a.nb, fb)
+    let fbtail = ig(a.nc, fb)
     let fpfx = if fbtail >= 0 { fbl } else { fbl - 1 }
     if fpfx < 0 || fpfx > 8 { return false }
     var k: i64 = 0
     while k < fpfx {
-      let st = rt.ibuf_get(a.list_items, fbs + k)
-      if rt.ibuf_get(a.nk, st) != ast.nk_let() { return false }
-      if !ilm.expr_is_pure_trapfree_scalar(a, rt.ibuf_get(a.nc, st), 0) { return false }
+      let st = ig(a.list_items, fbs + k)
+      if ig(a.nk, st) != ast.nk_let() { return false }
+      if !ilm.expr_is_pure_trapfree_scalar(a, ig(a.nc, st), 0) { return false }
       k = k + 1
     }
     let uif = if fbtail >= 0 { fbtail } else {
       if fbl < 1 { return false }
-      rt.ibuf_get(a.list_items, fbs + fbl - 1)
+      ig(a.list_items, fbs + fbl - 1)
     }
     if ilm.match_update_argmin_if(a, uif, vname, -1, -1) < 0 { return false }
     has_filter = true
@@ -1553,17 +1562,17 @@ fn try_emit_for_argmin_i64(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> bool wit
     inner_pfx_len = fpfx
     upd_if = uif
   }
-  let ucond = rt.ibuf_get(a.na, upd_if)
-  let cand_var = rt.ibuf_get(a.nb, ucond)
-  let best_v_sid = rt.ibuf_get(a.na, rt.ibuf_get(a.nc, ucond))
-  let ublk = rt.ibuf_get(a.nb, upd_if)
-  let ubs = rt.ibuf_get(a.na, ublk)
-  let best_i_sid = rt.ibuf_get(a.na, rt.ibuf_get(a.na, rt.ibuf_get(a.list_items, ubs + 1)))
+  let ucond = ig(a.na, upd_if)
+  let cand_var = ig(a.nb, ucond)
+  let best_v_sid = ig(a.na, ig(a.nc, ucond))
+  let ublk = ig(a.nb, upd_if)
+  let ubs = ig(a.na, ublk)
+  let best_i_sid = ig(a.na, ig(a.na, ig(a.list_items, ubs + 1)))
   let bv_li = irb.em_find_local(e, best_v_sid)
   let bi_li = irb.em_find_local(e, best_i_sid)
   if bv_li < 0 || bi_li < 0 { return false }
-  if rt.ibuf_get(e.loc_ty, bv_li) != ast.ty_i64() || rt.ibuf_get(e.loc_ty, bi_li) != ast.ty_i64() { return false }
-  let bv_slot = rt.ibuf_get(e.loc_slot, bv_li)
+  if ig(e.loc_ty, bv_li) != ast.ty_i64() || ig(e.loc_ty, bi_li) != ast.ty_i64() { return false }
+  let bv_slot = ig(e.loc_slot, bv_li)
   e.used_argmin_loop_md = true
   let sv = emit_expr(mut e, a, start_e)
   let ev = emit_expr(mut e, a, end_e)
@@ -1607,17 +1616,17 @@ fn try_emit_for_argmin_i64(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> bool wit
   irb.em_add_local(mut e, vname, idx_slot, ast.ty_i64(), 0)
   j = 0
   while j < pfx_len {
-    emit_stmt(mut e, a, rt.ibuf_get(a.list_items, bstart + j))
+    emit_stmt(mut e, a, ig(a.list_items, bstart + j))
     j = j + 1
   }
   var p_cond_val: i64 = 0
   if has_filter {
     let fcv0 = emit_expr(mut e, a, filter_cond)
-    p_cond_val = emit_coerce(mut e, a, fcv0, rt.ibuf_get(a.ntype, filter_cond), ast.ty_bool())
-    let fbs = rt.ibuf_get(a.na, inner_blk)
+    p_cond_val = emit_coerce(mut e, a, fcv0, ig(a.ntype, filter_cond), ast.ty_bool())
+    let fbs = ig(a.na, inner_blk)
     var k: i64 = 0
     while k < inner_pfx_len {
-      emit_stmt(mut e, a, rt.ibuf_get(a.list_items, fbs + k))
+      emit_stmt(mut e, a, ig(a.list_items, fbs + k))
       k = k + 1
     }
   }
@@ -1699,97 +1708,97 @@ fn try_emit_for_argmin_i64(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> bool wit
   true
 }
 fn try_emit_for_simd_f64_escape(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> bool with ffi {
-  let vname = rt.ibuf_get(a.na, nid)
-  let start_e = rt.ibuf_get(a.nb, nid)
-  let end_e = rt.ibuf_get(a.nc, nid)
-  let body = rt.ibuf_get(a.nd, nid)
-  if body < 0 || rt.ibuf_get(a.nk, body) != ast.nk_block() || rt.ibuf_get(a.nc, body) >= 0 { return false }
-  let bs = rt.ibuf_get(a.na, body)
-  let bl = rt.ibuf_get(a.nb, body)
+  let vname = ig(a.na, nid)
+  let start_e = ig(a.nb, nid)
+  let end_e = ig(a.nc, nid)
+  let body = ig(a.nd, nid)
+  if body < 0 || ig(a.nk, body) != ast.nk_block() || ig(a.nc, body) >= 0 { return false }
+  let bs = ig(a.na, body)
+  let bl = ig(a.nb, body)
   if bl != 6 { return false }
-  let s_cr = rt.ibuf_get(a.list_items, bs)
-  let s_zr = rt.ibuf_get(a.list_items, bs + 1)
-  let s_zi = rt.ibuf_get(a.list_items, bs + 2)
-  let s_it = rt.ibuf_get(a.list_items, bs + 3)
-  let s_wh = rt.ibuf_get(a.list_items, bs + 4)
-  let s_ac = rt.ibuf_get(a.list_items, bs + 5)
-  if rt.ibuf_get(a.nk, s_cr) != ast.nk_let() || rt.ibuf_get(a.ntype, rt.ibuf_get(a.nc, s_cr)) != ast.ty_f64() { return false }
-  if rt.ibuf_get(a.nk, s_zr) != ast.nk_let() || rt.ibuf_get(a.nk, s_zi) != ast.nk_let() || rt.ibuf_get(a.nk, s_it) != ast.nk_let() { return false }
-  if rt.ibuf_get(a.nk, s_wh) != ast.nk_while() || rt.ibuf_get(a.nk, s_ac) != ast.nk_assign() { return false }
-  let cr_sid = rt.ibuf_get(a.na, s_cr)
-  let zr_sid = rt.ibuf_get(a.na, s_zr)
-  let zi_sid = rt.ibuf_get(a.na, s_zi)
-  let it_sid = rt.ibuf_get(a.na, s_it)
-  let cr_rhs = rt.ibuf_get(a.nc, s_cr)
-  if rt.ibuf_get(a.nk, cr_rhs) != ast.nk_binary() || rt.ibuf_get(a.na, cr_rhs) != ast.bop_sub() { return false }
-  let cr_mul = rt.ibuf_get(a.nb, cr_rhs)
-  let cr_off = rt.ibuf_get(a.nc, cr_rhs)
-  if rt.ibuf_get(a.nk, cr_mul) != ast.nk_binary() || rt.ibuf_get(a.na, cr_mul) != ast.bop_mul() { return false }
-  let cr_cast = rt.ibuf_get(a.nb, cr_mul)
-  let cr_scale = rt.ibuf_get(a.nc, cr_mul)
-  if rt.ibuf_get(a.nk, cr_cast) != ast.nk_cast() { return false }
-  let cr_xvar = rt.ibuf_get(a.na, cr_cast)
-  if rt.ibuf_get(a.nk, cr_xvar) != ast.nk_var() || rt.ibuf_get(a.na, cr_xvar) != vname { return false }
+  let s_cr = ig(a.list_items, bs)
+  let s_zr = ig(a.list_items, bs + 1)
+  let s_zi = ig(a.list_items, bs + 2)
+  let s_it = ig(a.list_items, bs + 3)
+  let s_wh = ig(a.list_items, bs + 4)
+  let s_ac = ig(a.list_items, bs + 5)
+  if ig(a.nk, s_cr) != ast.nk_let() || ig(a.ntype, ig(a.nc, s_cr)) != ast.ty_f64() { return false }
+  if ig(a.nk, s_zr) != ast.nk_let() || ig(a.nk, s_zi) != ast.nk_let() || ig(a.nk, s_it) != ast.nk_let() { return false }
+  if ig(a.nk, s_wh) != ast.nk_while() || ig(a.nk, s_ac) != ast.nk_assign() { return false }
+  let cr_sid = ig(a.na, s_cr)
+  let zr_sid = ig(a.na, s_zr)
+  let zi_sid = ig(a.na, s_zi)
+  let it_sid = ig(a.na, s_it)
+  let cr_rhs = ig(a.nc, s_cr)
+  if ig(a.nk, cr_rhs) != ast.nk_binary() || ig(a.na, cr_rhs) != ast.bop_sub() { return false }
+  let cr_mul = ig(a.nb, cr_rhs)
+  let cr_off = ig(a.nc, cr_rhs)
+  if ig(a.nk, cr_mul) != ast.nk_binary() || ig(a.na, cr_mul) != ast.bop_mul() { return false }
+  let cr_cast = ig(a.nb, cr_mul)
+  let cr_scale = ig(a.nc, cr_mul)
+  if ig(a.nk, cr_cast) != ast.nk_cast() { return false }
+  let cr_xvar = ig(a.na, cr_cast)
+  if ig(a.nk, cr_xvar) != ast.nk_var() || ig(a.na, cr_xvar) != vname { return false }
   if !ilm.expr_is_pure_trapfree_scalar(a, cr_scale, 0) || !ilm.expr_is_pure_trapfree_scalar(a, cr_off, 0) { return false }
-  let zr_init = rt.ibuf_get(a.nc, s_zr)
-  let zi_init = rt.ibuf_get(a.nc, s_zi)
-  let it_init = rt.ibuf_get(a.nc, s_it)
-  if rt.ibuf_get(a.ntype, zr_init) != ast.ty_f64() || rt.ibuf_get(a.ntype, zi_init) != ast.ty_f64() { return false }
-  if rt.ibuf_get(a.nk, it_init) != ast.nk_int() || rt.ibuf_get(a.na, it_init) != 0 { return false }
-  let wcond = rt.ibuf_get(a.na, s_wh)
-  if rt.ibuf_get(a.nk, wcond) != ast.nk_binary() || rt.ibuf_get(a.na, wcond) != ast.bop_lt() { return false }
-  if rt.ibuf_get(a.nk, rt.ibuf_get(a.nb, wcond)) != ast.nk_var() || rt.ibuf_get(a.na, rt.ibuf_get(a.nb, wcond)) != it_sid { return false }
-  let max_iter_e = rt.ibuf_get(a.nc, wcond)
+  let zr_init = ig(a.nc, s_zr)
+  let zi_init = ig(a.nc, s_zi)
+  let it_init = ig(a.nc, s_it)
+  if ig(a.ntype, zr_init) != ast.ty_f64() || ig(a.ntype, zi_init) != ast.ty_f64() { return false }
+  if ig(a.nk, it_init) != ast.nk_int() || ig(a.na, it_init) != 0 { return false }
+  let wcond = ig(a.na, s_wh)
+  if ig(a.nk, wcond) != ast.nk_binary() || ig(a.na, wcond) != ast.bop_lt() { return false }
+  if ig(a.nk, ig(a.nb, wcond)) != ast.nk_var() || ig(a.na, ig(a.nb, wcond)) != it_sid { return false }
+  let max_iter_e = ig(a.nc, wcond)
   if !ilm.expr_is_pure_trapfree_scalar(a, max_iter_e, 0) { return false }
-  let wblk = rt.ibuf_get(a.nb, s_wh)
-  if wblk < 0 || rt.ibuf_get(a.nk, wblk) != ast.nk_block() || rt.ibuf_get(a.nc, wblk) >= 0 { return false }
-  let wbs = rt.ibuf_get(a.na, wblk)
-  let wbl = rt.ibuf_get(a.nb, wblk)
+  let wblk = ig(a.nb, s_wh)
+  if wblk < 0 || ig(a.nk, wblk) != ast.nk_block() || ig(a.nc, wblk) >= 0 { return false }
+  let wbs = ig(a.na, wblk)
+  let wbl = ig(a.nb, wblk)
   if wbl != 6 { return false }
-  let ws0 = rt.ibuf_get(a.list_items, wbs)
-  let ws1 = rt.ibuf_get(a.list_items, wbs + 1)
-  var ws2 = rt.ibuf_get(a.list_items, wbs + 2)
-  if rt.ibuf_get(a.nk, ws2) == ast.nk_expr_stmt() { ws2 = rt.ibuf_get(a.na, ws2) }
-  let ws3 = rt.ibuf_get(a.list_items, wbs + 3)
-  let ws4 = rt.ibuf_get(a.list_items, wbs + 4)
-  let ws5 = rt.ibuf_get(a.list_items, wbs + 5)
-  if rt.ibuf_get(a.nk, ws0) != ast.nk_let() || rt.ibuf_get(a.nk, ws1) != ast.nk_let() { return false }
-  if rt.ibuf_get(a.nk, ws2) != ast.nk_if() || rt.ibuf_get(a.nc, ws2) >= 0 { return false }
-  let br_blk = rt.ibuf_get(a.nb, ws2)
-  if rt.ibuf_get(a.nb, br_blk) != 1 || rt.ibuf_get(a.nk, rt.ibuf_get(a.list_items, rt.ibuf_get(a.na, br_blk))) != ast.nk_break() { return false }
-  let br_cond = rt.ibuf_get(a.na, ws2)
-  if rt.ibuf_get(a.nk, br_cond) != ast.nk_binary() || rt.ibuf_get(a.na, br_cond) != ast.bop_gt() { return false }
-  if rt.ibuf_get(a.nk, ws3) != ast.nk_assign() || rt.ibuf_get(a.nk, ws4) != ast.nk_assign() || rt.ibuf_get(a.nk, ws5) != ast.nk_assign() { return false }
-  let w_lhs3 = rt.ibuf_get(a.na, ws3)
-  let w_lhs4 = rt.ibuf_get(a.na, ws4)
-  let w_lhs5 = rt.ibuf_get(a.na, ws5)
-  if rt.ibuf_get(a.nk, w_lhs3) != ast.nk_var() || rt.ibuf_get(a.nk, w_lhs4) != ast.nk_var() || rt.ibuf_get(a.nk, w_lhs5) != ast.nk_var() { return false }
-  if rt.ibuf_get(a.na, w_lhs3) != zi_sid || rt.ibuf_get(a.na, w_lhs4) != zr_sid || rt.ibuf_get(a.na, w_lhs5) != it_sid { return false }
-  let it_rhs = rt.ibuf_get(a.nb, ws5)
-  if rt.ibuf_get(a.nk, it_rhs) != ast.nk_binary() || rt.ibuf_get(a.na, it_rhs) != ast.bop_add() { return false }
-  if rt.ibuf_get(a.nk, rt.ibuf_get(a.nb, it_rhs)) != ast.nk_var() || rt.ibuf_get(a.na, rt.ibuf_get(a.nb, it_rhs)) != it_sid { return false }
-  if rt.ibuf_get(a.nk, rt.ibuf_get(a.nc, it_rhs)) != ast.nk_int() || rt.ibuf_get(a.na, rt.ibuf_get(a.nc, it_rhs)) != 1 { return false }
-  let acc_lhs = rt.ibuf_get(a.na, s_ac)
-  let acc_rhs = rt.ibuf_get(a.nb, s_ac)
-  if rt.ibuf_get(a.nk, acc_lhs) != ast.nk_var() || rt.ibuf_get(a.nk, acc_rhs) != ast.nk_binary() || rt.ibuf_get(a.na, acc_rhs) != ast.bop_add() { return false }
-  let acc_sid = rt.ibuf_get(a.na, acc_lhs)
+  let ws0 = ig(a.list_items, wbs)
+  let ws1 = ig(a.list_items, wbs + 1)
+  var ws2 = ig(a.list_items, wbs + 2)
+  if ig(a.nk, ws2) == ast.nk_expr_stmt() { ws2 = ig(a.na, ws2) }
+  let ws3 = ig(a.list_items, wbs + 3)
+  let ws4 = ig(a.list_items, wbs + 4)
+  let ws5 = ig(a.list_items, wbs + 5)
+  if ig(a.nk, ws0) != ast.nk_let() || ig(a.nk, ws1) != ast.nk_let() { return false }
+  if ig(a.nk, ws2) != ast.nk_if() || ig(a.nc, ws2) >= 0 { return false }
+  let br_blk = ig(a.nb, ws2)
+  if ig(a.nb, br_blk) != 1 || ig(a.nk, ig(a.list_items, ig(a.na, br_blk))) != ast.nk_break() { return false }
+  let br_cond = ig(a.na, ws2)
+  if ig(a.nk, br_cond) != ast.nk_binary() || ig(a.na, br_cond) != ast.bop_gt() { return false }
+  if ig(a.nk, ws3) != ast.nk_assign() || ig(a.nk, ws4) != ast.nk_assign() || ig(a.nk, ws5) != ast.nk_assign() { return false }
+  let w_lhs3 = ig(a.na, ws3)
+  let w_lhs4 = ig(a.na, ws4)
+  let w_lhs5 = ig(a.na, ws5)
+  if ig(a.nk, w_lhs3) != ast.nk_var() || ig(a.nk, w_lhs4) != ast.nk_var() || ig(a.nk, w_lhs5) != ast.nk_var() { return false }
+  if ig(a.na, w_lhs3) != zi_sid || ig(a.na, w_lhs4) != zr_sid || ig(a.na, w_lhs5) != it_sid { return false }
+  let it_rhs = ig(a.nb, ws5)
+  if ig(a.nk, it_rhs) != ast.nk_binary() || ig(a.na, it_rhs) != ast.bop_add() { return false }
+  if ig(a.nk, ig(a.nb, it_rhs)) != ast.nk_var() || ig(a.na, ig(a.nb, it_rhs)) != it_sid { return false }
+  if ig(a.nk, ig(a.nc, it_rhs)) != ast.nk_int() || ig(a.na, ig(a.nc, it_rhs)) != 1 { return false }
+  let acc_lhs = ig(a.na, s_ac)
+  let acc_rhs = ig(a.nb, s_ac)
+  if ig(a.nk, acc_lhs) != ast.nk_var() || ig(a.nk, acc_rhs) != ast.nk_binary() || ig(a.na, acc_rhs) != ast.bop_add() { return false }
+  let acc_sid = ig(a.na, acc_lhs)
   let acc_li = irb.em_find_local(e, acc_sid)
-  if acc_li < 0 || rt.ibuf_get(e.loc_ty, acc_li) != ast.ty_i64() { return false }
-  if rt.ibuf_get(a.nk, rt.ibuf_get(a.nb, acc_rhs)) != ast.nk_var() || rt.ibuf_get(a.na, rt.ibuf_get(a.nb, acc_rhs)) != acc_sid { return false }
-  if rt.ibuf_get(a.nk, rt.ibuf_get(a.nc, acc_rhs)) != ast.nk_var() || rt.ibuf_get(a.na, rt.ibuf_get(a.nc, acc_rhs)) != it_sid { return false }
-  let zr2_sid = rt.ibuf_get(a.na, ws0)
-  let zi2_sid = rt.ibuf_get(a.na, ws1)
-  let ci_rhs_test = rt.ibuf_get(a.nb, ws3)
+  if acc_li < 0 || ig(e.loc_ty, acc_li) != ast.ty_i64() { return false }
+  if ig(a.nk, ig(a.nb, acc_rhs)) != ast.nk_var() || ig(a.na, ig(a.nb, acc_rhs)) != acc_sid { return false }
+  if ig(a.nk, ig(a.nc, acc_rhs)) != ast.nk_var() || ig(a.na, ig(a.nc, acc_rhs)) != it_sid { return false }
+  let zr2_sid = ig(a.na, ws0)
+  let zi2_sid = ig(a.na, ws1)
+  let ci_rhs_test = ig(a.nb, ws3)
   var inv_sid: i64 = -1
-  if rt.ibuf_get(a.nk, ci_rhs_test) == ast.nk_binary() {
-    let rc = rt.ibuf_get(a.nc, ci_rhs_test)
-    if rt.ibuf_get(a.nk, rc) == ast.nk_var() { inv_sid = rt.ibuf_get(a.na, rc) }
+  if ig(a.nk, ci_rhs_test) == ast.nk_binary() {
+    let rc = ig(a.nc, ci_rhs_test)
+    if ig(a.nk, rc) == ast.nk_var() { inv_sid = ig(a.na, rc) }
   }
   var inv_slot: i64 = -1
   if inv_sid >= 0 {
     let ili = irb.em_find_local(e, inv_sid)
-    if ili < 0 || rt.ibuf_get(e.loc_ty, ili) != ast.ty_f64() { return false }
-    inv_slot = rt.ibuf_get(e.loc_slot, ili)
+    if ili < 0 || ig(e.loc_ty, ili) != ast.ty_f64() { return false }
+    inv_slot = ig(e.loc_slot, ili)
   }
   var vnames = rt.ibuf_new(8)
   rt.ibuf_push(mut vnames, cr_sid)
@@ -1798,13 +1807,13 @@ fn try_emit_for_simd_f64_escape(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> boo
   rt.ibuf_push(mut vnames, zr2_sid)
   rt.ibuf_push(mut vnames, zi2_sid)
   if inv_sid >= 0 { rt.ibuf_push(mut vnames, inv_sid) }
-  if !ilm.is_pure_f64_vec_expr(a, rt.ibuf_get(a.nc, ws0), vnames, 0) { rt.ibuf_free(mut vnames); return false }
-  if !ilm.is_pure_f64_vec_expr(a, rt.ibuf_get(a.nc, ws1), vnames, 0) { rt.ibuf_free(mut vnames); return false }
-  if !ilm.is_pure_f64_vec_expr(a, rt.ibuf_get(a.nb, br_cond), vnames, 0) { rt.ibuf_free(mut vnames); return false }
-  if !ilm.is_pure_f64_vec_expr(a, rt.ibuf_get(a.nc, br_cond), vnames, 0) { rt.ibuf_free(mut vnames); return false }
-  if !ilm.is_pure_f64_vec_expr(a, rt.ibuf_get(a.nb, ws3), vnames, 0) { rt.ibuf_free(mut vnames); return false }
-  if !ilm.is_pure_f64_vec_expr(a, rt.ibuf_get(a.nb, ws4), vnames, 0) { rt.ibuf_free(mut vnames); return false }
-  let acc_slot = rt.ibuf_get(e.loc_slot, acc_li)
+  if !ilm.is_pure_f64_vec_expr(a, ig(a.nc, ws0), vnames, 0) { rt.ibuf_free(mut vnames); return false }
+  if !ilm.is_pure_f64_vec_expr(a, ig(a.nc, ws1), vnames, 0) { rt.ibuf_free(mut vnames); return false }
+  if !ilm.is_pure_f64_vec_expr(a, ig(a.nb, br_cond), vnames, 0) { rt.ibuf_free(mut vnames); return false }
+  if !ilm.is_pure_f64_vec_expr(a, ig(a.nc, br_cond), vnames, 0) { rt.ibuf_free(mut vnames); return false }
+  if !ilm.is_pure_f64_vec_expr(a, ig(a.nb, ws3), vnames, 0) { rt.ibuf_free(mut vnames); return false }
+  if !ilm.is_pure_f64_vec_expr(a, ig(a.nb, ws4), vnames, 0) { rt.ibuf_free(mut vnames); return false }
+  let acc_slot = ig(e.loc_slot, acc_li)
   let sv = emit_expr(mut e, a, start_e)
   let ev = emit_expr(mut e, a, end_e)
   let scale_v = emit_expr(mut e, a, cr_scale)
@@ -1842,14 +1851,14 @@ fn try_emit_for_simd_f64_escape(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> boo
 }
 fn emit_if(mut e: irb.Emitter, a: ast.Ast, nid: i64, want_val: bool) -> i64 with ffi {
   if !want_val && try_emit_branchless_if_assign(mut e, a, nid) { return 0 }
-  let cond = rt.ibuf_get(a.na, nid)
-  let then_blk = rt.ibuf_get(a.nb, nid)
-  let else_node = rt.ibuf_get(a.nc, nid)
-  let res_ty = rt.ibuf_get(a.ntype, nid)
+  let cond = ig(a.na, nid)
+  let then_blk = ig(a.nb, nid)
+  let else_node = ig(a.nc, nid)
+  let res_ty = ig(a.ntype, nid)
   let has_val = want_val && else_node >= 0 && res_ty != ast.ty_void()
   let slot = if has_val { irb.emit_alloca(mut e, a, res_ty) } else { 0 }
   let cv0 = emit_expr(mut e, a, cond)
-  let cv = emit_coerce(mut e, a, cv0, rt.ibuf_get(a.ntype, cond), ast.ty_bool())
+  let cv = emit_coerce(mut e, a, cv0, ig(a.ntype, cond), ast.ty_bool())
   let then_bb = irb.fresh_bb(mut e)
   let else_bb = irb.fresh_bb(mut e)
   let merge_bb = irb.fresh_bb(mut e)
@@ -1862,18 +1871,18 @@ fn emit_if(mut e: irb.Emitter, a: ast.Ast, nid: i64, want_val: bool) -> i64 with
   let tv0 = emit_block(mut e, a, then_blk)
   if !e.terminated {
     if has_val {
-      let tv = emit_coerce(mut e, a, tv0, rt.ibuf_get(a.ntype, then_blk), res_ty)
+      let tv = emit_coerce(mut e, a, tv0, ig(a.ntype, then_blk), res_ty)
       irb.emit_store_val(mut e, a, res_ty, tv, slot)
     }
     irb.em_br(mut e, merge_bb)
   }
   if else_node >= 0 {
     irb.emit_bb(mut e, else_bb)
-    let ek = rt.ibuf_get(a.nk, else_node)
+    let ek = ig(a.nk, else_node)
     let ev0 = if ek == ast.nk_if() { emit_if(mut e, a, else_node, has_val) } else { emit_block(mut e, a, else_node) }
     if !e.terminated {
       if has_val {
-        let ev = emit_coerce(mut e, a, ev0, rt.ibuf_get(a.ntype, else_node), res_ty)
+        let ev = emit_coerce(mut e, a, ev0, ig(a.ntype, else_node), res_ty)
         irb.emit_store_val(mut e, a, res_ty, ev, slot)
       }
       irb.em_br(mut e, merge_bb)
@@ -1911,9 +1920,9 @@ fn param_is_ptr_abi(a: ast.Ast, p_ty: i64, p_mut: i64) -> bool with ffi { p_mut 
 fn lval_root_var_sid(a: ast.Ast, nid: i64) -> i64 with ffi {
   var cur = nid
   while cur >= 0 && cur < a.nk.len {
-    let k = rt.ibuf_get(a.nk, cur)
-    if k == ast.nk_field() { cur = rt.ibuf_get(a.na, cur); continue }
-    if k == ast.nk_var() && rt.ibuf_get(a.nb, cur) == 1 { return rt.ibuf_get(a.na, cur) }
+    let k = ig(a.nk, cur)
+    if k == ast.nk_field() { cur = ig(a.na, cur); continue }
+    if k == ast.nk_var() && ig(a.nb, cur) == 1 { return ig(a.na, cur) }
     return -1
   }
   -1
@@ -1921,10 +1930,10 @@ fn lval_root_var_sid(a: ast.Ast, nid: i64) -> i64 with ffi {
 fn call_mut_aliases_var(a: ast.Ast, astart: i64, pstart: i64, alen: i64, var_sid: i64, arg_ty: i64) -> bool with ffi {
   var i: i64 = 0
   while i < alen {
-    let p_mut = rt.ibuf_get(a.param_items, pstart + i * 3 + 2)
+    let p_mut = ig(a.param_items, pstart + i * 3 + 2)
     if p_mut != 0 {
-      let p_ty = rt.ibuf_get(a.param_items, pstart + i * 3 + 1)
-      let ae = rt.ibuf_get(a.list_items, astart + i * 2 + 1)
+      let p_ty = ig(a.param_items, pstart + i * 3 + 1)
+      let ae = ig(a.list_items, astart + i * 2 + 1)
       let rsid = lval_root_var_sid(a, ae)
       if rsid == var_sid { return true }
       if rsid < 0 && p_ty == arg_ty { return true }
@@ -1935,20 +1944,20 @@ fn call_mut_aliases_var(a: ast.Ast, astart: i64, pstart: i64, alen: i64, var_sid
 }
 fn ast_is_int_zero(a: ast.Ast, nid: i64) -> bool with ffi {
   if nid < 0 || nid >= a.nk.len { return false }
-  rt.ibuf_get(a.nk, nid) == ast.nk_int() && rt.ibuf_get(a.na, nid) == 0
+  ig(a.nk, nid) == ast.nk_int() && ig(a.na, nid) == 0
 }
 fn ast_contains_shared(a: ast.Ast, nid: i64) -> bool with ffi {
   if nid < 0 || nid >= a.nk.len { return false }
-  let k = rt.ibuf_get(a.nk, nid)
+  let k = ig(a.nk, nid)
   if k == ast.nk_shared() { return true }
-  let fa = rt.ibuf_get(a.na, nid)
-  let fb = rt.ibuf_get(a.nb, nid)
-  let fc = rt.ibuf_get(a.nc, nid)
-  let fd = rt.ibuf_get(a.nd, nid)
+  let fa = ig(a.na, nid)
+  let fb = ig(a.nb, nid)
+  let fc = ig(a.nc, nid)
+  let fd = ig(a.nd, nid)
   if k == ast.nk_block() {
     var i: i64 = 0
     while i < fb {
-      if ast_contains_shared(a, rt.ibuf_get(a.list_items, fa + i)) { return true }
+      if ast_contains_shared(a, ig(a.list_items, fa + i)) { return true }
       i = i + 1
     }
     return ast_contains_shared(a, fc)
@@ -1958,31 +1967,22 @@ fn ast_contains_shared(a: ast.Ast, nid: i64) -> bool with ffi {
   if k == ast.nk_for() || k == ast.nk_par_for() { return ast_contains_shared(a, fd) }
   false
 }
-fn vec_fill_abort(mut a1: RtI64Buf, mut a2: RtI64Buf, mut a3: RtI64Buf, mut a4: RtI64Buf, mut a5: RtI64Buf, mut a6: RtI64Buf) -> bool with ffi {
-  rt.ibuf_free(mut a1)
-  rt.ibuf_free(mut a2)
-  rt.ibuf_free(mut a3)
-  rt.ibuf_free(mut a4)
-  rt.ibuf_free(mut a5)
-  rt.ibuf_free(mut a6)
-  false
-}
 fn try_emit_for_vec_fill(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> bool with ffi {
-  let vname = rt.ibuf_get(a.na, nid)
-  let start_e = rt.ibuf_get(a.nb, nid)
-  let end_e = rt.ibuf_get(a.nc, nid)
-  let body = rt.ibuf_get(a.nd, nid)
-  if start_e < 0 || rt.ibuf_get(a.nk, start_e) != ast.nk_int() || rt.ibuf_get(a.na, start_e) != 0 { return false }
-  if body < 0 || rt.ibuf_get(a.nk, body) != ast.nk_block() { return false }
-  let bstart = rt.ibuf_get(a.na, body)
-  let blen = rt.ibuf_get(a.nb, body)
-  let btail = rt.ibuf_get(a.nc, body)
+  let vname = ig(a.na, nid)
+  let start_e = ig(a.nb, nid)
+  let end_e = ig(a.nc, nid)
+  let body = ig(a.nd, nid)
+  if start_e < 0 || ig(a.nk, start_e) != ast.nk_int() || ig(a.na, start_e) != 0 { return false }
+  if body < 0 || ig(a.nk, body) != ast.nk_block() { return false }
+  let bstart = ig(a.na, body)
+  let blen = ig(a.nb, body)
+  let btail = ig(a.nc, body)
   let total_n = blen + (if btail >= 0 { 1 } else { 0 })
   if total_n < 1 || total_n > 12 { return false }
   var stmts = rt.ibuf_new(total_n)
   var si: i64 = 0
   while si < blen {
-    rt.ibuf_push(mut stmts, rt.ibuf_get(a.list_items, bstart + si))
+    rt.ibuf_push(mut stmts, ig(a.list_items, bstart + si))
     si = si + 1
   }
   if btail >= 0 { rt.ibuf_push(mut stmts, btail) }
@@ -1995,37 +1995,37 @@ fn try_emit_for_vec_fill(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> bool with 
   var has_outer_assign = false
   var idx = total_n - 1
   while idx >= 0 && push_n < 4 {
-    var st = rt.ibuf_get(stmts, idx)
-    if rt.ibuf_get(a.nk, st) == ast.nk_expr_stmt() { st = rt.ibuf_get(a.na, st) }
-    if st < 0 || rt.ibuf_get(a.nk, st) != ast.nk_method_call() { break }
-    let msid = rt.ibuf_get(a.nb, st)
-    if !tok.str_eq_cstr(a.pool, msid, "push".as_ptr()) { break }
-    if rt.ibuf_get(a.nd, st) != 1 { break }
-    let recv = rt.ibuf_get(a.na, st)
-    if recv < 0 || rt.ibuf_get(a.nk, recv) != ast.nk_var() { break }
-    let vsid = rt.ibuf_get(a.na, recv)
+    var st = ig(stmts, idx)
+    if ig(a.nk, st) == ast.nk_expr_stmt() { st = ig(a.na, st) }
+    if st < 0 || ig(a.nk, st) != ast.nk_method_call() { break }
+    let msid = ig(a.nb, st)
+    if !seq(a, msid, "push".as_ptr()) { break }
+    if ig(a.nd, st) != 1 { break }
+    let recv = ig(a.na, st)
+    if recv < 0 || ig(a.nk, recv) != ast.nk_var() { break }
+    let vsid = ig(a.na, recv)
     if vsid == vname { break }
     let li = irb.em_find_local(e, vsid)
     if li < 0 { break }
-    let rty = rt.ibuf_get(e.loc_ty, li)
+    let rty = ig(e.loc_ty, li)
     if !ast.ty_is_vec(a, rty) { break }
-    let ety = rt.ibuf_get(a.ty_elem, rty)
+    let ety = ig(a.ty_elem, rty)
     let is_prim = ast.ty_is_int(ety) || ast.ty_is_float(ety) || ety == ast.ty_bool()
     if !is_prim { break }
-    let astart = rt.ibuf_get(a.nc, st)
-    let arg_e = rt.ibuf_get(a.list_items, astart + 1)
+    let astart = ig(a.nc, st)
+    let arg_e = ig(a.list_items, astart + 1)
     var arg_ok = ilm.expr_is_pure_trapfree_scalar(a, arg_e, 0)
     var arg_is_call = false
-    if !arg_ok && arg_e >= 0 && rt.ibuf_get(a.nk, arg_e) == ast.nk_call() {
-      let cs = rt.ibuf_get(a.na, arg_e)
+    if !arg_ok && arg_e >= 0 && ig(a.nk, arg_e) == ast.nk_call() {
+      let cs = ig(a.na, arg_e)
       let cfi = ast.ast_find_fn(a, cs)
-      if cfi >= 0 && rt.ibuf_get(a.fn_body, cfi) >= 0 {
-        let cas = rt.ibuf_get(a.nb, arg_e)
-        let cal = rt.ibuf_get(a.nc, arg_e)
+      if cfi >= 0 && ig(a.fn_body, cfi) >= 0 {
+        let cas = ig(a.nb, arg_e)
+        let cal = ig(a.nc, arg_e)
         var cok = true
         var ci: i64 = 0
         while ci < cal {
-          let cae = rt.ibuf_get(a.list_items, cas + ci * 2 + 1)
+          let cae = ig(a.list_items, cas + ci * 2 + 1)
           if !ilm.expr_is_pure_trapfree_scalar(a, cae, 0) { cok = false; break }
           ci = ci + 1
         }
@@ -2036,7 +2036,7 @@ fn try_emit_for_vec_fill(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> bool with 
     var dup = false
     var dj: i64 = 0
     while dj < push_n {
-      if rt.ibuf_get(push_vsids, dj) == vsid { dup = true; break }
+      if ig(push_vsids, dj) == vsid { dup = true; break }
       dj = dj + 1
     }
     if dup { break }
@@ -2050,108 +2050,63 @@ fn try_emit_for_vec_fill(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> bool with 
   }
   let pfx_n = total_n - push_n
   if push_n < 1 || pfx_n < 0 || pfx_n > 8 {
-    rt.ibuf_free(mut stmts)
-    rt.ibuf_free(mut push_vsids)
-    rt.ibuf_free(mut push_lis)
-    rt.ibuf_free(mut push_etys)
-    rt.ibuf_free(mut push_args)
-    return false
+    return vf_fail(mut stmts, mut push_vsids, mut push_lis, mut push_etys, mut push_args)
   }
   var pi: i64 = 0
   while pi < pfx_n {
-    let st = rt.ibuf_get(stmts, pi)
-    let sk = rt.ibuf_get(a.nk, st)
+    let st = ig(stmts, pi)
+    let sk = ig(a.nk, st)
     if sk == ast.nk_let() {
-      let init_e = rt.ibuf_get(a.nc, st)
+      let init_e = ig(a.nc, st)
       if !ilm.expr_is_pure_trapfree_scalar(a, init_e, 0) || ilm.vec_fill_expr_reads_any(a, init_e, push_vsids, push_n) {
-        rt.ibuf_free(mut stmts)
-        rt.ibuf_free(mut push_vsids)
-        rt.ibuf_free(mut push_lis)
-        rt.ibuf_free(mut push_etys)
-        rt.ibuf_free(mut push_args)
-        return false
+        return vf_fail(mut stmts, mut push_vsids, mut push_lis, mut push_etys, mut push_args)
       }
-    } else if sk == ast.nk_assign() && rt.ibuf_get(a.nc, st) == ast.aop_eq() {
-      let lhs = rt.ibuf_get(a.na, st)
-      let rhs = rt.ibuf_get(a.nb, st)
-      if lhs < 0 || rt.ibuf_get(a.nk, lhs) != ast.nk_var() {
-        rt.ibuf_free(mut stmts)
-        rt.ibuf_free(mut push_vsids)
-        rt.ibuf_free(mut push_lis)
-        rt.ibuf_free(mut push_etys)
-        rt.ibuf_free(mut push_args)
-        return false
+    } else if sk == ast.nk_assign() && ig(a.nc, st) == ast.aop_eq() {
+      let lhs = ig(a.na, st)
+      let rhs = ig(a.nb, st)
+      if lhs < 0 || ig(a.nk, lhs) != ast.nk_var() {
+        return vf_fail(mut stmts, mut push_vsids, mut push_lis, mut push_etys, mut push_args)
       }
-      let lsid = rt.ibuf_get(a.na, lhs)
+      let lsid = ig(a.na, lhs)
       let lli = irb.em_find_local(e, lsid)
       if lsid == vname || lli < 0 {
-        rt.ibuf_free(mut stmts)
-        rt.ibuf_free(mut push_vsids)
-        rt.ibuf_free(mut push_lis)
-        rt.ibuf_free(mut push_etys)
-        rt.ibuf_free(mut push_args)
-        return false
+        return vf_fail(mut stmts, mut push_vsids, mut push_lis, mut push_etys, mut push_args)
       }
-      let lty = rt.ibuf_get(e.loc_ty, lli)
+      let lty = ig(e.loc_ty, lli)
       if !(ast.ty_is_int(lty) || ast.ty_is_float(lty) || lty == ast.ty_bool()) {
-        rt.ibuf_free(mut stmts)
-        rt.ibuf_free(mut push_vsids)
-        rt.ibuf_free(mut push_lis)
-        rt.ibuf_free(mut push_etys)
-        rt.ibuf_free(mut push_args)
-        return false
+        return vf_fail(mut stmts, mut push_vsids, mut push_lis, mut push_etys, mut push_args)
       }
       var ali = false
       var dj: i64 = 0
       while dj < push_n {
-        if rt.ibuf_get(push_vsids, dj) == lsid { ali = true; break }
+        if ig(push_vsids, dj) == lsid { ali = true; break }
         dj = dj + 1
       }
       if ali || !ilm.expr_is_pure_trapfree_scalar(a, rhs, 0) || ilm.vec_fill_expr_reads_any(a, rhs, push_vsids, push_n) {
-        rt.ibuf_free(mut stmts)
-        rt.ibuf_free(mut push_vsids)
-        rt.ibuf_free(mut push_lis)
-        rt.ibuf_free(mut push_etys)
-        rt.ibuf_free(mut push_args)
-        return false
+        return vf_fail(mut stmts, mut push_vsids, mut push_lis, mut push_etys, mut push_args)
       }
       has_outer_assign = true
     } else {
-      rt.ibuf_free(mut stmts)
-      rt.ibuf_free(mut push_vsids)
-      rt.ibuf_free(mut push_lis)
-      rt.ibuf_free(mut push_etys)
-      rt.ibuf_free(mut push_args)
-      return false
+      return vf_fail(mut stmts, mut push_vsids, mut push_lis, mut push_etys, mut push_args)
     }
     pi = pi + 1
   }
   var pj: i64 = 0
   while pj < push_n {
-    let arg_e = rt.ibuf_get(push_args, pj)
-    if rt.ibuf_get(a.nk, arg_e) == ast.nk_call() {
-      let cas = rt.ibuf_get(a.nb, arg_e)
-      let cal = rt.ibuf_get(a.nc, arg_e)
+    let arg_e = ig(push_args, pj)
+    if ig(a.nk, arg_e) == ast.nk_call() {
+      let cas = ig(a.nb, arg_e)
+      let cal = ig(a.nc, arg_e)
       var ci: i64 = 0
       while ci < cal {
-        let cae = rt.ibuf_get(a.list_items, cas + ci * 2 + 1)
+        let cae = ig(a.list_items, cas + ci * 2 + 1)
         if ilm.vec_fill_expr_reads_any(a, cae, push_vsids, push_n) {
-          rt.ibuf_free(mut stmts)
-          rt.ibuf_free(mut push_vsids)
-          rt.ibuf_free(mut push_lis)
-          rt.ibuf_free(mut push_etys)
-          rt.ibuf_free(mut push_args)
-          return false
+          return vf_fail(mut stmts, mut push_vsids, mut push_lis, mut push_etys, mut push_args)
         }
         ci = ci + 1
       }
     } else if ilm.vec_fill_expr_reads_any(a, arg_e, push_vsids, push_n) {
-      rt.ibuf_free(mut stmts)
-      rt.ibuf_free(mut push_vsids)
-      rt.ibuf_free(mut push_lis)
-      rt.ibuf_free(mut push_etys)
-      rt.ibuf_free(mut push_args)
-      return false
+      return vf_fail(mut stmts, mut push_vsids, mut push_lis, mut push_etys, mut push_args)
     }
     pj = pj + 1
   }
@@ -2161,8 +2116,8 @@ fn try_emit_for_vec_fill(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> bool with 
   beq(mut e, can_fast, "icmp sgt i64 "); tv(mut e, ev); bs(mut e, ", 0\n")
   pj = 0
   while pj < push_n {
-    let li = rt.ibuf_get(push_lis, pj)
-    let vaddr = rt.ibuf_get(e.loc_slot, li)
+    let li = ig(push_lis, pj)
+    let vaddr = ig(e.loc_slot, li)
     let lp_a = b_vfp(mut e, vaddr, 1)
     let cp_a = b_vfp(mut e, vaddr, 2)
     let lv = irb.emit_load_val(mut e, a, ast.ty_i64(), lp_a)
@@ -2196,8 +2151,8 @@ fn try_emit_for_vec_fill(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> bool with 
   var dps = rt.ibuf_new(4)
   pj = 0
   while pj < push_n {
-    let li = rt.ibuf_get(push_lis, pj)
-    let vaddr = rt.ibuf_get(e.loc_slot, li)
+    let li = ig(push_lis, pj)
+    let vaddr = ig(e.loc_slot, li)
     let dp_a = b_vfp(mut e, vaddr, 0)
     let dp = irb.emit_load_val(mut e, a, ast.ty_str(), dp_a)
     rt.ibuf_push(mut dps, dp)
@@ -2212,16 +2167,16 @@ fn try_emit_for_vec_fill(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> bool with 
   irb.em_add_local(mut e, vname, iv_slot, ast.ty_i64(), 0)
   pi = 0
   while pi < pfx_n {
-    emit_stmt(mut e, a, rt.ibuf_get(stmts, pi))
+    emit_stmt(mut e, a, ig(stmts, pi))
     pi = pi + 1
   }
   pj = push_n - 1
   while pj >= 0 {
-    let arg_e = rt.ibuf_get(push_args, pj)
-    let ety = rt.ibuf_get(push_etys, pj)
-    let dp = rt.ibuf_get(dps, pj)
+    let arg_e = ig(push_args, pj)
+    let ety = ig(push_etys, pj)
+    let dp = ig(dps, pj)
     let vv0 = emit_expr(mut e, a, arg_e)
-    let vv = emit_coerce(mut e, a, vv0, rt.ibuf_get(a.ntype, arg_e), ety)
+    let vv = emit_coerce(mut e, a, vv0, ig(a.ntype, arg_e), ety)
     let gp = irb.em_gep_inbounds_ty(mut e, a, ety, dp, cur_i)
     irb.emit_store_val(mut e, a, ety, vv, gp)
     pj = pj - 1
@@ -2243,8 +2198,8 @@ fn try_emit_for_vec_fill(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> bool with 
   irb.emit_bb(mut e, fast_done_bb)
   pj = 0
   while pj < push_n {
-    let li = rt.ibuf_get(push_lis, pj)
-    let vaddr = rt.ibuf_get(e.loc_slot, li)
+    let li = ig(push_lis, pj)
+    let vaddr = ig(e.loc_slot, li)
     let lp_a = irb.fresh_tmp(mut e)
     beq(mut e, lp_a, "getelementptr inbounds { ptr, i64, i64 }, ptr "); tv(mut e, vaddr)
     bs(mut e, ", i32 0, i32 1\n  store i64 "); tv(mut e, ev); bs(mut e, ", ptr "); tv(mut e, lp_a)
@@ -2282,36 +2237,608 @@ fn try_emit_for_vec_fill(mut e: irb.Emitter, a: ast.Ast, nid: i64) -> bool with 
   irb.em_br_raw(mut e, slow_cond_bb)
   irb.emit_bb(mut e, all_done_bb)
   rt.ibuf_free(mut stmts)
-  rt.ibuf_free(mut push_vsids)
-  rt.ibuf_free(mut push_lis)
-  rt.ibuf_free(mut push_etys)
-  rt.ibuf_free(mut push_args)
+  fi4(mut push_vsids, mut push_lis, mut push_etys, mut push_args)
   rt.ibuf_free(mut dps)
   true
 }
+fn emit_stmt_par_for(mut e: irb.Emitter, a: ast.Ast, nid: i64) with ffi {
+  let vname = ig(a.na, nid)
+  let start_e = ig(a.nb, nid)
+  let end_e = ig(a.nc, nid)
+  let body = ig(a.nd, nid)
+  let sv = emit_expr(mut e, a, start_e)
+  let ev = emit_expr(mut e, a, end_e)
+  let pid = e.next_par_id
+  e.next_par_id = pid + 1
+  e.has_par = true
+  let n_locs = e.loc_name.len
+  let nit = irb.fresh_tmp(mut e)
+  let use_par = irb.fresh_tmp(mut e)
+  beq(mut e, nit, "sub i64 "); tv(mut e, ev); bs(mut e, ", "); tv(mut e, sv); bs(mut e, "\n  ")
+  tv(mut e, use_par); bs(mut e, " = icmp sge i64 "); tv(mut e, nit); bs(mut e, ", 2048\n")
+  let par_bb = irb.fresh_bb(mut e)
+  let seq_bb = irb.fresh_bb(mut e)
+  let done_bb = irb.fresh_bb(mut e)
+  bs(mut e, "  br i1 "); tv(mut e, use_par); bs(mut e, ", label %")
+  irb.push_bb_label(mut e.body, par_bb)
+  bs(mut e, ", label %")
+  irb.push_bb_label(mut e.body, seq_bb)
+  bs(mut e, "\n")
+  irb.emit_bb(mut e, par_bb)
+  let ctx_slot = irb.fresh_tmp(mut e)
+  if n_locs > 0 {
+    es(mut e, "  ")
+    irb.push_tval(mut e.entry, ctx_slot)
+    es(mut e, " = alloca [")
+    rt.buf_push_i64_dec(mut e.entry, n_locs)
+    es(mut e, " x ptr], align 8\n")
+    var li: i64 = 0
+    while li < n_locs {
+      let gp = irb.fresh_tmp(mut e)
+      beq(mut e, gp, "getelementptr inbounds ptr, ptr "); tv(mut e, ctx_slot); bs(mut e, ", i64 ")
+      rt.buf_push_i64_dec(mut e.body, li)
+      bs(mut e, "\n  store ptr "); tv(mut e, ig(e.loc_slot, li)); bs(mut e, ", ptr "); tv(mut e, gp)
+      bs(mut e, "\n")
+      li = li + 1
+    }
+  }
+  let g0 = irb.fresh_tmp(mut e)
+  let gbig = irb.fresh_tmp(mut e)
+  let grain = irb.fresh_tmp(mut e)
+  let n1 = irb.fresh_tmp(mut e)
+  let n2 = irb.fresh_tmp(mut e)
+  let nchunks = irb.fresh_tmp(mut e)
+  let hdr = irb.fresh_tmp(mut e)
+  es(mut e, "  ")
+  irb.push_tval(mut e.entry, hdr)
+  es(mut e, " = alloca { i64, i64, i64, ptr }, align 8\n")
+  beq(mut e, g0, "sdiv i64 "); tv(mut e, nit); bs(mut e, ", 64\n  "); tv(mut e, gbig)
+  bs(mut e, " = icmp sgt i64 "); tv(mut e, g0); bs(mut e, ", 256\n  "); tv(mut e, grain)
+  bs(mut e, " = select i1 "); tv(mut e, gbig); bs(mut e, ", i64 "); tv(mut e, g0); bs(mut e, ", i64 256\n  ")
+  tv(mut e, n1); bs(mut e, " = add i64 "); tv(mut e, nit); bs(mut e, ", "); tv(mut e, grain)
+  bs(mut e, "\n  "); tv(mut e, n2); bs(mut e, " = sub i64 "); tv(mut e, n1); bs(mut e, ", 1\n  ")
+  tv(mut e, nchunks); bs(mut e, " = sdiv i64 "); tv(mut e, n2); bs(mut e, ", "); tv(mut e, grain)
+  bs(mut e, "\n")
+  let hp0 = irb.fresh_tmp(mut e)
+  let hp1 = irb.fresh_tmp(mut e)
+  let hp2 = irb.fresh_tmp(mut e)
+  let hp3 = irb.fresh_tmp(mut e)
+  beq(mut e, hp0, "getelementptr inbounds { i64, i64, i64, ptr }, ptr "); tv(mut e, hdr)
+  bs(mut e, ", i32 0, i32 0\n  store i64 "); tv(mut e, sv); bs(mut e, ", ptr "); tv(mut e, hp0)
+  bs(mut e, "\n  "); tv(mut e, hp1); bs(mut e, " = getelementptr inbounds { i64, i64, i64, ptr }, ptr ")
+  tv(mut e, hdr); bs(mut e, ", i32 0, i32 1\n  store i64 "); tv(mut e, ev); bs(mut e, ", ptr ")
+  tv(mut e, hp1); bs(mut e, "\n  "); tv(mut e, hp2)
+  bs(mut e, " = getelementptr inbounds { i64, i64, i64, ptr }, ptr "); tv(mut e, hdr)
+  bs(mut e, ", i32 0, i32 2\n  store i64 "); tv(mut e, grain); bs(mut e, ", ptr "); tv(mut e, hp2)
+  bs(mut e, "\n  "); tv(mut e, hp3); bs(mut e, " = getelementptr inbounds { i64, i64, i64, ptr }, ptr ")
+  tv(mut e, hdr); bs(mut e, ", i32 0, i32 3\n  store ptr ")
+  if n_locs > 0 { tv(mut e, ctx_slot) } else { bs(mut e, "null") }
+  bs(mut e, ", ptr "); tv(mut e, hp3)
+  if a.target_os == 0 {
+    bs(mut e, "\n  call void @dispatch_apply_f(i64 "); tv(mut e, nchunks); bs(mut e, ", ptr null, ptr ")
+    tv(mut e, hdr); bs(mut e, ", ptr @__zl_par_w_")
+    rt.buf_push_i64_dec(mut e.body, pid)
+    bs(mut e, ")\n  br label %")
+  } else {
+    bs(mut e, "\n  call void @__zl_par_dispatch(i64 "); tv(mut e, nchunks); bs(mut e, ", ptr ")
+    tv(mut e, hdr); bs(mut e, ", ptr @__zl_par_w_")
+    rt.buf_push_i64_dec(mut e.body, pid)
+    bs(mut e, ")\n  br label %")
+  }
+  irb.push_bb_label(mut e.body, done_bb)
+  bs(mut e, "\n")
+  var saved_entry = e.entry
+  var saved_body = e.body
+  let saved_next_tmp = e.next_tmp
+  let saved_next_bb = e.next_bb
+  let saved_term = e.terminated
+  let saved_depth = e.depth
+  let saved_ret = e.cur_ret
+  var saved_ln = rt.ibuf_new(n_locs + 1)
+  var saved_ls = rt.ibuf_new(n_locs + 1)
+  var saved_lt = rt.ibuf_new(n_locs + 1)
+  var saved_lm = rt.ibuf_new(n_locs + 1)
+  var saved_ld = rt.ibuf_new(n_locs + 1)
+  var si: i64 = 0
+  while si < n_locs {
+    rt.ibuf_push(mut saved_ln, ig(e.loc_name, si))
+    rt.ibuf_push(mut saved_ls, ig(e.loc_slot, si))
+    rt.ibuf_push(mut saved_lt, ig(e.loc_ty, si))
+    rt.ibuf_push(mut saved_lm, ig(e.loc_ismutp, si))
+    rt.ibuf_push(mut saved_ld, ig(e.loc_depth, si))
+    si = si + 1
+  }
+  e.entry = rt.buf_new(512)
+  e.body = rt.buf_new(1024)
+  e.next_tmp = 1
+  e.next_bb = 1
+  e.terminated = false
+  e.depth = 0
+  e.cur_ret = ast.ty_void()
+  e.loc_name.len = 0
+  e.loc_slot.len = 0
+  e.loc_ty.len = 0
+  e.loc_ismutp.len = 0
+  e.loc_depth.len = 0
+  rt.buf_push_str(mut e.par_fns, "define internal void @__zl_par_w_")
+  rt.buf_push_i64_dec(mut e.par_fns, pid)
+  rt.buf_push_str(mut e.par_fns, "(ptr %hdr, i64 %cid) #0 {\nentry:\n")
+  let wp0 = irb.fresh_tmp(mut e)
+  let wsv = irb.fresh_tmp(mut e)
+  let wp1 = irb.fresh_tmp(mut e)
+  let wev = irb.fresh_tmp(mut e)
+  let wp2 = irb.fresh_tmp(mut e)
+  let wgr = irb.fresh_tmp(mut e)
+  let wp3 = irb.fresh_tmp(mut e)
+  let wctx = irb.fresh_tmp(mut e)
+  let wmul = irb.fresh_tmp(mut e)
+  let wclo = irb.fresh_tmp(mut e)
+  let wchir = irb.fresh_tmp(mut e)
+  let wlt = irb.fresh_tmp(mut e)
+  let wchi = irb.fresh_tmp(mut e)
+  es(mut e, "  ")
+  irb.push_tval(mut e.entry, wp0)
+  es(mut e, " = getelementptr inbounds { i64, i64, i64, ptr }, ptr %hdr, i32 0, i32 0\n  ")
+  irb.push_tval(mut e.entry, wsv)
+  es(mut e, " = load i64, ptr ")
+  irb.push_tval(mut e.entry, wp0)
+  es(mut e, "\n  ")
+  irb.push_tval(mut e.entry, wp1)
+  es(mut e, " = getelementptr inbounds { i64, i64, i64, ptr }, ptr %hdr, i32 0, i32 1\n  ")
+  irb.push_tval(mut e.entry, wev)
+  es(mut e, " = load i64, ptr ")
+  irb.push_tval(mut e.entry, wp1)
+  es(mut e, "\n  ")
+  irb.push_tval(mut e.entry, wp2)
+  es(mut e, " = getelementptr inbounds { i64, i64, i64, ptr }, ptr %hdr, i32 0, i32 2\n  ")
+  irb.push_tval(mut e.entry, wgr)
+  es(mut e, " = load i64, ptr ")
+  irb.push_tval(mut e.entry, wp2)
+  es(mut e, "\n  ")
+  irb.push_tval(mut e.entry, wp3)
+  es(mut e, " = getelementptr inbounds { i64, i64, i64, ptr }, ptr %hdr, i32 0, i32 3\n  ")
+  irb.push_tval(mut e.entry, wctx)
+  es(mut e, " = load ptr, ptr ")
+  irb.push_tval(mut e.entry, wp3)
+  es(mut e, "\n  ")
+  irb.push_tval(mut e.entry, wmul)
+  es(mut e, " = mul i64 %cid, ")
+  irb.push_tval(mut e.entry, wgr)
+  es(mut e, "\n  ")
+  irb.push_tval(mut e.entry, wclo)
+  es(mut e, " = add i64 ")
+  irb.push_tval(mut e.entry, wsv)
+  es(mut e, ", ")
+  irb.push_tval(mut e.entry, wmul)
+  es(mut e, "\n  ")
+  irb.push_tval(mut e.entry, wchir)
+  es(mut e, " = add i64 ")
+  irb.push_tval(mut e.entry, wclo)
+  es(mut e, ", ")
+  irb.push_tval(mut e.entry, wgr)
+  es(mut e, "\n  ")
+  irb.push_tval(mut e.entry, wlt)
+  es(mut e, " = icmp slt i64 ")
+  irb.push_tval(mut e.entry, wchir)
+  es(mut e, ", ")
+  irb.push_tval(mut e.entry, wev)
+  es(mut e, "\n  ")
+  irb.push_tval(mut e.entry, wchi)
+  es(mut e, " = select i1 ")
+  irb.push_tval(mut e.entry, wlt)
+  es(mut e, ", i64 ")
+  irb.push_tval(mut e.entry, wchir)
+  es(mut e, ", i64 ")
+  irb.push_tval(mut e.entry, wev)
+  es(mut e, "\n")
+  var wi: i64 = 0
+  while wi < n_locs {
+    let wgp = irb.fresh_tmp(mut e)
+    let wlp = irb.fresh_tmp(mut e)
+    es(mut e, "  ")
+    irb.push_tval(mut e.entry, wgp)
+    es(mut e, " = getelementptr inbounds ptr, ptr ")
+    irb.push_tval(mut e.entry, wctx)
+    es(mut e, ", i64 ")
+    rt.buf_push_i64_dec(mut e.entry, wi)
+    es(mut e, "\n  ")
+    irb.push_tval(mut e.entry, wlp)
+    es(mut e, " = load ptr, ptr ")
+    irb.push_tval(mut e.entry, wgp)
+    es(mut e, "\n")
+    irb.em_add_local(mut e, ig(saved_ln, wi), wlp, ig(saved_lt, wi), 1)
+    wi = wi + 1
+  }
+  let wiv = irb.emit_alloca(mut e, a, ast.ty_i64())
+  irb.emit_store_val(mut e, a, ast.ty_i64(), wclo, wiv)
+  let wcond_bb = irb.fresh_bb(mut e)
+  let wbody_bb = irb.fresh_bb(mut e)
+  let wstep_bb = irb.fresh_bb(mut e)
+  let wend_bb = irb.fresh_bb(mut e)
+  irb.em_br(mut e, wcond_bb)
+  irb.emit_bb(mut e, wcond_bb)
+  let wcur = irb.emit_load_val(mut e, a, ast.ty_i64(), wiv)
+  let wcmp = irb.fresh_tmp(mut e)
+  beq(mut e, wcmp, "icmp slt i64 "); tv(mut e, wcur); bs(mut e, ", "); tv(mut e, wchi)
+  bs(mut e, "\n  br i1 "); tv(mut e, wcmp); bs(mut e, ", label %")
+  irb.push_bb_label(mut e.body, wbody_bb)
+  bs(mut e, ", label %")
+  irb.push_bb_label(mut e.body, wend_bb)
+  bs(mut e, "\n")
+  e.depth = e.depth + 1
+  irb.em_add_local(mut e, vname, wiv, ast.ty_i64(), 0)
+  rt.ibuf_push(mut e.loop_break, wend_bb)
+  rt.ibuf_push(mut e.loop_cont, wstep_bb)
+  irb.emit_bb(mut e, wbody_bb)
+  let _ = emit_block(mut e, a, body)
+  if !e.terminated { irb.em_br(mut e, wstep_bb) }
+  e.loop_break.len = e.loop_break.len - 1
+  e.loop_cont.len = e.loop_cont.len - 1
+  irb.em_pop_scope(mut e)
+  irb.emit_bb(mut e, wstep_bb)
+  let wcur2 = irb.emit_load_val(mut e, a, ast.ty_i64(), wiv)
+  let winc = irb.em_bin_imm(mut e, "add".as_ptr(), "i64".as_ptr(), wcur2, 1)
+  irb.emit_store_val(mut e, a, ast.ty_i64(), winc, wiv)
+  irb.em_br(mut e, wcond_bb)
+  irb.emit_bb(mut e, wend_bb)
+  bs(mut e, "  ret void\n}\n\n")
+  rt.buf_reserve(mut e.par_fns, e.entry.len + e.body.len + 4)
+  var pk1: i64 = 0
+  while pk1 < e.entry.len { rt.buf_push_u8(mut e.par_fns, rt.buf_get_u8(e.entry, pk1)); pk1 = pk1 + 1 }
+  var pk2: i64 = 0
+  while pk2 < e.body.len { rt.buf_push_u8(mut e.par_fns, rt.buf_get_u8(e.body, pk2)); pk2 = pk2 + 1 }
+  rt.buf_free(mut e.entry)
+  rt.buf_free(mut e.body)
+  e.entry = saved_entry
+  e.body = saved_body
+  e.next_tmp = saved_next_tmp
+  e.next_bb = saved_next_bb
+  e.terminated = saved_term
+  e.depth = saved_depth
+  e.cur_ret = saved_ret
+  e.loc_name.len = 0
+  e.loc_slot.len = 0
+  e.loc_ty.len = 0
+  e.loc_ismutp.len = 0
+  e.loc_depth.len = 0
+  var ri: i64 = 0
+  while ri < n_locs {
+    rt.ibuf_push(mut e.loc_name, ig(saved_ln, ri))
+    rt.ibuf_push(mut e.loc_slot, ig(saved_ls, ri))
+    rt.ibuf_push(mut e.loc_ty, ig(saved_lt, ri))
+    rt.ibuf_push(mut e.loc_ismutp, ig(saved_lm, ri))
+    rt.ibuf_push(mut e.loc_depth, ig(saved_ld, ri))
+    ri = ri + 1
+  }
+  rt.ibuf_free(mut saved_ln); rt.ibuf_free(mut saved_ls)
+  rt.ibuf_free(mut saved_lt); rt.ibuf_free(mut saved_lm)
+  rt.ibuf_free(mut saved_ld)
+  irb.emit_bb(mut e, seq_bb)
+  let iv_slot = irb.emit_alloca(mut e, a, ast.ty_i64())
+  irb.emit_store_val(mut e, a, ast.ty_i64(), sv, iv_slot)
+  let cond_bb = irb.fresh_bb(mut e)
+  let body_bb = irb.fresh_bb(mut e)
+  let step_bb = irb.fresh_bb(mut e)
+  irb.em_br(mut e, cond_bb)
+  irb.emit_bb(mut e, cond_bb)
+  let cur = irb.emit_load_val(mut e, a, ast.ty_i64(), iv_slot)
+  let cmp = irb.fresh_tmp(mut e)
+  beq(mut e, cmp, "icmp slt i64 "); tv(mut e, cur); bs(mut e, ", "); tv(mut e, ev); bs(mut e, "\n  br i1 ")
+  tv(mut e, cmp); bs(mut e, ", label %")
+  irb.push_bb_label(mut e.body, body_bb)
+  bs(mut e, ", label %")
+  irb.push_bb_label(mut e.body, done_bb)
+  bs(mut e, "\n")
+  e.depth = e.depth + 1
+  irb.em_add_local(mut e, vname, iv_slot, ast.ty_i64(), 0)
+  rt.ibuf_push(mut e.loop_break, done_bb)
+  rt.ibuf_push(mut e.loop_cont, step_bb)
+  irb.emit_bb(mut e, body_bb)
+  let _ = emit_block(mut e, a, body)
+  if !e.terminated { irb.em_br(mut e, step_bb) }
+  e.loop_break.len = e.loop_break.len - 1
+  e.loop_cont.len = e.loop_cont.len - 1
+  irb.em_pop_scope(mut e)
+  irb.emit_bb(mut e, step_bb)
+  let cur2 = irb.emit_load_val(mut e, a, ast.ty_i64(), iv_slot)
+  let inc = irb.em_bin_imm(mut e, "add".as_ptr(), "i64".as_ptr(), cur2, 1)
+  irb.emit_store_val(mut e, a, ast.ty_i64(), inc, iv_slot)
+  irb.em_br(mut e, cond_bb)
+  irb.emit_bb(mut e, done_bb)
+  return
+}
+fn emit_stmt_gpu_for(mut e: irb.Emitter, a: ast.Ast, nid: i64) with ffi {
+  let is_2d = ig(a.na, nid)
+  let mstart = ig(a.nb, nid)
+  let body = ig(a.nc, nid)
+  if is_2d != 0 && a.needs_metal != 0 && ast_contains_shared(a, body) {
+    let rname = ig(a.list_items, mstart)
+    let cname = ig(a.list_items, mstart + 1)
+    let r0 = ig(a.list_items, mstart + 2)
+    let r1 = ig(a.list_items, mstart + 3)
+    let c0 = ig(a.list_items, mstart + 4)
+    let c1 = ig(a.list_items, mstart + 5)
+    if ast_is_int_zero(a, r0) && ast_is_int_zero(a, c0) {
+      var skip_names = rt.ibuf_new(16)
+      var buf_names = rt.ibuf_new(8)
+      var buf_tys = rt.ibuf_new(8)
+      var sc_names = rt.ibuf_new(8)
+      ilm.collect_gpu_names(a, e, body, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
+      if buf_names.len > 0 {
+        var kname_buf = rt.buf_new(32)
+        rt.buf_push_str(mut kname_buf, "__zl_k_")
+        rt.buf_push_i64_dec(mut kname_buf, e.next_cstr)
+        let kn_idx = emit_raw_cstr_global(mut e, kname_buf)
+        var msl_buf = rt.buf_new(2048)
+        rt.buf_push_u8(mut kname_buf, 0 as u8)
+        msl_emit.emit_msl_gpu_for_2d(mut msl_buf, a, kname_buf.data.as_const(), body, rname, cname, buf_tys, buf_names, sc_names)
+        let msl_idx = emit_raw_cstr_global(mut e, msl_buf)
+        rt.buf_free(mut kname_buf)
+        rt.buf_free(mut msl_buf)
+        let nb = buf_names.len
+        let ns = sc_names.len
+        let ns_alloc = if ns > 0 { ns } else { 1 }
+        let ptrs_arr = irb.fresh_tmp(mut e)
+        es(mut e, "  ")
+        irb.push_tval(mut e.entry, ptrs_arr)
+        es(mut e, " = alloca [")
+        rt.buf_push_i64_dec(mut e.entry, nb)
+        es(mut e, " x ptr], align 8\n")
+        let lens_arr = irb.fresh_tmp(mut e)
+        es(mut e, "  ")
+        irb.push_tval(mut e.entry, lens_arr)
+        es(mut e, " = alloca [")
+        rt.buf_push_i64_dec(mut e.entry, nb)
+        es(mut e, " x i64], align 8\n")
+        let wrs_arr = irb.fresh_tmp(mut e)
+        es(mut e, "  ")
+        irb.push_tval(mut e.entry, wrs_arr)
+        es(mut e, " = alloca [")
+        rt.buf_push_i64_dec(mut e.entry, nb)
+        es(mut e, " x i64], align 8\n")
+        let scs_arr = irb.fresh_tmp(mut e)
+        es(mut e, "  ")
+        irb.push_tval(mut e.entry, scs_arr)
+        es(mut e, " = alloca [")
+        rt.buf_push_i64_dec(mut e.entry, ns_alloc)
+        es(mut e, " x i64], align 8\n")
+        var bi: i64 = 0
+        while bi < nb {
+          let bsid = ig(buf_names, bi)
+          let elem_ty = ig(buf_tys, bi)
+          let esz = ast.ty_byte_size(a, elem_ty)
+          let li = irb.em_find_local(e, bsid)
+          let slot = ig(e.loc_slot, li)
+          let vty = ig(e.loc_ty, li)
+          let is_mp = ig(e.loc_ismutp, li)
+          var vaddr = slot
+          if is_mp != 0 { let pt = irb.em_load_c(mut e, "ptr".as_ptr(), slot); vaddr = pt }
+          let vval = irb.emit_load_val(mut e, a, vty, vaddr)
+          let vptr = irb.em_extract_val(mut e, "{ ptr, i64, i64 }".as_ptr(), vval, 0)
+          let vlen = irb.em_extract_val(mut e, "{ ptr, i64, i64 }".as_ptr(), vval, 1)
+          let vbytes = irb.fresh_tmp(mut e)
+          beq(mut e, vbytes, "mul i64 "); tv(mut e, vlen); bs(mut e, ", ")
+          rt.buf_push_i64_dec(mut e.body, esz)
+          bs(mut e, "\n")
+          let pe = irb.fresh_tmp(mut e)
+          beq(mut e, pe, "getelementptr ptr, ptr "); tv(mut e, ptrs_arr); bs(mut e, ", i64 ")
+          rt.buf_push_i64_dec(mut e.body, bi)
+          bs(mut e, "\n  store ptr "); tv(mut e, vptr); bs(mut e, ", ptr "); tv(mut e, pe); bs(mut e, "\n")
+          let le = irb.fresh_tmp(mut e)
+          beq(mut e, le, "getelementptr i64, ptr "); tv(mut e, lens_arr); bs(mut e, ", i64 ")
+          rt.buf_push_i64_dec(mut e.body, bi)
+          bs(mut e, "\n  store i64 "); tv(mut e, vbytes); bs(mut e, ", ptr "); tv(mut e, le); bs(mut e, "\n")
+          let we = irb.fresh_tmp(mut e)
+          beq(mut e, we, "getelementptr i64, ptr "); tv(mut e, wrs_arr); bs(mut e, ", i64 ")
+          rt.buf_push_i64_dec(mut e.body, bi)
+          bs(mut e, "\n  store i64 1, ptr "); tv(mut e, we); bs(mut e, "\n")
+          bi = bi + 1
+        }
+        var si: i64 = 0
+        while si < ns {
+          let ssid = ig(sc_names, si)
+          let li = irb.em_find_local(e, ssid)
+          let slot = ig(e.loc_slot, li)
+          let sval = irb.emit_load_val(mut e, a, ast.ty_i64(), slot)
+          let se = irb.fresh_tmp(mut e)
+          beq(mut e, se, "getelementptr i64, ptr "); tv(mut e, scs_arr); bs(mut e, ", i64 ")
+          rt.buf_push_i64_dec(mut e.body, si)
+          bs(mut e, "\n  store i64 "); tv(mut e, sval); bs(mut e, ", ptr "); tv(mut e, se); bs(mut e, "\n")
+          si = si + 1
+        }
+        let hv = emit_expr(mut e, a, r1)
+        let wv = emit_expr(mut e, a, c1)
+        let rc = irb.fresh_tmp(mut e)
+        beq(mut e, rc, "call i64 @zl___zl_gpu_launch_2d(ptr @.cstr.")
+        rt.buf_push_i64_dec(mut e.body, msl_idx)
+        bs(mut e, ", ptr @.cstr.")
+        rt.buf_push_i64_dec(mut e.body, kn_idx)
+        bs(mut e, ", ptr "); tv(mut e, ptrs_arr); bs(mut e, ", ptr "); tv(mut e, lens_arr)
+        bs(mut e, ", ptr "); tv(mut e, wrs_arr); bs(mut e, ", i64 ")
+        rt.buf_push_i64_dec(mut e.body, nb)
+        bs(mut e, ", ptr "); tv(mut e, scs_arr); bs(mut e, ", i64 ")
+        rt.buf_push_i64_dec(mut e.body, ns)
+        bs(mut e, ", i64 "); tv(mut e, hv); bs(mut e, ", i64 "); tv(mut e, wv); bs(mut e, ")\n")
+        let g2_ok = irb.em_icmp_imm(mut e, "sge".as_ptr(), "i64".as_ptr(), rc, 0)
+        let g2_fb = irb.fresh_bb(mut e)
+        let g2_done = irb.fresh_bb(mut e)
+        irb.em_br_cond(mut e, g2_ok, g2_done, g2_fb)
+        irb.emit_bb(mut e, g2_fb)
+        let rname = ig(a.list_items, mstart)
+        let cname = ig(a.list_items, mstart + 1)
+        let rsv = emit_expr(mut e, a, ig(a.list_items, mstart + 2))
+        let rev = emit_expr(mut e, a, ig(a.list_items, mstart + 3))
+        let csv = emit_expr(mut e, a, ig(a.list_items, mstart + 4))
+        let cev = emit_expr(mut e, a, ig(a.list_items, mstart + 5))
+        let r_slot = irb.emit_alloca(mut e, a, ast.ty_i64())
+        let c_slot = irb.emit_alloca(mut e, a, ast.ty_i64())
+        irb.emit_store_val(mut e, a, ast.ty_i64(), rsv, r_slot)
+        let rcond_bb = irb.fresh_bb(mut e)
+        let rbody_bb = irb.fresh_bb(mut e)
+        let ccond_bb = irb.fresh_bb(mut e)
+        let cbody_bb = irb.fresh_bb(mut e)
+        let cstep_bb = irb.fresh_bb(mut e)
+        let rstep_bb = irb.fresh_bb(mut e)
+        irb.em_br(mut e, rcond_bb)
+        irb.emit_bb(mut e, rcond_bb)
+        let rcur = irb.emit_load_val(mut e, a, ast.ty_i64(), r_slot)
+        let rlt = irb.em_icmp(mut e, a, "slt".as_ptr(), ast.ty_i64(), rcur, rev)
+        irb.em_br_cond(mut e, rlt, rbody_bb, g2_done)
+        irb.emit_bb(mut e, rbody_bb)
+        irb.emit_store_val(mut e, a, ast.ty_i64(), csv, c_slot)
+        irb.em_br(mut e, ccond_bb)
+        irb.emit_bb(mut e, ccond_bb)
+        let ccur = irb.emit_load_val(mut e, a, ast.ty_i64(), c_slot)
+        let clt = irb.em_icmp(mut e, a, "slt".as_ptr(), ast.ty_i64(), ccur, cev)
+        irb.em_br_cond(mut e, clt, cbody_bb, rstep_bb)
+        irb.emit_bb(mut e, cbody_bb)
+        e.depth = e.depth + 1
+        irb.em_add_local(mut e, rname, r_slot, ast.ty_i64(), 0)
+        irb.em_add_local(mut e, cname, c_slot, ast.ty_i64(), 0)
+        emit_stmt(mut e, a, body)
+        if !e.terminated { irb.em_br(mut e, cstep_bb) }
+        irb.em_pop_scope(mut e)
+        irb.emit_bb(mut e, cstep_bb)
+        let ccur2 = irb.emit_load_val(mut e, a, ast.ty_i64(), c_slot)
+        let cinc = irb.em_bin_imm(mut e, "add".as_ptr(), "i64".as_ptr(), ccur2, 1)
+        irb.emit_store_val(mut e, a, ast.ty_i64(), cinc, c_slot)
+        irb.em_br(mut e, ccond_bb)
+        irb.emit_bb(mut e, rstep_bb)
+        let rcur2 = irb.emit_load_val(mut e, a, ast.ty_i64(), r_slot)
+        let rinc = irb.em_bin_imm(mut e, "add".as_ptr(), "i64".as_ptr(), rcur2, 1)
+        irb.emit_store_val(mut e, a, ast.ty_i64(), rinc, r_slot)
+        irb.em_br(mut e, rcond_bb)
+        irb.emit_bb(mut e, g2_done)
+        rt.ibuf_free(mut skip_names); rt.ibuf_free(mut buf_names)
+        rt.ibuf_free(mut buf_tys); rt.ibuf_free(mut sc_names)
+        return
+      }
+      rt.ibuf_free(mut skip_names); rt.ibuf_free(mut buf_names)
+      rt.ibuf_free(mut buf_tys); rt.ibuf_free(mut sc_names)
+    }
+  }
+  if a.needs_metal != 0 { bs(mut e, "  call void @zl_gpu_sync()\n") }
+  if is_2d == 0 {
+    let vname = ig(a.list_items, mstart)
+    let lo = ig(a.list_items, mstart + 1)
+    let hi = ig(a.list_items, mstart + 2)
+    let sv = emit_expr(mut e, a, lo)
+    let ev = emit_expr(mut e, a, hi)
+    let iv_slot = irb.emit_alloca(mut e, a, ast.ty_i64())
+    irb.emit_store_val(mut e, a, ast.ty_i64(), sv, iv_slot)
+    let cond_bb = irb.fresh_bb(mut e)
+    let body_bb = irb.fresh_bb(mut e)
+    let step_bb = irb.fresh_bb(mut e)
+    let end_bb = irb.fresh_bb(mut e)
+    irb.em_br(mut e, cond_bb)
+    irb.emit_bb(mut e, cond_bb)
+    let cur = irb.emit_load_val(mut e, a, ast.ty_i64(), iv_slot)
+    let cmp = irb.fresh_tmp(mut e)
+    beq(mut e, cmp, "icmp slt i64 "); tv(mut e, cur); bs(mut e, ", "); tv(mut e, ev); bs(mut e, "\n  br i1 ")
+    tv(mut e, cmp); bs(mut e, ", label %")
+    irb.push_bb_label(mut e.body, body_bb)
+    bs(mut e, ", label %")
+    irb.push_bb_label(mut e.body, end_bb)
+    bs(mut e, "\n")
+    e.depth = e.depth + 1
+    irb.em_add_local(mut e, vname, iv_slot, ast.ty_i64(), 0)
+    irb.emit_bb(mut e, body_bb)
+    let _ = emit_block(mut e, a, body)
+    if !e.terminated { irb.em_br(mut e, step_bb) }
+    irb.em_pop_scope(mut e)
+    irb.emit_bb(mut e, step_bb)
+    let cur2 = irb.emit_load_val(mut e, a, ast.ty_i64(), iv_slot)
+    let inc = irb.em_bin_imm(mut e, "add".as_ptr(), "i64".as_ptr(), cur2, 1)
+    irb.emit_store_val(mut e, a, ast.ty_i64(), inc, iv_slot)
+    irb.em_br(mut e, cond_bb)
+    irb.emit_bb(mut e, end_bb)
+  } else {
+    let rname = ig(a.list_items, mstart)
+    let cname = ig(a.list_items, mstart + 1)
+    let r0 = ig(a.list_items, mstart + 2)
+    let r1 = ig(a.list_items, mstart + 3)
+    let c0 = ig(a.list_items, mstart + 4)
+    let c1 = ig(a.list_items, mstart + 5)
+    let rsv = emit_expr(mut e, a, r0)
+    let rev = emit_expr(mut e, a, r1)
+    let csv = emit_expr(mut e, a, c0)
+    let cev = emit_expr(mut e, a, c1)
+    let r_slot = irb.emit_alloca(mut e, a, ast.ty_i64())
+    let c_slot = irb.emit_alloca(mut e, a, ast.ty_i64())
+    irb.emit_store_val(mut e, a, ast.ty_i64(), rsv, r_slot)
+    let rcond_bb = irb.fresh_bb(mut e)
+    let rbody_bb = irb.fresh_bb(mut e)
+    let ccond_bb = irb.fresh_bb(mut e)
+    let cbody_bb = irb.fresh_bb(mut e)
+    let cstep_bb = irb.fresh_bb(mut e)
+    let rstep_bb = irb.fresh_bb(mut e)
+    let rend_bb = irb.fresh_bb(mut e)
+    irb.em_br(mut e, rcond_bb)
+    irb.emit_bb(mut e, rcond_bb)
+    let rc = irb.emit_load_val(mut e, a, ast.ty_i64(), r_slot)
+    let rcmp = irb.fresh_tmp(mut e)
+    beq(mut e, rcmp, "icmp slt i64 "); tv(mut e, rc); bs(mut e, ", "); tv(mut e, rev); bs(mut e, "\n  br i1 ")
+    tv(mut e, rcmp); bs(mut e, ", label %")
+    irb.push_bb_label(mut e.body, rbody_bb)
+    bs(mut e, ", label %")
+    irb.push_bb_label(mut e.body, rend_bb)
+    bs(mut e, "\n")
+    irb.emit_bb(mut e, rbody_bb)
+    irb.emit_store_val(mut e, a, ast.ty_i64(), csv, c_slot)
+    irb.em_br(mut e, ccond_bb)
+    irb.emit_bb(mut e, ccond_bb)
+    let cc = irb.emit_load_val(mut e, a, ast.ty_i64(), c_slot)
+    let ccmp = irb.fresh_tmp(mut e)
+    beq(mut e, ccmp, "icmp slt i64 "); tv(mut e, cc); bs(mut e, ", "); tv(mut e, cev); bs(mut e, "\n  br i1 ")
+    tv(mut e, ccmp); bs(mut e, ", label %")
+    irb.push_bb_label(mut e.body, cbody_bb)
+    bs(mut e, ", label %")
+    irb.push_bb_label(mut e.body, rstep_bb)
+    bs(mut e, "\n")
+    e.depth = e.depth + 1
+    irb.em_add_local(mut e, rname, r_slot, ast.ty_i64(), 0)
+    irb.em_add_local(mut e, cname, c_slot, ast.ty_i64(), 0)
+    irb.emit_bb(mut e, cbody_bb)
+    let _ = emit_block(mut e, a, body)
+    if !e.terminated { irb.em_br(mut e, cstep_bb) }
+    irb.em_pop_scope(mut e)
+    irb.emit_bb(mut e, cstep_bb)
+    let cc2 = irb.emit_load_val(mut e, a, ast.ty_i64(), c_slot)
+    let cinc = irb.em_bin_imm(mut e, "add".as_ptr(), "i64".as_ptr(), cc2, 1)
+    irb.emit_store_val(mut e, a, ast.ty_i64(), cinc, c_slot)
+    irb.em_br(mut e, ccond_bb)
+    irb.emit_bb(mut e, rstep_bb)
+    let rc2 = irb.emit_load_val(mut e, a, ast.ty_i64(), r_slot)
+    let rinc = irb.em_bin_imm(mut e, "add".as_ptr(), "i64".as_ptr(), rc2, 1)
+    irb.emit_store_val(mut e, a, ast.ty_i64(), rinc, r_slot)
+    irb.em_br(mut e, rcond_bb)
+    irb.emit_bb(mut e, rend_bb)
+  }
+  return
+}
 fn emit_stmt(mut e: irb.Emitter, a: ast.Ast, nid: i64) with ffi {
   if e.terminated || nid < 0 { return }
-  let k = rt.ibuf_get(a.nk, nid)
+  let k = ig(a.nk, nid)
   if k == ast.nk_let() {
-    let name = rt.ibuf_get(a.na, nid)
-    let ty = rt.ibuf_get(a.nb, nid)
-    let init = rt.ibuf_get(a.nc, nid)
+    let name = ig(a.na, nid)
+    let ty = ig(a.nb, nid)
+    let init = ig(a.nc, nid)
     let v0 = emit_expr(mut e, a, init)
     maybe_move_zero_var(mut e, a, init)
-    let v = emit_coerce(mut e, a, v0, rt.ibuf_get(a.ntype, init), ty)
+    let v = emit_coerce(mut e, a, v0, ig(a.ntype, init), ty)
     let slot = irb.emit_alloca(mut e, a, ty)
     irb.emit_store_val(mut e, a, ty, v, slot)
     irb.em_add_local(mut e, name, slot, ty, 0)
     return
   }
   if k == ast.nk_assign() {
-    let target = rt.ibuf_get(a.na, nid)
-    let rhs = rt.ibuf_get(a.nb, nid)
-    let op = rt.ibuf_get(a.nc, nid)
-    let tty = rt.ibuf_get(a.ntype, target)
+    let target = ig(a.na, nid)
+    let rhs = ig(a.nb, nid)
+    let op = ig(a.nc, nid)
+    let tty = ig(a.ntype, target)
     let addr = emit_lval_addr(mut e, a, target)
     let rv0 = emit_expr(mut e, a, rhs)
-    let rv = emit_coerce(mut e, a, rv0, rt.ibuf_get(a.ntype, rhs), tty)
+    let rv = emit_coerce(mut e, a, rv0, ig(a.ntype, rhs), tty)
     if op == ast.aop_eq() {
       if irb.ty_needs_drop(a, tty) { maybe_move_zero_var(mut e, a, rhs); emit_drop_slot(mut e, a, tty, addr) }
       irb.emit_store_val(mut e, a, tty, rv, addr)
@@ -2334,22 +2861,22 @@ fn emit_stmt(mut e: irb.Emitter, a: ast.Ast, nid: i64) with ffi {
       } else {
         bs(mut e, if ast.ty_is_float(tty) { " = fdiv " } else if ast.ty_is_unsigned(tty) { " = udiv " } else { " = sdiv " })
       }
-      irb.push_ty(mut e.body, a, tty)
+      bty(mut e, a, tty)
       bs(mut e, " "); tv(mut e, cur); bs(mut e, ", "); tv(mut e, rv); bs(mut e, "\n")
       irb.emit_store_val(mut e, a, tty, next, addr)
     }
     return
   }
   if k == ast.nk_return() {
-    let val = rt.ibuf_get(a.na, nid)
+    let val = ig(a.na, nid)
     if val >= 0 && e.cur_ret != ast.ty_void() {
       let v0 = emit_expr(mut e, a, val)
       maybe_move_zero_var(mut e, a, val)
       let cr = e.cur_ret
-      let v = emit_coerce(mut e, a, v0, rt.ibuf_get(a.ntype, val), cr)
+      let v = emit_coerce(mut e, a, v0, ig(a.ntype, val), cr)
       emit_drop_all_locals(mut e, a)
       bs(mut e, "  ret ")
-      irb.push_ty(mut e.body, a, e.cur_ret)
+      bty(mut e, a, e.cur_ret)
       bs(mut e, " "); tv(mut e, v); bs(mut e, "\n")
     } else {
       emit_drop_all_locals(mut e, a)
@@ -2359,20 +2886,20 @@ fn emit_stmt(mut e: irb.Emitter, a: ast.Ast, nid: i64) with ffi {
     return
   }
   if k == ast.nk_become() {
-    let rid = rt.ibuf_get(a.na, nid)
-    let astart = rt.ibuf_get(a.nb, nid)
-    let alen = rt.ibuf_get(a.nc, nid)
-    let ckind = rt.ibuf_get(a.nd, nid)
+    let rid = ig(a.na, nid)
+    let astart = ig(a.nb, nid)
+    let alen = ig(a.nc, nid)
+    let ckind = ig(a.nd, nid)
     if ckind == ast.ck_gpu_local_r() || ckind == ast.ck_gpu_local_c() {
       let z = irb.fresh_tmp(mut e)
       beq(mut e, z, "add i64 0, 0\n")
       return
     }
     if ckind == ast.ck_gpu_barrier() { return }
-    let pstart = if ckind == ast.ck_extern() { rt.ibuf_get(a.ex_pstart, rid) } else { rt.ibuf_get(a.fn_pstart, rid) }
-    let ret_ty = if ckind == ast.ck_extern() { rt.ibuf_get(a.ex_ret, rid) } else { rt.ibuf_get(a.fn_ret, rid) }
+    let pstart = if ckind == ast.ck_extern() { ig(a.ex_pstart, rid) } else { ig(a.fn_pstart, rid) }
+    let ret_ty = if ckind == ast.ck_extern() { ig(a.ex_ret, rid) } else { ig(a.fn_ret, rid) }
     if ckind == ast.ck_extern() {
-      let cs = rt.ibuf_get(a.ex_csym, rid)
+      let cs = ig(a.ex_csym, rid)
       if irb.is_hw_csym(a, cs) { e.used_simd_ir = true }
       if e.track_refs { irb.em_ibuf_push_unique(mut e.ref_exs, rid) }
     } else if ckind == ast.ck_fn() && e.track_refs {
@@ -2382,9 +2909,9 @@ fn emit_stmt(mut e: irb.Emitter, a: ast.Ast, nid: i64) with ffi {
     var any_ptr_abi = false
     var i: i64 = 0
     while i < alen {
-      let arg_e = rt.ibuf_get(a.list_items, astart + i * 2 + 1)
-      let p_ty = rt.ibuf_get(a.param_items, pstart + i * 3 + 1)
-      let p_mut = rt.ibuf_get(a.param_items, pstart + i * 3 + 2)
+      let arg_e = ig(a.list_items, astart + i * 2 + 1)
+      let p_ty = ig(a.param_items, pstart + i * 3 + 1)
+      let p_mut = ig(a.param_items, pstart + i * 3 + 2)
       if ckind == ast.ck_fn() && param_is_ptr_abi(a, p_ty, p_mut) { any_ptr_abi = true }
       if p_mut != 0 && ckind == ast.ck_fn() {
         let addr = emit_lval_addr(mut e, a, arg_e)
@@ -2402,7 +2929,7 @@ fn emit_stmt(mut e: irb.Emitter, a: ast.Ast, nid: i64) with ffi {
         }
       } else {
         let v0 = emit_expr(mut e, a, arg_e)
-        let v = emit_coerce(mut e, a, v0, rt.ibuf_get(a.ntype, arg_e), p_ty)
+        let v = emit_coerce(mut e, a, v0, ig(a.ntype, arg_e), p_ty)
         rt.ibuf_push(mut arg_vals, v)
       }
       i = i + 1
@@ -2416,57 +2943,57 @@ fn emit_stmt(mut e: irb.Emitter, a: ast.Ast, nid: i64) with ffi {
     if ret_ty == e.cur_ret && ckind == ast.ck_fn() && !any_ptr_abi {
       bs(mut e, "musttail call ")
     } else { bs(mut e, "tail call ") }
-    irb.push_ty(mut e.body, a, ret_ty)
+    bty(mut e, a, ret_ty)
     if ckind == ast.ck_extern() {
       bs(mut e, " @")
-      tok.buf_push_sid(mut e.body, a.pool, rt.ibuf_get(a.ex_csym, rid))
+      tok.buf_push_sid(mut e.body, a.pool, ig(a.ex_csym, rid))
     } else {
       bs(mut e, " @zl_")
-      tok.buf_push_sid(mut e.body, a.pool, rt.ibuf_get(a.fn_name, rid))
+      tok.buf_push_sid(mut e.body, a.pool, ig(a.fn_name, rid))
     }
     bs(mut e, "(")
     var j: i64 = 0
     while j < alen {
       if j > 0 { bs(mut e, ", ") }
-      let p_ty = rt.ibuf_get(a.param_items, pstart + j * 3 + 1)
-      let p_mut = rt.ibuf_get(a.param_items, pstart + j * 3 + 2)
+      let p_ty = ig(a.param_items, pstart + j * 3 + 1)
+      let p_mut = ig(a.param_items, pstart + j * 3 + 2)
       if ckind == ast.ck_fn() && param_is_ptr_abi(a, p_ty, p_mut) {
         bs(mut e, "ptr ")
       } else {
-        irb.push_ty(mut e.body, a, p_ty)
+        bty(mut e, a, p_ty)
         bs(mut e, " ")
       }
-      tv(mut e, rt.ibuf_get(arg_vals, j))
+      tv(mut e, ig(arg_vals, j))
       j = j + 1
     }
     bs(mut e, ")\n")
     rt.ibuf_free(mut arg_vals)
     if ret_ty != ast.ty_void() {
       bs(mut e, "  ret ")
-      irb.push_ty(mut e.body, a, ret_ty)
+      bty(mut e, a, ret_ty)
       bs(mut e, " "); tv(mut e, r); bs(mut e, "\n")
     } else { bs(mut e, "  ret void\n") }
     e.terminated = true
     return
   }
   if k == ast.nk_break() {
-    if e.loop_break.len > 0 { let bb = rt.ibuf_get(e.loop_break, e.loop_break.len - 1); irb.em_br(mut e, bb) }
+    if e.loop_break.len > 0 { let bb = ig(e.loop_break, e.loop_break.len - 1); irb.em_br(mut e, bb) }
     return
   }
   if k == ast.nk_continue() {
-    if e.loop_cont.len > 0 { let bb = rt.ibuf_get(e.loop_cont, e.loop_cont.len - 1); irb.em_br(mut e, bb) }
+    if e.loop_cont.len > 0 { let bb = ig(e.loop_cont, e.loop_cont.len - 1); irb.em_br(mut e, bb) }
     return
   }
   if k == ast.nk_while() {
-    let cond = rt.ibuf_get(a.na, nid)
-    let body = rt.ibuf_get(a.nb, nid)
+    let cond = ig(a.na, nid)
+    let body = ig(a.nb, nid)
     let cond_bb = irb.fresh_bb(mut e)
     let body_bb = irb.fresh_bb(mut e)
     let end_bb = irb.fresh_bb(mut e)
     irb.em_br_raw(mut e, cond_bb)
     irb.emit_bb(mut e, cond_bb)
     let cv0 = emit_expr(mut e, a, cond)
-    let cv = emit_coerce(mut e, a, cv0, rt.ibuf_get(a.ntype, cond), ast.ty_bool())
+    let cv = emit_coerce(mut e, a, cv0, ig(a.ntype, cond), ast.ty_bool())
     bs(mut e, "  br i1 "); tv(mut e, cv); bs(mut e, ", label %")
     irb.push_bb_label(mut e.body, body_bb)
     bs(mut e, ", label %")
@@ -2482,322 +3009,15 @@ fn emit_stmt(mut e: irb.Emitter, a: ast.Ast, nid: i64) with ffi {
     irb.emit_bb(mut e, end_bb)
     return
   }
-  if k == ast.nk_par_for() && !ast_contains_shared(a, rt.ibuf_get(a.nd, nid)) {
-    let vname = rt.ibuf_get(a.na, nid)
-    let start_e = rt.ibuf_get(a.nb, nid)
-    let end_e = rt.ibuf_get(a.nc, nid)
-    let body = rt.ibuf_get(a.nd, nid)
-    let sv = emit_expr(mut e, a, start_e)
-    let ev = emit_expr(mut e, a, end_e)
-    let pid = e.next_par_id
-    e.next_par_id = pid + 1
-    e.has_par = true
-    let n_locs = e.loc_name.len
-    let nit = irb.fresh_tmp(mut e)
-    let use_par = irb.fresh_tmp(mut e)
-    beq(mut e, nit, "sub i64 "); tv(mut e, ev); bs(mut e, ", "); tv(mut e, sv); bs(mut e, "\n  ")
-    tv(mut e, use_par); bs(mut e, " = icmp sge i64 "); tv(mut e, nit); bs(mut e, ", 2048\n")
-    let par_bb = irb.fresh_bb(mut e)
-    let seq_bb = irb.fresh_bb(mut e)
-    let done_bb = irb.fresh_bb(mut e)
-    bs(mut e, "  br i1 "); tv(mut e, use_par); bs(mut e, ", label %")
-    irb.push_bb_label(mut e.body, par_bb)
-    bs(mut e, ", label %")
-    irb.push_bb_label(mut e.body, seq_bb)
-    bs(mut e, "\n")
-    irb.emit_bb(mut e, par_bb)
-    let ctx_slot = irb.fresh_tmp(mut e)
-    if n_locs > 0 {
-      rt.buf_push_str(mut e.entry, "  ")
-      irb.push_tval(mut e.entry, ctx_slot)
-      rt.buf_push_str(mut e.entry, " = alloca [")
-      rt.buf_push_i64_dec(mut e.entry, n_locs)
-      rt.buf_push_str(mut e.entry, " x ptr], align 8\n")
-      var li: i64 = 0
-      while li < n_locs {
-        let gp = irb.fresh_tmp(mut e)
-        beq(mut e, gp, "getelementptr inbounds ptr, ptr "); tv(mut e, ctx_slot); bs(mut e, ", i64 ")
-        rt.buf_push_i64_dec(mut e.body, li)
-        bs(mut e, "\n  store ptr "); tv(mut e, rt.ibuf_get(e.loc_slot, li)); bs(mut e, ", ptr "); tv(mut e, gp)
-        bs(mut e, "\n")
-        li = li + 1
-      }
-    }
-    let g0 = irb.fresh_tmp(mut e)
-    let gbig = irb.fresh_tmp(mut e)
-    let grain = irb.fresh_tmp(mut e)
-    let n1 = irb.fresh_tmp(mut e)
-    let n2 = irb.fresh_tmp(mut e)
-    let nchunks = irb.fresh_tmp(mut e)
-    let hdr = irb.fresh_tmp(mut e)
-    rt.buf_push_str(mut e.entry, "  ")
-    irb.push_tval(mut e.entry, hdr)
-    rt.buf_push_str(mut e.entry, " = alloca { i64, i64, i64, ptr }, align 8\n")
-    beq(mut e, g0, "sdiv i64 "); tv(mut e, nit); bs(mut e, ", 64\n  "); tv(mut e, gbig)
-    bs(mut e, " = icmp sgt i64 "); tv(mut e, g0); bs(mut e, ", 256\n  "); tv(mut e, grain)
-    bs(mut e, " = select i1 "); tv(mut e, gbig); bs(mut e, ", i64 "); tv(mut e, g0); bs(mut e, ", i64 256\n  ")
-    tv(mut e, n1); bs(mut e, " = add i64 "); tv(mut e, nit); bs(mut e, ", "); tv(mut e, grain)
-    bs(mut e, "\n  "); tv(mut e, n2); bs(mut e, " = sub i64 "); tv(mut e, n1); bs(mut e, ", 1\n  ")
-    tv(mut e, nchunks); bs(mut e, " = sdiv i64 "); tv(mut e, n2); bs(mut e, ", "); tv(mut e, grain)
-    bs(mut e, "\n")
-    let hp0 = irb.fresh_tmp(mut e)
-    let hp1 = irb.fresh_tmp(mut e)
-    let hp2 = irb.fresh_tmp(mut e)
-    let hp3 = irb.fresh_tmp(mut e)
-    beq(mut e, hp0, "getelementptr inbounds { i64, i64, i64, ptr }, ptr "); tv(mut e, hdr)
-    bs(mut e, ", i32 0, i32 0\n  store i64 "); tv(mut e, sv); bs(mut e, ", ptr "); tv(mut e, hp0)
-    bs(mut e, "\n  "); tv(mut e, hp1); bs(mut e, " = getelementptr inbounds { i64, i64, i64, ptr }, ptr ")
-    tv(mut e, hdr); bs(mut e, ", i32 0, i32 1\n  store i64 "); tv(mut e, ev); bs(mut e, ", ptr ")
-    tv(mut e, hp1); bs(mut e, "\n  "); tv(mut e, hp2)
-    bs(mut e, " = getelementptr inbounds { i64, i64, i64, ptr }, ptr "); tv(mut e, hdr)
-    bs(mut e, ", i32 0, i32 2\n  store i64 "); tv(mut e, grain); bs(mut e, ", ptr "); tv(mut e, hp2)
-    bs(mut e, "\n  "); tv(mut e, hp3); bs(mut e, " = getelementptr inbounds { i64, i64, i64, ptr }, ptr ")
-    tv(mut e, hdr); bs(mut e, ", i32 0, i32 3\n  store ptr ")
-    if n_locs > 0 { tv(mut e, ctx_slot) } else { bs(mut e, "null") }
-    bs(mut e, ", ptr "); tv(mut e, hp3)
-    if a.target_os == 0 {
-      bs(mut e, "\n  call void @dispatch_apply_f(i64 "); tv(mut e, nchunks); bs(mut e, ", ptr null, ptr ")
-      tv(mut e, hdr); bs(mut e, ", ptr @__zl_par_w_")
-      rt.buf_push_i64_dec(mut e.body, pid)
-      bs(mut e, ")\n  br label %")
-    } else {
-      bs(mut e, "\n  call void @__zl_par_dispatch(i64 "); tv(mut e, nchunks); bs(mut e, ", ptr ")
-      tv(mut e, hdr); bs(mut e, ", ptr @__zl_par_w_")
-      rt.buf_push_i64_dec(mut e.body, pid)
-      bs(mut e, ")\n  br label %")
-    }
-    irb.push_bb_label(mut e.body, done_bb)
-    bs(mut e, "\n")
-    var saved_entry = e.entry
-    var saved_body = e.body
-    let saved_next_tmp = e.next_tmp
-    let saved_next_bb = e.next_bb
-    let saved_term = e.terminated
-    let saved_depth = e.depth
-    let saved_ret = e.cur_ret
-    var saved_ln = rt.ibuf_new(n_locs + 1)
-    var saved_ls = rt.ibuf_new(n_locs + 1)
-    var saved_lt = rt.ibuf_new(n_locs + 1)
-    var saved_lm = rt.ibuf_new(n_locs + 1)
-    var saved_ld = rt.ibuf_new(n_locs + 1)
-    var si: i64 = 0
-    while si < n_locs {
-      rt.ibuf_push(mut saved_ln, rt.ibuf_get(e.loc_name, si))
-      rt.ibuf_push(mut saved_ls, rt.ibuf_get(e.loc_slot, si))
-      rt.ibuf_push(mut saved_lt, rt.ibuf_get(e.loc_ty, si))
-      rt.ibuf_push(mut saved_lm, rt.ibuf_get(e.loc_ismutp, si))
-      rt.ibuf_push(mut saved_ld, rt.ibuf_get(e.loc_depth, si))
-      si = si + 1
-    }
-    e.entry = rt.buf_new(512)
-    e.body = rt.buf_new(1024)
-    e.next_tmp = 1
-    e.next_bb = 1
-    e.terminated = false
-    e.depth = 0
-    e.cur_ret = ast.ty_void()
-    e.loc_name.len = 0
-    e.loc_slot.len = 0
-    e.loc_ty.len = 0
-    e.loc_ismutp.len = 0
-    e.loc_depth.len = 0
-    rt.buf_push_str(mut e.par_fns, "define internal void @__zl_par_w_")
-    rt.buf_push_i64_dec(mut e.par_fns, pid)
-    rt.buf_push_str(mut e.par_fns, "(ptr %hdr, i64 %cid) #0 {\nentry:\n")
-    let wp0 = irb.fresh_tmp(mut e)
-    let wsv = irb.fresh_tmp(mut e)
-    let wp1 = irb.fresh_tmp(mut e)
-    let wev = irb.fresh_tmp(mut e)
-    let wp2 = irb.fresh_tmp(mut e)
-    let wgr = irb.fresh_tmp(mut e)
-    let wp3 = irb.fresh_tmp(mut e)
-    let wctx = irb.fresh_tmp(mut e)
-    let wmul = irb.fresh_tmp(mut e)
-    let wclo = irb.fresh_tmp(mut e)
-    let wchir = irb.fresh_tmp(mut e)
-    let wlt = irb.fresh_tmp(mut e)
-    let wchi = irb.fresh_tmp(mut e)
-    rt.buf_push_str(mut e.entry, "  ")
-    irb.push_tval(mut e.entry, wp0)
-    rt.buf_push_str(mut e.entry, " = getelementptr inbounds { i64, i64, i64, ptr }, ptr %hdr, i32 0, i32 0\n  ")
-    irb.push_tval(mut e.entry, wsv)
-    rt.buf_push_str(mut e.entry, " = load i64, ptr ")
-    irb.push_tval(mut e.entry, wp0)
-    rt.buf_push_str(mut e.entry, "\n  ")
-    irb.push_tval(mut e.entry, wp1)
-    rt.buf_push_str(mut e.entry, " = getelementptr inbounds { i64, i64, i64, ptr }, ptr %hdr, i32 0, i32 1\n  ")
-    irb.push_tval(mut e.entry, wev)
-    rt.buf_push_str(mut e.entry, " = load i64, ptr ")
-    irb.push_tval(mut e.entry, wp1)
-    rt.buf_push_str(mut e.entry, "\n  ")
-    irb.push_tval(mut e.entry, wp2)
-    rt.buf_push_str(mut e.entry, " = getelementptr inbounds { i64, i64, i64, ptr }, ptr %hdr, i32 0, i32 2\n  ")
-    irb.push_tval(mut e.entry, wgr)
-    rt.buf_push_str(mut e.entry, " = load i64, ptr ")
-    irb.push_tval(mut e.entry, wp2)
-    rt.buf_push_str(mut e.entry, "\n  ")
-    irb.push_tval(mut e.entry, wp3)
-    rt.buf_push_str(mut e.entry, " = getelementptr inbounds { i64, i64, i64, ptr }, ptr %hdr, i32 0, i32 3\n  ")
-    irb.push_tval(mut e.entry, wctx)
-    rt.buf_push_str(mut e.entry, " = load ptr, ptr ")
-    irb.push_tval(mut e.entry, wp3)
-    rt.buf_push_str(mut e.entry, "\n  ")
-    irb.push_tval(mut e.entry, wmul)
-    rt.buf_push_str(mut e.entry, " = mul i64 %cid, ")
-    irb.push_tval(mut e.entry, wgr)
-    rt.buf_push_str(mut e.entry, "\n  ")
-    irb.push_tval(mut e.entry, wclo)
-    rt.buf_push_str(mut e.entry, " = add i64 ")
-    irb.push_tval(mut e.entry, wsv)
-    rt.buf_push_str(mut e.entry, ", ")
-    irb.push_tval(mut e.entry, wmul)
-    rt.buf_push_str(mut e.entry, "\n  ")
-    irb.push_tval(mut e.entry, wchir)
-    rt.buf_push_str(mut e.entry, " = add i64 ")
-    irb.push_tval(mut e.entry, wclo)
-    rt.buf_push_str(mut e.entry, ", ")
-    irb.push_tval(mut e.entry, wgr)
-    rt.buf_push_str(mut e.entry, "\n  ")
-    irb.push_tval(mut e.entry, wlt)
-    rt.buf_push_str(mut e.entry, " = icmp slt i64 ")
-    irb.push_tval(mut e.entry, wchir)
-    rt.buf_push_str(mut e.entry, ", ")
-    irb.push_tval(mut e.entry, wev)
-    rt.buf_push_str(mut e.entry, "\n  ")
-    irb.push_tval(mut e.entry, wchi)
-    rt.buf_push_str(mut e.entry, " = select i1 ")
-    irb.push_tval(mut e.entry, wlt)
-    rt.buf_push_str(mut e.entry, ", i64 ")
-    irb.push_tval(mut e.entry, wchir)
-    rt.buf_push_str(mut e.entry, ", i64 ")
-    irb.push_tval(mut e.entry, wev)
-    rt.buf_push_str(mut e.entry, "\n")
-    var wi: i64 = 0
-    while wi < n_locs {
-      let wgp = irb.fresh_tmp(mut e)
-      let wlp = irb.fresh_tmp(mut e)
-      rt.buf_push_str(mut e.entry, "  ")
-      irb.push_tval(mut e.entry, wgp)
-      rt.buf_push_str(mut e.entry, " = getelementptr inbounds ptr, ptr ")
-      irb.push_tval(mut e.entry, wctx)
-      rt.buf_push_str(mut e.entry, ", i64 ")
-      rt.buf_push_i64_dec(mut e.entry, wi)
-      rt.buf_push_str(mut e.entry, "\n  ")
-      irb.push_tval(mut e.entry, wlp)
-      rt.buf_push_str(mut e.entry, " = load ptr, ptr ")
-      irb.push_tval(mut e.entry, wgp)
-      rt.buf_push_str(mut e.entry, "\n")
-      irb.em_add_local(mut e, rt.ibuf_get(saved_ln, wi), wlp, rt.ibuf_get(saved_lt, wi), 1)
-      wi = wi + 1
-    }
-    let wiv = irb.emit_alloca(mut e, a, ast.ty_i64())
-    irb.emit_store_val(mut e, a, ast.ty_i64(), wclo, wiv)
-    let wcond_bb = irb.fresh_bb(mut e)
-    let wbody_bb = irb.fresh_bb(mut e)
-    let wstep_bb = irb.fresh_bb(mut e)
-    let wend_bb = irb.fresh_bb(mut e)
-    irb.em_br(mut e, wcond_bb)
-    irb.emit_bb(mut e, wcond_bb)
-    let wcur = irb.emit_load_val(mut e, a, ast.ty_i64(), wiv)
-    let wcmp = irb.fresh_tmp(mut e)
-    beq(mut e, wcmp, "icmp slt i64 "); tv(mut e, wcur); bs(mut e, ", "); tv(mut e, wchi)
-    bs(mut e, "\n  br i1 "); tv(mut e, wcmp); bs(mut e, ", label %")
-    irb.push_bb_label(mut e.body, wbody_bb)
-    bs(mut e, ", label %")
-    irb.push_bb_label(mut e.body, wend_bb)
-    bs(mut e, "\n")
-    e.depth = e.depth + 1
-    irb.em_add_local(mut e, vname, wiv, ast.ty_i64(), 0)
-    rt.ibuf_push(mut e.loop_break, wend_bb)
-    rt.ibuf_push(mut e.loop_cont, wstep_bb)
-    irb.emit_bb(mut e, wbody_bb)
-    let _ = emit_block(mut e, a, body)
-    if !e.terminated { irb.em_br(mut e, wstep_bb) }
-    e.loop_break.len = e.loop_break.len - 1
-    e.loop_cont.len = e.loop_cont.len - 1
-    irb.em_pop_scope(mut e)
-    irb.emit_bb(mut e, wstep_bb)
-    let wcur2 = irb.emit_load_val(mut e, a, ast.ty_i64(), wiv)
-    let winc = irb.em_bin_imm(mut e, "add".as_ptr(), "i64".as_ptr(), wcur2, 1)
-    irb.emit_store_val(mut e, a, ast.ty_i64(), winc, wiv)
-    irb.em_br(mut e, wcond_bb)
-    irb.emit_bb(mut e, wend_bb)
-    bs(mut e, "  ret void\n}\n\n")
-    rt.buf_reserve(mut e.par_fns, e.entry.len + e.body.len + 4)
-    var pk1: i64 = 0
-    while pk1 < e.entry.len { rt.buf_push_u8(mut e.par_fns, rt.buf_get_u8(e.entry, pk1)); pk1 = pk1 + 1 }
-    var pk2: i64 = 0
-    while pk2 < e.body.len { rt.buf_push_u8(mut e.par_fns, rt.buf_get_u8(e.body, pk2)); pk2 = pk2 + 1 }
-    rt.buf_free(mut e.entry)
-    rt.buf_free(mut e.body)
-    e.entry = saved_entry
-    e.body = saved_body
-    e.next_tmp = saved_next_tmp
-    e.next_bb = saved_next_bb
-    e.terminated = saved_term
-    e.depth = saved_depth
-    e.cur_ret = saved_ret
-    e.loc_name.len = 0
-    e.loc_slot.len = 0
-    e.loc_ty.len = 0
-    e.loc_ismutp.len = 0
-    e.loc_depth.len = 0
-    var ri: i64 = 0
-    while ri < n_locs {
-      rt.ibuf_push(mut e.loc_name, rt.ibuf_get(saved_ln, ri))
-      rt.ibuf_push(mut e.loc_slot, rt.ibuf_get(saved_ls, ri))
-      rt.ibuf_push(mut e.loc_ty, rt.ibuf_get(saved_lt, ri))
-      rt.ibuf_push(mut e.loc_ismutp, rt.ibuf_get(saved_lm, ri))
-      rt.ibuf_push(mut e.loc_depth, rt.ibuf_get(saved_ld, ri))
-      ri = ri + 1
-    }
-    rt.ibuf_free(mut saved_ln)
-    rt.ibuf_free(mut saved_ls)
-    rt.ibuf_free(mut saved_lt)
-    rt.ibuf_free(mut saved_lm)
-    rt.ibuf_free(mut saved_ld)
-    irb.emit_bb(mut e, seq_bb)
-    let iv_slot = irb.emit_alloca(mut e, a, ast.ty_i64())
-    irb.emit_store_val(mut e, a, ast.ty_i64(), sv, iv_slot)
-    let cond_bb = irb.fresh_bb(mut e)
-    let body_bb = irb.fresh_bb(mut e)
-    let step_bb = irb.fresh_bb(mut e)
-    irb.em_br(mut e, cond_bb)
-    irb.emit_bb(mut e, cond_bb)
-    let cur = irb.emit_load_val(mut e, a, ast.ty_i64(), iv_slot)
-    let cmp = irb.fresh_tmp(mut e)
-    beq(mut e, cmp, "icmp slt i64 "); tv(mut e, cur); bs(mut e, ", "); tv(mut e, ev); bs(mut e, "\n  br i1 ")
-    tv(mut e, cmp); bs(mut e, ", label %")
-    irb.push_bb_label(mut e.body, body_bb)
-    bs(mut e, ", label %")
-    irb.push_bb_label(mut e.body, done_bb)
-    bs(mut e, "\n")
-    e.depth = e.depth + 1
-    irb.em_add_local(mut e, vname, iv_slot, ast.ty_i64(), 0)
-    rt.ibuf_push(mut e.loop_break, done_bb)
-    rt.ibuf_push(mut e.loop_cont, step_bb)
-    irb.emit_bb(mut e, body_bb)
-    let _ = emit_block(mut e, a, body)
-    if !e.terminated { irb.em_br(mut e, step_bb) }
-    e.loop_break.len = e.loop_break.len - 1
-    e.loop_cont.len = e.loop_cont.len - 1
-    irb.em_pop_scope(mut e)
-    irb.emit_bb(mut e, step_bb)
-    let cur2 = irb.emit_load_val(mut e, a, ast.ty_i64(), iv_slot)
-    let inc = irb.em_bin_imm(mut e, "add".as_ptr(), "i64".as_ptr(), cur2, 1)
-    irb.emit_store_val(mut e, a, ast.ty_i64(), inc, iv_slot)
-    irb.em_br(mut e, cond_bb)
-    irb.emit_bb(mut e, done_bb)
-    return
-  }
+  if k == ast.nk_par_for() && !ast_contains_shared(a, ig(a.nd, nid)) { emit_stmt_par_for(mut e, a, nid); return }
   if k == ast.nk_for() || k == ast.nk_par_for() {
     if k == ast.nk_for() && try_emit_for_argmin_i64(mut e, a, nid) { return }
     if k == ast.nk_for() && try_emit_for_simd_f64_escape(mut e, a, nid) { return }
     if k == ast.nk_for() && try_emit_for_vec_fill(mut e, a, nid) { return }
-    let vname = rt.ibuf_get(a.na, nid)
-    let start_e = rt.ibuf_get(a.nb, nid)
-    let end_e = rt.ibuf_get(a.nc, nid)
-    let body = rt.ibuf_get(a.nd, nid)
+    let vname = ig(a.na, nid)
+    let start_e = ig(a.nb, nid)
+    let end_e = ig(a.nc, nid)
+    let body = ig(a.nd, nid)
     let sv = emit_expr(mut e, a, start_e)
     let ev = emit_expr(mut e, a, end_e)
     let iv_slot = irb.emit_alloca(mut e, a, ast.ty_i64())
@@ -2834,11 +3054,11 @@ fn emit_stmt(mut e: irb.Emitter, a: ast.Ast, nid: i64) with ffi {
     irb.emit_bb(mut e, end_bb)
     return
   }
-  if k == ast.nk_expr_stmt() { let _ = emit_expr(mut e, a, rt.ibuf_get(a.na, nid)); return }
+  if k == ast.nk_expr_stmt() { let _ = emit_expr(mut e, a, ig(a.na, nid)); return }
   if k == ast.nk_assert() {
-    let cond = rt.ibuf_get(a.na, nid)
+    let cond = ig(a.na, nid)
     let cv0 = emit_expr(mut e, a, cond)
-    let cv = emit_coerce(mut e, a, cv0, rt.ibuf_get(a.ntype, cond), ast.ty_bool())
+    let cv = emit_coerce(mut e, a, cv0, ig(a.ntype, cond), ast.ty_bool())
     let ok_bb = irb.fresh_bb(mut e)
     let fail_bb = irb.fresh_bb(mut e)
     irb.em_br_cond(mut e, cv, ok_bb, fail_bb)
@@ -2848,287 +3068,15 @@ fn emit_stmt(mut e: irb.Emitter, a: ast.Ast, nid: i64) with ffi {
     irb.emit_bb(mut e, ok_bb)
     return
   }
-  if k == ast.nk_gpu_for() {
-    let is_2d = rt.ibuf_get(a.na, nid)
-    let mstart = rt.ibuf_get(a.nb, nid)
-    let body = rt.ibuf_get(a.nc, nid)
-    if is_2d != 0 && a.needs_metal != 0 && ast_contains_shared(a, body) {
-      let rname = rt.ibuf_get(a.list_items, mstart)
-      let cname = rt.ibuf_get(a.list_items, mstart + 1)
-      let r0 = rt.ibuf_get(a.list_items, mstart + 2)
-      let r1 = rt.ibuf_get(a.list_items, mstart + 3)
-      let c0 = rt.ibuf_get(a.list_items, mstart + 4)
-      let c1 = rt.ibuf_get(a.list_items, mstart + 5)
-      if ast_is_int_zero(a, r0) && ast_is_int_zero(a, c0) {
-        var skip_names = rt.ibuf_new(16)
-        var buf_names = rt.ibuf_new(8)
-        var buf_tys = rt.ibuf_new(8)
-        var sc_names = rt.ibuf_new(8)
-        ilm.collect_gpu_names(a, e, body, rname, cname, mut skip_names, mut buf_names, mut buf_tys, mut sc_names)
-        if buf_names.len > 0 {
-          var kname_buf = rt.buf_new(32)
-          rt.buf_push_str(mut kname_buf, "__zl_k_")
-          rt.buf_push_i64_dec(mut kname_buf, e.next_cstr)
-          let kn_idx = emit_raw_cstr_global(mut e, kname_buf)
-          var msl_buf = rt.buf_new(2048)
-          rt.buf_push_u8(mut kname_buf, 0 as u8)
-          msl_emit.emit_msl_gpu_for_2d(mut msl_buf, a, kname_buf.data.as_const(), body, rname, cname, buf_tys, buf_names, sc_names)
-          let msl_idx = emit_raw_cstr_global(mut e, msl_buf)
-          rt.buf_free(mut kname_buf)
-          rt.buf_free(mut msl_buf)
-          let nb = buf_names.len
-          let ns = sc_names.len
-          let ns_alloc = if ns > 0 { ns } else { 1 }
-          let ptrs_arr = irb.fresh_tmp(mut e)
-          rt.buf_push_str(mut e.entry, "  ")
-          irb.push_tval(mut e.entry, ptrs_arr)
-          rt.buf_push_str(mut e.entry, " = alloca [")
-          rt.buf_push_i64_dec(mut e.entry, nb)
-          rt.buf_push_str(mut e.entry, " x ptr], align 8\n")
-          let lens_arr = irb.fresh_tmp(mut e)
-          rt.buf_push_str(mut e.entry, "  ")
-          irb.push_tval(mut e.entry, lens_arr)
-          rt.buf_push_str(mut e.entry, " = alloca [")
-          rt.buf_push_i64_dec(mut e.entry, nb)
-          rt.buf_push_str(mut e.entry, " x i64], align 8\n")
-          let wrs_arr = irb.fresh_tmp(mut e)
-          rt.buf_push_str(mut e.entry, "  ")
-          irb.push_tval(mut e.entry, wrs_arr)
-          rt.buf_push_str(mut e.entry, " = alloca [")
-          rt.buf_push_i64_dec(mut e.entry, nb)
-          rt.buf_push_str(mut e.entry, " x i64], align 8\n")
-          let scs_arr = irb.fresh_tmp(mut e)
-          rt.buf_push_str(mut e.entry, "  ")
-          irb.push_tval(mut e.entry, scs_arr)
-          rt.buf_push_str(mut e.entry, " = alloca [")
-          rt.buf_push_i64_dec(mut e.entry, ns_alloc)
-          rt.buf_push_str(mut e.entry, " x i64], align 8\n")
-          var bi: i64 = 0
-          while bi < nb {
-            let bsid = rt.ibuf_get(buf_names, bi)
-            let elem_ty = rt.ibuf_get(buf_tys, bi)
-            let esz = ast.ty_byte_size(a, elem_ty)
-            let li = irb.em_find_local(e, bsid)
-            let slot = rt.ibuf_get(e.loc_slot, li)
-            let vty = rt.ibuf_get(e.loc_ty, li)
-            let is_mp = rt.ibuf_get(e.loc_ismutp, li)
-            var vaddr = slot
-            if is_mp != 0 { let pt = irb.em_load_c(mut e, "ptr".as_ptr(), slot); vaddr = pt }
-            let vval = irb.emit_load_val(mut e, a, vty, vaddr)
-            let vptr = irb.em_extract_val(mut e, "{ ptr, i64, i64 }".as_ptr(), vval, 0)
-            let vlen = irb.em_extract_val(mut e, "{ ptr, i64, i64 }".as_ptr(), vval, 1)
-            let vbytes = irb.fresh_tmp(mut e)
-            beq(mut e, vbytes, "mul i64 "); tv(mut e, vlen); bs(mut e, ", ")
-            rt.buf_push_i64_dec(mut e.body, esz)
-            bs(mut e, "\n")
-            let pe = irb.fresh_tmp(mut e)
-            beq(mut e, pe, "getelementptr ptr, ptr "); tv(mut e, ptrs_arr); bs(mut e, ", i64 ")
-            rt.buf_push_i64_dec(mut e.body, bi)
-            bs(mut e, "\n  store ptr "); tv(mut e, vptr); bs(mut e, ", ptr "); tv(mut e, pe); bs(mut e, "\n")
-            let le = irb.fresh_tmp(mut e)
-            beq(mut e, le, "getelementptr i64, ptr "); tv(mut e, lens_arr); bs(mut e, ", i64 ")
-            rt.buf_push_i64_dec(mut e.body, bi)
-            bs(mut e, "\n  store i64 "); tv(mut e, vbytes); bs(mut e, ", ptr "); tv(mut e, le); bs(mut e, "\n")
-            let we = irb.fresh_tmp(mut e)
-            beq(mut e, we, "getelementptr i64, ptr "); tv(mut e, wrs_arr); bs(mut e, ", i64 ")
-            rt.buf_push_i64_dec(mut e.body, bi)
-            bs(mut e, "\n  store i64 1, ptr "); tv(mut e, we); bs(mut e, "\n")
-            bi = bi + 1
-          }
-          var si: i64 = 0
-          while si < ns {
-            let ssid = rt.ibuf_get(sc_names, si)
-            let li = irb.em_find_local(e, ssid)
-            let slot = rt.ibuf_get(e.loc_slot, li)
-            let sval = irb.emit_load_val(mut e, a, ast.ty_i64(), slot)
-            let se = irb.fresh_tmp(mut e)
-            beq(mut e, se, "getelementptr i64, ptr "); tv(mut e, scs_arr); bs(mut e, ", i64 ")
-            rt.buf_push_i64_dec(mut e.body, si)
-            bs(mut e, "\n  store i64 "); tv(mut e, sval); bs(mut e, ", ptr "); tv(mut e, se); bs(mut e, "\n")
-            si = si + 1
-          }
-          let hv = emit_expr(mut e, a, r1)
-          let wv = emit_expr(mut e, a, c1)
-          let rc = irb.fresh_tmp(mut e)
-          beq(mut e, rc, "call i64 @zl___zl_gpu_launch_2d(ptr @.cstr.")
-          rt.buf_push_i64_dec(mut e.body, msl_idx)
-          bs(mut e, ", ptr @.cstr.")
-          rt.buf_push_i64_dec(mut e.body, kn_idx)
-          bs(mut e, ", ptr "); tv(mut e, ptrs_arr); bs(mut e, ", ptr "); tv(mut e, lens_arr)
-          bs(mut e, ", ptr "); tv(mut e, wrs_arr); bs(mut e, ", i64 ")
-          rt.buf_push_i64_dec(mut e.body, nb)
-          bs(mut e, ", ptr "); tv(mut e, scs_arr); bs(mut e, ", i64 ")
-          rt.buf_push_i64_dec(mut e.body, ns)
-          bs(mut e, ", i64 "); tv(mut e, hv); bs(mut e, ", i64 "); tv(mut e, wv); bs(mut e, ")\n")
-          let g2_ok = irb.em_icmp_imm(mut e, "sge".as_ptr(), "i64".as_ptr(), rc, 0)
-          let g2_fb = irb.fresh_bb(mut e)
-          let g2_done = irb.fresh_bb(mut e)
-          irb.em_br_cond(mut e, g2_ok, g2_done, g2_fb)
-          irb.emit_bb(mut e, g2_fb)
-          let rname = rt.ibuf_get(a.list_items, mstart)
-          let cname = rt.ibuf_get(a.list_items, mstart + 1)
-          let rsv = emit_expr(mut e, a, rt.ibuf_get(a.list_items, mstart + 2))
-          let rev = emit_expr(mut e, a, rt.ibuf_get(a.list_items, mstart + 3))
-          let csv = emit_expr(mut e, a, rt.ibuf_get(a.list_items, mstart + 4))
-          let cev = emit_expr(mut e, a, rt.ibuf_get(a.list_items, mstart + 5))
-          let r_slot = irb.emit_alloca(mut e, a, ast.ty_i64())
-          let c_slot = irb.emit_alloca(mut e, a, ast.ty_i64())
-          irb.emit_store_val(mut e, a, ast.ty_i64(), rsv, r_slot)
-          let rcond_bb = irb.fresh_bb(mut e)
-          let rbody_bb = irb.fresh_bb(mut e)
-          let ccond_bb = irb.fresh_bb(mut e)
-          let cbody_bb = irb.fresh_bb(mut e)
-          let cstep_bb = irb.fresh_bb(mut e)
-          let rstep_bb = irb.fresh_bb(mut e)
-          irb.em_br(mut e, rcond_bb)
-          irb.emit_bb(mut e, rcond_bb)
-          let rcur = irb.emit_load_val(mut e, a, ast.ty_i64(), r_slot)
-          let rlt = irb.em_icmp(mut e, a, "slt".as_ptr(), ast.ty_i64(), rcur, rev)
-          irb.em_br_cond(mut e, rlt, rbody_bb, g2_done)
-          irb.emit_bb(mut e, rbody_bb)
-          irb.emit_store_val(mut e, a, ast.ty_i64(), csv, c_slot)
-          irb.em_br(mut e, ccond_bb)
-          irb.emit_bb(mut e, ccond_bb)
-          let ccur = irb.emit_load_val(mut e, a, ast.ty_i64(), c_slot)
-          let clt = irb.em_icmp(mut e, a, "slt".as_ptr(), ast.ty_i64(), ccur, cev)
-          irb.em_br_cond(mut e, clt, cbody_bb, rstep_bb)
-          irb.emit_bb(mut e, cbody_bb)
-          e.depth = e.depth + 1
-          irb.em_add_local(mut e, rname, r_slot, ast.ty_i64(), 0)
-          irb.em_add_local(mut e, cname, c_slot, ast.ty_i64(), 0)
-          emit_stmt(mut e, a, body)
-          if !e.terminated { irb.em_br(mut e, cstep_bb) }
-          irb.em_pop_scope(mut e)
-          irb.emit_bb(mut e, cstep_bb)
-          let ccur2 = irb.emit_load_val(mut e, a, ast.ty_i64(), c_slot)
-          let cinc = irb.em_bin_imm(mut e, "add".as_ptr(), "i64".as_ptr(), ccur2, 1)
-          irb.emit_store_val(mut e, a, ast.ty_i64(), cinc, c_slot)
-          irb.em_br(mut e, ccond_bb)
-          irb.emit_bb(mut e, rstep_bb)
-          let rcur2 = irb.emit_load_val(mut e, a, ast.ty_i64(), r_slot)
-          let rinc = irb.em_bin_imm(mut e, "add".as_ptr(), "i64".as_ptr(), rcur2, 1)
-          irb.emit_store_val(mut e, a, ast.ty_i64(), rinc, r_slot)
-          irb.em_br(mut e, rcond_bb)
-          irb.emit_bb(mut e, g2_done)
-          rt.ibuf_free(mut skip_names)
-          rt.ibuf_free(mut buf_names)
-          rt.ibuf_free(mut buf_tys)
-          rt.ibuf_free(mut sc_names)
-          return
-        }
-        rt.ibuf_free(mut skip_names)
-        rt.ibuf_free(mut buf_names)
-        rt.ibuf_free(mut buf_tys)
-        rt.ibuf_free(mut sc_names)
-      }
-    }
-    if a.needs_metal != 0 { bs(mut e, "  call void @zl_gpu_sync()\n") }
-    if is_2d == 0 {
-      let vname = rt.ibuf_get(a.list_items, mstart)
-      let lo = rt.ibuf_get(a.list_items, mstart + 1)
-      let hi = rt.ibuf_get(a.list_items, mstart + 2)
-      let sv = emit_expr(mut e, a, lo)
-      let ev = emit_expr(mut e, a, hi)
-      let iv_slot = irb.emit_alloca(mut e, a, ast.ty_i64())
-      irb.emit_store_val(mut e, a, ast.ty_i64(), sv, iv_slot)
-      let cond_bb = irb.fresh_bb(mut e)
-      let body_bb = irb.fresh_bb(mut e)
-      let step_bb = irb.fresh_bb(mut e)
-      let end_bb = irb.fresh_bb(mut e)
-      irb.em_br(mut e, cond_bb)
-      irb.emit_bb(mut e, cond_bb)
-      let cur = irb.emit_load_val(mut e, a, ast.ty_i64(), iv_slot)
-      let cmp = irb.fresh_tmp(mut e)
-      beq(mut e, cmp, "icmp slt i64 "); tv(mut e, cur); bs(mut e, ", "); tv(mut e, ev); bs(mut e, "\n  br i1 ")
-      tv(mut e, cmp); bs(mut e, ", label %")
-      irb.push_bb_label(mut e.body, body_bb)
-      bs(mut e, ", label %")
-      irb.push_bb_label(mut e.body, end_bb)
-      bs(mut e, "\n")
-      e.depth = e.depth + 1
-      irb.em_add_local(mut e, vname, iv_slot, ast.ty_i64(), 0)
-      irb.emit_bb(mut e, body_bb)
-      let _ = emit_block(mut e, a, body)
-      if !e.terminated { irb.em_br(mut e, step_bb) }
-      irb.em_pop_scope(mut e)
-      irb.emit_bb(mut e, step_bb)
-      let cur2 = irb.emit_load_val(mut e, a, ast.ty_i64(), iv_slot)
-      let inc = irb.em_bin_imm(mut e, "add".as_ptr(), "i64".as_ptr(), cur2, 1)
-      irb.emit_store_val(mut e, a, ast.ty_i64(), inc, iv_slot)
-      irb.em_br(mut e, cond_bb)
-      irb.emit_bb(mut e, end_bb)
-    } else {
-      let rname = rt.ibuf_get(a.list_items, mstart)
-      let cname = rt.ibuf_get(a.list_items, mstart + 1)
-      let r0 = rt.ibuf_get(a.list_items, mstart + 2)
-      let r1 = rt.ibuf_get(a.list_items, mstart + 3)
-      let c0 = rt.ibuf_get(a.list_items, mstart + 4)
-      let c1 = rt.ibuf_get(a.list_items, mstart + 5)
-      let rsv = emit_expr(mut e, a, r0)
-      let rev = emit_expr(mut e, a, r1)
-      let csv = emit_expr(mut e, a, c0)
-      let cev = emit_expr(mut e, a, c1)
-      let r_slot = irb.emit_alloca(mut e, a, ast.ty_i64())
-      let c_slot = irb.emit_alloca(mut e, a, ast.ty_i64())
-      irb.emit_store_val(mut e, a, ast.ty_i64(), rsv, r_slot)
-      let rcond_bb = irb.fresh_bb(mut e)
-      let rbody_bb = irb.fresh_bb(mut e)
-      let ccond_bb = irb.fresh_bb(mut e)
-      let cbody_bb = irb.fresh_bb(mut e)
-      let cstep_bb = irb.fresh_bb(mut e)
-      let rstep_bb = irb.fresh_bb(mut e)
-      let rend_bb = irb.fresh_bb(mut e)
-      irb.em_br(mut e, rcond_bb)
-      irb.emit_bb(mut e, rcond_bb)
-      let rc = irb.emit_load_val(mut e, a, ast.ty_i64(), r_slot)
-      let rcmp = irb.fresh_tmp(mut e)
-      beq(mut e, rcmp, "icmp slt i64 "); tv(mut e, rc); bs(mut e, ", "); tv(mut e, rev); bs(mut e, "\n  br i1 ")
-      tv(mut e, rcmp); bs(mut e, ", label %")
-      irb.push_bb_label(mut e.body, rbody_bb)
-      bs(mut e, ", label %")
-      irb.push_bb_label(mut e.body, rend_bb)
-      bs(mut e, "\n")
-      irb.emit_bb(mut e, rbody_bb)
-      irb.emit_store_val(mut e, a, ast.ty_i64(), csv, c_slot)
-      irb.em_br(mut e, ccond_bb)
-      irb.emit_bb(mut e, ccond_bb)
-      let cc = irb.emit_load_val(mut e, a, ast.ty_i64(), c_slot)
-      let ccmp = irb.fresh_tmp(mut e)
-      beq(mut e, ccmp, "icmp slt i64 "); tv(mut e, cc); bs(mut e, ", "); tv(mut e, cev); bs(mut e, "\n  br i1 ")
-      tv(mut e, ccmp); bs(mut e, ", label %")
-      irb.push_bb_label(mut e.body, cbody_bb)
-      bs(mut e, ", label %")
-      irb.push_bb_label(mut e.body, rstep_bb)
-      bs(mut e, "\n")
-      e.depth = e.depth + 1
-      irb.em_add_local(mut e, rname, r_slot, ast.ty_i64(), 0)
-      irb.em_add_local(mut e, cname, c_slot, ast.ty_i64(), 0)
-      irb.emit_bb(mut e, cbody_bb)
-      let _ = emit_block(mut e, a, body)
-      if !e.terminated { irb.em_br(mut e, cstep_bb) }
-      irb.em_pop_scope(mut e)
-      irb.emit_bb(mut e, cstep_bb)
-      let cc2 = irb.emit_load_val(mut e, a, ast.ty_i64(), c_slot)
-      let cinc = irb.em_bin_imm(mut e, "add".as_ptr(), "i64".as_ptr(), cc2, 1)
-      irb.emit_store_val(mut e, a, ast.ty_i64(), cinc, c_slot)
-      irb.em_br(mut e, ccond_bb)
-      irb.emit_bb(mut e, rstep_bb)
-      let rc2 = irb.emit_load_val(mut e, a, ast.ty_i64(), r_slot)
-      let rinc = irb.em_bin_imm(mut e, "add".as_ptr(), "i64".as_ptr(), rc2, 1)
-      irb.emit_store_val(mut e, a, ast.ty_i64(), rinc, r_slot)
-      irb.em_br(mut e, rcond_bb)
-      irb.emit_bb(mut e, rend_bb)
-    }
-    return
-  }
+  if k == ast.nk_gpu_for() { emit_stmt_gpu_for(mut e, a, nid); return }
   if k == ast.nk_shared() {
-    let sname = rt.ibuf_get(a.na, nid)
+    let sname = ig(a.na, nid)
     let dummy = irb.emit_alloca(mut e, a, ast.ty_i64())
     irb.em_add_local(mut e, sname, dummy, ast.ty_i64(), 0)
     return
   }
   let ev = emit_expr(mut e, a, nid)
-  let ety = rt.ibuf_get(a.ntype, nid)
+  let ety = ig(a.ntype, nid)
   if !e.terminated && irb.ty_needs_drop(a, ety) && ilm.expr_is_owned_rvalue(a, nid) {
     let dslot = irb.emit_alloca(mut e, a, ety)
     irb.emit_store_val(mut e, a, ety, ev, dslot)
@@ -3137,31 +3085,31 @@ fn emit_stmt(mut e: irb.Emitter, a: ast.Ast, nid: i64) with ffi {
 }
 fn emit_block(mut e: irb.Emitter, a: ast.Ast, blk: i64) -> i64 with ffi {
   e.depth = e.depth + 1
-  let sstart = rt.ibuf_get(a.na, blk)
-  let slen = rt.ibuf_get(a.nb, blk)
-  let tail = rt.ibuf_get(a.nc, blk)
+  let sstart = ig(a.na, blk)
+  let slen = ig(a.nb, blk)
+  let tail = ig(a.nc, blk)
   var i: i64 = 0
   while i < slen {
-    let cur_st = rt.ibuf_get(a.list_items, sstart + i)
+    let cur_st = ig(a.list_items, sstart + i)
     emit_stmt(mut e, a, cur_st)
     if !e.terminated && e.loop_break.len == 0 && !ilm.stmt_may_borrow_vec(a, cur_st) {
       var li: i64 = 0
       while li < e.loc_name.len {
-        if rt.ibuf_get(e.loc_depth, li) == e.depth && rt.ibuf_get(e.loc_ismutp, li) == 0 {
-          let lty = rt.ibuf_get(e.loc_ty, li)
+        if ig(e.loc_depth, li) == e.depth && ig(e.loc_ismutp, li) == 0 {
+          let lty = ig(e.loc_ty, li)
           if ast.ty_is_vec(a, lty) {
-            let ety = rt.ibuf_get(a.ty_elem, lty)
+            let ety = ig(a.ty_elem, lty)
             if ast.ty_is_int(ety) || ast.ty_is_float(ety) || ety == ast.ty_bool() {
-              let lsid = rt.ibuf_get(e.loc_name, li)
+              let lsid = ig(e.loc_name, li)
               if ilm.node_uses_var(a, cur_st, lsid, 0) {
                 var later = ilm.node_uses_var(a, tail, lsid, 0)
                 var j = i + 1
                 while !later && j < slen {
-                  if ilm.node_uses_var(a, rt.ibuf_get(a.list_items, sstart + j), lsid, 0) { later = true }
+                  if ilm.node_uses_var(a, ig(a.list_items, sstart + j), lsid, 0) { later = true }
                   j = j + 1
                 }
                 if !later {
-                  emit_drop_slot(mut e, a, lty, rt.ibuf_get(e.loc_slot, li))
+                  emit_drop_slot(mut e, a, lty, ig(e.loc_slot, li))
                   rt.ibuf_set(mut e.loc_ismutp, li, 1)
                 }
               }
@@ -3184,90 +3132,90 @@ fn emit_fn_def(mut e: irb.Emitter, a: ast.Ast, fi: i64, linkage: str) with ffi {
   e.next_tmp = 1
   e.next_bb = 1
   e.terminated = false
-  e.in_trusted_rt = rt.ibuf_get(a.fn_trusted_rt, fi) != 0
+  e.in_trusted_rt = ig(a.fn_trusted_rt, fi) != 0
   e.loc_name.len = 0
   e.loc_slot.len = 0
   e.loc_ty.len = 0
   e.loc_ismutp.len = 0
   e.loc_depth.len = 0
   e.depth = 0
-  e.cur_ret = rt.ibuf_get(a.fn_ret, fi)
-  e.cur_mod = rt.ibuf_get(a.fn_mod, fi)
-  let pstart = rt.ibuf_get(a.fn_pstart, fi)
-  let plen = rt.ibuf_get(a.fn_plen, fi)
+  e.cur_ret = ig(a.fn_ret, fi)
+  e.cur_mod = ig(a.fn_mod, fi)
+  let pstart = ig(a.fn_pstart, fi)
+  let plen = ig(a.fn_plen, fi)
   rt.buf_push_str(mut e.fns, linkage)
   irb.push_ty(mut e.fns, a, e.cur_ret)
   rt.buf_push_str(mut e.fns, " @zl_")
-  tok.buf_push_sid(mut e.fns, a.pool, rt.ibuf_get(a.fn_name, fi))
+  tok.buf_push_sid(mut e.fns, a.pool, ig(a.fn_name, fi))
   rt.buf_push_str(mut e.fns, "(")
   var pi: i64 = 0
   while pi < plen {
     if pi > 0 { rt.buf_push_str(mut e.fns, ", ") }
-    let pname = rt.ibuf_get(a.param_items, pstart + pi * 3)
-    let pty = rt.ibuf_get(a.param_items, pstart + pi * 3 + 1)
-    let pmut = rt.ibuf_get(a.param_items, pstart + pi * 3 + 2)
+    let pname = ig(a.param_items, pstart + pi * 3)
+    let pty = ig(a.param_items, pstart + pi * 3 + 1)
+    let pmut = ig(a.param_items, pstart + pi * 3 + 2)
     if pmut != 0 {
       rt.buf_push_str(mut e.fns, "ptr noalias nonnull align 8 %arg_")
       rt.buf_push_i64_dec(mut e.fns, pi)
       let slot = irb.fresh_tmp(mut e)
-      rt.buf_push_str(mut e.entry, "  ")
+      es(mut e, "  ")
       irb.push_tval(mut e.entry, slot)
-      rt.buf_push_str(mut e.entry, " = getelementptr i8, ptr %arg_")
+      es(mut e, " = getelementptr i8, ptr %arg_")
       rt.buf_push_i64_dec(mut e.entry, pi)
-      rt.buf_push_str(mut e.entry, ", i64 0\n")
+      es(mut e, ", i64 0\n")
       irb.em_add_local(mut e, pname, slot, pty, 1)
     } else if irb.ty_pass_by_const_ptr(a, pty) {
       rt.buf_push_str(mut e.fns, "ptr readonly nonnull align 8 %arg_")
       rt.buf_push_i64_dec(mut e.fns, pi)
       let slot = irb.fresh_tmp(mut e)
-      rt.buf_push_str(mut e.entry, "  ")
+      es(mut e, "  ")
       irb.push_tval(mut e.entry, slot)
-      rt.buf_push_str(mut e.entry, " = getelementptr i8, ptr %arg_")
+      es(mut e, " = getelementptr i8, ptr %arg_")
       rt.buf_push_i64_dec(mut e.entry, pi)
-      rt.buf_push_str(mut e.entry, ", i64 0\n")
+      es(mut e, ", i64 0\n")
       irb.em_add_local(mut e, pname, slot, pty, 2)
     } else {
       irb.push_ty(mut e.fns, a, pty)
       rt.buf_push_str(mut e.fns, " %arg_")
       rt.buf_push_i64_dec(mut e.fns, pi)
       let slot = irb.emit_alloca(mut e, a, pty)
-      rt.buf_push_str(mut e.entry, "  store ")
+      es(mut e, "  store ")
       irb.push_ty(mut e.entry, a, pty)
-      rt.buf_push_str(mut e.entry, " %arg_")
+      es(mut e, " %arg_")
       rt.buf_push_i64_dec(mut e.entry, pi)
-      rt.buf_push_str(mut e.entry, ", ptr ")
+      es(mut e, ", ptr ")
       irb.push_tval(mut e.entry, slot)
-      rt.buf_push_str(mut e.entry, "\n")
+      es(mut e, "\n")
       irb.em_add_local(mut e, pname, slot, pty, 2)
     }
     pi = pi + 1
   }
-  let fn_blk_hdr = rt.ibuf_get(a.fn_body, fi)
+  let fn_blk_hdr = ig(a.fn_body, fi)
   let is_small_internal = fn_blk_hdr >= 0
-    && rt.ibuf_get(a.nb, fn_blk_hdr) <= 60
-    && rt.ibuf_get(a.fn_mod, fi) >= 0
-    && !tok.str_eq_cstr(a.pool, rt.ibuf_get(a.fn_name, fi), "main".as_ptr())
+    && ig(a.nb, fn_blk_hdr) <= 60
+    && ig(a.fn_mod, fi) >= 0
+    && !seq(a, ig(a.fn_name, fi), "main".as_ptr())
   if is_small_internal {
     rt.buf_push_str(mut e.fns, ") inlinehint #0 {\nentry:\n")
   } else {
     rt.buf_push_str(mut e.fns, ") #0 {\nentry:\n")
   }
-  let fn_blk = rt.ibuf_get(a.fn_body, fi)
+  let fn_blk = ig(a.fn_body, fi)
   let tail_val = emit_block(mut e, a, fn_blk)
   if !e.terminated {
     if e.cur_ret == ast.ty_void() {
       bs(mut e, "  ret void\n")
     } else {
-      let tail_expr = rt.ibuf_get(a.nc, fn_blk)
+      let tail_expr = ig(a.nc, fn_blk)
       if tail_expr >= 0 {
         let cr = e.cur_ret
-        let tv = emit_coerce(mut e, a, tail_val, rt.ibuf_get(a.ntype, tail_expr), cr)
+        let tv = emit_coerce(mut e, a, tail_val, ig(a.ntype, tail_expr), cr)
         bs(mut e, "  ret ")
-        irb.push_ty(mut e.body, a, e.cur_ret)
+        bty(mut e, a, e.cur_ret)
         bs(mut e, " "); tv(mut e, tv); bs(mut e, "\n")
       } else {
         bs(mut e, "  ret ")
-        irb.push_ty(mut e.body, a, e.cur_ret)
+        bty(mut e, a, e.cur_ret)
         bs(mut e, " ")
         irb.push_zero_lit(mut e.body, a, e.cur_ret)
         bs(mut e, "\n")
@@ -3287,8 +3235,8 @@ fn emit_module_ir(a: ast.Ast, mut out: RtByteBuf) with ffi {
   let has_reach = a.fn_reach.len == a.fn_name.len
   var fi: i64 = 0
   while fi < a.fn_name.len {
-    if rt.ibuf_get(a.fn_tparam_len, fi) > 0 || (has_reach && rt.ibuf_get(a.fn_reach, fi) == 0) { fi = fi + 1; continue }
-    let is_export = a.is_lib != 0 && rt.ibuf_get(a.fn_mod, fi) == 0 && rt.ibuf_get(a.fn_pub, fi) != 0
+    if ig(a.fn_tparam_len, fi) > 0 || (has_reach && ig(a.fn_reach, fi) == 0) { fi = fi + 1; continue }
+    let is_export = a.is_lib != 0 && ig(a.fn_mod, fi) == 0 && ig(a.fn_pub, fi) != 0
     emit_fn_def(mut e, a, fi, if is_export { "define " } else { "define internal " })
     fi = fi + 1
   }
@@ -3302,8 +3250,8 @@ fn emit_module_slice_ir(a: ast.Ast, slice_mod: i64, is_dev: bool, mut out: RtByt
   var owned = rt.ibuf_new(64)
   var fi: i64 = 0
   while fi < a.fn_name.len {
-    if rt.ibuf_get(a.fn_tparam_len, fi) == 0 && (is_dev || !has_reach || rt.ibuf_get(a.fn_reach, fi) != 0) {
-      if rt.ibuf_get(a.fn_mod, fi) == slice_mod { rt.ibuf_push(mut owned, fi) }
+    if ig(a.fn_tparam_len, fi) == 0 && (is_dev || !has_reach || ig(a.fn_reach, fi) != 0) {
+      if ig(a.fn_mod, fi) == slice_mod { rt.ibuf_push(mut owned, fi) }
     }
     fi = fi + 1
   }
@@ -3315,38 +3263,38 @@ fn emit_module_slice_ir(a: ast.Ast, slice_mod: i64, is_dev: bool, mut out: RtByt
   irb.emit_ir_header_base(mut e, a, slice_mod == 0)
   var oi: i64 = 0
   while oi < owned.len {
-    emit_fn_def(mut e, a, rt.ibuf_get(owned, oi), "define ")
+    emit_fn_def(mut e, a, ig(owned, oi), "define ")
     oi = oi + 1
   }
   var avail = rt.ibuf_new(32)
   if !is_dev {
     var ri: i64 = 0
     while ri < e.ref_fns.len {
-      let cf = rt.ibuf_get(e.ref_fns, ri)
-      if rt.ibuf_get(a.fn_mod, cf) != slice_mod && irb.fn_can_inline_across_mod(a, cf) { rt.ibuf_push(mut avail, cf) }
+      let cf = ig(e.ref_fns, ri)
+      if ig(a.fn_mod, cf) != slice_mod && irb.fn_can_inline_across_mod(a, cf) { rt.ibuf_push(mut avail, cf) }
       ri = ri + 1
     }
     var ai: i64 = 0
     while ai < avail.len {
-      emit_fn_def(mut e, a, rt.ibuf_get(avail, ai), "define available_externally ")
+      emit_fn_def(mut e, a, ig(avail, ai), "define available_externally ")
       ai = ai + 1
     }
   }
   var di: i64 = 0
   while di < e.ref_fns.len {
-    let cf = rt.ibuf_get(e.ref_fns, di)
-    if rt.ibuf_get(a.fn_mod, cf) != slice_mod && !irb.em_ibuf_contains(avail, cf) { irb.emit_fn_decl(mut e.globals, a, cf) }
+    let cf = ig(e.ref_fns, di)
+    if ig(a.fn_mod, cf) != slice_mod && !irb.em_ibuf_contains(avail, cf) { irb.emit_fn_decl(mut e.globals, a, cf) }
     di = di + 1
   }
   if a.needs_std_runtime != 0 {
     var hi: i64 = 0
     while hi < a.fn_name.len {
-      if rt.ibuf_get(a.fn_tparam_len, hi) == 0
-        && rt.ibuf_get(a.fn_mod, hi) != slice_mod
+      if ig(a.fn_tparam_len, hi) == 0
+        && ig(a.fn_mod, hi) != slice_mod
         && !irb.em_ibuf_contains(e.ref_fns, hi)
         && !irb.em_ibuf_contains(avail, hi) {
-        let hmod = rt.ibuf_get(a.fn_mod, hi)
-        let msid = if hmod >= 0 && hmod < a.mod_path.len { rt.ibuf_get(a.mod_path, hmod) } else { -1 }
+        let hmod = ig(a.fn_mod, hi)
+        let msid = if hmod >= 0 && hmod < a.mod_path.len { ig(a.mod_path, hmod) } else { -1 }
         let mlen = if msid >= 0 { tok.str_len(a.pool, msid) } else { 0 }
         let mp = if msid >= 0 { tok.str_ptr(a.pool, msid) } else { Ptr<u8>::null() }
         let is_rt_mod = mlen >= 10
@@ -3370,7 +3318,7 @@ fn emit_module_slice_ir(a: ast.Ast, slice_mod: i64, is_dev: bool, mut out: RtByt
           && ((mp.read(mlen - 2) as i64) & 255) == 122
           && ((mp.read(mlen - 1) as i64) & 255) == 108
         if is_rt_mod || is_metal_mod {
-          let hsid = rt.ibuf_get(a.fn_name, hi)
+          let hsid = ig(a.fn_name, hi)
           let hn = tok.str_len(a.pool, hsid)
           let hp = tok.str_ptr(a.pool, hsid)
           let is_zl_rt = hn >= 5
@@ -3380,11 +3328,11 @@ fn emit_module_slice_ir(a: ast.Ast, slice_mod: i64, is_dev: bool, mut out: RtByt
             && ((hp.read(3) as i64) & 255) == 108
             && ((hp.read(4) as i64) & 255) == 95
           if is_zl_rt
-            || tok.str_eq_cstr(a.pool, hsid, "str_len".as_ptr())
-            || tok.str_eq_cstr(a.pool, hsid, "str_eq".as_ptr())
-            || tok.str_eq_cstr(a.pool, hsid, "str_cmp".as_ptr())
-            || tok.str_eq_cstr(a.pool, hsid, "str_concat".as_ptr())
-            || (a.needs_metal != 0 && tok.str_eq_cstr(a.pool, hsid, "gpu_sync".as_ptr())) {
+            || seq(a, hsid, "str_len".as_ptr())
+            || seq(a, hsid, "str_eq".as_ptr())
+            || seq(a, hsid, "str_cmp".as_ptr())
+            || seq(a, hsid, "str_concat".as_ptr())
+            || (a.needs_metal != 0 && seq(a, hsid, "gpu_sync".as_ptr())) {
             irb.emit_fn_decl(mut e.globals, a, hi)
           }
         }
@@ -3398,9 +3346,9 @@ fn emit_module_slice_ir(a: ast.Ast, slice_mod: i64, is_dev: bool, mut out: RtByt
     var main_in_other = false
     var mf: i64 = 0
     while mf < a.fn_name.len {
-      if rt.ibuf_get(a.fn_tparam_len, mf) == 0
-        && tok.str_eq_cstr(a.pool, rt.ibuf_get(a.fn_name, mf), "main".as_ptr()) {
-        if rt.ibuf_get(a.fn_mod, mf) != 0 { main_in_other = true }
+      if ig(a.fn_tparam_len, mf) == 0
+        && seq(a, ig(a.fn_name, mf), "main".as_ptr()) {
+        if ig(a.fn_mod, mf) != 0 { main_in_other = true }
         break
       }
       mf = mf + 1
@@ -3409,8 +3357,7 @@ fn emit_module_slice_ir(a: ast.Ast, slice_mod: i64, is_dev: bool, mut out: RtByt
   }
   irb.emit_ir_finalize(mut e, a, slice_mod == 0, mut out)
   let n_owned = owned.len
-  rt.ibuf_free(mut avail)
-  rt.ibuf_free(mut owned)
+  rt.ibuf_free(mut avail); rt.ibuf_free(mut owned)
   irb.em_free(mut e)
   n_owned
 }

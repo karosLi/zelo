@@ -1,4 +1,5 @@
 use std.rt as rt
+fn lc_fail(module: MutPtr<u8>, ctx: MutPtr<u8>, mut slots: RtByteBuf) -> i64 with ffi { llvm_dispose_module(module); llvm_context_dispose(ctx); rt.buf_free(mut slots); 1 }
 @link_name("__zl_tramp_v_v")
 extern "C" fn __zl_tramp_v_v(f: u64)
 @link_name("__zl_tramp_p_v")
@@ -135,16 +136,6 @@ fn llvm_fn_table() -> MutPtr<u64> with ffi {
   rt.host_cache_set(4, tbl.addr() as i64)
   tbl
 }
-fn llvm_init_aarch64_target_info() with ffi { let _ = llvm_fn_table() }
-fn llvm_init_aarch64_target() with ffi { let _ = llvm_fn_table() }
-fn llvm_init_aarch64_target_mc() with ffi { let _ = llvm_fn_table() }
-fn llvm_init_aarch64_asm_printer() with ffi { let _ = llvm_fn_table() }
-fn llvm_init_aarch64_asm_parser() with ffi { let _ = llvm_fn_table() }
-fn llvm_init_x86_target_info() with ffi { let _ = llvm_fn_table() }
-fn llvm_init_x86_target() with ffi { let _ = llvm_fn_table() }
-fn llvm_init_x86_target_mc() with ffi { let _ = llvm_fn_table() }
-fn llvm_init_x86_asm_printer() with ffi { let _ = llvm_fn_table() }
-fn llvm_init_x86_asm_parser() with ffi { let _ = llvm_fn_table() }
 fn llvm_context_create() -> MutPtr<u8> with ffi { __zl_tramp_p_v(llvm_fn_table().read(5)) }
 fn llvm_context_dispose(ctx: MutPtr<u8>) with ffi { __zl_tramp_v_p(llvm_fn_table().read(6), ctx) }
 fn llvm_create_mem_buf(data: Ptr<u8>, len: u64, name: Ptr<u8>) -> MutPtr<u8> with ffi { __zl_tramp_p_pup(llvm_fn_table().read(7), data, len, name) }
@@ -166,7 +157,6 @@ fn llvm_dispose_pass_builder_options(opts: MutPtr<u8>) with ffi { __zl_tramp_v_p
 fn llvm_run_passes(m: MutPtr<u8>, passes: Ptr<u8>, tm: MutPtr<u8>, opts: MutPtr<u8>) -> MutPtr<u8> with ffi { __zl_tramp_p_pppp(llvm_fn_table().read(23), m, passes, tm, opts) }
 fn llvm_get_error_message(err: MutPtr<u8>) -> MutPtr<u8> with ffi { __zl_tramp_p_p(llvm_fn_table().read(24), err) }
 fn llvm_dispose_error_message(msg: MutPtr<u8>) with ffi { __zl_tramp_v_p(llvm_fn_table().read(25), msg) }
-fn llvm_emit_to_file(tm: MutPtr<u8>, m: MutPtr<u8>, file: Ptr<u8>, codegen: u32, out_err: MutPtr<MutPtr<u8> >) -> i32 with ffi { __zl_tramp_emit_file(llvm_fn_table().read(26), tm, m, file, codegen, out_err) }
 fn llvm_set_target(m: MutPtr<u8>, triple: Ptr<u8>) with ffi { __zl_tramp_v_pp(llvm_fn_table().read(27), m, triple) }
 fn llvm_orc_create_lljit(out_jit: MutPtr<MutPtr<u8> >, builder: MutPtr<u8>) -> MutPtr<u8> with ffi { __zl_tramp_p_pp(llvm_fn_table().read(33), out_jit, builder) }
 fn llvm_orc_dispose_lljit(jit: MutPtr<u8>) -> MutPtr<u8> with ffi { __zl_tramp_p_p(llvm_fn_table().read(34), jit) }
@@ -242,107 +232,6 @@ fn print_err_msg(prefix: Ptr<u8>, msg: MutPtr<u8>) with ffi {
   rt.write_stderr(b.data.as_const(), b.len)
   rt.buf_free(mut b)
 }
-fn init_aarch64_once() with ffi { let _ = llvm_fn_table() }
-fn compile_ir_to_obj(
-  ir_ptr: Ptr<u8>,
-  ir_len: i64,
-  obj_path: Ptr<u8>,
-  pass_pipeline: Ptr<u8>,
-  cg_level: i64,
-) -> i64 with ffi {
-  if llvm_fn_table().is_null() { return 1 }
-  compile_ir_to_obj_worker(ir_ptr, ir_len, obj_path, pass_pipeline, cg_level)
-}
-fn compile_ir_to_obj_worker(
-  ir_ptr: Ptr<u8>,
-  ir_len: i64,
-  obj_path: Ptr<u8>,
-  pass_pipeline: Ptr<u8>,
-  cg_level: i64,
-) -> i64 with ffi {
-  var slots = rt.buf_new(64)
-  let pp_mod = MutPtr<MutPtr<u8> >::cast(slots.data)
-  let pp_tgt = MutPtr<MutPtr<u8> >::cast(slots.data.offset(8))
-  let pp_err = MutPtr<MutPtr<u8> >::cast(slots.data.offset(16))
-  pp_mod.write(0, MutPtr<u8>::null())
-  pp_tgt.write(0, MutPtr<u8>::null())
-  pp_err.write(0, MutPtr<u8>::null())
-  let ctx = llvm_context_create()
-  let mem_buf = llvm_create_mem_buf(ir_ptr, ir_len as u64, "zelo_module".as_ptr())
-  let prc = llvm_parse_ir_in_context(ctx, mem_buf, pp_mod, pp_err)
-  if prc != (0 as i32) {
-    let em = pp_err.read(0)
-    print_err_msg("zeloc: LLVM IR parse error: ".as_ptr(), em)
-    if !em.is_null() { llvm_dispose_message(em) }
-    llvm_context_dispose(ctx)
-    rt.buf_free(mut slots)
-    return 1
-  }
-  let module = pp_mod.read(0)
-  let triple = llvm_get_default_triple()
-  let cpu = llvm_get_host_cpu_name()
-  let feat = llvm_get_host_cpu_features()
-  llvm_set_target(module, triple.as_const())
-  pp_err.write(0, MutPtr<u8>::null())
-  let trc = llvm_get_target_from_triple(triple.as_const(), pp_tgt, pp_err)
-  if trc != (0 as i32) {
-    let em = pp_err.read(0)
-    print_err_msg("zeloc: LLVMGetTargetFromTriple failed: ".as_ptr(), em)
-    if !em.is_null() { llvm_dispose_message(em) }
-    llvm_dispose_message(triple)
-    llvm_dispose_message(cpu)
-    llvm_dispose_message(feat)
-    llvm_dispose_module(module)
-    llvm_context_dispose(ctx)
-    rt.buf_free(mut slots)
-    return 1
-  }
-  let target = pp_tgt.read(0)
-  let tm = llvm_create_target_machine(
-    target,
-    triple.as_const(),
-    cpu.as_const(),
-    feat.as_const(),
-    cg_level as u32,
-    2 as u32,
-    0 as u32,
-  )
-  if rt.cstr_len(pass_pipeline) > 0 {
-    let pb_opts = llvm_create_pass_builder_options()
-    let pass_err = llvm_run_passes(module, pass_pipeline, tm, pb_opts)
-    llvm_dispose_pass_builder_options(pb_opts)
-    if !pass_err.is_null() {
-      let em = llvm_get_error_message(pass_err)
-      print_err_msg("zeloc: LLVMRunPasses failed: ".as_ptr(), em)
-      if !em.is_null() { llvm_dispose_error_message(em) }
-      llvm_dispose_target_machine(tm)
-      llvm_dispose_message(triple)
-      llvm_dispose_message(cpu)
-      llvm_dispose_message(feat)
-      llvm_dispose_module(module)
-      llvm_context_dispose(ctx)
-      rt.buf_free(mut slots)
-      return 1
-    }
-  }
-  pp_err.write(0, MutPtr<u8>::null())
-  let erc = llvm_emit_to_file(tm, module, obj_path, 1 as u32, pp_err)
-  llvm_dispose_target_machine(tm)
-  llvm_dispose_message(triple)
-  llvm_dispose_message(cpu)
-  llvm_dispose_message(feat)
-  llvm_dispose_module(module)
-  llvm_context_dispose(ctx)
-  if erc != (0 as i32) {
-    let em = pp_err.read(0)
-    print_err_msg("zeloc: LLVMTargetMachineEmitToFile failed: ".as_ptr(), em)
-    if !em.is_null() { llvm_dispose_message(em) }
-    rt.buf_free(mut slots)
-    return 1
-  }
-  rt.buf_free(mut slots)
-  0
-}
 fn compile_ir_to_buf_for_triple(
   ir_ptr: Ptr<u8>,
   ir_len: i64,
@@ -390,10 +279,7 @@ fn compile_ir_to_buf_for_triple(
     if !triple_own.is_null() { llvm_dispose_message(triple_own) }
     if !cpu_own.is_null() { llvm_dispose_message(cpu_own) }
     if !feat_own.is_null() { llvm_dispose_message(feat_own) }
-    llvm_dispose_module(module)
-    llvm_context_dispose(ctx)
-    rt.buf_free(mut slots)
-    return 1
+    return lc_fail(module, ctx, mut slots)
   }
   let target = pp_tgt.read(0)
   let tm = llvm_create_target_machine(
@@ -417,10 +303,7 @@ fn compile_ir_to_buf_for_triple(
       if !triple_own.is_null() { llvm_dispose_message(triple_own) }
       if !cpu_own.is_null() { llvm_dispose_message(cpu_own) }
       if !feat_own.is_null() { llvm_dispose_message(feat_own) }
-      llvm_dispose_module(module)
-      llvm_context_dispose(ctx)
-      rt.buf_free(mut slots)
-      return 1
+      return lc_fail(module, ctx, mut slots)
     }
   }
   pp_err.write(0, MutPtr<u8>::null())
@@ -433,10 +316,7 @@ fn compile_ir_to_buf_for_triple(
     if !triple_own.is_null() { llvm_dispose_message(triple_own) }
     if !cpu_own.is_null() { llvm_dispose_message(cpu_own) }
     if !feat_own.is_null() { llvm_dispose_message(feat_own) }
-    llvm_dispose_module(module)
-    llvm_context_dispose(ctx)
-    rt.buf_free(mut slots)
-    return 1
+    return lc_fail(module, ctx, mut slots)
   }
   let obj_mb = pp_mb.read(0)
   let op = llvm_get_buf_start(obj_mb)

@@ -279,21 +279,6 @@ fn ty_pass_by_const_ptr(a: ast.Ast, ty: i64) -> bool with ffi {
   if st_id < 0 || st_id >= a.st_name.len { return false }
   rt.ibuf_get(a.st_flen, st_id) > 2
 }
-fn em_bin(mut e: Emitter, a: ast.Ast, op: Ptr<u8>, ty: i64, lhs: i64, rhs: i64) -> i64 with ffi {
-  let r = fresh_tmp(mut e)
-  rt.buf_push_str(mut e.body, "  ")
-  push_tval(mut e.body, r)
-  rt.buf_push_str(mut e.body, " = ")
-  rt.buf_push_cstr(mut e.body, op)
-  rt.buf_push_str(mut e.body, " ")
-  push_ty(mut e.body, a, ty)
-  rt.buf_push_str(mut e.body, " ")
-  push_tval(mut e.body, lhs)
-  rt.buf_push_str(mut e.body, ", ")
-  push_tval(mut e.body, rhs)
-  rt.buf_push_str(mut e.body, "\n")
-  r
-}
 fn em_bin_c(mut e: Emitter, op: Ptr<u8>, ty_cstr: Ptr<u8>, lhs: i64, rhs: i64) -> i64 with ffi {
   let r = fresh_tmp(mut e)
   rt.buf_push_str(mut e.body, "  ")
@@ -371,21 +356,6 @@ fn em_select(mut e: Emitter, a: ast.Ast, cond: i64, ty: i64, tv: i64, fv: i64) -
   rt.buf_push_str(mut e.body, "\n")
   r
 }
-fn em_cast(mut e: Emitter, a: ast.Ast, op: Ptr<u8>, src_ty: i64, val: i64, dst_ty: i64) -> i64 with ffi {
-  let r = fresh_tmp(mut e)
-  rt.buf_push_str(mut e.body, "  ")
-  push_tval(mut e.body, r)
-  rt.buf_push_str(mut e.body, " = ")
-  rt.buf_push_cstr(mut e.body, op)
-  rt.buf_push_str(mut e.body, " ")
-  push_ty(mut e.body, a, src_ty)
-  rt.buf_push_str(mut e.body, " ")
-  push_tval(mut e.body, val)
-  rt.buf_push_str(mut e.body, " to ")
-  push_ty(mut e.body, a, dst_ty)
-  rt.buf_push_str(mut e.body, "\n")
-  r
-}
 fn em_br(mut e: Emitter, bb: i64) with ffi {
   rt.buf_push_str(mut e.body, "  br label %")
   push_bb_label(mut e.body, bb)
@@ -401,19 +371,6 @@ fn em_br_cond(mut e: Emitter, cond: i64, t_bb: i64, f_bb: i64) with ffi {
   push_bb_label(mut e.body, f_bb)
   rt.buf_push_str(mut e.body, "\n")
   e.terminated = true
-}
-fn em_gep_ty(mut e: Emitter, a: ast.Ast, elem_ty: i64, base_ptr: i64, idx_val: i64) -> i64 with ffi {
-  let r = fresh_tmp(mut e)
-  rt.buf_push_str(mut e.body, "  ")
-  push_tval(mut e.body, r)
-  rt.buf_push_str(mut e.body, " = getelementptr ")
-  push_ty(mut e.body, a, elem_ty)
-  rt.buf_push_str(mut e.body, ", ptr ")
-  push_tval(mut e.body, base_ptr)
-  rt.buf_push_str(mut e.body, ", i64 ")
-  push_tval(mut e.body, idx_val)
-  rt.buf_push_str(mut e.body, "\n")
-  r
 }
 fn em_gep_inbounds_ty(mut e: Emitter, a: ast.Ast, elem_ty: i64, base_ptr: i64, idx_val: i64) -> i64 with ffi {
   let r = fresh_tmp(mut e)
@@ -473,24 +430,6 @@ fn em_load_c(mut e: Emitter, ty_cstr: Ptr<u8>, ptr_t: i64) -> i64 with ffi {
   push_tval(mut e.body, ptr_t)
   rt.buf_push_str(mut e.body, "\n")
   r
-}
-fn em_store_c(mut e: Emitter, ty_cstr: Ptr<u8>, val_t: i64, ptr_t: i64) with ffi {
-  rt.buf_push_str(mut e.body, "  store ")
-  rt.buf_push_cstr(mut e.body, ty_cstr)
-  rt.buf_push_str(mut e.body, " ")
-  push_tval(mut e.body, val_t)
-  rt.buf_push_str(mut e.body, ", ptr ")
-  push_tval(mut e.body, ptr_t)
-  rt.buf_push_str(mut e.body, "\n")
-}
-fn em_store_imm(mut e: Emitter, ty_cstr: Ptr<u8>, imm: i64, ptr_t: i64) with ffi {
-  rt.buf_push_str(mut e.body, "  store ")
-  rt.buf_push_cstr(mut e.body, ty_cstr)
-  rt.buf_push_str(mut e.body, " ")
-  rt.buf_push_i64_dec(mut e.body, imm)
-  rt.buf_push_str(mut e.body, ", ptr ")
-  push_tval(mut e.body, ptr_t)
-  rt.buf_push_str(mut e.body, "\n")
 }
 fn em_br_raw(mut e: Emitter, bb: i64) with ffi {
   rt.buf_push_str(mut e.body, "  br label %")

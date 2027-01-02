@@ -1,5 +1,6 @@
 use std.rt as rt
 use ./tok as tok
+fn ip(mut b: RtI64Buf, v: i64) with ffi { rt.ibuf_push(mut b, v) }
 fn ty_void() -> i64 { 0 }
 fn ty_bool() -> i64 { 1 }
 fn ty_u8() -> i64 { 2 }
@@ -219,10 +220,10 @@ fn ast_intern_tparam(mut a: Ast, name_sid: i64) -> i64 with ffi {
     i = i + 1
   }
   let id = a.ty_kind.len
-  rt.ibuf_push(mut a.ty_kind, tyk_type_param())
-  rt.ibuf_push(mut a.ty_elem, -1)
-  rt.ibuf_push(mut a.ty_aux, 0)
-  rt.ibuf_push(mut a.ty_name, name_sid)
+  ip(mut a.ty_kind, tyk_type_param())
+  ip(mut a.ty_elem, -1)
+  ip(mut a.ty_aux, 0)
+  ip(mut a.ty_name, name_sid)
   id
 }
 fn ast_new() -> Ast with ffi {
@@ -232,10 +233,10 @@ fn ast_new() -> Ast with ffi {
   var ty_name = rt.ibuf_new(64)
   var i: i64 = 0
   while i <= 11 {
-    rt.ibuf_push(mut ty_kind, tyk_prim())
-    rt.ibuf_push(mut ty_elem, i)
-    rt.ibuf_push(mut ty_aux, 0)
-    rt.ibuf_push(mut ty_name, 0)
+    ip(mut ty_kind, tyk_prim())
+    ip(mut ty_elem, i)
+    ip(mut ty_aux, 0)
+    ip(mut ty_name, 0)
     i = i + 1
   }
   var a = Ast {
@@ -343,37 +344,37 @@ fn ast_new() -> Ast with ffi {
   let sid_none = tok.str_intern_cstr(mut a.pool, "None".as_ptr())
   let sid_some = tok.str_intern_cstr(mut a.pool, "Some".as_ptr())
   let opt_tp_start = a.tparam_sids.len
-  rt.ibuf_push(mut a.tparam_sids, sid_t)
+  ip(mut a.tparam_sids, sid_t)
   let opt_vstart = a.en_var_items.len
-  rt.ibuf_push(mut a.en_var_items, sid_none)
-  rt.ibuf_push(mut a.en_var_items, -1)
-  rt.ibuf_push(mut a.en_var_items, 0)
-  rt.ibuf_push(mut a.en_var_items, sid_some)
-  rt.ibuf_push(mut a.en_var_items, ty_t)
-  rt.ibuf_push(mut a.en_var_items, 1)
-  rt.ibuf_push(mut a.en_name, sid_option)
-  rt.ibuf_push(mut a.en_vstart, opt_vstart)
-  rt.ibuf_push(mut a.en_vlen, 2)
-  rt.ibuf_push(mut a.en_tparam_start, opt_tp_start)
-  rt.ibuf_push(mut a.en_tparam_len, 1)
+  ip(mut a.en_var_items, sid_none)
+  ip(mut a.en_var_items, -1)
+  ip(mut a.en_var_items, 0)
+  ip(mut a.en_var_items, sid_some)
+  ip(mut a.en_var_items, ty_t)
+  ip(mut a.en_var_items, 1)
+  ip(mut a.en_name, sid_option)
+  ip(mut a.en_vstart, opt_vstart)
+  ip(mut a.en_vlen, 2)
+  ip(mut a.en_tparam_start, opt_tp_start)
+  ip(mut a.en_tparam_len, 1)
   let sid_result = tok.str_intern_cstr(mut a.pool, "Result".as_ptr())
   let sid_ok = tok.str_intern_cstr(mut a.pool, "Ok".as_ptr())
   let sid_err = tok.str_intern_cstr(mut a.pool, "Err".as_ptr())
   let res_tp_start = a.tparam_sids.len
-  rt.ibuf_push(mut a.tparam_sids, sid_t)
-  rt.ibuf_push(mut a.tparam_sids, sid_e)
+  ip(mut a.tparam_sids, sid_t)
+  ip(mut a.tparam_sids, sid_e)
   let res_vstart = a.en_var_items.len
-  rt.ibuf_push(mut a.en_var_items, sid_ok)
-  rt.ibuf_push(mut a.en_var_items, ty_t)
-  rt.ibuf_push(mut a.en_var_items, 0)
-  rt.ibuf_push(mut a.en_var_items, sid_err)
-  rt.ibuf_push(mut a.en_var_items, ty_e)
-  rt.ibuf_push(mut a.en_var_items, 1)
-  rt.ibuf_push(mut a.en_name, sid_result)
-  rt.ibuf_push(mut a.en_vstart, res_vstart)
-  rt.ibuf_push(mut a.en_vlen, 2)
-  rt.ibuf_push(mut a.en_tparam_start, res_tp_start)
-  rt.ibuf_push(mut a.en_tparam_len, 2)
+  ip(mut a.en_var_items, sid_ok)
+  ip(mut a.en_var_items, ty_t)
+  ip(mut a.en_var_items, 0)
+  ip(mut a.en_var_items, sid_err)
+  ip(mut a.en_var_items, ty_e)
+  ip(mut a.en_var_items, 1)
+  ip(mut a.en_name, sid_result)
+  ip(mut a.en_vstart, res_vstart)
+  ip(mut a.en_vlen, 2)
+  ip(mut a.en_tparam_start, res_tp_start)
+  ip(mut a.en_tparam_len, 2)
   a
 }
 fn ast_free(mut a: Ast) with ffi {
@@ -458,14 +459,14 @@ fn ast_free(mut a: Ast) with ffi {
 }
 fn ast_snap_save(a: Ast, mut s: RtI64Buf) with ffi {
   s.len = 0
-  rt.ibuf_push(mut s, a.ty_kind.len); rt.ibuf_push(mut s, a.nk.len); rt.ibuf_push(mut s, a.list_items.len)
-  rt.ibuf_push(mut s, a.targs_items.len); rt.ibuf_push(mut s, a.tparam_sids.len); rt.ibuf_push(mut s, a.gty_ty_id.len)
-  rt.ibuf_push(mut s, a.st_name.len); rt.ibuf_push(mut s, a.st_field_items.len); rt.ibuf_push(mut s, a.en_name.len)
-  rt.ibuf_push(mut s, a.en_var_items.len); rt.ibuf_push(mut s, a.cn_name.len); rt.ibuf_push(mut s, a.ex_name.len)
-  rt.ibuf_push(mut s, a.fn_name.len); rt.ibuf_push(mut s, a.req_exprs.len); rt.ibuf_push(mut s, a.ens_exprs.len)
-  rt.ibuf_push(mut s, a.param_items.len); rt.ibuf_push(mut s, a.mod_path.len); rt.ibuf_push(mut s, a.alias_mod.len)
-  rt.ibuf_push(mut s, a.link_libs.len); rt.ibuf_push(mut s, a.needs_std_runtime)
-  rt.ibuf_push(mut s, a.needs_metal); rt.ibuf_push(mut s, a.uses_std_rt)
+  ip(mut s, a.ty_kind.len); ip(mut s, a.nk.len); ip(mut s, a.list_items.len)
+  ip(mut s, a.targs_items.len); ip(mut s, a.tparam_sids.len); ip(mut s, a.gty_ty_id.len)
+  ip(mut s, a.st_name.len); ip(mut s, a.st_field_items.len); ip(mut s, a.en_name.len)
+  ip(mut s, a.en_var_items.len); ip(mut s, a.cn_name.len); ip(mut s, a.ex_name.len)
+  ip(mut s, a.fn_name.len); ip(mut s, a.req_exprs.len); ip(mut s, a.ens_exprs.len)
+  ip(mut s, a.param_items.len); ip(mut s, a.mod_path.len); ip(mut s, a.alias_mod.len)
+  ip(mut s, a.link_libs.len); ip(mut s, a.needs_std_runtime)
+  ip(mut s, a.needs_metal); ip(mut s, a.uses_std_rt)
 }
 fn ast_snap_restore(mut a: Ast, s: RtI64Buf) with ffi {
   let tl = rt.ibuf_get(s, 0); a.ty_kind.len = tl; a.ty_elem.len = tl; a.ty_aux.len = tl; a.ty_name.len = tl
@@ -492,23 +493,23 @@ fn ast_snap_restore(mut a: Ast, s: RtI64Buf) with ffi {
 }
 fn ast_add_node(mut a: Ast, kind: i64, fa: i64, fb: i64, fc: i64, fd: i64, line: i64) -> i64 with ffi {
   let id = a.nk.len
-  rt.ibuf_push(mut a.nk, kind)
-  rt.ibuf_push(mut a.na, fa)
-  rt.ibuf_push(mut a.nb, fb)
-  rt.ibuf_push(mut a.nc, fc)
-  rt.ibuf_push(mut a.nd, fd)
-  rt.ibuf_push(mut a.ntype, ty_unknown())
-  rt.ibuf_push(mut a.nline, line)
-  rt.ibuf_push(mut a.nproved, 0)
-  rt.ibuf_push(mut a.node_tstart, -1)
-  rt.ibuf_push(mut a.node_tlen, 0)
+  ip(mut a.nk, kind)
+  ip(mut a.na, fa)
+  ip(mut a.nb, fb)
+  ip(mut a.nc, fc)
+  ip(mut a.nd, fd)
+  ip(mut a.ntype, ty_unknown())
+  ip(mut a.nline, line)
+  ip(mut a.nproved, 0)
+  ip(mut a.node_tstart, -1)
+  ip(mut a.node_tlen, 0)
   id
 }
 fn ast_push_list(mut a: Ast, items: RtI64Buf) -> i64 with ffi {
   let start = a.list_items.len
   var i: i64 = 0
   while i < items.len {
-    rt.ibuf_push(mut a.list_items, rt.ibuf_get(items, i))
+    ip(mut a.list_items, rt.ibuf_get(items, i))
     i = i + 1
   }
   start
@@ -517,7 +518,7 @@ fn ast_push_targs(mut a: Ast, items: RtI64Buf) -> i64 with ffi {
   let start = a.targs_items.len
   var i: i64 = 0
   while i < items.len {
-    rt.ibuf_push(mut a.targs_items, rt.ibuf_get(items, i))
+    ip(mut a.targs_items, rt.ibuf_get(items, i))
     i = i + 1
   }
   start
@@ -536,10 +537,10 @@ fn ast_intern_ptr(mut a: Ast, elem: i64, is_mut: bool) -> i64 with ffi {
     i = i + 1
   }
   let id = a.ty_kind.len
-  rt.ibuf_push(mut a.ty_kind, want_kind)
-  rt.ibuf_push(mut a.ty_elem, elem)
-  rt.ibuf_push(mut a.ty_aux, 0)
-  rt.ibuf_push(mut a.ty_name, 0)
+  ip(mut a.ty_kind, want_kind)
+  ip(mut a.ty_elem, elem)
+  ip(mut a.ty_aux, 0)
+  ip(mut a.ty_name, 0)
   id
 }
 fn ast_intern_vec(mut a: Ast, elem: i64) -> i64 with ffi {
@@ -549,10 +550,10 @@ fn ast_intern_vec(mut a: Ast, elem: i64) -> i64 with ffi {
     i = i + 1
   }
   let id = a.ty_kind.len
-  rt.ibuf_push(mut a.ty_kind, tyk_vec())
-  rt.ibuf_push(mut a.ty_elem, elem)
-  rt.ibuf_push(mut a.ty_aux, 0)
-  rt.ibuf_push(mut a.ty_name, 0)
+  ip(mut a.ty_kind, tyk_vec())
+  ip(mut a.ty_elem, elem)
+  ip(mut a.ty_aux, 0)
+  ip(mut a.ty_name, 0)
   id
 }
 fn ast_intern_slice(mut a: Ast, elem: i64) -> i64 with ffi {
@@ -562,10 +563,10 @@ fn ast_intern_slice(mut a: Ast, elem: i64) -> i64 with ffi {
     i = i + 1
   }
   let id = a.ty_kind.len
-  rt.ibuf_push(mut a.ty_kind, tyk_slice())
-  rt.ibuf_push(mut a.ty_elem, elem)
-  rt.ibuf_push(mut a.ty_aux, 0)
-  rt.ibuf_push(mut a.ty_name, 0)
+  ip(mut a.ty_kind, tyk_slice())
+  ip(mut a.ty_elem, elem)
+  ip(mut a.ty_aux, 0)
+  ip(mut a.ty_name, 0)
   id
 }
 fn ast_intern_map(mut a: Ast, key_ty: i64, val_ty: i64) -> i64 with ffi {
@@ -575,10 +576,10 @@ fn ast_intern_map(mut a: Ast, key_ty: i64, val_ty: i64) -> i64 with ffi {
     i = i + 1
   }
   let id = a.ty_kind.len
-  rt.ibuf_push(mut a.ty_kind, tyk_map())
-  rt.ibuf_push(mut a.ty_elem, key_ty)
-  rt.ibuf_push(mut a.ty_aux, val_ty)
-  rt.ibuf_push(mut a.ty_name, 0)
+  ip(mut a.ty_kind, tyk_map())
+  ip(mut a.ty_elem, key_ty)
+  ip(mut a.ty_aux, val_ty)
+  ip(mut a.ty_name, 0)
   id
 }
 fn ast_intern_struct_ty(mut a: Ast, name_sid: i64) -> i64 with ffi {
@@ -588,10 +589,10 @@ fn ast_intern_struct_ty(mut a: Ast, name_sid: i64) -> i64 with ffi {
     i = i + 1
   }
   let id = a.ty_kind.len
-  rt.ibuf_push(mut a.ty_kind, tyk_struct())
-  rt.ibuf_push(mut a.ty_elem, -1)
-  rt.ibuf_push(mut a.ty_aux, 0)
-  rt.ibuf_push(mut a.ty_name, name_sid)
+  ip(mut a.ty_kind, tyk_struct())
+  ip(mut a.ty_elem, -1)
+  ip(mut a.ty_aux, 0)
+  ip(mut a.ty_name, name_sid)
   id
 }
 fn ast_intern_enum_ty(mut a: Ast, name_sid: i64) -> i64 with ffi {
@@ -601,10 +602,10 @@ fn ast_intern_enum_ty(mut a: Ast, name_sid: i64) -> i64 with ffi {
     i = i + 1
   }
   let id = a.ty_kind.len
-  rt.ibuf_push(mut a.ty_kind, tyk_enum())
-  rt.ibuf_push(mut a.ty_elem, -1)
-  rt.ibuf_push(mut a.ty_aux, 0)
-  rt.ibuf_push(mut a.ty_name, name_sid)
+  ip(mut a.ty_kind, tyk_enum())
+  ip(mut a.ty_elem, -1)
+  ip(mut a.ty_aux, 0)
+  ip(mut a.ty_name, name_sid)
   id
 }
 fn ty_push_mangled(mut dst: RtByteBuf, a: Ast, ty: i64) with ffi {
@@ -676,10 +677,10 @@ fn ast_record_generic_ty_ref(mut a: Ast, tmpl_sid: i64, targs: RtI64Buf, is_enum
     i = i + 1
   }
   let tstart = ast_push_targs(mut a, targs)
-  rt.ibuf_push(mut a.gty_tmpl_sid, tmpl_sid)
-  rt.ibuf_push(mut a.gty_tstart, tstart)
-  rt.ibuf_push(mut a.gty_tlen, targs.len)
-  rt.ibuf_push(mut a.gty_ty_id, ty_id)
+  ip(mut a.gty_tmpl_sid, tmpl_sid)
+  ip(mut a.gty_tstart, tstart)
+  ip(mut a.gty_tlen, targs.len)
+  ip(mut a.gty_ty_id, ty_id)
   ty_id
 }
 fn ast_find_struct(a: Ast, name_sid: i64) -> i64 with ffi {
@@ -776,8 +777,8 @@ fn ast_rebuild_fn_index(mut a: Ast) with ffi {
   rt.ibuf_reserve(mut a.fn_hash_vals, cap)
   var k: i64 = 0
   while k < cap {
-    rt.ibuf_push(mut a.fn_hash_keys, -1)
-    rt.ibuf_push(mut a.fn_hash_vals, -1)
+    ip(mut a.fn_hash_keys, -1)
+    ip(mut a.fn_hash_vals, -1)
     k = k + 1
   }
   let mask = cap - 1
@@ -827,14 +828,6 @@ fn ast_find_extern(a: Ast, name_sid: i64) -> i64 with ffi {
   }
   -1
 }
-fn ast_find_extern_csym(a: Ast, csym_sid: i64) -> i64 with ffi {
-  var i: i64 = 0
-  while i < a.ex_csym.len {
-    if rt.ibuf_get(a.ex_csym, i) == csym_sid { return i }
-    i = i + 1
-  }
-  -1
-}
 fn ast_find_const(a: Ast, name_sid: i64, mod_idx: i64) -> i64 with ffi {
   var i: i64 = 0
   while i < a.cn_name.len {
@@ -850,12 +843,12 @@ fn ast_add_link_lib(mut a: Ast, lib_sid: i64) with ffi {
     if rt.ibuf_get(a.link_libs, i) == lib_sid { return }
     i = i + 1
   }
-  rt.ibuf_push(mut a.link_libs, lib_sid)
+  ip(mut a.link_libs, lib_sid)
 }
 fn ast_add_alias(mut a: Ast, mod_idx: i64, alias_sid: i64, prefix_sid: i64) with ffi {
-  rt.ibuf_push(mut a.alias_mod, mod_idx)
-  rt.ibuf_push(mut a.alias_name, alias_sid)
-  rt.ibuf_push(mut a.alias_prefix, prefix_sid)
+  ip(mut a.alias_mod, mod_idx)
+  ip(mut a.alias_name, alias_sid)
+  ip(mut a.alias_prefix, prefix_sid)
 }
 fn ast_lookup_alias(a: Ast, mod_idx: i64, alias_sid: i64) -> i64 with ffi {
   var i: i64 = 0
@@ -868,12 +861,12 @@ fn ast_lookup_alias(a: Ast, mod_idx: i64, alias_sid: i64) -> i64 with ffi {
 fn ast_err(mut a: Ast, line: i64, code: Ptr<u8>, msg: Ptr<u8>) with ffi {
   a.err_count = a.err_count + 1
   if a.diag_mode != 0 {
-    rt.ibuf_push(mut a.diag_mod, a.cur_diag_mod)
-    rt.ibuf_push(mut a.diag_line, line)
+    ip(mut a.diag_mod, a.cur_diag_mod)
+    ip(mut a.diag_line, line)
     let csid = tok.str_intern_cstr(mut a.pool, code)
     let msid = tok.str_intern_cstr(mut a.pool, msg)
-    rt.ibuf_push(mut a.diag_code, csid)
-    rt.ibuf_push(mut a.diag_msg, msid)
+    ip(mut a.diag_code, csid)
+    ip(mut a.diag_msg, msid)
     return
   }
   var b = rt.buf_new(128)

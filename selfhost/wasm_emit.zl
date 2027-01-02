@@ -60,7 +60,6 @@ fn wasm_valtype(a: ast.Ast, ty: i64) -> i64 with ffi {
   if ty == ast.ty_f64() { return w_f64() }
   w_i32()
 }
-fn wasm_is_i64(ty: i64) -> bool { ty == ast.ty_i64() || ty == ast.ty_u64() }
 struct WasmState {
   data_buf: RtByteBuf,
   str_sids: RtI64Buf,

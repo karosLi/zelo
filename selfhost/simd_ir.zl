@@ -1162,4 +1162,3 @@ fn emit_simd_runtime_ir_for(mut dst: RtByteBuf, target_arch: i64) with ffi {
     emit_simd_cfg_helpers_for(mut dst, 1)
   }
 }
-fn emit_simd_runtime_ir(mut dst: RtByteBuf) with ffi { emit_simd_runtime_ir_for(mut dst, 0) }

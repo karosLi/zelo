@@ -1,6 +1,7 @@
 use std.rt as rt
 use ./tok as tok
 use ./ast as ast
+fn ig(b: RtI64Buf, i: i64) -> i64 with ffi { rt.ibuf_get(b, i) }
 fn oct_inf() -> i64 { 1000000000000 }
 fn oct_max_vars() -> i64 { 20 }
 fn oct_min(a: i64, b: i64) -> i64 {
@@ -54,21 +55,20 @@ fn oct_new() -> Oct with ffi {
   }
 }
 fn oct_free(mut o: Oct) with ffi {
-  rt.ibuf_free(mut o.var_sids)
-  rt.ibuf_free(mut o.m)
+  rt.ibuf_free(mut o.var_sids); rt.ibuf_free(mut o.m)
 }
 fn oct_clone(src: Oct) -> Oct with ffi {
   let total = src.dim * src.dim
   var m = rt.ibuf_new(total)
   var i: i64 = 0
   while i < total {
-    rt.ibuf_push(mut m, rt.ibuf_get(src.m, i))
+    rt.ibuf_push(mut m, ig(src.m, i))
     i = i + 1
   }
   var vs = rt.ibuf_new(oct_max_vars())
   var j: i64 = 0
   while j < src.var_sids.len {
-    rt.ibuf_push(mut vs, rt.ibuf_get(src.var_sids, j))
+    rt.ibuf_push(mut vs, ig(src.var_sids, j))
     j = j + 1
   }
   Oct {
@@ -85,20 +85,20 @@ fn oct_copy_from(mut dst: Oct, src: Oct) with ffi {
   dst.var_sids.len = 0
   var j: i64 = 0
   while j < src.var_sids.len {
-    rt.ibuf_push(mut dst.var_sids, rt.ibuf_get(src.var_sids, j))
+    rt.ibuf_push(mut dst.var_sids, ig(src.var_sids, j))
     j = j + 1
   }
   let total = src.dim * src.dim
   var i: i64 = 0
   while i < total {
-    rt.ibuf_set(mut dst.m, i, rt.ibuf_get(src.m, i))
+    rt.ibuf_set(mut dst.m, i, ig(src.m, i))
     i = i + 1
   }
 }
 fn oct_find_var(o: Oct, sid: i64) -> i64 with ffi {
   var i: i64 = 0
   while i < o.var_sids.len {
-    if rt.ibuf_get(o.var_sids, i) == sid { return i }
+    if ig(o.var_sids, i) == sid { return i }
     i = i + 1
   }
   -1
@@ -112,10 +112,10 @@ fn oct_get_or_add_var(mut o: Oct, sid: i64) -> i64 with ffi {
   rt.ibuf_push(mut o.var_sids, sid)
   ni
 }
-fn oct_get(o: Oct, r: i64, c: i64) -> i64 with ffi { rt.ibuf_get(o.m, r * o.dim + c) }
+fn oct_get(o: Oct, r: i64, c: i64) -> i64 with ffi { ig(o.m, r * o.dim + c) }
 fn oct_set_min(mut o: Oct, r: i64, c: i64, val: i64) with ffi {
   let idx = r * o.dim + c
-  let cur = rt.ibuf_get(o.m, idx)
+  let cur = ig(o.m, idx)
   if val < cur { rt.ibuf_set(mut o.m, idx, val) }
 }
 fn oct_close(mut o: Oct) -> bool with ffi {
@@ -128,15 +128,15 @@ fn oct_close(mut o: Oct) -> bool with ffi {
     let k_row = k * dim
     var i: i64 = 0
     while i < n {
-      let ik = rt.ibuf_get(o.m, i * dim + k)
+      let ik = ig(o.m, i * dim + k)
       if ik < inf {
         let i_row = i * dim
         var j: i64 = 0
         while j < n {
-          let kj = rt.ibuf_get(o.m, k_row + j)
+          let kj = ig(o.m, k_row + j)
           if kj < inf {
             let cand = oct_add(ik, kj)
-            let cur = rt.ibuf_get(o.m, i_row + j)
+            let cur = ig(o.m, i_row + j)
             if cand < cur { rt.ibuf_set(mut o.m, i_row + j, cand) }
           }
           j = j + 1
@@ -148,7 +148,7 @@ fn oct_close(mut o: Oct) -> bool with ffi {
   }
   var d: i64 = 0
   while d < n {
-    if rt.ibuf_get(o.m, d * dim + d) < 0 {
+    if ig(o.m, d * dim + d) < 0 {
       o.is_bot = 1
       return false
     }
@@ -157,12 +157,12 @@ fn oct_close(mut o: Oct) -> bool with ffi {
   var i: i64 = 0
   while i < n {
     let i_bar = i ^ 1
-    let mi = rt.ibuf_get(o.m, i * dim + i_bar)
+    let mi = ig(o.m, i * dim + i_bar)
     if mi < inf {
       var j: i64 = 0
       while j < n {
         let j_bar = j ^ 1
-        let mj = rt.ibuf_get(o.m, j_bar * dim + j)
+        let mj = ig(o.m, j_bar * dim + j)
         if mj < inf {
           let s = oct_add(mi, mj)
           if s < inf {
@@ -177,7 +177,7 @@ fn oct_close(mut o: Oct) -> bool with ffi {
   }
   var d2: i64 = 0
   while d2 < n {
-    if rt.ibuf_get(o.m, d2 * dim + d2) < 0 {
+    if ig(o.m, d2 * dim + d2) < 0 {
       o.is_bot = 1
       return false
     }
@@ -215,8 +215,8 @@ fn oct_join(mut dst: Oct, other: Oct) with ffi {
   while i < n {
     var j: i64 = 0
     while j < n {
-      let a = rt.ibuf_get(dst.m, i * dim + j)
-      let b = rt.ibuf_get(other.m, i * dim + j)
+      let a = ig(dst.m, i * dim + j)
+      let b = ig(other.m, i * dim + j)
       rt.ibuf_set(mut dst.m, i * dim + j, oct_max(a, b))
       j = j + 1
     }
@@ -266,33 +266,33 @@ fn extract_aff(a: ast.Ast, nid: i64) -> AffExpr with ffi {
   if nid < 0 {
     return AffExpr { kind: 0, sid: 0, coeff: 0 }
   }
-  let k = rt.ibuf_get(a.nk, nid)
+  let k = ig(a.nk, nid)
   if k == ast.nk_int() {
-    return AffExpr { kind: 1, sid: 0, coeff: rt.ibuf_get(a.na, nid) }
+    return AffExpr { kind: 1, sid: 0, coeff: ig(a.na, nid) }
   }
   if k == ast.nk_bool() {
-    return AffExpr { kind: 1, sid: 0, coeff: rt.ibuf_get(a.na, nid) }
+    return AffExpr { kind: 1, sid: 0, coeff: ig(a.na, nid) }
   }
   if k == ast.nk_var() {
-    return AffExpr { kind: 2, sid: rt.ibuf_get(a.na, nid), coeff: 0 }
+    return AffExpr { kind: 2, sid: ig(a.na, nid), coeff: 0 }
   }
-  if k == ast.nk_method_call() && rt.ibuf_get(a.nd, nid) == 0 {
-    let recv = rt.ibuf_get(a.na, nid)
-    let rty = rt.ibuf_get(a.ntype, recv)
-    if rt.ibuf_get(a.nk, recv) == ast.nk_var() && (ast.ty_is_vec(a, rty) || ast.ty_is_slice(a, rty)) {
-      if tok.str_eq_cstr(a.pool, rt.ibuf_get(a.nb, nid), "len".as_ptr()) {
-        return AffExpr { kind: 2, sid: vec_len_sid(rt.ibuf_get(a.na, recv)), coeff: 0 }
+  if k == ast.nk_method_call() && ig(a.nd, nid) == 0 {
+    let recv = ig(a.na, nid)
+    let rty = ig(a.ntype, recv)
+    if ig(a.nk, recv) == ast.nk_var() && (ast.ty_is_vec(a, rty) || ast.ty_is_slice(a, rty)) {
+      if tok.str_eq_cstr(a.pool, ig(a.nb, nid), "len".as_ptr()) {
+        return AffExpr { kind: 2, sid: vec_len_sid(ig(a.na, recv)), coeff: 0 }
       }
     }
   }
   if k == ast.nk_cast() {
-    let sub = rt.ibuf_get(a.na, nid)
-    let tgt = rt.ibuf_get(a.nb, nid)
-    if tgt == ast.ty_i64() && rt.ibuf_get(a.ntype, sub) == ast.ty_i64() { return extract_aff(a, sub) }
+    let sub = ig(a.na, nid)
+    let tgt = ig(a.nb, nid)
+    if tgt == ast.ty_i64() && ig(a.ntype, sub) == ast.ty_i64() { return extract_aff(a, sub) }
     return AffExpr { kind: 0, sid: 0, coeff: 0 }
   }
-  if k == ast.nk_unary() && rt.ibuf_get(a.na, nid) == ast.uop_neg() {
-    let sub = extract_aff(a, rt.ibuf_get(a.nb, nid))
+  if k == ast.nk_unary() && ig(a.na, nid) == ast.uop_neg() {
+    let sub = extract_aff(a, ig(a.nb, nid))
     if sub.kind == 1 {
       return AffExpr { kind: 1, sid: 0, coeff: 0 - sub.coeff }
     }
@@ -301,10 +301,10 @@ fn extract_aff(a: ast.Ast, nid: i64) -> AffExpr with ffi {
     }
   }
   if k == ast.nk_binary() {
-    let op = rt.ibuf_get(a.na, nid)
-    let la = extract_aff(a, rt.ibuf_get(a.nb, nid))
-    let ra = extract_aff(a, rt.ibuf_get(a.nc, nid))
-    if rt.ibuf_get(a.ntype, nid) != ast.ty_i64() {
+    let op = ig(a.na, nid)
+    let la = extract_aff(a, ig(a.nb, nid))
+    let ra = extract_aff(a, ig(a.nc, nid))
+    if ig(a.ntype, nid) != ast.ty_i64() {
       return AffExpr { kind: 0, sid: 0, coeff: 0 }
     }
     if op == ast.bop_add() {
@@ -405,21 +405,21 @@ fn oct_assume_cmp(mut o: Oct, op: i64, la: AffExpr, ra: AffExpr) with ffi {
 }
 fn oct_assume_cond(mut o: Oct, a: ast.Ast, nid: i64, negate: bool) with ffi {
   if nid < 0 || o.is_bot != 0 { return }
-  let k = rt.ibuf_get(a.nk, nid)
+  let k = ig(a.nk, nid)
   if k == ast.nk_bool() {
-    let b = rt.ibuf_get(a.na, nid) != 0
+    let b = ig(a.na, nid) != 0
     let eff = if negate { !b } else { b }
     if !eff { o.is_bot = 1 }
     return
   }
-  if k == ast.nk_unary() && rt.ibuf_get(a.na, nid) == ast.uop_not() {
-    oct_assume_cond(mut o, a, rt.ibuf_get(a.nb, nid), !negate)
+  if k == ast.nk_unary() && ig(a.na, nid) == ast.uop_not() {
+    oct_assume_cond(mut o, a, ig(a.nb, nid), !negate)
     return
   }
   if k == ast.nk_binary() {
-    let op = rt.ibuf_get(a.na, nid)
-    let lhs = rt.ibuf_get(a.nb, nid)
-    let rhs = rt.ibuf_get(a.nc, nid)
+    let op = ig(a.na, nid)
+    let lhs = ig(a.nb, nid)
+    let rhs = ig(a.nc, nid)
     if !negate && op == ast.bop_and() {
       oct_assume_cond(mut o, a, lhs, false)
       oct_assume_cond(mut o, a, rhs, false)
@@ -504,12 +504,12 @@ fn oct_prove_cmp_aff(o: Oct, op: i64, la: AffExpr, ra: AffExpr) -> bool with ffi
 fn oct_prove_cond(o: Oct, a: ast.Ast, nid: i64) -> bool with ffi {
   if o.is_bot != 0 { return true }
   if nid < 0 { return true }
-  let k = rt.ibuf_get(a.nk, nid)
-  if k == ast.nk_bool() { return rt.ibuf_get(a.na, nid) != 0 }
+  let k = ig(a.nk, nid)
+  if k == ast.nk_bool() { return ig(a.na, nid) != 0 }
   if k == ast.nk_binary() {
-    let op = rt.ibuf_get(a.na, nid)
-    let lhs = rt.ibuf_get(a.nb, nid)
-    let rhs = rt.ibuf_get(a.nc, nid)
+    let op = ig(a.na, nid)
+    let lhs = ig(a.nb, nid)
+    let rhs = ig(a.nc, nid)
     if op == ast.bop_and() { return oct_prove_cond(o, a, lhs) && oct_prove_cond(o, a, rhs) }
     if op == ast.bop_or() { return oct_prove_cond(o, a, lhs) || oct_prove_cond(o, a, rhs) }
     if op == ast.bop_eq() || op == ast.bop_ne() || op == ast.bop_lt()
@@ -548,9 +548,9 @@ fn oct_assign_aff(mut o: Oct, var_sid: i64, rhs: AffExpr) with ffi {
   oct_forget(mut o, vi)
 }
 fn subst_aff(a: ast.Ast, expr: i64, pstart: i64, plen: i64, astart: i64) -> AffExpr with ffi {
-  if expr >= 0 && rt.ibuf_get(a.nk, expr) == ast.nk_binary() && rt.ibuf_get(a.na, expr) == ast.bop_mul() {
-    let la = subst_aff(a, rt.ibuf_get(a.nb, expr), pstart, plen, astart)
-    let ra = subst_aff(a, rt.ibuf_get(a.nc, expr), pstart, plen, astart)
+  if expr >= 0 && ig(a.nk, expr) == ast.nk_binary() && ig(a.na, expr) == ast.bop_mul() {
+    let la = subst_aff(a, ig(a.nb, expr), pstart, plen, astart)
+    let ra = subst_aff(a, ig(a.nc, expr), pstart, plen, astart)
     if la.kind == 1 && ra.kind == 1 {
       return AffExpr { kind: 1, sid: 0, coeff: la.coeff * ra.coeff }
     }
@@ -560,9 +560,9 @@ fn subst_aff(a: ast.Ast, expr: i64, pstart: i64, plen: i64, astart: i64) -> AffE
   if base.kind == 2 || base.kind == 3 {
     var pi: i64 = 0
     while pi < plen {
-      let psid = rt.ibuf_get(a.param_items, pstart + pi * 3)
+      let psid = ig(a.param_items, pstart + pi * 3)
       if psid == base.sid {
-        let arg_e = rt.ibuf_get(a.list_items, astart + pi * 2 + 1)
+        let arg_e = ig(a.list_items, astart + pi * 2 + 1)
         let aa = extract_aff(a, arg_e)
         if aa.kind == 1 {
           if base.kind == 2 {
@@ -585,11 +585,11 @@ fn subst_aff(a: ast.Ast, expr: i64, pstart: i64, plen: i64, astart: i64) -> AffE
 }
 fn disprove_substituted_req(o: Oct, a: ast.Ast, req_nid: i64, pstart: i64, plen: i64, astart: i64) -> bool with ffi {
   if o.is_bot != 0 { return false }
-  let k = rt.ibuf_get(a.nk, req_nid)
+  let k = ig(a.nk, req_nid)
   if k == ast.nk_binary() {
-    let op = rt.ibuf_get(a.na, req_nid)
-    let lhs = rt.ibuf_get(a.nb, req_nid)
-    let rhs = rt.ibuf_get(a.nc, req_nid)
+    let op = ig(a.na, req_nid)
+    let lhs = ig(a.nb, req_nid)
+    let rhs = ig(a.nc, req_nid)
     if op == ast.bop_and() {
       return disprove_substituted_req(o, a, lhs, pstart, plen, astart)
         || disprove_substituted_req(o, a, rhs, pstart, plen, astart)
@@ -612,108 +612,83 @@ fn disprove_substituted_req(o: Oct, a: ast.Ast, req_nid: i64, pstart: i64, plen:
       return false
     }
   }
-  if k == ast.nk_bool() { return rt.ibuf_get(a.na, req_nid) == 0 }
-  false
-}
-fn check_substituted_req(o: Oct, a: ast.Ast, req_nid: i64, pstart: i64, plen: i64, astart: i64) -> bool with ffi {
-  if o.is_bot != 0 { return true }
-  let k = rt.ibuf_get(a.nk, req_nid)
-  if k == ast.nk_binary() {
-    let op = rt.ibuf_get(a.na, req_nid)
-    let lhs = rt.ibuf_get(a.nb, req_nid)
-    let rhs = rt.ibuf_get(a.nc, req_nid)
-    if op == ast.bop_and() {
-      return check_substituted_req(o, a, lhs, pstart, plen, astart)
-        && check_substituted_req(o, a, rhs, pstart, plen, astart)
-    }
-    if op == ast.bop_or() {
-      return check_substituted_req(o, a, lhs, pstart, plen, astart)
-        || check_substituted_req(o, a, rhs, pstart, plen, astart)
-    }
-    if op == ast.bop_eq() || op == ast.bop_ne() || op == ast.bop_lt()
-      || op == ast.bop_le() || op == ast.bop_gt() || op == ast.bop_ge() {
-      let la = subst_aff(a, lhs, pstart, plen, astart)
-      let ra = subst_aff(a, rhs, pstart, plen, astart)
-      return oct_prove_cmp_aff(o, op, la, ra)
-    }
-  }
-  if k == ast.nk_bool() { return rt.ibuf_get(a.na, req_nid) != 0 }
+  if k == ast.nk_bool() { return ig(a.na, req_nid) == 0 }
   false
 }
 fn collect_mutated_vars(a: ast.Ast, nid: i64, mut out_sids: RtI64Buf) with ffi {
   if nid < 0 { return }
-  let k = rt.ibuf_get(a.nk, nid)
+  let k = ig(a.nk, nid)
   if k == ast.nk_assign() {
-    let target = rt.ibuf_get(a.na, nid)
-    if rt.ibuf_get(a.nk, target) == ast.nk_var() { rt.ibuf_push(mut out_sids, rt.ibuf_get(a.na, target)) }
-    collect_mutated_vars(a, rt.ibuf_get(a.nb, nid), mut out_sids)
+    let target = ig(a.na, nid)
+    if ig(a.nk, target) == ast.nk_var() { rt.ibuf_push(mut out_sids, ig(a.na, target)) }
+    collect_mutated_vars(a, ig(a.nb, nid), mut out_sids)
     return
   }
   if k == ast.nk_block() {
-    let sstart = rt.ibuf_get(a.na, nid)
-    let slen = rt.ibuf_get(a.nb, nid)
-    let tail = rt.ibuf_get(a.nc, nid)
+    let sstart = ig(a.na, nid)
+    let slen = ig(a.nb, nid)
+    let tail = ig(a.nc, nid)
     var i: i64 = 0
     while i < slen {
-      collect_mutated_vars(a, rt.ibuf_get(a.list_items, sstart + i), mut out_sids)
+      collect_mutated_vars(a, ig(a.list_items, sstart + i), mut out_sids)
       i = i + 1
     }
     collect_mutated_vars(a, tail, mut out_sids)
     return
   }
   if k == ast.nk_if() {
-    collect_mutated_vars(a, rt.ibuf_get(a.nb, nid), mut out_sids)
-    collect_mutated_vars(a, rt.ibuf_get(a.nc, nid), mut out_sids)
+    collect_mutated_vars(a, ig(a.nb, nid), mut out_sids)
+    collect_mutated_vars(a, ig(a.nc, nid), mut out_sids)
     return
   }
   if k == ast.nk_while() {
-    collect_mutated_vars(a, rt.ibuf_get(a.nb, nid), mut out_sids)
+    collect_mutated_vars(a, ig(a.nb, nid), mut out_sids)
     return
   }
   if k == ast.nk_for() || k == ast.nk_par_for() {
-    rt.ibuf_push(mut out_sids, rt.ibuf_get(a.na, nid))
-    collect_mutated_vars(a, rt.ibuf_get(a.nd, nid), mut out_sids)
+    rt.ibuf_push(mut out_sids, ig(a.na, nid))
+    collect_mutated_vars(a, ig(a.nd, nid), mut out_sids)
     return
   }
   if k == ast.nk_match() {
-    let astart = rt.ibuf_get(a.nb, nid)
-    let alen = rt.ibuf_get(a.nc, nid)
+    let astart = ig(a.nb, nid)
+    let alen = ig(a.nc, nid)
     var ai: i64 = 0
     while ai < alen {
-      collect_mutated_vars(a, rt.ibuf_get(a.list_items, astart + ai * 5 + 4), mut out_sids)
+      collect_mutated_vars(a, ig(a.list_items, astart + ai * 5 + 4), mut out_sids)
       ai = ai + 1
     }
     return
   }
   if k == ast.nk_let() {
-    collect_mutated_vars(a, rt.ibuf_get(a.nc, nid), mut out_sids)
+    collect_mutated_vars(a, ig(a.nc, nid), mut out_sids)
     return
   }
   if k == ast.nk_expr_stmt() {
-    collect_mutated_vars(a, rt.ibuf_get(a.na, nid), mut out_sids)
+    collect_mutated_vars(a, ig(a.na, nid), mut out_sids)
     return
   }
   if k == ast.nk_method_call() {
-    let recv = rt.ibuf_get(a.na, nid)
-    if rt.ibuf_get(a.nk, recv) == ast.nk_var() && ast.ty_is_vec(a, rt.ibuf_get(a.ntype, recv)) {
-      rt.ibuf_push(mut out_sids, rt.ibuf_get(a.na, recv))
+    let recv = ig(a.na, nid)
+    if ig(a.nk, recv) == ast.nk_var() && ast.ty_is_vec(a, ig(a.ntype, recv)) {
+      rt.ibuf_push(mut out_sids, ig(a.na, recv))
     }
   }
 }
 fn oct_expr_is_nonneg(o: Oct, a: ast.Ast, nid: i64) -> bool with ffi {
   if nid < 0 { return false }
-  let ety = rt.ibuf_get(a.ntype, nid)
+  let ety = ig(a.ntype, nid)
   if ety != ast.ty_i64() && ety != ast.ty_i32() { return false }
   if oct_expr_u31_max(o, a, nid, 0) >= 0 { return true }
-  let k = rt.ibuf_get(a.nk, nid)
+  let k = ig(a.nk, nid)
   if ety == ast.ty_i64() && k != ast.nk_binary() {
     let ae = extract_aff(a, nid)
     if oct_prove_nonneg_aff(o, ae) { return true }
   }
   if k == ast.nk_binary() {
-    let op = rt.ibuf_get(a.na, nid)
-    let lhs = rt.ibuf_get(a.nb, nid)
-    let rhs = rt.ibuf_get(a.nc, nid)
+    let op = ig(a.na, nid)
+    let lhs = ig(a.nb, nid)
+    let rhs = ig(a.nc, nid)
     if op == ast.bop_div() || op == ast.bop_mod() { return oct_expr_is_nonneg(o, a, lhs) && oct_expr_is_nonneg(o, a, rhs) }
     if op == ast.bop_shr() || op == ast.bop_bitand() { return oct_expr_is_nonneg(o, a, lhs) }
   }
@@ -732,15 +707,15 @@ fn oct_var_u31_max(o: Oct, sid: i64) -> i64 with ffi {
 }
 fn oct_const_nonneg_int(a: ast.Ast, nid: i64) -> i64 with ffi {
   if nid < 0 { return -1 }
-  let k = rt.ibuf_get(a.nk, nid)
+  let k = ig(a.nk, nid)
   if k == ast.nk_int() {
-    let v = rt.ibuf_get(a.na, nid)
+    let v = ig(a.na, nid)
     return if v >= 0 { v } else { -1 }
   }
   if k == ast.nk_cast() {
-    let sub = rt.ibuf_get(a.na, nid)
-    if sub >= 0 && rt.ibuf_get(a.nk, sub) == ast.nk_int() {
-      let v = rt.ibuf_get(a.na, sub)
+    let sub = ig(a.na, nid)
+    if sub >= 0 && ig(a.nk, sub) == ast.nk_int() {
+      let v = ig(a.na, sub)
       return if v >= 0 { v } else { -1 }
     }
   }
@@ -748,20 +723,20 @@ fn oct_const_nonneg_int(a: ast.Ast, nid: i64) -> i64 with ffi {
 }
 fn oct_expr_u31_max(o: Oct, a: ast.Ast, nid: i64, depth: i64) -> i64 with ffi {
   if nid < 0 || depth > 16 { return -1 }
-  let k = rt.ibuf_get(a.nk, nid)
+  let k = ig(a.nk, nid)
   if k == ast.nk_int() {
-    let v = rt.ibuf_get(a.na, nid)
+    let v = ig(a.na, nid)
     return if v >= 0 && v <= 2147483647 { v } else { -1 }
   }
   if k == ast.nk_var() {
-    let ty = rt.ibuf_get(a.ntype, nid)
+    let ty = ig(a.ntype, nid)
     if ty == ast.ty_u8() { return 255 }
-    return oct_var_u31_max(o, rt.ibuf_get(a.na, nid))
+    return oct_var_u31_max(o, ig(a.na, nid))
   }
   if k == ast.nk_cast() {
-    let tgt = rt.ibuf_get(a.nb, nid)
-    let sub = rt.ibuf_get(a.na, nid)
-    let sty = rt.ibuf_get(a.ntype, sub)
+    let tgt = ig(a.nb, nid)
+    let sub = ig(a.na, nid)
+    let sty = ig(a.ntype, sub)
     if tgt == ast.ty_u8() || sty == ast.ty_u8() { return 255 }
     let su = oct_expr_u31_max(o, a, sub, depth + 1)
     if su >= 0 && (tgt == ast.ty_i64() || tgt == ast.ty_u64() || tgt == ast.ty_i32() || tgt == ast.ty_u32()) { return su }
@@ -769,9 +744,9 @@ fn oct_expr_u31_max(o: Oct, a: ast.Ast, nid: i64, depth: i64) -> i64 with ffi {
     return su
   }
   if k == ast.nk_binary() {
-    let op = rt.ibuf_get(a.na, nid)
-    let lhs = rt.ibuf_get(a.nb, nid)
-    let rhs = rt.ibuf_get(a.nc, nid)
+    let op = ig(a.na, nid)
+    let lhs = ig(a.nb, nid)
+    let rhs = ig(a.nc, nid)
     let u1 = oct_expr_u31_max(o, a, lhs, depth + 1)
     let u2 = oct_expr_u31_max(o, a, rhs, depth + 1)
     if op == ast.bop_add() {
@@ -806,7 +781,7 @@ fn oct_expr_u31_max(o: Oct, a: ast.Ast, nid: i64, depth: i64) -> i64 with ffi {
       return -1
     }
     if op == ast.bop_shr() {
-      let lty = rt.ibuf_get(a.ntype, lhs)
+      let lty = ig(a.ntype, lhs)
       let sc = oct_const_nonneg_int(a, rhs)
       if lty == ast.ty_u64() && sc >= 33 && sc <= 63 { return ((1 as i64) << (64 - sc)) - 1 }
       if lty == ast.ty_u32() && sc >= 1 && sc <= 31 { return ((1 as i64) << (32 - sc)) - 1 }
@@ -818,9 +793,9 @@ fn oct_expr_u31_max(o: Oct, a: ast.Ast, nid: i64, depth: i64) -> i64 with ffi {
 }
 fn oct_expr_fits_i32(o: Oct, a: ast.Ast, nid: i64, out_b: MutPtr<i64>, depth: i64) -> bool with ffi {
   if nid < 0 || depth > 16 { return false }
-  let k = rt.ibuf_get(a.nk, nid)
+  let k = ig(a.nk, nid)
   if k == ast.nk_int() {
-    let v = rt.ibuf_get(a.na, nid)
+    let v = ig(a.na, nid)
     if v >= -2147483648 && v <= 2147483647 {
       out_b.write(0, v)
       out_b.write(1, v)
@@ -829,7 +804,7 @@ fn oct_expr_fits_i32(o: Oct, a: ast.Ast, nid: i64, out_b: MutPtr<i64>, depth: i6
     return false
   }
   if k == ast.nk_var() {
-    let ty = rt.ibuf_get(a.ntype, nid)
+    let ty = ig(a.ntype, nid)
     if ty == ast.ty_u8() {
       out_b.write(0, 0)
       out_b.write(1, 255)
@@ -840,7 +815,7 @@ fn oct_expr_fits_i32(o: Oct, a: ast.Ast, nid: i64, out_b: MutPtr<i64>, depth: i6
       out_b.write(1, 2147483647)
       return true
     }
-    let sid = rt.ibuf_get(a.na, nid)
+    let sid = ig(a.na, nid)
     let vi = oct_find_var(o, sid)
     if vi < 0 { return false }
     let m_lb = oct_get(o, vi * 2 + 1, vi * 2)
@@ -856,7 +831,7 @@ fn oct_expr_fits_i32(o: Oct, a: ast.Ast, nid: i64, out_b: MutPtr<i64>, depth: i6
     return false
   }
   if k == ast.nk_cast() {
-    let tgt = rt.ibuf_get(a.nb, nid)
+    let tgt = ig(a.nb, nid)
     if tgt == ast.ty_u8() {
       out_b.write(0, 0)
       out_b.write(1, 255)
@@ -867,8 +842,8 @@ fn oct_expr_fits_i32(o: Oct, a: ast.Ast, nid: i64, out_b: MutPtr<i64>, depth: i6
       out_b.write(1, 2147483647)
       return true
     }
-    let sub = rt.ibuf_get(a.na, nid)
-    let sty = rt.ibuf_get(a.ntype, sub)
+    let sub = ig(a.na, nid)
+    let sty = ig(a.ntype, sub)
     if sty == ast.ty_u8() {
       out_b.write(0, 0)
       out_b.write(1, 255)
@@ -882,8 +857,8 @@ fn oct_expr_fits_i32(o: Oct, a: ast.Ast, nid: i64, out_b: MutPtr<i64>, depth: i6
     if sty == ast.ty_u32() || sty == ast.ty_u64() { return false }
     return oct_expr_fits_i32(o, a, sub, out_b, depth + 1)
   }
-  if k == ast.nk_unary() && rt.ibuf_get(a.na, nid) == ast.uop_neg() {
-    if !oct_expr_fits_i32(o, a, rt.ibuf_get(a.nb, nid), out_b, depth + 1) { return false }
+  if k == ast.nk_unary() && ig(a.na, nid) == ast.uop_neg() {
+    if !oct_expr_fits_i32(o, a, ig(a.nb, nid), out_b, depth + 1) { return false }
     let lo = out_b.read(0)
     let hi = out_b.read(1)
     if lo == -2147483648 { return false }
@@ -892,20 +867,20 @@ fn oct_expr_fits_i32(o: Oct, a: ast.Ast, nid: i64, out_b: MutPtr<i64>, depth: i6
     return true
   }
   if k == ast.nk_binary() {
-    let op = rt.ibuf_get(a.na, nid)
-    let lhs = rt.ibuf_get(a.nb, nid)
-    let rhs = rt.ibuf_get(a.nc, nid)
+    let op = ig(a.na, nid)
+    let lhs = ig(a.nb, nid)
+    let rhs = ig(a.nc, nid)
     if op == ast.bop_bitand() {
-      if rt.ibuf_get(a.nk, rhs) == ast.nk_int() {
-        let m = rt.ibuf_get(a.na, rhs)
+      if ig(a.nk, rhs) == ast.nk_int() {
+        let m = ig(a.na, rhs)
         if m >= 0 && m <= 2147483647 {
           out_b.write(0, 0)
           out_b.write(1, m)
           return true
         }
       }
-      if rt.ibuf_get(a.nk, lhs) == ast.nk_int() {
-        let m = rt.ibuf_get(a.na, lhs)
+      if ig(a.nk, lhs) == ast.nk_int() {
+        let m = ig(a.na, lhs)
         if m >= 0 && m <= 2147483647 {
           out_b.write(0, 0)
           out_b.write(1, m)
@@ -925,8 +900,7 @@ fn oct_expr_fits_i32(o: Oct, a: ast.Ast, nid: i64, out_b: MutPtr<i64>, depth: i6
       let ok2 = oct_expr_fits_i32(o, a, rhs, b2.data, depth + 1)
       let lo1 = b1.data.read(0); let hi1 = b1.data.read(1)
       let lo2 = b2.data.read(0); let hi2 = b2.data.read(1)
-      rt.ibuf_free(mut b1)
-      rt.ibuf_free(mut b2)
+      rt.ibuf_free(mut b1); rt.ibuf_free(mut b2)
       if !ok1 || !ok2 { return false }
       let lo = if op == ast.bop_add() { lo1 + lo2 } else { lo1 - hi2 }
       let hi = if op == ast.bop_add() { hi1 + hi2 } else { hi1 - lo2 }
@@ -940,8 +914,8 @@ fn oct_expr_fits_i32(o: Oct, a: ast.Ast, nid: i64, out_b: MutPtr<i64>, depth: i6
   false
 }
 fn check_ensures_for_expr(mut a: ast.Ast, o: Oct, cur_fi: i64, ret_expr: i64, line: i64) with ffi {
-  let ens_start = rt.ibuf_get(a.fn_ens_start, cur_fi)
-  let ens_len = rt.ibuf_get(a.fn_ens_len, cur_fi)
+  let ens_start = ig(a.fn_ens_start, cur_fi)
+  let ens_len = ig(a.fn_ens_len, cur_fi)
   if ens_len <= 0 || o.is_bot != 0 { return }
   let res_sid = tok.str_intern_cstr(mut a.pool, "result".as_ptr())
   var check_o = oct_clone(o)
@@ -960,7 +934,7 @@ fn check_ensures_for_expr(mut a: ast.Ast, o: Oct, cur_fi: i64, ret_expr: i64, li
   }
   var ei: i64 = 0
   while ei < ens_len {
-    let en = rt.ibuf_get(a.ens_exprs, ens_start + ei)
+    let en = ig(a.ens_exprs, ens_start + ei)
     if !oct_prove_cond(check_o, a, en) { ast.ast_err(mut a, line, "E0302".as_ptr(), "postcondition `ensures` may be violated".as_ptr()) }
     ei = ei + 1
   }
@@ -968,19 +942,19 @@ fn check_ensures_for_expr(mut a: ast.Ast, o: Oct, cur_fi: i64, ret_expr: i64, li
 }
 fn verify_node(mut a: ast.Ast, mut o: Oct, cur_fi: i64, nid: i64) with ffi {
   if nid < 0 || o.is_bot != 0 { return }
-  let k = rt.ibuf_get(a.nk, nid)
-  let line = rt.ibuf_get(a.nline, nid)
+  let k = ig(a.nk, nid)
+  let line = ig(a.nline, nid)
   if k == ast.nk_let() {
-    let name = rt.ibuf_get(a.na, nid)
-    let ty = rt.ibuf_get(a.nb, nid)
-    let init = rt.ibuf_get(a.nc, nid)
+    let name = ig(a.na, nid)
+    let ty = ig(a.nb, nid)
+    let init = ig(a.nc, nid)
     verify_node(mut a, mut o, cur_fi, init)
     if ast.ty_is_vec(a, ty) {
       let lsid = vec_len_sid(name)
-      if init >= 0 && rt.ibuf_get(a.nk, init) == ast.nk_ptr_static() {
-        let pso = rt.ibuf_get(a.na, init)
+      if init >= 0 && ig(a.nk, init) == ast.nk_ptr_static() {
+        let pso = ig(a.na, init)
         if pso == ast.pso_vec_zeroed() {
-          oct_assign_aff(mut o, lsid, extract_aff(a, rt.ibuf_get(a.nc, init)))
+          oct_assign_aff(mut o, lsid, extract_aff(a, ig(a.nc, init)))
         } else if pso == ast.pso_vec_new() || pso == ast.pso_vec_with_cap() {
           oct_assign_aff(mut o, lsid, AffExpr { kind: 1, sid: 0, coeff: 0 })
         } else {
@@ -995,13 +969,13 @@ fn verify_node(mut a: ast.Ast, mut o: Oct, cur_fi: i64, nid: i64) with ffi {
     return
   }
   if k == ast.nk_assign() {
-    let target = rt.ibuf_get(a.na, nid)
-    let rhs = rt.ibuf_get(a.nb, nid)
-    let op = rt.ibuf_get(a.nc, nid)
+    let target = ig(a.na, nid)
+    let rhs = ig(a.nb, nid)
+    let op = ig(a.nc, nid)
     verify_node(mut a, mut o, cur_fi, rhs)
-    if rt.ibuf_get(a.nk, target) == ast.nk_var() {
-      let vname = rt.ibuf_get(a.na, target)
-      if ast.ty_is_vec(a, rt.ibuf_get(a.ntype, target)) {
+    if ig(a.nk, target) == ast.nk_var() {
+      let vname = ig(a.na, target)
+      if ast.ty_is_vec(a, ig(a.ntype, target)) {
         let lv = oct_find_var(o, vec_len_sid(vname))
         if lv >= 0 { oct_forget(mut o, lv) }
       } else if op == ast.aop_eq() {
@@ -1015,7 +989,7 @@ fn verify_node(mut a: ast.Ast, mut o: Oct, cur_fi: i64, nid: i64) with ffi {
     return
   }
   if k == ast.nk_return() {
-    let val = rt.ibuf_get(a.na, nid)
+    let val = ig(a.na, nid)
     if val >= 0 {
       verify_node(mut a, mut o, cur_fi, val)
       check_ensures_for_expr(mut a, o, cur_fi, val, line)
@@ -1024,37 +998,37 @@ fn verify_node(mut a: ast.Ast, mut o: Oct, cur_fi: i64, nid: i64) with ffi {
     return
   }
   if k == ast.nk_become() {
-    let astart = rt.ibuf_get(a.nb, nid)
-    let alen = rt.ibuf_get(a.nc, nid)
+    let astart = ig(a.nb, nid)
+    let alen = ig(a.nc, nid)
     var i: i64 = 0
     while i < alen {
-      verify_node(mut a, mut o, cur_fi, rt.ibuf_get(a.list_items, astart + i * 2 + 1))
+      verify_node(mut a, mut o, cur_fi, ig(a.list_items, astart + i * 2 + 1))
       i = i + 1
     }
     o.is_bot = 1
     return
   }
   if k == ast.nk_binary() {
-    let op = rt.ibuf_get(a.na, nid)
-    let lhs = rt.ibuf_get(a.nb, nid)
-    let rhs = rt.ibuf_get(a.nc, nid)
+    let op = ig(a.na, nid)
+    let lhs = ig(a.nb, nid)
+    let rhs = ig(a.nc, nid)
     verify_node(mut a, mut o, cur_fi, lhs)
     verify_node(mut a, mut o, cur_fi, rhs)
     if op == ast.bop_div() || op == ast.bop_mod() {
       let la = extract_aff(a, lhs)
       let ra = extract_aff(a, rhs)
-      var pmask = rt.ibuf_get(a.nproved, nid)
+      var pmask = ig(a.nproved, nid)
       if oct_prove_nonzero_aff(o, ra) {
         pmask = pmask | ast.proof_div0()
         a.proved_div0 = a.proved_div0 + 1
       }
-      let nd_ty = rt.ibuf_get(a.nd, nid)
-      let op_ty = if nd_ty > 0 { nd_ty } else { rt.ibuf_get(a.ntype, lhs) }
+      let nd_ty = ig(a.nd, nid)
+      let op_ty = if nd_ty > 0 { nd_ty } else { ig(a.ntype, lhs) }
       if op_ty == ast.ty_i64() || op_ty == ast.ty_i32() {
         let ul = oct_expr_u31_max(o, a, lhs, 0)
         let ur = oct_expr_u31_max(o, a, rhs, 0)
-        let nn_l = if op_ty == ast.ty_i32() { ul >= 0 } else { ul >= 0 || (rt.ibuf_get(a.nk, lhs) != ast.nk_binary() && oct_prove_nonneg_aff(o, la)) || oct_expr_is_nonneg(o, a, lhs) }
-        let nn_r = if op_ty == ast.ty_i32() { ur >= 0 } else { ur >= 0 || (rt.ibuf_get(a.nk, rhs) != ast.nk_binary() && oct_prove_nonneg_aff(o, ra)) || oct_expr_is_nonneg(o, a, rhs) }
+        let nn_l = if op_ty == ast.ty_i32() { ul >= 0 } else { ul >= 0 || (ig(a.nk, lhs) != ast.nk_binary() && oct_prove_nonneg_aff(o, la)) || oct_expr_is_nonneg(o, a, lhs) }
+        let nn_r = if op_ty == ast.ty_i32() { ur >= 0 } else { ur >= 0 || (ig(a.nk, rhs) != ast.nk_binary() && oct_prove_nonneg_aff(o, ra)) || oct_expr_is_nonneg(o, a, rhs) }
         if nn_l && nn_r {
           pmask = pmask | ast.proof_nonneg()
           a.proved_nonneg_div = a.proved_nonneg_div + 1
@@ -1063,9 +1037,9 @@ fn verify_node(mut a: ast.Ast, mut o: Oct, cur_fi: i64, nid: i64) with ffi {
       }
       rt.ibuf_set(mut a.nproved, nid, pmask)
     } else if op == ast.bop_mul() {
-      let lt = rt.ibuf_get(a.ntype, lhs)
+      let lt = ig(a.ntype, lhs)
       if !ast.ty_is_float(lt) && !ast.ty_is_unsigned(lt) {
-        var pmask = rt.ibuf_get(a.nproved, nid)
+        var pmask = ig(a.nproved, nid)
         let la = extract_aff(a, lhs)
         let ra = extract_aff(a, rhs)
         let nn_l = oct_prove_nonneg_aff(o, la) || oct_expr_is_nonneg(o, a, lhs)
@@ -1080,17 +1054,16 @@ fn verify_node(mut a: ast.Ast, mut o: Oct, cur_fi: i64, nid: i64) with ffi {
           rt.ibuf_push(mut b2, 0)
           let ok1 = oct_expr_fits_i32(o, a, lhs, b1.data, 0)
           let ok2 = oct_expr_fits_i32(o, a, rhs, b2.data, 0)
-          rt.ibuf_free(mut b1)
-          rt.ibuf_free(mut b2)
+          rt.ibuf_free(mut b1); rt.ibuf_free(mut b2)
           if ok1 && ok2 { pmask = pmask | ast.proof_i32() }
         }
         rt.ibuf_set(mut a.nproved, nid, pmask)
       }
     } else if op == ast.bop_shr() {
       let la = extract_aff(a, lhs)
-      let lt = rt.ibuf_get(a.ntype, lhs)
+      let lt = ig(a.ntype, lhs)
       if !ast.ty_is_unsigned(lt) && oct_prove_nonneg_aff(o, la) {
-        var pmask = rt.ibuf_get(a.nproved, nid)
+        var pmask = ig(a.nproved, nid)
         pmask = pmask | ast.proof_nonneg()
         a.proved_nonneg_div = a.proved_nonneg_div + 1
         rt.ibuf_set(mut a.nproved, nid, pmask)
@@ -1099,31 +1072,31 @@ fn verify_node(mut a: ast.Ast, mut o: Oct, cur_fi: i64, nid: i64) with ffi {
     return
   }
   if k == ast.nk_unary() {
-    verify_node(mut a, mut o, cur_fi, rt.ibuf_get(a.nb, nid))
+    verify_node(mut a, mut o, cur_fi, ig(a.nb, nid))
     return
   }
   if k == ast.nk_cast() {
-    verify_node(mut a, mut o, cur_fi, rt.ibuf_get(a.na, nid))
+    verify_node(mut a, mut o, cur_fi, ig(a.na, nid))
     return
   }
   if k == ast.nk_call() {
-    let rid = rt.ibuf_get(a.na, nid)
-    let astart = rt.ibuf_get(a.nb, nid)
-    let alen = rt.ibuf_get(a.nc, nid)
-    let ckind = rt.ibuf_get(a.nd, nid)
+    let rid = ig(a.na, nid)
+    let astart = ig(a.nb, nid)
+    let alen = ig(a.nc, nid)
+    let ckind = ig(a.nd, nid)
     var i: i64 = 0
     while i < alen {
-      verify_node(mut a, mut o, cur_fi, rt.ibuf_get(a.list_items, astart + i * 2 + 1))
+      verify_node(mut a, mut o, cur_fi, ig(a.list_items, astart + i * 2 + 1))
       i = i + 1
     }
     if ckind == ast.ck_fn() && rid >= 0 && rid < a.fn_name.len {
-      let req_start = rt.ibuf_get(a.fn_req_start, rid)
-      let req_len = rt.ibuf_get(a.fn_req_len, rid)
-      let pstart = rt.ibuf_get(a.fn_pstart, rid)
-      let plen = rt.ibuf_get(a.fn_plen, rid)
+      let req_start = ig(a.fn_req_start, rid)
+      let req_len = ig(a.fn_req_len, rid)
+      let pstart = ig(a.fn_pstart, rid)
+      let plen = ig(a.fn_plen, rid)
       var ri: i64 = 0
       while ri < req_len {
-        let req_n = rt.ibuf_get(a.req_exprs, req_start + ri)
+        let req_n = ig(a.req_exprs, req_start + ri)
         if disprove_substituted_req(o, a, req_n, pstart, plen, astart) {
           ast.ast_err(mut a, line, "E0301".as_ptr(), "precondition `requires` may be violated at call site".as_ptr())
         }
@@ -1133,20 +1106,20 @@ fn verify_node(mut a: ast.Ast, mut o: Oct, cur_fi: i64, nid: i64) with ffi {
     return
   }
   if k == ast.nk_method_call() {
-    let recv = rt.ibuf_get(a.na, nid)
-    let msid = rt.ibuf_get(a.nb, nid)
-    let astart = rt.ibuf_get(a.nc, nid)
-    let alen = rt.ibuf_get(a.nd, nid)
+    let recv = ig(a.na, nid)
+    let msid = ig(a.nb, nid)
+    let astart = ig(a.nc, nid)
+    let alen = ig(a.nd, nid)
     verify_node(mut a, mut o, cur_fi, recv)
     var i: i64 = 0
     while i < alen {
-      verify_node(mut a, mut o, cur_fi, rt.ibuf_get(a.list_items, astart + i * 2 + 1))
+      verify_node(mut a, mut o, cur_fi, ig(a.list_items, astart + i * 2 + 1))
       i = i + 1
     }
-    if rt.ibuf_get(a.nk, recv) == ast.nk_var() && ast.ty_is_vec(a, rt.ibuf_get(a.ntype, recv)) {
-      let lsid = vec_len_sid(rt.ibuf_get(a.na, recv))
+    if ig(a.nk, recv) == ast.nk_var() && ast.ty_is_vec(a, ig(a.ntype, recv)) {
+      let lsid = vec_len_sid(ig(a.na, recv))
       if tok.str_eq_cstr(a.pool, msid, "set_len".as_ptr()) && alen == 1 {
-        oct_assign_aff(mut o, lsid, extract_aff(a, rt.ibuf_get(a.list_items, astart + 1)))
+        oct_assign_aff(mut o, lsid, extract_aff(a, ig(a.list_items, astart + 1)))
       } else if tok.str_eq_cstr(a.pool, msid, "push".as_ptr())
         || tok.str_eq_cstr(a.pool, msid, "pop".as_ptr())
         || tok.str_eq_cstr(a.pool, msid, "pop_or".as_ptr())
@@ -1159,9 +1132,9 @@ fn verify_node(mut a: ast.Ast, mut o: Oct, cur_fi: i64, nid: i64) with ffi {
     return
   }
   if k == ast.nk_if() {
-    let cond = rt.ibuf_get(a.na, nid)
-    let then_blk = rt.ibuf_get(a.nb, nid)
-    let else_node = rt.ibuf_get(a.nc, nid)
+    let cond = ig(a.na, nid)
+    let then_blk = ig(a.nb, nid)
+    let else_node = ig(a.nc, nid)
     verify_node(mut a, mut o, cur_fi, cond)
     var o_then = oct_clone(o)
     oct_assume_cond(mut o_then, a, cond, false)
@@ -1176,13 +1149,13 @@ fn verify_node(mut a: ast.Ast, mut o: Oct, cur_fi: i64, nid: i64) with ffi {
     return
   }
   if k == ast.nk_while() {
-    let cond = rt.ibuf_get(a.na, nid)
-    let body = rt.ibuf_get(a.nb, nid)
+    let cond = ig(a.na, nid)
+    let body = ig(a.nb, nid)
     var muts = rt.ibuf_new(16)
     collect_mutated_vars(a, body, mut muts)
     var mi: i64 = 0
     while mi < muts.len {
-      let msid = rt.ibuf_get(muts, mi)
+      let msid = ig(muts, mi)
       let vi = oct_find_var(o, msid)
       if vi >= 0 { oct_forget(mut o, vi) }
       let lv = oct_find_var(o, vec_len_sid(msid))
@@ -1198,17 +1171,17 @@ fn verify_node(mut a: ast.Ast, mut o: Oct, cur_fi: i64, nid: i64) with ffi {
     return
   }
   if k == ast.nk_for() || k == ast.nk_par_for() {
-    let vname = rt.ibuf_get(a.na, nid)
-    let start_e = rt.ibuf_get(a.nb, nid)
-    let end_e = rt.ibuf_get(a.nc, nid)
-    let body = rt.ibuf_get(a.nd, nid)
+    let vname = ig(a.na, nid)
+    let start_e = ig(a.nb, nid)
+    let end_e = ig(a.nc, nid)
+    let body = ig(a.nd, nid)
     verify_node(mut a, mut o, cur_fi, start_e)
     verify_node(mut a, mut o, cur_fi, end_e)
     var muts = rt.ibuf_new(16)
     collect_mutated_vars(a, body, mut muts)
     var mi: i64 = 0
     while mi < muts.len {
-      let msid = rt.ibuf_get(muts, mi)
+      let msid = ig(muts, mi)
       let vi = oct_find_var(o, msid)
       if vi >= 0 { oct_forget(mut o, vi) }
       let lv = oct_find_var(o, vec_len_sid(msid))
@@ -1233,15 +1206,15 @@ fn verify_node(mut a: ast.Ast, mut o: Oct, cur_fi: i64, nid: i64) with ffi {
     return
   }
   if k == ast.nk_match() {
-    let scrut = rt.ibuf_get(a.na, nid)
-    let astart = rt.ibuf_get(a.nb, nid)
-    let alen = rt.ibuf_get(a.nc, nid)
+    let scrut = ig(a.na, nid)
+    let astart = ig(a.nb, nid)
+    let alen = ig(a.nc, nid)
     verify_node(mut a, mut o, cur_fi, scrut)
     var joined = oct_clone(o)
     joined.is_bot = 1
     var ai: i64 = 0
     while ai < alen {
-      let arm_body = rt.ibuf_get(a.list_items, astart + ai * 5 + 4)
+      let arm_body = ig(a.list_items, astart + ai * 5 + 4)
       var oa = oct_clone(o)
       verify_node(mut a, mut oa, cur_fi, arm_body)
       oct_join(mut joined, oa)
@@ -1253,97 +1226,97 @@ fn verify_node(mut a: ast.Ast, mut o: Oct, cur_fi: i64, nid: i64) with ffi {
     return
   }
   if k == ast.nk_block() {
-    let sstart = rt.ibuf_get(a.na, nid)
-    let slen = rt.ibuf_get(a.nb, nid)
-    let tail = rt.ibuf_get(a.nc, nid)
+    let sstart = ig(a.na, nid)
+    let slen = ig(a.nb, nid)
+    let tail = ig(a.nc, nid)
     var i: i64 = 0
     while i < slen {
-      verify_node(mut a, mut o, cur_fi, rt.ibuf_get(a.list_items, sstart + i))
+      verify_node(mut a, mut o, cur_fi, ig(a.list_items, sstart + i))
       i = i + 1
     }
     if tail >= 0 { verify_node(mut a, mut o, cur_fi, tail) }
     return
   }
   if k == ast.nk_expr_stmt() {
-    verify_node(mut a, mut o, cur_fi, rt.ibuf_get(a.na, nid))
+    verify_node(mut a, mut o, cur_fi, ig(a.na, nid))
     return
   }
   if k == ast.nk_struct_lit() {
-    let fstart = rt.ibuf_get(a.nb, nid)
-    let flen = rt.ibuf_get(a.nc, nid)
+    let fstart = ig(a.nb, nid)
+    let flen = ig(a.nc, nid)
     var i: i64 = 0
     while i < flen {
-      verify_node(mut a, mut o, cur_fi, rt.ibuf_get(a.list_items, fstart + i * 2 + 1))
+      verify_node(mut a, mut o, cur_fi, ig(a.list_items, fstart + i * 2 + 1))
       i = i + 1
     }
     return
   }
   if k == ast.nk_enum_val() {
-    let payload = rt.ibuf_get(a.nc, nid)
+    let payload = ig(a.nc, nid)
     if payload >= 0 { verify_node(mut a, mut o, cur_fi, payload) }
     return
   }
   if k == ast.nk_index() {
-    let obj = rt.ibuf_get(a.na, nid)
-    let idx = rt.ibuf_get(a.nb, nid)
+    let obj = ig(a.na, nid)
+    let idx = ig(a.nb, nid)
     verify_node(mut a, mut o, cur_fi, obj)
     verify_node(mut a, mut o, cur_fi, idx)
     let ia = extract_aff(a, idx)
-    let obj_ty = rt.ibuf_get(a.ntype, obj)
-    if rt.ibuf_get(a.nk, obj) == ast.nk_var() && (ast.ty_is_vec(a, obj_ty) || ast.ty_is_slice(a, obj_ty)) && oct_prove_nonneg_aff(o, ia) {
-      let la = AffExpr { kind: 2, sid: vec_len_sid(rt.ibuf_get(a.na, obj)), coeff: 0 }
+    let obj_ty = ig(a.ntype, obj)
+    if ig(a.nk, obj) == ast.nk_var() && (ast.ty_is_vec(a, obj_ty) || ast.ty_is_slice(a, obj_ty)) && oct_prove_nonneg_aff(o, ia) {
+      let la = AffExpr { kind: 2, sid: vec_len_sid(ig(a.na, obj)), coeff: 0 }
       var ot = oct_clone(o)
       oct_assume_cmp(mut ot, ast.bop_ge(), ia, la)
       let ok = !oct_close(mut ot) || ot.is_bot != 0
       oct_free(mut ot)
       if ok {
-        rt.ibuf_set(mut a.nproved, nid, rt.ibuf_get(a.nproved, nid) | ast.proof_bounds())
+        rt.ibuf_set(mut a.nproved, nid, ig(a.nproved, nid) | ast.proof_bounds())
         a.proved_bounds = a.proved_bounds + 1
       }
     }
     return
   }
   if k == ast.nk_slice() {
-    verify_node(mut a, mut o, cur_fi, rt.ibuf_get(a.na, nid))
-    verify_node(mut a, mut o, cur_fi, rt.ibuf_get(a.nb, nid))
-    verify_node(mut a, mut o, cur_fi, rt.ibuf_get(a.nc, nid))
+    verify_node(mut a, mut o, cur_fi, ig(a.na, nid))
+    verify_node(mut a, mut o, cur_fi, ig(a.nb, nid))
+    verify_node(mut a, mut o, cur_fi, ig(a.nc, nid))
     return
   }
   if k == ast.nk_fstr() {
-    let pstart = rt.ibuf_get(a.na, nid)
-    let plen = rt.ibuf_get(a.nb, nid)
+    let pstart = ig(a.na, nid)
+    let plen = ig(a.nb, nid)
     var i: i64 = 0
     while i < plen {
-      let pk = rt.ibuf_get(a.list_items, pstart + i * 2)
-      let pv = rt.ibuf_get(a.list_items, pstart + i * 2 + 1)
+      let pk = ig(a.list_items, pstart + i * 2)
+      let pv = ig(a.list_items, pstart + i * 2 + 1)
       if pk == 1 { verify_node(mut a, mut o, cur_fi, pv) }
       i = i + 1
     }
     return
   }
   if k == ast.nk_assert() {
-    let cond = rt.ibuf_get(a.na, nid)
+    let cond = ig(a.na, nid)
     verify_node(mut a, mut o, cur_fi, cond)
     oct_assume_cond(mut o, a, cond, false)
     return
   }
   if k == ast.nk_try() {
-    verify_node(mut a, mut o, cur_fi, rt.ibuf_get(a.na, nid))
+    verify_node(mut a, mut o, cur_fi, ig(a.na, nid))
     return
   }
   if k == ast.nk_shared() { return }
   if k == ast.nk_gpu_for() {
-    let is_2d = rt.ibuf_get(a.na, nid)
-    let mstart = rt.ibuf_get(a.nb, nid)
-    let body = rt.ibuf_get(a.nc, nid)
+    let is_2d = ig(a.na, nid)
+    let mstart = ig(a.nb, nid)
+    let body = ig(a.nc, nid)
     var o_body = oct_clone(o)
     if is_2d != 0 {
-      let r_sid = rt.ibuf_get(a.list_items, mstart)
-      let c_sid = rt.ibuf_get(a.list_items, mstart + 1)
-      let r0 = rt.ibuf_get(a.list_items, mstart + 2)
-      let r1 = rt.ibuf_get(a.list_items, mstart + 3)
-      let c0 = rt.ibuf_get(a.list_items, mstart + 4)
-      let c1 = rt.ibuf_get(a.list_items, mstart + 5)
+      let r_sid = ig(a.list_items, mstart)
+      let c_sid = ig(a.list_items, mstart + 1)
+      let r0 = ig(a.list_items, mstart + 2)
+      let r1 = ig(a.list_items, mstart + 3)
+      let c0 = ig(a.list_items, mstart + 4)
+      let c1 = ig(a.list_items, mstart + 5)
       verify_node(mut a, mut o, cur_fi, r0)
       verify_node(mut a, mut o, cur_fi, r1)
       verify_node(mut a, mut o, cur_fi, c0)
@@ -1356,9 +1329,9 @@ fn verify_node(mut a: ast.Ast, mut o: Oct, cur_fi: i64, nid: i64) with ffi {
       oct_assume_cmp(mut o_body, ast.bop_lt(), ca, extract_aff(a, c1))
       let _ = oct_close(mut o_body)
     } else {
-      let v_sid = rt.ibuf_get(a.list_items, mstart)
-      let lo = rt.ibuf_get(a.list_items, mstart + 1)
-      let hi = rt.ibuf_get(a.list_items, mstart + 2)
+      let v_sid = ig(a.list_items, mstart)
+      let lo = ig(a.list_items, mstart + 1)
+      let hi = ig(a.list_items, mstart + 2)
       verify_node(mut a, mut o, cur_fi, lo)
       verify_node(mut a, mut o, cur_fi, hi)
       let va = AffExpr { kind: 2, sid: v_sid, coeff: 0 }
@@ -1371,25 +1344,25 @@ fn verify_node(mut a: ast.Ast, mut o: Oct, cur_fi: i64, nid: i64) with ffi {
   }
 }
 fn verify_push_children(a: ast.Ast, nid: i64, mut kids: RtI64Buf) with ffi {
-  let k = rt.ibuf_get(a.nk, nid)
-  let fa = rt.ibuf_get(a.na, nid)
-  let fb = rt.ibuf_get(a.nb, nid)
-  let fc = rt.ibuf_get(a.nc, nid)
-  let fd = rt.ibuf_get(a.nd, nid)
+  let k = ig(a.nk, nid)
+  let fa = ig(a.na, nid)
+  let fb = ig(a.nb, nid)
+  let fc = ig(a.nc, nid)
+  let fd = ig(a.nd, nid)
   if k == ast.nk_call() || k == ast.nk_become() || k == ast.nk_struct_lit() {
     var i: i64 = 0
-    while i < fc { rt.ibuf_push(mut kids, rt.ibuf_get(a.list_items, fb + i * 2 + 1)); i = i + 1 }
+    while i < fc { rt.ibuf_push(mut kids, ig(a.list_items, fb + i * 2 + 1)); i = i + 1 }
     return
   }
   if k == ast.nk_method_call() {
     rt.ibuf_push(mut kids, fa)
     var i: i64 = 0
-    while i < fd { rt.ibuf_push(mut kids, rt.ibuf_get(a.list_items, fc + i * 2 + 1)); i = i + 1 }
+    while i < fd { rt.ibuf_push(mut kids, ig(a.list_items, fc + i * 2 + 1)); i = i + 1 }
     return
   }
   if k == ast.nk_block() {
     var i: i64 = 0
-    while i < fb { rt.ibuf_push(mut kids, rt.ibuf_get(a.list_items, fa + i)); i = i + 1 }
+    while i < fb { rt.ibuf_push(mut kids, ig(a.list_items, fa + i)); i = i + 1 }
     rt.ibuf_push(mut kids, fc)
     return
   }
@@ -1409,14 +1382,14 @@ fn verify_push_children(a: ast.Ast, nid: i64, mut kids: RtI64Buf) with ffi {
     let nmeta = if fa != 0 { 6 } else { 3 }
     let start_m = if fa != 0 { 2 } else { 1 }
     var mi = start_m
-    while mi < nmeta { rt.ibuf_push(mut kids, rt.ibuf_get(a.list_items, fb + mi)); mi = mi + 1 }
+    while mi < nmeta { rt.ibuf_push(mut kids, ig(a.list_items, fb + mi)); mi = mi + 1 }
     rt.ibuf_push(mut kids, fc)
     return
   }
   if k == ast.nk_match() {
     rt.ibuf_push(mut kids, fa)
     var ai: i64 = 0
-    while ai < fc { rt.ibuf_push(mut kids, rt.ibuf_get(a.list_items, fb + ai * 5 + 4)); ai = ai + 1 }
+    while ai < fc { rt.ibuf_push(mut kids, ig(a.list_items, fb + ai * 5 + 4)); ai = ai + 1 }
     return
   }
   if k == ast.nk_let() || k == ast.nk_enum_val() || k == ast.nk_ptr_static() {
@@ -1438,28 +1411,28 @@ fn verify_push_children(a: ast.Ast, nid: i64, mut kids: RtI64Buf) with ffi {
   if k == ast.nk_fstr() {
     var i: i64 = 0
     while i < fb {
-      if rt.ibuf_get(a.list_items, fa + i * 2) == 1 { rt.ibuf_push(mut kids, rt.ibuf_get(a.list_items, fa + i * 2 + 1)) }
+      if ig(a.list_items, fa + i * 2) == 1 { rt.ibuf_push(mut kids, ig(a.list_items, fa + i * 2 + 1)) }
       i = i + 1
     }
   }
 }
 fn collect_direct_calls(a: ast.Ast, nid: i64, mut callees: RtI64Buf, mut direct_caps: RtI64Buf, fid: i64) with ffi {
   if nid < 0 || nid >= a.nk.len { return }
-  let k = rt.ibuf_get(a.nk, nid)
+  let k = ig(a.nk, nid)
   if k == ast.nk_call() || k == ast.nk_become() {
-    let rid = rt.ibuf_get(a.na, nid)
-    let ckind = rt.ibuf_get(a.nd, nid)
+    let rid = ig(a.na, nid)
+    let ckind = ig(a.nd, nid)
     if ckind == ast.ck_fn() && rid >= 0 && rid < a.fn_name.len {
       rt.ibuf_push(mut callees, rid)
     } else if ckind == ast.ck_extern() {
-      rt.ibuf_set(mut direct_caps, fid, rt.ibuf_get(direct_caps, fid) | ast.cap_ffi())
+      rt.ibuf_set(mut direct_caps, fid, ig(direct_caps, fid) | ast.cap_ffi())
     }
   }
   var kids = rt.ibuf_new(8)
   verify_push_children(a, nid, mut kids)
   var i: i64 = 0
   while i < kids.len {
-    collect_direct_calls(a, rt.ibuf_get(kids, i), mut callees, mut direct_caps, fid)
+    collect_direct_calls(a, ig(kids, i), mut callees, mut direct_caps, fid)
     i = i + 1
   }
   rt.ibuf_free(mut kids)
@@ -1473,13 +1446,13 @@ fn verify_transitive_caps(mut a: ast.Ast) with ffi {
   var all_edges = rt.ibuf_new(nf * 4)
   var fi: i64 = 0
   while fi < nf {
-    rt.ibuf_push(mut eff_caps, rt.ibuf_get(a.fn_caps, fi))
+    rt.ibuf_push(mut eff_caps, ig(a.fn_caps, fi))
     fi = fi + 1
   }
   var i: i64 = 0
   while i < nf {
     let estart = all_edges.len
-    if rt.ibuf_get(a.fn_tparam_len, i) == 0 { collect_direct_calls(a, rt.ibuf_get(a.fn_body, i), mut all_edges, mut eff_caps, i) }
+    if ig(a.fn_tparam_len, i) == 0 { collect_direct_calls(a, ig(a.fn_body, i), mut all_edges, mut eff_caps, i) }
     rt.ibuf_push(mut edge_starts, estart)
     rt.ibuf_push(mut edge_lens, all_edges.len - estart)
     i = i + 1
@@ -1491,18 +1464,18 @@ fn verify_transitive_caps(mut a: ast.Ast) with ffi {
     iter = iter + 1
     var f: i64 = 0
     while f < nf {
-      if rt.ibuf_get(a.fn_tparam_len, f) > 0 {
+      if ig(a.fn_tparam_len, f) > 0 {
         f = f + 1
         continue
       }
-      let es = rt.ibuf_get(edge_starts, f)
-      let el = rt.ibuf_get(edge_lens, f)
-      var cur = rt.ibuf_get(eff_caps, f)
+      let es = ig(edge_starts, f)
+      let el = ig(edge_lens, f)
+      var cur = ig(eff_caps, f)
       var ei: i64 = 0
       while ei < el {
-        let callee = rt.ibuf_get(all_edges, es + ei)
-        var cc = rt.ibuf_get(eff_caps, callee)
-        if rt.ibuf_get(a.fn_trusted_rt, callee) != 0 { cc = cc & (~ast.cap_ffi()) }
+        let callee = ig(all_edges, es + ei)
+        var cc = ig(eff_caps, callee)
+        if ig(a.fn_trusted_rt, callee) != 0 { cc = cc & (~ast.cap_ffi()) }
         let next = cur | cc
         if next != cur {
           cur = next
@@ -1516,21 +1489,19 @@ fn verify_transitive_caps(mut a: ast.Ast) with ffi {
   }
   var cf: i64 = 0
   while cf < nf {
-    if rt.ibuf_get(a.fn_tparam_len, cf) == 0 && rt.ibuf_get(a.fn_trusted_rt, cf) == 0 {
-      let decl = rt.ibuf_get(a.fn_caps, cf)
-      let req = rt.ibuf_get(eff_caps, cf)
+    if ig(a.fn_tparam_len, cf) == 0 && ig(a.fn_trusted_rt, cf) == 0 {
+      let decl = ig(a.fn_caps, cf)
+      let req = ig(eff_caps, cf)
       let missing = req & (~decl)
       if missing != 0 {
-        let line = rt.ibuf_get(a.nline, rt.ibuf_get(a.fn_body, cf))
+        let line = ig(a.nline, ig(a.fn_body, cf))
         ast.ast_err(mut a, line, "E0402".as_ptr(), "function calls capability-bearing function without declaring required `with <cap>`".as_ptr())
       }
     }
     cf = cf + 1
   }
-  rt.ibuf_free(mut eff_caps)
-  rt.ibuf_free(mut edge_starts)
-  rt.ibuf_free(mut edge_lens)
-  rt.ibuf_free(mut all_edges)
+  rt.ibuf_free(mut eff_caps); rt.ibuf_free(mut edge_starts)
+  rt.ibuf_free(mut edge_lens); rt.ibuf_free(mut all_edges)
 }
 fn sid_starts_with_zl_rt(a: ast.Ast, sid: i64) -> bool with ffi {
   let n = tok.str_len(a.pool, sid)
@@ -1544,22 +1515,22 @@ fn sid_starts_with_zl_rt(a: ast.Ast, sid: i64) -> bool with ffi {
 }
 fn mark_fn_reach(mut a: ast.Ast, fi: i64, mut work: RtI64Buf) with ffi {
   if fi < 0 || fi >= a.fn_name.len { return }
-  if rt.ibuf_get(a.fn_tparam_len, fi) > 0 { return }
-  if rt.ibuf_get(a.fn_reach, fi) != 0 { return }
+  if ig(a.fn_tparam_len, fi) > 0 { return }
+  if ig(a.fn_reach, fi) != 0 { return }
   rt.ibuf_set(mut a.fn_reach, fi, 1)
   rt.ibuf_push(mut work, fi)
 }
 fn collect_reach_in_node(mut a: ast.Ast, nid: i64, mut work: RtI64Buf, mut seen_cn: RtI64Buf) with ffi {
   if nid < 0 || nid >= a.nk.len { return }
-  let k = rt.ibuf_get(a.nk, nid)
-  let fa = rt.ibuf_get(a.na, nid)
-  let fb = rt.ibuf_get(a.nb, nid)
-  let fc = rt.ibuf_get(a.nc, nid)
-  let fd = rt.ibuf_get(a.nd, nid)
+  let k = ig(a.nk, nid)
+  let fa = ig(a.na, nid)
+  let fb = ig(a.nb, nid)
+  let fc = ig(a.nc, nid)
+  let fd = ig(a.nd, nid)
   if k == ast.nk_var() && fb == 2 && fc >= 0 && fc < a.cn_expr.len && fc < seen_cn.len {
-    if rt.ibuf_get(seen_cn, fc) == 0 {
+    if ig(seen_cn, fc) == 0 {
       rt.ibuf_set(mut seen_cn, fc, 1)
-      collect_reach_in_node(mut a, rt.ibuf_get(a.cn_expr, fc), mut work, mut seen_cn)
+      collect_reach_in_node(mut a, ig(a.cn_expr, fc), mut work, mut seen_cn)
     }
     return
   }
@@ -1568,7 +1539,7 @@ fn collect_reach_in_node(mut a: ast.Ast, nid: i64, mut work: RtI64Buf, mut seen_
   verify_push_children(a, nid, mut kids)
   var i: i64 = 0
   while i < kids.len {
-    collect_reach_in_node(mut a, rt.ibuf_get(kids, i), mut work, mut seen_cn)
+    collect_reach_in_node(mut a, ig(kids, i), mut work, mut seen_cn)
     i = i + 1
   }
   rt.ibuf_free(mut kids)
@@ -1591,11 +1562,11 @@ fn compute_reachable_fns(mut a: ast.Ast) with ffi {
   var work = rt.ibuf_new(nf + 8)
   var s: i64 = 0
   while s < nf {
-    if rt.ibuf_get(a.fn_tparam_len, s) == 0 {
-      let fmod = rt.ibuf_get(a.fn_mod, s)
-      let nsid = rt.ibuf_get(a.fn_name, s)
+    if ig(a.fn_tparam_len, s) == 0 {
+      let fmod = ig(a.fn_mod, s)
+      let nsid = ig(a.fn_name, s)
       let is_root_mod0 = if a.is_lib != 0 {
-        fmod == 0 && rt.ibuf_get(a.fn_pub, s) != 0
+        fmod == 0 && ig(a.fn_pub, s) != 0
       } else { fmod == 0 || tok.str_eq_cstr(a.pool, nsid, "main".as_ptr()) }
       if is_root_mod0
         || tok.str_eq_cstr(a.pool, nsid, "str_len".as_ptr())
@@ -1612,62 +1583,61 @@ fn compute_reachable_fns(mut a: ast.Ast) with ffi {
   }
   var head: i64 = 0
   while head < work.len {
-    let fi = rt.ibuf_get(work, head)
+    let fi = ig(work, head)
     head = head + 1
-    collect_reach_in_node(mut a, rt.ibuf_get(a.fn_body, fi), mut work, mut seen_cn)
-    let rs = rt.ibuf_get(a.fn_req_start, fi)
-    let rl = rt.ibuf_get(a.fn_req_len, fi)
+    collect_reach_in_node(mut a, ig(a.fn_body, fi), mut work, mut seen_cn)
+    let rs = ig(a.fn_req_start, fi)
+    let rl = ig(a.fn_req_len, fi)
     var ri: i64 = 0
     while ri < rl {
-      collect_reach_in_node(mut a, rt.ibuf_get(a.req_exprs, rs + ri), mut work, mut seen_cn)
+      collect_reach_in_node(mut a, ig(a.req_exprs, rs + ri), mut work, mut seen_cn)
       ri = ri + 1
     }
-    let es = rt.ibuf_get(a.fn_ens_start, fi)
-    let el = rt.ibuf_get(a.fn_ens_len, fi)
+    let es = ig(a.fn_ens_start, fi)
+    let el = ig(a.fn_ens_len, fi)
     var ei: i64 = 0
     while ei < el {
-      collect_reach_in_node(mut a, rt.ibuf_get(a.ens_exprs, es + ei), mut work, mut seen_cn)
+      collect_reach_in_node(mut a, ig(a.ens_exprs, es + ei), mut work, mut seen_cn)
       ei = ei + 1
     }
   }
-  rt.ibuf_free(mut work)
-  rt.ibuf_free(mut seen_cn)
+  rt.ibuf_free(mut work); rt.ibuf_free(mut seen_cn)
 }
 fn node_needs_octagon(a: ast.Ast, nid: i64) -> bool with ffi {
   if nid < 0 || nid >= a.nk.len { return false }
-  let k = rt.ibuf_get(a.nk, nid)
+  let k = ig(a.nk, nid)
   if k == ast.nk_for() || k == ast.nk_par_for() || k == ast.nk_gpu_for() || k == ast.nk_index() { return true }
-  let fa = rt.ibuf_get(a.na, nid)
-  let fd = rt.ibuf_get(a.nd, nid)
+  let fa = ig(a.na, nid)
+  let fd = ig(a.nd, nid)
   if k == ast.nk_binary() && (fa == ast.bop_div() || fa == ast.bop_mod() || fa == ast.bop_shr() || fa == ast.bop_mul()) { return true }
-  if k == ast.nk_call() && fd == ast.ck_fn() && fa >= 0 && fa < a.fn_req_len.len && rt.ibuf_get(a.fn_req_len, fa) > 0 { return true }
+  if k == ast.nk_call() && fd == ast.ck_fn() && fa >= 0 && fa < a.fn_req_len.len && ig(a.fn_req_len, fa) > 0 { return true }
   var kids = rt.ibuf_new(8)
   verify_push_children(a, nid, mut kids)
   var need = false
   var i: i64 = 0
   while i < kids.len && !need {
-    need = node_needs_octagon(a, rt.ibuf_get(kids, i))
+    need = node_needs_octagon(a, ig(kids, i))
     i = i + 1
   }
   rt.ibuf_free(mut kids)
   need
 }
 fn fn_needs_octagon(a: ast.Ast, fi: i64) -> bool with ffi {
-  if rt.ibuf_get(a.fn_req_len, fi) > 0 || rt.ibuf_get(a.fn_ens_len, fi) > 0 { return true }
-  node_needs_octagon(a, rt.ibuf_get(a.fn_body, fi))
+  if ig(a.fn_req_len, fi) > 0 || ig(a.fn_ens_len, fi) > 0 { return true }
+  node_needs_octagon(a, ig(a.fn_body, fi))
 }
 fn node_has_req_call(a: ast.Ast, nid: i64) -> bool with ffi {
   if nid < 0 || nid >= a.nk.len { return false }
-  let k = rt.ibuf_get(a.nk, nid)
-  let fa = rt.ibuf_get(a.na, nid)
-  let fd = rt.ibuf_get(a.nd, nid)
-  if k == ast.nk_call() && fd == ast.ck_fn() && fa >= 0 && fa < a.fn_req_len.len && rt.ibuf_get(a.fn_req_len, fa) > 0 { return true }
+  let k = ig(a.nk, nid)
+  let fa = ig(a.na, nid)
+  let fd = ig(a.nd, nid)
+  if k == ast.nk_call() && fd == ast.ck_fn() && fa >= 0 && fa < a.fn_req_len.len && ig(a.fn_req_len, fa) > 0 { return true }
   var kids = rt.ibuf_new(8)
   verify_push_children(a, nid, mut kids)
   var found = false
   var i: i64 = 0
   while i < kids.len && !found {
-    found = node_has_req_call(a, rt.ibuf_get(kids, i))
+    found = node_has_req_call(a, ig(kids, i))
     i = i + 1
   }
   rt.ibuf_free(mut kids)
@@ -1678,33 +1648,33 @@ fn verify_module_mode(mut a: ast.Ast, contracts_only: bool) with ffi {
   compute_reachable_fns(mut a)
   var fi: i64 = 0
   while fi < a.fn_name.len {
-    let has_c = rt.ibuf_get(a.fn_req_len, fi) > 0 || rt.ibuf_get(a.fn_ens_len, fi) > 0
-    if rt.ibuf_get(a.fn_tparam_len, fi) > 0
-      || rt.ibuf_get(a.fn_reach, fi) == 0
-      || (rt.ibuf_get(a.fn_trusted_rt, fi) != 0 && !has_c) {
+    let has_c = ig(a.fn_req_len, fi) > 0 || ig(a.fn_ens_len, fi) > 0
+    if ig(a.fn_tparam_len, fi) > 0
+      || ig(a.fn_reach, fi) == 0
+      || (ig(a.fn_trusted_rt, fi) != 0 && !has_c) {
       fi = fi + 1
       continue
     }
-    let body = rt.ibuf_get(a.fn_body, fi)
+    let body = ig(a.fn_body, fi)
     let run_oct = if contracts_only { has_c || node_has_req_call(a, body) } else { fn_needs_octagon(a, fi) }
     if !run_oct {
       fi = fi + 1
       continue
     }
-    a.cur_diag_mod = rt.ibuf_get(a.fn_mod, fi)
+    a.cur_diag_mod = ig(a.fn_mod, fi)
     var o = oct_new()
-    let req_start = rt.ibuf_get(a.fn_req_start, fi)
-    let req_len = rt.ibuf_get(a.fn_req_len, fi)
+    let req_start = ig(a.fn_req_start, fi)
+    let req_len = ig(a.fn_req_len, fi)
     var ri: i64 = 0
     while ri < req_len {
-      oct_assume_cond(mut o, a, rt.ibuf_get(a.req_exprs, req_start + ri), false)
+      oct_assume_cond(mut o, a, ig(a.req_exprs, req_start + ri), false)
       ri = ri + 1
     }
     verify_node(mut a, mut o, fi, body)
-    if rt.ibuf_get(a.nk, body) == ast.nk_block() {
-      let tail = rt.ibuf_get(a.nc, body)
+    if ig(a.nk, body) == ast.nk_block() {
+      let tail = ig(a.nc, body)
       if tail >= 0 && o.is_bot == 0 {
-        let tline = rt.ibuf_get(a.nline, tail)
+        let tline = ig(a.nline, tail)
         check_ensures_for_expr(mut a, o, fi, tail, tline)
       }
     }
@@ -1712,36 +1682,35 @@ fn verify_module_mode(mut a: ast.Ast, contracts_only: bool) with ffi {
     fi = fi + 1
   }
 }
-fn verify_module(mut a: ast.Ast) with ffi { verify_module_mode(mut a, false) }
 fn verify_lsp_mod0(mut a: ast.Ast, fn_start: i64) with ffi {
   let nf = a.fn_name.len
   if fn_start >= nf { return }
   var eff = rt.ibuf_new(nf + 1)
   var fi: i64 = 0
   while fi < nf {
-    var c = rt.ibuf_get(a.fn_caps, fi)
-    if fi < fn_start && rt.ibuf_get(a.fn_trusted_rt, fi) != 0 { c = c & (~ast.cap_ffi()) }
+    var c = ig(a.fn_caps, fi)
+    if fi < fn_start && ig(a.fn_trusted_rt, fi) != 0 { c = c & (~ast.cap_ffi()) }
     rt.ibuf_push(mut eff, c); fi = fi + 1
   }
   var edges = rt.ibuf_new(64)
   var i = fn_start
   while i < nf {
-    if rt.ibuf_get(a.fn_tparam_len, i) == 0 && rt.ibuf_get(a.fn_trusted_rt, i) == 0 {
+    if ig(a.fn_tparam_len, i) == 0 && ig(a.fn_trusted_rt, i) == 0 {
       edges.len = 0
-      collect_direct_calls(a, rt.ibuf_get(a.fn_body, i), mut edges, mut eff, i)
-      var req = rt.ibuf_get(eff, i)
+      collect_direct_calls(a, ig(a.fn_body, i), mut edges, mut eff, i)
+      var req = ig(eff, i)
       var ei: i64 = 0
       while ei < edges.len {
-        let cal = rt.ibuf_get(edges, ei)
+        let cal = ig(edges, ei)
         if cal >= 0 && cal < nf {
-          var cc = rt.ibuf_get(eff, cal)
-          if rt.ibuf_get(a.fn_trusted_rt, cal) != 0 { cc = cc & (~ast.cap_ffi()) }
+          var cc = ig(eff, cal)
+          if ig(a.fn_trusted_rt, cal) != 0 { cc = cc & (~ast.cap_ffi()) }
           req = req | cc
         }
         ei = ei + 1
       }
-      if (req & (~rt.ibuf_get(a.fn_caps, i))) != 0 {
-        ast.ast_err(mut a, rt.ibuf_get(a.nline, rt.ibuf_get(a.fn_body, i)), "E0402".as_ptr(), "function calls capability-bearing function without declaring required `with <cap>`".as_ptr())
+      if (req & (~ig(a.fn_caps, i))) != 0 {
+        ast.ast_err(mut a, ig(a.nline, ig(a.fn_body, i)), "E0402".as_ptr(), "function calls capability-bearing function without declaring required `with <cap>`".as_ptr())
       }
     }
     i = i + 1
@@ -1749,17 +1718,17 @@ fn verify_lsp_mod0(mut a: ast.Ast, fn_start: i64) with ffi {
   rt.ibuf_free(mut edges); rt.ibuf_free(mut eff)
   var vi = fn_start
   while vi < nf {
-    if rt.ibuf_get(a.fn_tparam_len, vi) == 0 && rt.ibuf_get(a.fn_mod, vi) == 0 && fn_needs_octagon(a, vi) {
+    if ig(a.fn_tparam_len, vi) == 0 && ig(a.fn_mod, vi) == 0 && fn_needs_octagon(a, vi) {
       a.cur_diag_mod = 0
       var o = oct_new()
-      let rs = rt.ibuf_get(a.fn_req_start, vi); let rl = rt.ibuf_get(a.fn_req_len, vi)
+      let rs = ig(a.fn_req_start, vi); let rl = ig(a.fn_req_len, vi)
       var ri: i64 = 0
-      while ri < rl { oct_assume_cond(mut o, a, rt.ibuf_get(a.req_exprs, rs + ri), false); ri = ri + 1 }
-      let body = rt.ibuf_get(a.fn_body, vi)
+      while ri < rl { oct_assume_cond(mut o, a, ig(a.req_exprs, rs + ri), false); ri = ri + 1 }
+      let body = ig(a.fn_body, vi)
       verify_node(mut a, mut o, vi, body)
-      if rt.ibuf_get(a.nk, body) == ast.nk_block() {
-        let tail = rt.ibuf_get(a.nc, body)
-        if tail >= 0 && o.is_bot == 0 { check_ensures_for_expr(mut a, o, vi, tail, rt.ibuf_get(a.nline, tail)) }
+      if ig(a.nk, body) == ast.nk_block() {
+        let tail = ig(a.nc, body)
+        if tail >= 0 && o.is_bot == 0 { check_ensures_for_expr(mut a, o, vi, tail, ig(a.nline, tail)) }
       }
       oct_free(mut o)
     }

@@ -19,6 +19,14 @@ fn __zl_http_state_ptr() -> MutPtr<i64> {
   MutPtr<i64>::cast(tbl)
 }
 @trusted_rt
+fn __zl_http_slot_fd(conn_id: i64) -> i32 {
+  let slot = conn_id - 1
+  if slot < 0 || slot >= 64 { return -1 as i32 }
+  let fd_tag = __zl_http_state_ptr().read(slot * 4)
+  if fd_tag <= 0 { return -1 as i32 }
+  (fd_tag - 1) as i32
+}
+@trusted_rt
 fn __zl_http_make_str(src: Ptr<u8>, n: i64) -> str {
   let dst = __zl_str_alloc_with_len(n)
   if n > 0 { let _ = __zl_c_memcpy(dst, src, n as u64) }
@@ -212,36 +220,28 @@ fn http_req_body(conn_id: i64) -> str with net.Listen {
 }
 @trusted_rt
 fn http_respond(conn_id: i64, status: i64, content_type: str, body: str) -> i64 with net.Listen {
-  let slot = conn_id - 1
-  if slot < 0 || slot >= 64 { return -1 }
-  let tbl = __zl_http_state_ptr()
-  let fd_tag = tbl.read(slot * 4)
-  if fd_tag <= 0 { return -1 }
-  let fd = (fd_tag - 1) as i32
+  let fd = __zl_http_slot_fd(conn_id)
+  if fd < (0 as i32) { return -1 }
   let blen = str_len(body.as_ptr())
   let reason = if status == 200 { "OK" } else if status == 404 { "Not Found" } else if status == 400 { "Bad Request" } else { "Status" }
   let hdr = "HTTP/1.1 " + __zl_str_from_i64(status) + " " + reason + "\r\nContent-Type: " + content_type + "\r\nContent-Length: " + __zl_str_from_i64(blen) + "\r\nConnection: close\r\n\r\n"
   let _ = __zl_http_write_all(fd, hdr.as_ptr(), str_len(hdr.as_ptr()))
   if blen > 0 { let _ = __zl_http_write_all(fd, body.as_ptr(), blen) }
   let _ = __zl_c_close(fd)
-  tbl.write(slot * 4, 0)
+  __zl_http_state_ptr().write((conn_id - 1) * 4, 0)
   0
 }
 @trusted_rt
 fn http_respond_bytes(conn_id: i64, status: i64, content_type: str, body: Slice<u8>) -> i64 with net.Listen {
-  let slot = conn_id - 1
-  if slot < 0 || slot >= 64 { return -1 }
-  let tbl = __zl_http_state_ptr()
-  let fd_tag = tbl.read(slot * 4)
-  if fd_tag <= 0 { return -1 }
-  let fd = (fd_tag - 1) as i32
+  let fd = __zl_http_slot_fd(conn_id)
+  if fd < (0 as i32) { return -1 }
   let blen = body.len()
   let reason = if status == 200 { "OK" } else if status == 404 { "Not Found" } else if status == 400 { "Bad Request" } else { "Status" }
   let hdr = "HTTP/1.1 " + __zl_str_from_i64(status) + " " + reason + "\r\nContent-Type: " + content_type + "\r\nContent-Length: " + __zl_str_from_i64(blen) + "\r\nConnection: close\r\n\r\n"
   let _ = __zl_http_write_all(fd, hdr.as_ptr(), str_len(hdr.as_ptr()))
   if blen > 0 { let _ = __zl_http_write_all(fd, body.as_ptr(), blen) }
   let _ = __zl_c_close(fd)
-  tbl.write(slot * 4, 0)
+  __zl_http_state_ptr().write((conn_id - 1) * 4, 0)
   0
 }
 @trusted_rt
@@ -251,38 +251,26 @@ fn __zl_str_from_i64(v: i64) -> str {
 }
 @trusted_rt
 fn http_sse_begin(conn_id: i64) -> i64 with net.Listen {
-  let slot = conn_id - 1
-  if slot < 0 || slot >= 64 { return -1 }
-  let tbl = __zl_http_state_ptr()
-  let fd_tag = tbl.read(slot * 4)
-  if fd_tag <= 0 { return -1 }
-  let fd = (fd_tag - 1) as i32
+  let fd = __zl_http_slot_fd(conn_id)
+  if fd < (0 as i32) { return -1 }
   let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
   __zl_http_write_all(fd, hdr.as_ptr(), str_len(hdr.as_ptr()))
 }
 @trusted_rt
 fn http_sse_send(conn_id: i64, data: str) -> i64 with net.Listen {
-  let slot = conn_id - 1
-  if slot < 0 || slot >= 64 { return -1 }
-  let tbl = __zl_http_state_ptr()
-  let fd_tag = tbl.read(slot * 4)
-  if fd_tag <= 0 { return -1 }
-  let fd = (fd_tag - 1) as i32
+  let fd = __zl_http_slot_fd(conn_id)
+  if fd < (0 as i32) { return -1 }
   let msg = "data: " + data + "\n\n"
   __zl_http_write_all(fd, msg.as_ptr(), str_len(msg.as_ptr()))
 }
 @trusted_rt
 fn http_sse_end(conn_id: i64) -> i64 with net.Listen {
-  let slot = conn_id - 1
-  if slot < 0 || slot >= 64 { return -1 }
-  let tbl = __zl_http_state_ptr()
-  let fd_tag = tbl.read(slot * 4)
-  if fd_tag <= 0 { return -1 }
-  let fd = (fd_tag - 1) as i32
+  let fd = __zl_http_slot_fd(conn_id)
+  if fd < (0 as i32) { return -1 }
   let done = "data: [DONE]\n\n"
   let _ = __zl_http_write_all(fd, done.as_ptr(), str_len(done.as_ptr()))
   let _ = __zl_c_close(fd)
-  tbl.write(slot * 4, 0)
+  __zl_http_state_ptr().write((conn_id - 1) * 4, 0)
   0
 }
 @trusted_rt

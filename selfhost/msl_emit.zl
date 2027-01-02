@@ -263,51 +263,6 @@ fn msl_emit_stmt(mut dst: RtByteBuf, a: ast.Ast, id: i64, depth: i64, mut sh_nam
     return
   }
 }
-fn emit_msl_gpu_for_1d(
-  mut dst: RtByteBuf,
-  a: ast.Ast,
-  kernel_name: Ptr<u8>,
-  body_node: i64,
-  idx_name: Ptr<u8>,
-  n_name: Ptr<u8>,
-  buf_tys: RtI64Buf,
-  buf_names: RtI64Buf,
-) with ffi {
-  var sh_names = rt.ibuf_new(8)
-  var sh_dim1s = rt.ibuf_new(8)
-  rt.buf_push_str(mut dst, "#include <metal_stdlib>\nusing namespace metal;\n\n")
-  rt.buf_push_str(mut dst, "kernel void ")
-  rt.buf_push_cstr(mut dst, kernel_name)
-  rt.buf_push_str(mut dst, "(\n")
-  var i: i64 = 0
-  while i < buf_tys.len {
-    rt.buf_push_str(mut dst, "    device ")
-    msl_emit_ty(mut dst, a, rt.ibuf_get(buf_tys, i))
-    rt.buf_push_str(mut dst, "* ")
-    tok.buf_push_sid(mut dst, a.pool, rt.ibuf_get(buf_names, i))
-    rt.buf_push_str(mut dst, " [[buffer(")
-    rt.buf_push_i64_dec(mut dst, i)
-    rt.buf_push_str(mut dst, ")]],\n")
-    i = i + 1
-  }
-  rt.buf_push_str(mut dst, "    constant ulong& ")
-  rt.buf_push_cstr(mut dst, n_name)
-  rt.buf_push_str(mut dst, " [[buffer(")
-  rt.buf_push_i64_dec(mut dst, buf_tys.len)
-  rt.buf_push_str(mut dst, ")]],\n")
-  rt.buf_push_str(mut dst, "    uint ")
-  rt.buf_push_cstr(mut dst, idx_name)
-  rt.buf_push_str(mut dst, " [[thread_position_in_grid]]\n) {\n")
-  rt.buf_push_str(mut dst, "    if ((ulong)")
-  rt.buf_push_cstr(mut dst, idx_name)
-  rt.buf_push_str(mut dst, " >= ")
-  rt.buf_push_cstr(mut dst, n_name)
-  rt.buf_push_str(mut dst, ") return;\n")
-  msl_emit_stmt(mut dst, a, body_node, 1, mut sh_names, mut sh_dim1s)
-  rt.buf_push_str(mut dst, "}\n")
-  rt.ibuf_free(mut sh_names)
-  rt.ibuf_free(mut sh_dim1s)
-}
 fn emit_msl_gpu_for_2d(
   mut dst: RtByteBuf,
   a: ast.Ast,

@@ -191,14 +191,6 @@ fn __rx_parse_atom(
   __rx_emit(mut op, mut a1, mut a2, 1, c, 0)
 }
 @trusted_rt
-fn __rx_patch_ends(mut op: Vec<i64>, mut a1: Vec<i64>, mut a2: Vec<i64>, start: i64, end: i64, target: i64) {
-  var i = start
-  while i < end {
-    if (op[i] == 4 || op[i] == 5) && a1[i] == -1 { a1[i] = target }
-    if op[i] == 4 && a2[i] == -1 { a2[i] = target }
-    i = i + 1
-  }
-}
 @trusted_rt
 fn __rx_parse_repeat(
   pat: Ptr<u8>, plen: i64, pos_p: MutPtr<i64>,

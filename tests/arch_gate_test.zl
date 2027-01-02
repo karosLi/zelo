@@ -1,5 +1,8 @@
 use std.time as time
 use std.tensor as tensor
+use std.json as json
+use std.str as str
+use std.collections as col
 use std.gguf
 use std.http
 fn test_std_time_and_tensor_views() -> i64 {
@@ -17,5 +20,45 @@ fn test_gguf_http_independent_state() -> i64 {
   let hp = __zl_http_state_ptr()
   if gp.addr() == 0 || hp.addr() == 0 { return 1 }
   if gp.addr() == hp.addr() { return 2 }
+  0
+}
+fn test_perf_scaling_ratchets() -> i64 {
+  var buf = Vec<u8>::with_capacity(24000)
+  buf.push(91 as u8)
+  for i in 0..4000 {
+    if i > 0 { buf.push(44 as u8) }
+    str.push_u64_dec(mut buf, (i * 2) as u64)
+  }
+  buf.push(93 as u8)
+  let t0 = time.now_ns()
+  var cur = json.cursor(buf.as_slice())
+  if !cur.consume(91) { return 1 }
+  var sum: i64 = 0
+  for i in 0..4000 {
+    if i > 0 && !cur.consume(44) { return 2 }
+    sum = sum + cur.read_i64(-1)
+  }
+  if !cur.consume(93) || sum != 15996000 { return 3 }
+  if (time.now_ns() - t0) > 500_000_000 { return 4 }
+  let t1 = time.now_ns()
+  var bq = col.bucket_queue_new(64, 4096)
+  for i in 0..20000 { bq.push((i >> 5) + (i & 31), i as u32) }
+  var prev: i64 = -1
+  var popped: i64 = 0
+  while !bq.is_empty() {
+    let _ = bq.pop_val()
+    let d = bq.last_dist()
+    if d < prev { return 5 }
+    prev = d; popped = popped + 1
+  }
+  if popped != 20000 || (time.now_ns() - t1) > 500_000_000 { return 6 }
+  0
+}
+@link_name("system")
+extern "C" fn ag_sys(cmd: Ptr<u8>) -> i32
+@trusted_rt
+fn test_portable_seed_and_binary_size_ratchets() -> i64 {
+  let cmd = "python3 -c \"import gzip; ls=[l for l in gzip.open('bootstrap/zeloc_stage2.ll.gz','rt',errors='replace') if not l.lstrip().startswith(('@.str','@.cstr'))]; assert not any(('macosx' in l and 'target triple' in l) or '@dispatch_apply_f' in l for l in ls)\" && ./build/zeloc build --release --no-cache examples/tail_lcg.zl -o /tmp/zl_ag_tail && test $(wc -c < /tmp/zl_ag_tail) -le 98304 && rm -f /tmp/zl_ag_tail && D=/tmp/zl_ag_nat; C=/tmp/zl_ag_nat_c; rm -rf $D $C && mkdir -p $D $C && printf 'use std.bits as b\\nfn main() -> i64 { b.ctz(16) }\\n' > $D/m.zl && ZELO_CACHE_DIR=$C ./build/zeloc build --dev --no-c-runtime --target linux-arm64 $D/m.zl -o $D/app && python3 -c \"import pathlib; sm=list(pathlib.Path('$C').glob('smap_*.txt'))[0].read_text().splitlines()[1:]; bp=[l.split(chr(9))[5] for l in sm if 'std/bits.zl' in l][0]; d=pathlib.Path(bp).read_bytes(); assert b'.note.GNU-stack' not in d and len(d)<=2048\"; R=$?; rm -rf $D $C; exit $R".as_ptr()
+  if ag_sys(cmd) != (0 as i32) { return 1 }
   0
 }

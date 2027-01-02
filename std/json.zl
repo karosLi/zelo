@@ -1401,9 +1401,6 @@ fn __rt_json_ndjson_range_filter_sum_i64(data: Slice<u8>, start_hint: i64, end_h
   sum
 }
 @trusted_rt
-fn __rt_json_par_ndjson_filter_sum_i64(data: Slice<u8>, filter_key: str, filter_val: str, sum_key: str) -> i64 {
-  __rt_json_ndjson_range_filter_sum_i64(data, 0, data.len(), filter_key, filter_val, sum_key)
-}
 fn std_json__raw_skip_ws(raw: Slice<u8>, start: i64, end: i64) -> i64 { __zl_j_ws_ptr(raw.as_ptr(), start, end) }
 fn std_json__raw_skip_str(raw: Slice<u8>, start: i64, end: i64) -> i64 {
   var p = start + 1
@@ -1592,10 +1589,12 @@ struct JsonVal {
   inline_entry: i64,
 }
 impl JsonVal {
+  fn invalid(self) -> JsonVal { JsonVal { tape: self.tape, raw: self.raw, idx: -1, inline_entry: 0 } }
+  fn entry(self) -> i64 { if self.idx == -2 { self.inline_entry } else { self.tape[self.idx] } }
   fn is_valid(self) -> bool { self.idx == -2 || (self.idx >= 0 && self.idx < self.tape.len()) }
   fn raw_tag(self) -> i64 {
     if !self.is_valid() { return 0 }
-    let entry = if self.idx == -2 { self.inline_entry } else { self.tape[self.idx] }
+    let entry = self.entry()
     (entry >> 56) & 255
   }
   fn kind(self) -> i64 {
@@ -1615,7 +1614,7 @@ impl JsonVal {
   fn is_num(self) -> bool { self.kind() == 7 }
   fn len(self) -> i64 {
     if !self.is_valid() { return 0 }
-    let entry = if self.idx == -2 { self.inline_entry } else { self.tape[self.idx] }
+    let entry = self.entry()
     let t = (entry >> 56) & 255
     if t == 1 || t == 2 || t == 8 { return entry & 0x0fffffff }
     if t == 9 {
@@ -1631,30 +1630,24 @@ impl JsonVal {
     0
   }
   fn at(self, target: i64) -> JsonVal {
-    if !self.is_valid() || target < 0 {
-      return JsonVal { tape: self.tape, raw: self.raw, idx: -1, inline_entry: 0 }
-    }
-    let entry = if self.idx == -2 { self.inline_entry } else { self.tape[self.idx] }
+    if !self.is_valid() || target < 0 { return self.invalid() }
+    let entry = self.entry()
     let t = (entry >> 56) & 255
     if t == 8 {
       let n = entry & 0x0fffffff
-      if target >= n {
-        return JsonVal { tape: self.tape, raw: self.raw, idx: -1, inline_entry: 0 }
-      }
+      if target >= n { return self.invalid() }
       return JsonVal { tape: self.tape, raw: self.raw, idx: self.idx + 1 + target, inline_entry: 0 }
     }
     if t == 9 {
       let off = entry & 0xffffffff
       let slen = (entry >> 32) & 0x00ffffff
       let child = std_json__raw_arr_at(self.raw, off, slen, target)
-      if child == -1 {
-        return JsonVal { tape: self.tape, raw: self.raw, idx: -1, inline_entry: 0 }
-      }
+      if child == -1 { return self.invalid() }
       return JsonVal { tape: self.tape, raw: self.raw, idx: -2, inline_entry: child }
     }
     let end_idx = (entry >> 28) & 0x0fffffff
     let cnt = entry & 0x0fffffff
-    if t != 1 || target >= cnt { return JsonVal { tape: self.tape, raw: self.raw, idx: -1, inline_entry: 0 } }
+    if t != 1 || target >= cnt { return self.invalid() }
     if end_idx == self.idx + 1 + cnt { return JsonVal { tape: self.tape, raw: self.raw, idx: self.idx + 1 + target, inline_entry: 0 } }
     if cnt >= 32 && end_idx > self.idx + 1 + cnt && end_idx <= self.tape.len() && ((self.tape[end_idx - 1] >> 32) & 0xffffffff) == 0x4a534149 {
       let jb = self.tape[end_idx - 1] & 0xffffffff
@@ -1665,24 +1658,18 @@ impl JsonVal {
     JsonVal { tape: self.tape, raw: self.raw, idx: cur, inline_entry: 0 }
   }
   fn get(self, key: str) -> JsonVal {
-    if !self.is_valid() {
-      return JsonVal { tape: self.tape, raw: self.raw, idx: -1, inline_entry: 0 }
-    }
-    let entry = if self.idx == -2 { self.inline_entry } else { self.tape[self.idx] }
+    if !self.is_valid() { return self.invalid() }
+    let entry = self.entry()
     let t = (entry >> 56) & 255
     if t == 10 {
       let off = entry & 0xffffffff
       let slen = (entry >> 32) & 0x00ffffff
       let child = std_json__raw_obj_get(self.raw, off, slen, key)
-      if child == -1 {
-        return JsonVal { tape: self.tape, raw: self.raw, idx: -1, inline_entry: 0 }
-      }
+      if child == -1 { return self.invalid() }
       return JsonVal { tape: self.tape, raw: self.raw, idx: -2, inline_entry: child }
     }
     let n = if t == 2 { entry & 0x0fffffff } else { 0 }
-    if t != 2 || n <= 0 {
-      return JsonVal { tape: self.tape, raw: self.raw, idx: -1, inline_entry: 0 }
-    }
+    if t != 2 || n <= 0 { return self.invalid() }
     let end_idx = (entry >> 28) & 0x0fffffff
     if n >= 32 && end_idx > self.idx + 2 && end_idx <= self.tape.len() && ((self.tape[end_idx - 1] >> 32) & 0xffffffff) == 0x4a534f49 {
       let tb = self.tape[end_idx - 1] & 0xffffffff; let hc = self.tape[end_idx - 2]
@@ -1691,7 +1678,7 @@ impl JsonVal {
         var slot = h30 & mask; var pr: i64 = 0
         while pr < hc {
           let ent = self.tape[tb + slot]
-          if ent == 0 { return JsonVal { tape: self.tape, raw: self.raw, idx: -1, inline_entry: 0 } }
+          if ent == 0 { return self.invalid() }
           if ((ent >> 32) & 0xffffffff) == want {
             let vi = ent & 0xffffffff
             if vi > 0 && vi < self.tape.len() && __rt_json_tape_key_eq(self.raw, self.tape[vi - 1] & 0x00ffffffffffffff, key) {
@@ -1700,7 +1687,7 @@ impl JsonVal {
           }
           slot = (slot + 1) & mask; pr = pr + 1
         }
-        return JsonVal { tape: self.tape, raw: self.raw, idx: -1, inline_entry: 0 }
+        return self.invalid()
       }
     }
     var cur = self.idx + 1
@@ -1714,11 +1701,11 @@ impl JsonVal {
       cur = std_json__next_idx(self.tape, val_idx)
       i += 1
     }
-    JsonVal { tape: self.tape, raw: self.raw, idx: -1, inline_entry: 0 }
+    self.invalid()
   }
   fn key_at(self, target: i64) -> str {
     if !self.is_valid() || target < 0 { return "" }
-    let entry = if self.idx == -2 { self.inline_entry } else { self.tape[self.idx] }
+    let entry = self.entry()
     let t = (entry >> 56) & 255
     if t == 10 {
       let off = entry & 0xffffffff
@@ -1738,24 +1725,18 @@ impl JsonVal {
     __rt_json_tape_unescape(self.raw, key_off)
   }
   fn val_at(self, target: i64) -> JsonVal {
-    if !self.is_valid() || target < 0 {
-      return JsonVal { tape: self.tape, raw: self.raw, idx: -1, inline_entry: 0 }
-    }
-    let entry = if self.idx == -2 { self.inline_entry } else { self.tape[self.idx] }
+    if !self.is_valid() || target < 0 { return self.invalid() }
+    let entry = self.entry()
     let t = (entry >> 56) & 255
     if t == 10 {
       let off = entry & 0xffffffff
       let slen = (entry >> 32) & 0x00ffffff
       let child = std_json__raw_obj_val_at(self.raw, off, slen, target)
-      if child == -1 {
-        return JsonVal { tape: self.tape, raw: self.raw, idx: -1, inline_entry: 0 }
-      }
+      if child == -1 { return self.invalid() }
       return JsonVal { tape: self.tape, raw: self.raw, idx: -2, inline_entry: child }
     }
     let n = if t == 2 { entry & 0x0fffffff } else { 0 }
-    if t != 2 || target >= n {
-      return JsonVal { tape: self.tape, raw: self.raw, idx: -1, inline_entry: 0 }
-    }
+    if t != 2 || target >= n { return self.invalid() }
     var cur = self.idx + 1
     var i: i64 = 0
     while i < target && cur + 1 < self.tape.len() {
@@ -1763,9 +1744,7 @@ impl JsonVal {
       i += 1
     }
     let val_idx = cur + 1
-    if val_idx >= self.tape.len() {
-      return JsonVal { tape: self.tape, raw: self.raw, idx: -1, inline_entry: 0 }
-    }
+    if val_idx >= self.tape.len() { return self.invalid() }
     JsonVal { tape: self.tape, raw: self.raw, idx: val_idx, inline_entry: 0 }
   }
   fn as_bool_or(self, def: bool) -> bool {
@@ -1776,25 +1755,25 @@ impl JsonVal {
   }
   fn as_i64_or(self, def: i64) -> i64 {
     if self.kind() != 7 { return def }
-    let entry = if self.idx == -2 { self.inline_entry } else { self.tape[self.idx] }
+    let entry = self.entry()
     let off = entry & 0x00ffffffffffffff
     __rt_json_tape_i64(self.raw, off, def)
   }
   fn as_f64_or(self, def: f64) -> f64 {
     if self.kind() != 7 { return def }
-    let entry = if self.idx == -2 { self.inline_entry } else { self.tape[self.idx] }
+    let entry = self.entry()
     let off = entry & 0x00ffffffffffffff
     __rt_json_tape_f64(self.raw, off, def)
   }
   fn as_str_or(self, def: str) -> str {
     if self.kind() != 3 { return def }
-    let entry = if self.idx == -2 { self.inline_entry } else { self.tape[self.idx] }
+    let entry = self.entry()
     let off = entry & 0x00ffffffffffffff
     __rt_json_tape_unescape(self.raw, off)
   }
   fn str_len_or(self, def: i64) -> i64 {
     if self.kind() != 3 { return def }
-    let entry = if self.idx == -2 { self.inline_entry } else { self.tape[self.idx] }
+    let entry = self.entry()
     __rt_json_tape_str_len(self.raw, entry & 0x00ffffffffffffff, def)
   }
   fn get_str(self, key: str, def: str) -> str { self.get(key).as_str_or(def) }
@@ -1941,4 +1920,119 @@ fn std_json__par_ndjson_filter_sum_i64(data: Slice<u8>, filter_key: str, filter_
     if part != 0 { let _ = atomic_add_i64(sum_p, part) }
   }
   sum_box[0]
+}
+struct JsonCursor {
+  raw: Slice<u8>,
+  pos: i64,
+}
+impl JsonCursor {
+  fn skip_ws(mut self) {
+    self.pos = __zl_j_ws_ptr(self.raw.as_ptr(), self.pos, self.raw.len())
+  }
+  fn peek(mut self) -> i64 {
+    self.skip_ws()
+    if self.pos < self.raw.len() { (self.raw[self.pos] as i64) & 255 } else { -1 }
+  }
+  fn consume(mut self, ch: i64) -> bool {
+    self.skip_ws()
+    if self.pos < self.raw.len() && ((self.raw[self.pos] as i64) & 255) == ch {
+      self.pos = self.pos + 1
+      return true
+    }
+    false
+  }
+  fn match_str(mut self, target: str) -> bool {
+    self.skip_ws()
+    if self.pos >= self.raw.len() || ((self.raw[self.pos] as i64) & 255) != 34 { return false }
+    if !__rt_json_tape_key_eq(self.raw, self.pos, target) { return false }
+    let nx = __zl_j_skip_str_ptr(self.raw.as_ptr(), self.pos, self.raw.len())
+    if nx < 0 { return false }
+    self.pos = nx
+    true
+  }
+  fn skip_str(mut self) -> bool {
+    self.skip_ws()
+    if self.pos >= self.raw.len() || ((self.raw[self.pos] as i64) & 255) != 34 { return false }
+    let nx = __zl_j_skip_str_ptr(self.raw.as_ptr(), self.pos, self.raw.len())
+    if nx <= self.pos { return false }
+    self.pos = nx
+    true
+  }
+  fn read_str_len(mut self) -> i64 {
+    self.skip_ws()
+    let p0 = self.pos
+    if p0 >= self.raw.len() || ((self.raw[p0] as i64) & 255) != 34 { return -1 }
+    let nx = __zl_j_skip_str_ptr(self.raw.as_ptr(), p0, self.raw.len())
+    if nx < 0 { return -1 }
+    self.pos = nx
+    __rt_json_tape_str_len(self.raw, p0, -1)
+  }
+  fn read_i64(mut self, def: i64) -> i64 {
+    self.skip_ws()
+    let n = self.raw.len()
+    var p = self.pos
+    if p >= n { return def }
+    var neg = false
+    if ((self.raw[p] as i64) & 255) == 45 { neg = true; p = p + 1 }
+    if p >= n { return def }
+    let c0 = (self.raw[p] as i64) & 255
+    if c0 < 48 || c0 > 57 { return def }
+    if c0 == 48 && p + 1 < n {
+      let c1 = (self.raw[p + 1] as i64) & 255
+      if c1 >= 48 && c1 <= 57 { return def }
+    }
+    var acc: i64 = 0
+    while p < n {
+      let c = (self.raw[p] as i64) & 255
+      if c < 48 || c > 57 { break }
+      let d = c - 48
+      if neg {
+        if acc < -922337203685477580 || (acc == -922337203685477580 && d > 8) { return def }
+        acc = acc * 10 - d
+      } else {
+        if acc > 922337203685477580 || (acc == 922337203685477580 && d > 7) { return def }
+        acc = acc * 10 + d
+      }
+      p = p + 1
+    }
+    if p < n && !__zl_j_is_delim((self.raw[p] as i64) & 255) { return def }
+    self.pos = p
+    acc
+  }
+  fn read_bool(mut self, def: bool) -> bool {
+    self.skip_ws()
+    let n = self.raw.len()
+    let p = self.pos
+    if p + 4 <= n
+      && ((self.raw[p] as i64) & 255) == 116
+      && ((self.raw[p + 1] as i64) & 255) == 114
+      && ((self.raw[p + 2] as i64) & 255) == 117
+      && ((self.raw[p + 3] as i64) & 255) == 101
+      && (p + 4 == n || __zl_j_is_delim((self.raw[p + 4] as i64) & 255)) {
+      self.pos = p + 4
+      return true
+    }
+    if p + 5 <= n
+      && ((self.raw[p] as i64) & 255) == 102
+      && ((self.raw[p + 1] as i64) & 255) == 97
+      && ((self.raw[p + 2] as i64) & 255) == 108
+      && ((self.raw[p + 3] as i64) & 255) == 115
+      && ((self.raw[p + 4] as i64) & 255) == 101
+      && (p + 5 == n || __zl_j_is_delim((self.raw[p + 5] as i64) & 255)) {
+      self.pos = p + 5
+      return false
+    }
+    def
+  }
+  fn skip_val(mut self) -> bool {
+    self.skip_ws()
+    if self.pos >= self.raw.len() { return false }
+    let nx = __zl_j_validate_strict_ptr(self.raw.as_ptr(), self.pos, self.raw.len())
+    if nx <= self.pos { return false }
+    self.pos = nx
+    true
+  }
+}
+fn std_json__cursor(data: Slice<u8>) -> JsonCursor {
+  JsonCursor { raw: data, pos: 0 }
 }

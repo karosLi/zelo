@@ -14,6 +14,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install LLVM
         run: brew install llvm
+      - name: Verify portable bootstrap seed (no macOS triple or dispatch_apply_f)
+        run: python3 -c "import gzip; ls=[l for l in gzip.open('bootstrap/zeloc_stage2.ll.gz','rt',errors='replace') if not l.lstrip().startswith(('@.str','@.cstr'))]; assert not any(('macosx' in l and 'target triple' in l) or '@dispatch_apply_f' in l for l in ls)"
       - name: Verify three-stage self-hosting fixed point (0% Rust, 0% C, 0% ObjC)
         run: sh bootstrap/bootstrap.sh --verify
       - name: Run mechanical architecture gate
@@ -36,7 +38,7 @@ jobs:
           ./build/zeloc build --target wasm32 examples/spatial_sim_wasm.zl -o /tmp/zelo_spatial_ci.wasm
           ./build/zeloc check examples/llm/qwen_metal4.zl
           ./build/zeloc check examples/llm/openai_server.zl
-          ./build/zeloc check benches/pure_zelo_bench.zl
+          ./build/zeloc run --release benches/pure_zelo_bench.zl
           ./build/zeloc check benches/game_compute_bench.zl
           sh -n bootstrap/bootstrap.sh
 
@@ -48,7 +50,10 @@ jobs:
       - name: Install Clang & LLVM
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang llvm-dev libllvm18
+          sudo apt-get install -y clang llvm-dev libllvm18 qemu-user
+          qemu-aarch64 --version
+      - name: Verify portable bootstrap seed (no macOS triple or dispatch_apply_f)
+        run: python3 -c "import gzip; ls=[l for l in gzip.open('bootstrap/zeloc_stage2.ll.gz','rt',errors='replace') if not l.lstrip().startswith(('@.str','@.cstr'))]; assert not any(('macosx' in l and 'target triple' in l) or '@dispatch_apply_f' in l for l in ls)"
       - name: Verify three-stage self-hosting fixed point (0% Rust, 0% C, 0% ObjC)
         run: sh bootstrap/bootstrap.sh --verify
       - name: Run mechanical architecture gate

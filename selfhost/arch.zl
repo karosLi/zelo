@@ -35,11 +35,11 @@ fn arch_buf_contains(b: RtByteBuf, needle: Ptr<u8>) -> bool with ffi {
   let lim = b.len - nn
   var i: i64 = 0
   while i <= lim {
-    if ((rt.buf_get_u8(b, i) as i64) & 255) == first {
+    if bget(b, i) == first {
       var ok = true
       var j: i64 = 1
       while j < nn {
-        if ((rt.buf_get_u8(b, i + j) as i64) & 255) != ((needle.read(j) as i64) & 255) { ok = false; break }
+        if bget(b, i + j) != ((needle.read(j) as i64) & 255) { ok = false; break }
         j = j + 1
       }
       if ok { return true }
@@ -78,6 +78,104 @@ fn arch_count_lines_and_max(b: RtByteBuf, is_msl: bool, mut max_line_out: RtI64B
   }
   rt.ibuf_set(mut max_line_out, 0, mx)
   lines
+}
+fn arch_has_prefix(p: Ptr<u8>, n: i64, pfx: Ptr<u8>) -> bool with ffi {
+  let pn = rt.cstr_len(pfx)
+  if n < pn { return false }
+  var i: i64 = 0
+  while i < pn {
+    if ((p.read(i) as i64) & 255) != ((pfx.read(i) as i64) & 255) { return false }
+    i = i + 1
+  }
+  true
+}
+fn bget(b: RtByteBuf, i: i64) -> i64 with ffi { (rt.buf_get_u8(b, i) as i64) & 255 }
+fn arch_scan_code_quality(b: RtByteBuf, mut stats: RtI64Buf) with ffi {
+  var i: i64 = 0
+  var line_no: i64 = 0
+  var fn_start: i64 = 0
+  var fn_depth: i64 = -1
+  var in_hdr = false
+  var brace: i64 = 0
+  var semis: i64 = 0
+  var multi: i64 = 0
+  var max_fn = rt.ibuf_get(stats, 7)
+  while i < b.len {
+    if i == 0 || bget(b, i - 1) == 10 {
+      line_no = line_no + 1
+      semis = 0
+      var j = i
+      while j < b.len && bget(b, j) == 32 { j = j + 1 }
+      if j + 4 <= b.len && arch_cstr_eq(b.data.offset(j).as_const(), 4, "pub ".as_ptr()) { j = j + 4 }
+      if j + 3 <= b.len && arch_cstr_eq(b.data.offset(j).as_const(), 3, "fn ".as_ptr()) {
+        fn_start = line_no; fn_depth = brace; in_hdr = true
+      }
+    }
+    let ch = bget(b, i)
+    if ch == 34 {
+      i = i + 1
+      while i < b.len {
+        let sc = bget(b, i)
+        if sc == 92 && i + 1 < b.len { i = i + 2; continue }
+        if sc == 10 { line_no = line_no + 1; semis = 0 }
+        i = i + 1
+        if sc == 34 { break }
+      }
+      continue
+    }
+    if ch == 47 && i + 1 < b.len && bget(b, i + 1) == 47 {
+      while i < b.len && bget(b, i) != 10 { i = i + 1 }
+      continue
+    }
+    if ch == 123 { brace = brace + 1; in_hdr = false }
+    else if ch == 125 {
+      if brace > 0 { brace = brace - 1 }
+      if fn_start > 0 && !in_hdr && brace == fn_depth {
+        let fl = line_no - fn_start + 1
+        if fl > max_fn { max_fn = fl }
+        fn_start = 0
+      }
+    } else if ch == 59 && i + 1 < b.len && bget(b, i + 1) == 32 { semis = semis + 1 }
+    else if ch == 10 && semis >= 2 { multi = multi + 1 }
+    i = i + 1
+  }
+  if semis >= 2 { multi = multi + 1 }
+  rt.ibuf_set(mut stats, 7, max_fn)
+  rt.ibuf_set(mut stats, 8, rt.ibuf_get(stats, 8) + multi)
+}
+fn arch_check_arm64_hygiene(enforce: bool, mut out_raw_eu: RtI64Buf) -> i64 with ffi {
+  var b = rt.buf_new(16384)
+  if rt.read_file_into("selfhost/arm64_emit.zl".as_ptr(), mut b) < 0 { rt.buf_free(mut b); return 0 }
+  let pat = "eu(mut e, ".as_ptr()
+  let pn = rt.cstr_len(pat)
+  var raw: i64 = 0
+  var i: i64 = 0
+  while i + pn < b.len {
+    if bget(b, i) == 101 {
+      var ok = true
+      var j: i64 = 1
+      while j < pn {
+        if bget(b, i + j) != ((pat.read(j) as i64) & 255) { ok = false; break }
+        j = j + 1
+      }
+      if ok {
+        let d = (rt.buf_get_u8(b, i + pn) as i64) & 255
+        if d >= 48 && d <= 57 { raw = raw + 1 }
+      }
+    }
+    i = i + 1
+  }
+  rt.ibuf_set(mut out_raw_eu, 0, raw)
+  var leaks: i64 = 0
+  if arch_buf_contains(b, "fn arm64_link_elf64_static".as_ptr()) {
+    leaks = 1
+    if enforce { rt.println_s("  ARM64_LINKER_LEAK: move static ELF64 linker back into selfhost/elf64_ld.zl") }
+  }
+  if enforce && raw > 140 {
+    rt.println_s("  ARM64_RAW_MAGIC_EU: use named encoders a64_mov/a64_ldr_x/a64_str_x/a64_fmov_*/a64_cmp_imm/a64_b_cond")
+  }
+  rt.buf_free(mut b)
+  leaks
 }
 fn arch_scan_dir(dir_path: Ptr<u8>, mut stats: RtI64Buf, mut max_line_out: RtI64Buf) with ffi {
   let dp = rt.opendir_raw(dir_path)
@@ -124,6 +222,10 @@ fn arch_scan_dir(dir_path: Ptr<u8>, mut stats: RtI64Buf, mut max_line_out: RtI64
         if fl > rt.ibuf_get(stats, 4) { rt.ibuf_set(mut stats, 4, fl) }
         if is_rt { rt.ibuf_set(mut stats, 5, fl) }
         if is_msl { rt.ibuf_set(mut stats, 6, fb.len) }
+        if !is_msl && (arch_has_prefix(fp, full.len - 1, "selfhost/".as_ptr()) || arch_has_prefix(fp, full.len - 1, "std/".as_ptr())) {
+          arch_scan_code_quality(fb, mut stats)
+        }
+        if arch_cstr_eq(fp, full.len - 1, "selfhost/arm64_emit.zl".as_ptr()) { rt.ibuf_set(mut stats, 9, fl) }
       }
       rt.buf_free(mut fb)
     }
@@ -149,11 +251,11 @@ fn arch_check_msl_dead_kernels(enforce: bool) -> i64 with ffi {
   var dead: i64 = 0
   var i: i64 = 0
   while i + pn < msl.len {
-    if ((rt.buf_get_u8(msl, i) as i64) & 255) == 107 {
+    if bget(msl, i) == 107 {
       var ok = true
       var j: i64 = 1
       while j < pn {
-        if ((rt.buf_get_u8(msl, i + j) as i64) & 255) != ((pat.read(j) as i64) & 255) { ok = false; break }
+        if bget(msl, i + j) != ((pat.read(j) as i64) & 255) { ok = false; break }
         j = j + 1
       }
       if ok {
@@ -166,7 +268,7 @@ fn arch_check_msl_dead_kernels(enforce: bool) -> i64 with ffi {
           rt.buf_push_u8(mut kname, ch as u8)
           k = k + 1
         }
-        let is_macro_pfx = k + 1 < msl.len && ((rt.buf_get_u8(msl, k) as i64) & 255) == 35
+        let is_macro_pfx = k + 1 < msl.len && bget(msl, k) == 35
         if !is_macro_pfx && kname.len > 3 {
           rt.buf_push_u8(mut kname, 0 as u8)
           if !arch_buf_contains(metal, kname.data.as_const()) {
@@ -195,10 +297,10 @@ fn arch_check_msl_missing_kernels(enforce: bool) -> i64 with ffi {
   var missing: i64 = 0
   var i: i64 = 0
   while i + 5 < metal.len {
-    if ((rt.buf_get_u8(metal, i) as i64) & 255) == 34
-      && ((rt.buf_get_u8(metal, i + 1) as i64) & 255) == 122
-      && ((rt.buf_get_u8(metal, i + 2) as i64) & 255) == 108
-      && ((rt.buf_get_u8(metal, i + 3) as i64) & 255) == 95 {
+    if bget(metal, i) == 34
+      && bget(metal, i + 1) == 122
+      && bget(metal, i + 2) == 108
+      && bget(metal, i + 3) == 95 {
       var k = i + 1
       var kname = rt.buf_new(64)
       while k < metal.len {
@@ -208,15 +310,15 @@ fn arch_check_msl_missing_kernels(enforce: bool) -> i64 with ffi {
         rt.buf_push_u8(mut kname, ch as u8)
         k = k + 1
       }
-      let closed = k < metal.len && ((rt.buf_get_u8(metal, k) as i64) & 255) == 34
+      let closed = k < metal.len && bget(metal, k) == 34
       let last_ch = if kname.len > 0 { (rt.buf_get_u8(kname, kname.len - 1) as i64) & 255 } else { 0 }
       let is_macro_fmpp = kname.len >= 13
-        && ((rt.buf_get_u8(kname, 0) as i64) & 255) == 122
-        && ((rt.buf_get_u8(kname, 3) as i64) & 255) == 102
-        && ((rt.buf_get_u8(kname, 9) as i64) & 255) == 109
-        && ((rt.buf_get_u8(kname, 10) as i64) & 255) == 112
-        && ((rt.buf_get_u8(kname, 11) as i64) & 255) == 112
-        && ((rt.buf_get_u8(kname, 12) as i64) & 255) == 95
+        && bget(kname, 0) == 122
+        && bget(kname, 3) == 102
+        && bget(kname, 9) == 109
+        && bget(kname, 10) == 112
+        && bget(kname, 11) == 112
+        && bget(kname, 12) == 95
       let is_sg_prefix = arch_cstr_eq(kname.data.as_const(), kname.len, "zl_simdgroup_gemm".as_ptr())
       if closed && last_ch != 95 && kname.len > 5 && !is_macro_fmpp && !is_sg_prefix {
         rt.buf_push_u8(mut kname, 0 as u8)
@@ -252,6 +354,7 @@ fn arch_selfhost_rank(name: Ptr<u8>, n: i64) -> i64 with ffi {
   if arch_cstr_eq(name, n, "ir_emit.zl".as_ptr()) { return 9 }
   if arch_cstr_eq(name, n, "wasm_emit.zl".as_ptr()) { return 9 }
   if arch_cstr_eq(name, n, "arm64_emit.zl".as_ptr()) { return 9 }
+  if arch_cstr_eq(name, n, "elf64_ld.zl".as_ptr()) { return 9 }
   if arch_cstr_eq(name, n, "llvm_c.zl".as_ptr()) { return 10 }
   if arch_cstr_eq(name, n, "tools.zl".as_ptr()) { return 11 }
   if arch_cstr_eq(name, n, "arch.zl".as_ptr()) { return 11 }
@@ -293,14 +396,14 @@ fn arch_check_selfhost_dag(enforce: bool) -> i64 with ffi {
     if rt.read_file_into(fp.data.as_const(), mut fb) >= 0 {
       var li: i64 = 0
       while li < fb.len {
-        if ((rt.buf_get_u8(fb, li) as i64) & 255) == 117
+        if bget(fb, li) == 117
           && li + 6 < fb.len
-          && ((rt.buf_get_u8(fb, li + 1) as i64) & 255) == 115
-          && ((rt.buf_get_u8(fb, li + 2) as i64) & 255) == 101
-          && ((rt.buf_get_u8(fb, li + 3) as i64) & 255) == 32
-          && (li == 0 || ((rt.buf_get_u8(fb, li - 1) as i64) & 255) == 10) {
-          if ((rt.buf_get_u8(fb, li + 4) as i64) & 255) == 46
-            && ((rt.buf_get_u8(fb, li + 5) as i64) & 255) == 47 {
+          && bget(fb, li + 1) == 115
+          && bget(fb, li + 2) == 101
+          && bget(fb, li + 3) == 32
+          && (li == 0 || bget(fb, li - 1) == 10) {
+          if bget(fb, li + 4) == 46
+            && bget(fb, li + 5) == 47 {
             var dep = rt.buf_new(64)
             var k = li + 6
             while k < fb.len {
@@ -324,12 +427,12 @@ fn arch_check_selfhost_dag(enforce: bool) -> i64 with ffi {
             }
             rt.buf_free(mut dep)
           } else if li + 9 < fb.len
-            && ((rt.buf_get_u8(fb, li + 4) as i64) & 255) == 115
-            && ((rt.buf_get_u8(fb, li + 5) as i64) & 255) == 116
-            && ((rt.buf_get_u8(fb, li + 6) as i64) & 255) == 100
-            && ((rt.buf_get_u8(fb, li + 7) as i64) & 255) == 46 {
-            let is_rt = ((rt.buf_get_u8(fb, li + 8) as i64) & 255) == 114
-              && ((rt.buf_get_u8(fb, li + 9) as i64) & 255) == 116
+            && bget(fb, li + 4) == 115
+            && bget(fb, li + 5) == 116
+            && bget(fb, li + 6) == 100
+            && bget(fb, li + 7) == 46 {
+            let is_rt = bget(fb, li + 8) == 114
+              && bget(fb, li + 9) == 116
             if !is_rt {
               violations = violations + 1
               if enforce {
@@ -340,7 +443,7 @@ fn arch_check_selfhost_dag(enforce: bool) -> i64 with ffi {
             }
           }
         }
-        while li < fb.len && ((rt.buf_get_u8(fb, li) as i64) & 255) != 10 { li = li + 1 }
+        while li < fb.len && bget(fb, li) != 10 { li = li + 1 }
         li = li + 1
       }
     }
@@ -376,6 +479,209 @@ fn arch_check_selfhost_gguf() -> i64 with ffi {
   rt.buf_free(mut p)
   hits
 }
+fn arch_is_ident_start(ch: i64) -> bool { (ch >= 97 && ch <= 122) || (ch >= 65 && ch <= 90) || ch == 95 }
+fn arch_is_ident_cont(ch: i64) -> bool { arch_is_ident_start(ch) || (ch >= 48 && ch <= 57) }
+fn arch_tok_find_or_add(src: RtByteBuf, st: i64, ln: i64, do_add: bool, mut pool: RtByteBuf, mut ht_off: RtI64Buf, mut ht_len: RtI64Buf, mut ht_cnt: RtI64Buf) -> i64 with ffi {
+  var h: i64 = 1469598103934665603
+  var k: i64 = 0
+  while k < ln { h = (h ^ bget(src, st + k)) * 1099511628211; k = k + 1 }
+  let cap = ht_off.len
+  var slot = h & (cap - 1)
+  var probes: i64 = 0
+  while probes < cap {
+    let off = rt.ibuf_get(ht_off, slot)
+    if off < 0 {
+      if !do_add { return 0 }
+      let n_off = pool.len
+      k = 0
+      while k < ln { rt.buf_push_u8(mut pool, rt.buf_get_u8(src, st + k)); k = k + 1 }
+      rt.ibuf_set(mut ht_off, slot, n_off)
+      rt.ibuf_set(mut ht_len, slot, ln)
+      rt.ibuf_set(mut ht_cnt, slot, 1)
+      return 1
+    }
+    if rt.ibuf_get(ht_len, slot) == ln {
+      var eq = true
+      k = 0
+      while k < ln { if bget(pool, off + k) != bget(src, st + k) { eq = false; break }; k = k + 1 }
+      if eq {
+        let c = rt.ibuf_get(ht_cnt, slot)
+        if do_add { rt.ibuf_set(mut ht_cnt, slot, c + 1); return c + 1 }
+        return c
+      }
+    }
+    slot = (slot + 1) & (cap - 1)
+    probes = probes + 1
+  }
+  0
+}
+fn arch_buf_slice_eq(b: RtByteBuf, a_off: i64, a_len: i64, b_off: i64, b_len: i64) -> bool with ffi {
+  if a_len != b_len { return false }
+  var k: i64 = 0
+  while k < a_len { if bget(b, a_off + k) != bget(b, b_off + k) { return false }; k = k + 1 }
+  true
+}
+fn arch_line_prefix_allows_fn(fb: RtByteBuf, pos: i64) -> bool with ffi {
+  var ls = pos
+  while ls > 0 && bget(fb, ls - 1) != 10 { ls = ls - 1 }
+  while ls < pos && bget(fb, ls) == 32 { ls = ls + 1 }
+  if ls == pos { return true }
+  ls + 4 == pos && arch_cstr_eq(fb.data.offset(ls).as_const(), 4, "pub ".as_ptr())
+}
+fn arch_check_dead_selfhost_fns(enforce: bool) -> i64 with ffi {
+  let dp = rt.opendir_raw("selfhost".as_ptr())
+  if dp.is_null() { return 0 }
+  let cap: i64 = 16384
+  var pool = rt.buf_new(65536)
+  var def_pool = rt.buf_new(32768)
+  var defs = rt.ibuf_new(4096)
+  var ht_off = rt.ibuf_new(cap)
+  var ht_len = rt.ibuf_new(cap)
+  var ht_cnt = rt.ibuf_new(cap)
+  var zi: i64 = 0
+  while zi < cap { rt.ibuf_push(mut ht_off, -1); rt.ibuf_push(mut ht_len, 0); rt.ibuf_push(mut ht_cnt, 0); zi = zi + 1 }
+  while true {
+    let ent = rt.readdir_raw(dp)
+    if ent.is_null() { break }
+    let nlen = rt.dirent_name_len(ent)
+    let nptr = rt.dirent_name_ptr(ent)
+    if nlen <= 0 || !arch_has_suffix(nptr, nlen, ".zl".as_ptr()) { continue }
+    var fp = rt.buf_new(nlen + 16)
+    rt.buf_push_str(mut fp, "selfhost/")
+    var j: i64 = 0
+    while j < nlen { rt.buf_push_u8(mut fp, nptr.read(j)); j = j + 1 }
+    rt.buf_push_u8(mut fp, 0 as u8)
+    var fb = rt.buf_new(8192)
+    if rt.read_file_into(fp.data.as_const(), mut fb) >= 0 {
+      var i: i64 = 0
+      var brace: i64 = 0
+      var cur_off: i64 = -1
+      var cur_len: i64 = 0
+      var cur_depth: i64 = -1
+      var in_hdr = false
+      while i < fb.len {
+        let ch = (rt.buf_get_u8(fb, i) as i64) & 255
+        if ch == 34 {
+          let is_fstr = i > 0 && bget(fb, i - 1) == 102
+            && (i == 1 || !arch_is_ident_cont(bget(fb, i - 2)))
+          i = i + 1
+          while i < fb.len {
+            let sc = (rt.buf_get_u8(fb, i) as i64) & 255
+            if sc == 92 && i + 1 < fb.len { i = i + 2; continue }
+            if sc == 34 { i = i + 1; break }
+            if is_fstr && sc == 123 {
+              if i + 1 < fb.len && bget(fb, i + 1) == 123 { i = i + 2; continue }
+              i = i + 1
+              var eb: i64 = 1
+              while i < fb.len && eb > 0 {
+                let ec = (rt.buf_get_u8(fb, i) as i64) & 255
+                if ec == 123 { eb = eb + 1; i = i + 1 }
+                else if ec == 125 { eb = eb - 1; i = i + 1 }
+                else if ec == 34 {
+                  i = i + 1
+                  while i < fb.len {
+                    let q = (rt.buf_get_u8(fb, i) as i64) & 255
+                    if q == 92 && i + 1 < fb.len { i = i + 2; continue }
+                    i = i + 1
+                    if q == 34 { break }
+                  }
+                } else if arch_is_ident_start(ec) {
+                  let st = i
+                  while i < fb.len && arch_is_ident_cont(bget(fb, i)) { i = i + 1 }
+                  let ln = i - st
+                  if !(cur_len > 0 && arch_buf_slice_eq(fb, st, ln, cur_off, cur_len)) {
+                    let _ = arch_tok_find_or_add(fb, st, ln, true, mut pool, mut ht_off, mut ht_len, mut ht_cnt)
+                  }
+                } else { i = i + 1 }
+              }
+              continue
+            }
+            i = i + 1
+          }
+          continue
+        }
+        if ch == 47 && i + 1 < fb.len && bget(fb, i + 1) == 47 {
+          while i < fb.len && bget(fb, i) != 10 { i = i + 1 }
+          continue
+        }
+        if ch == 123 { brace = brace + 1; in_hdr = false; i = i + 1; continue }
+        if ch == 125 {
+          if brace > 0 { brace = brace - 1 }
+          if cur_len > 0 && !in_hdr && brace == cur_depth { cur_off = -1; cur_len = 0; cur_depth = -1 }
+          i = i + 1
+          continue
+        }
+        if arch_is_ident_start(ch) {
+          let st = i
+          while i < fb.len && arch_is_ident_cont(bget(fb, i)) { i = i + 1 }
+          let ln = i - st
+          if ln == 2 && bget(fb, st) == 102 && bget(fb, st + 1) == 110 && i < fb.len && bget(fb, i) == 32 && arch_line_prefix_allows_fn(fb, st) {
+            let ns = i + 1
+            var ne = ns
+            if ne < fb.len && arch_is_ident_start(bget(fb, ne)) {
+              while ne < fb.len && arch_is_ident_cont(bget(fb, ne)) { ne = ne + 1 }
+            }
+            if ne > ns && ne < fb.len {
+              let nxt = (rt.buf_get_u8(fb, ne) as i64) & 255
+              if nxt == 40 || nxt == 60 {
+                let foff = def_pool.len
+                var fi: i64 = 0
+                while fi < nlen { rt.buf_push_u8(mut def_pool, nptr.read(fi)); fi = fi + 1 }
+                let noff = def_pool.len
+                var ni = ns
+                while ni < ne { rt.buf_push_u8(mut def_pool, rt.buf_get_u8(fb, ni)); ni = ni + 1 }
+                rt.ibuf_push(mut defs, foff); rt.ibuf_push(mut defs, nlen)
+                rt.ibuf_push(mut defs, noff); rt.ibuf_push(mut defs, ne - ns)
+                cur_off = ns; cur_len = ne - ns; cur_depth = brace; in_hdr = true
+                i = ne
+                continue
+              }
+            }
+          }
+          if !(cur_len > 0 && arch_buf_slice_eq(fb, st, ln, cur_off, cur_len)) {
+            let _ = arch_tok_find_or_add(fb, st, ln, true, mut pool, mut ht_off, mut ht_len, mut ht_cnt)
+          }
+          continue
+        }
+        i = i + 1
+      }
+    }
+    rt.buf_free(mut fb)
+    rt.buf_free(mut fp)
+  }
+  rt.closedir_raw(dp)
+  var dead: i64 = 0
+  var di: i64 = 0
+  while di < defs.len {
+    let foff = rt.ibuf_get(defs, di)
+    let flen = rt.ibuf_get(defs, di + 1)
+    let noff = rt.ibuf_get(defs, di + 2)
+    let dnlen = rt.ibuf_get(defs, di + 3)
+    let is_main = dnlen == 4 && arch_cstr_eq(def_pool.data.offset(noff).as_const(), dnlen, "main".as_ptr())
+    if !is_main {
+      let cnt = arch_tok_find_or_add(def_pool, noff, dnlen, false, mut pool, mut ht_off, mut ht_len, mut ht_cnt)
+      if cnt == 0 {
+        dead = dead + 1
+        if enforce {
+          var msg = rt.buf_new(flen + dnlen + 40)
+          rt.buf_push_str(mut msg, "  DEAD_SELFHOST_FN: selfhost/")
+          var mi: i64 = 0
+          while mi < flen { rt.buf_push_u8(mut msg, rt.buf_get_u8(def_pool, foff + mi)); mi = mi + 1 }
+          rt.buf_push_u8(mut msg, 58 as u8)
+          mi = 0
+          while mi < dnlen { rt.buf_push_u8(mut msg, rt.buf_get_u8(def_pool, noff + mi)); mi = mi + 1 }
+          rt.buf_push_u8(mut msg, 10 as u8)
+          rt.write_stdout(msg.data.as_const(), msg.len)
+          rt.buf_free(mut msg)
+        }
+      }
+    }
+    di = di + 4
+  }
+  rt.ibuf_free(mut ht_cnt); rt.ibuf_free(mut ht_len); rt.ibuf_free(mut ht_off)
+  rt.ibuf_free(mut defs); rt.buf_free(mut def_pool); rt.buf_free(mut pool)
+  dead
+}
 fn print_kv(label: Ptr<u8>, val: i64) with ffi {
   var b = rt.buf_new(96)
   rt.buf_push_str(mut b, "  ")
@@ -387,11 +693,13 @@ fn print_kv(label: Ptr<u8>, val: i64) with ffi {
   rt.buf_free(mut b)
 }
 fn run_arch_check(enforce: bool) -> i64 with ffi {
-  var stats = rt.ibuf_new(8)
+  var stats = rt.ibuf_new(10)
   var si: i64 = 0
-  while si < 8 { rt.ibuf_push(mut stats, 0); si = si + 1 }
+  while si < 10 { rt.ibuf_push(mut stats, 0); si = si + 1 }
   var max_line = rt.ibuf_new(1)
   rt.ibuf_push(mut max_line, 0)
+  var raw_eu_b = rt.ibuf_new(1)
+  rt.ibuf_push(mut raw_eu_b, 0)
   arch_scan_dir("selfhost".as_ptr(), mut stats, mut max_line)
   arch_scan_dir("std".as_ptr(), mut stats, mut max_line)
   arch_scan_dir("bootstrap".as_ptr(), mut stats, mut max_line)
@@ -403,6 +711,8 @@ fn run_arch_check(enforce: bool) -> i64 with ffi {
   let rt_leaks = arch_check_runtime_boundaries()
   let gguf_hooks = arch_check_selfhost_gguf()
   let dag_viols = arch_check_selfhost_dag(enforce)
+  let dead_fns = arch_check_dead_selfhost_fns(enforce)
+  let arm64_leaks = arch_check_arm64_hygiene(enforce, mut raw_eu_b)
   let zl_files = rt.ibuf_get(stats, 0)
   let zl_lines = rt.ibuf_get(stats, 1)
   let zl_bytes = rt.ibuf_get(stats, 2)
@@ -410,6 +720,10 @@ fn run_arch_check(enforce: bool) -> i64 with ffi {
   let max_fl = rt.ibuf_get(stats, 4)
   let rt_lines = rt.ibuf_get(stats, 5)
   let msl_bytes = rt.ibuf_get(stats, 6)
+  let max_fn = rt.ibuf_get(stats, 7)
+  let multi_semi = rt.ibuf_get(stats, 8)
+  let arm64_lines = rt.ibuf_get(stats, 9)
+  let arm64_raw_eu = rt.ibuf_get(raw_eu_b, 0)
   let max_lb = rt.ibuf_get(max_line, 0)
   let non_msl_lines = zl_lines - 32
   let avg_bpl = if non_msl_lines > 0 { (zl_bytes - msl_bytes) / non_msl_lines } else { 0 }
@@ -420,14 +734,20 @@ fn run_arch_check(enforce: bool) -> i64 with ffi {
   print_kv("avg_bytes_per_line_non_msl".as_ptr(), avg_bpl)
   print_kv("foreign_files".as_ptr(), foreign)
   print_kv("max_file_lines".as_ptr(), max_fl)
+  print_kv("max_fn_lines".as_ptr(), max_fn)
+  print_kv("multi_semi_lines".as_ptr(), multi_semi)
   print_kv("max_line_bytes_non_msl".as_ptr(), max_lb)
   print_kv("std_runtime_lines".as_ptr(), rt_lines)
+  print_kv("arm64_emit_lines".as_ptr(), arm64_lines)
+  print_kv("arm64_raw_magic_eu".as_ptr(), arm64_raw_eu)
+  print_kv("arm64_linker_leaks".as_ptr(), arm64_leaks)
   print_kv("std_metal_msl_bytes".as_ptr(), msl_bytes)
   print_kv("dead_msl_kernels".as_ptr(), dead_kernels)
   print_kv("missing_msl_kernels".as_ptr(), missing_kernels)
   print_kv("runtime_domain_leaks".as_ptr(), rt_leaks)
   print_kv("selfhost_gguf_hooks".as_ptr(), gguf_hooks)
   print_kv("selfhost_arch_violations".as_ptr(), dag_viols)
+  print_kv("dead_selfhost_fns".as_ptr(), dead_fns)
   var fails: i64 = 0
   if foreign > 0 { fails = fails + 1 }
   if enforce {
@@ -436,13 +756,20 @@ fn run_arch_check(enforce: bool) -> i64 with ffi {
     if rt_leaks > 0 { fails = fails + 1 }
     if gguf_hooks > 0 { fails = fails + 1 }
     if dag_viols > 0 { fails = fails + 1 }
+    if dead_fns > 0 { fails = fails + 1 }
+    if arm64_leaks > 0 { fails = fails + 1 }
+    if arm64_lines > 1900 { rt.println_s("  BUDGET_FAIL: arm64_emit_lines > 1900 (keep arm64_emit focused)"); fails = fails + 1 }
+    if arm64_raw_eu > 140 { fails = fails + 1 }
     if rt_lines > 1100 { fails = fails + 1 }
     if msl_bytes > 210000 { fails = fails + 1 }
-    if max_fl > 4500 { fails = fails + 1 }
+    if max_fl > 3600 { rt.println_s("  BUDGET_FAIL: max_file_lines > 3600 (split module)"); fails = fails + 1 }
+    if max_fn > 780 { rt.println_s("  BUDGET_FAIL: max_fn_lines > 780 (extract helper)"); fails = fails + 1 }
+    if multi_semi > 800 { rt.println_s("  BUDGET_FAIL: multi_semi_lines > 800 (avoid semicolon cramming)"); fails = fails + 1 }
     if avg_bpl > 45 { fails = fails + 1 }
     if zl_lines > 45500 { fails = fails + 1 }
     if zl_bytes > 2000000 { fails = fails + 1 }
   }
+  rt.ibuf_free(mut raw_eu_b)
   rt.ibuf_free(mut stats)
   rt.ibuf_free(mut max_line)
   if fails > 0 { rt.println_s("ARCH GATE: FAIL"); return 1 }

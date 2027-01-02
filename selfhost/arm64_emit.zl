@@ -9,13 +9,24 @@ struct A64Emit {
   loc_name: RtI64Buf,
   loc_off: RtI64Buf,
   loc_depth: RtI64Buf,
+  loc_vsz: RtI64Buf,
   next_off: i64,
   depth: i64,
   loop_break: RtI64Buf,
   loop_cont: RtI64Buf,
+  loop_depth: RtI64Buf,
   ret_patches: RtI64Buf,
   str_ptrs: RtI64Buf,
   str_sids: RtI64Buf,
+  is_elf: bool,
+  slice_mod: i64,
+  rel_off: RtI64Buf,
+  rel_sym: RtI64Buf,
+  rel_ty: RtI64Buf,
+  rel_add: RtI64Buf,
+  rodata: RtByteBuf,
+  ro_sids: RtI64Buf,
+  ro_offs: RtI64Buf,
   fn_print_i64: u64,
   fn_println_i64: u64,
   fn_print_str: u64,
@@ -28,6 +39,7 @@ struct A64Emit {
   ok: bool,
 }
 fn a64_fallback() -> i64 { -999999 }
+fn ig(b: RtI64Buf, i: i64) -> i64 with ffi { rt.ibuf_get(b, i) }
 fn a64_ty_ok(ty: i64) -> bool {
   ty == ast.ty_void()
     || ty == ast.ty_bool()
@@ -54,101 +66,222 @@ fn a64_aop_ok(op: i64) -> bool {
 }
 fn a64_has_loop_exit(a: ast.Ast, nid: i64) -> bool with ffi {
   if nid < 0 || nid >= a.nk.len { return false }
-  let k = rt.ibuf_get(a.nk, nid)
+  let k = ig(a.nk, nid)
   if k == ast.nk_break() || k == ast.nk_continue() { return true }
-  let fa = rt.ibuf_get(a.na, nid)
-  let fb = rt.ibuf_get(a.nb, nid)
-  let fc = rt.ibuf_get(a.nc, nid)
+  let fa = ig(a.na, nid)
+  let fb = ig(a.nb, nid)
+  let fc = ig(a.nc, nid)
+  let fd = ig(a.nd, nid)
   if k == ast.nk_while() { return a64_has_loop_exit(a, fa) }
   if k == ast.nk_for() { return a64_has_loop_exit(a, fb) || a64_has_loop_exit(a, fc) }
   if k == ast.nk_block() {
     var i: i64 = 0
     while i < fb {
-      if a64_has_loop_exit(a, rt.ibuf_get(a.list_items, fa + i)) { return true }
+      if a64_has_loop_exit(a, ig(a.list_items, fa + i)) { return true }
       i = i + 1
     }
     return a64_has_loop_exit(a, fc)
   }
   if k == ast.nk_if() { return a64_has_loop_exit(a, fa) || a64_has_loop_exit(a, fb) || a64_has_loop_exit(a, fc) }
   if k == ast.nk_let() { return a64_has_loop_exit(a, fc) }
-  if k == ast.nk_assign() || k == ast.nk_unary() { return a64_has_loop_exit(a, fb) }
+  if k == ast.nk_assign() { return a64_has_loop_exit(a, fa) || a64_has_loop_exit(a, fb) }
+  if k == ast.nk_unary() { return a64_has_loop_exit(a, fb) }
+  if k == ast.nk_field() { return a64_has_loop_exit(a, fa) }
+  if k == ast.nk_index() { return a64_has_loop_exit(a, fa) || a64_has_loop_exit(a, fb) }
+  if k == ast.nk_ptr_static() { return a64_has_loop_exit(a, fc) }
   if k == ast.nk_binary() { return a64_has_loop_exit(a, fb) || a64_has_loop_exit(a, fc) }
+  if k == ast.nk_slice() { return a64_has_loop_exit(a, fa) || a64_has_loop_exit(a, fb) || a64_has_loop_exit(a, fc) }
   if k == ast.nk_return() || k == ast.nk_expr_stmt() || k == ast.nk_assert() || k == ast.nk_cast() { return a64_has_loop_exit(a, fa) }
+  if k == ast.nk_struct_lit() {
+    var i: i64 = 0
+    while i < fc { if a64_has_loop_exit(a, ig(a.list_items, fb + i * 2 + 1)) { return true }; i = i + 1 }
+    return false
+  }
+  if k == ast.nk_method_call() {
+    if a64_has_loop_exit(a, fa) { return true }
+    var i: i64 = 0
+    while i < fd { if a64_has_loop_exit(a, ig(a.list_items, fc + i * 2 + 1)) { return true }; i = i + 1 }
+    return false
+  }
   if k == ast.nk_call() {
     var i: i64 = 0
     while i < fc {
-      if a64_has_loop_exit(a, rt.ibuf_get(a.list_items, fb + i * 2 + 1)) { return true }
+      if a64_has_loop_exit(a, ig(a.list_items, fb + i * 2 + 1)) { return true }
       i = i + 1
     }
   }
   false
 }
-fn a64_node_ok(a: ast.Ast, nid: i64) -> bool with ffi {
+fn a64_node_ok(a: ast.Ast, nid: i64, is_elf: bool) -> bool with ffi {
   if nid < 0 || nid >= a.nk.len { return true }
-  let k = rt.ibuf_get(a.nk, nid)
-  let ty = rt.ibuf_get(a.ntype, nid)
+  let k = ig(a.nk, nid)
+  let ty = ig(a.ntype, nid)
   if k != ast.nk_block() && k != ast.nk_let() && k != ast.nk_assign() && k != ast.nk_return()
     && k != ast.nk_break() && k != ast.nk_continue() && k != ast.nk_while() && k != ast.nk_for()
     && k != ast.nk_expr_stmt() && k != ast.nk_assert() {
-    if !a64_ty_ok(ty) { return false }
+    if is_elf { if !a64_elf_ty_ok(a, ty) { return false } } else { if !a64_ty_ok(ty) { return false } }
   }
-  let fa = rt.ibuf_get(a.na, nid)
-  let fb = rt.ibuf_get(a.nb, nid)
-  let fc = rt.ibuf_get(a.nc, nid)
-  let fd = rt.ibuf_get(a.nd, nid)
-  if k == ast.nk_int() || k == ast.nk_bool() || k == ast.nk_str() || k == ast.nk_var()
-    || k == ast.nk_break() || k == ast.nk_continue() {
-    return true
-  }
+  let fa = ig(a.na, nid); let fb = ig(a.nb, nid); let fc = ig(a.nc, nid); let fd = ig(a.nd, nid)
+  if k == ast.nk_int() || k == ast.nk_bool() || k == ast.nk_str() || k == ast.nk_break() || k == ast.nk_continue() { return true }
+  if k == ast.nk_var() { return fb == 1 && (!is_elf || !ast.ty_is_vec(a, ty)) }
   if k == ast.nk_let() {
-    if !a64_ty_ok(fb) { return false }
-    return a64_node_ok(a, fc)
+    if is_elf && ast.ty_is_vec(a, fb) {
+      if !a64_elf_vec_ty_ok(a, fb) || fc < 0 || ig(a.nk, fc) != ast.nk_ptr_static() { return false }
+      let op = ig(a.nb, fc)
+      if op == ast.pso_vec_new() { return true }
+      let arg = ig(a.nc, fc)
+      return (op == ast.pso_vec_with_cap() || op == ast.pso_vec_zeroed()) && arg >= 0 && a64_node_ok(a, arg, true)
+    }
+    if is_elf { return a64_elf_ty_ok(a, fb) && a64_node_ok(a, fc, true) }
+    return a64_ty_ok(fb) && a64_node_ok(a, fc, false)
   }
   if k == ast.nk_assign() {
-    if rt.ibuf_get(a.nk, fa) != ast.nk_var() { return false }
-    if rt.ibuf_get(a.ntype, fa) == ast.ty_str() || !a64_aop_ok(fc) { return false }
-    if fc != ast.aop_eq() && a64_has_loop_exit(a, fb) { return false }
-    return a64_node_ok(a, fb)
+    if !a64_aop_ok(fc) { return false }
+    let lkind = ig(a.nk, fa)
+    if !is_elf {
+      return lkind == ast.nk_var() && ig(a.ntype, fa) != ast.ty_str()
+        && (fc == ast.aop_eq() || !a64_has_loop_exit(a, fb)) && a64_node_ok(a, fb, false)
+    }
+    let lty = a64_elf_eff_ty(a, ig(a.ntype, fa))
+    if lty == ast.ty_f64() && a64_elf_eff_ty(a, ig(a.ntype, fb)) != ast.ty_f64() { return false }
+    if lkind == ast.nk_var() {
+      return lty != ast.ty_str() && !ast.ty_is_vec(a, ig(a.ntype, fa))
+        && (fc == ast.aop_eq() || (lty != ast.ty_bool() && !ast.ty_is_ptr(a, lty) && a64_elf_struct1_fty(a, ig(a.ntype, fa)) < 0 && !a64_has_loop_exit(a, fb)))
+        && a64_node_ok(a, fb, true)
+    }
+    if lkind == ast.nk_field() {
+      let obj = ig(a.na, fa)
+      return ig(a.nk, obj) == ast.nk_var() && a64_elf_struct1_fty(a, ig(a.ntype, obj)) >= 0
+        && ig(a.nc, fa) == 0 && (fc == ast.aop_eq() || (lty != ast.ty_bool() && !ast.ty_is_ptr(a, lty) && !a64_has_loop_exit(a, fb)))
+        && a64_node_ok(a, fb, true)
+    }
+    if lkind == ast.nk_index() {
+      let obj = ig(a.na, fa); let idx = ig(a.nb, fa)
+      return ig(a.nd, fa) == 0 && ig(a.nk, obj) == ast.nk_var() && a64_elf_vec_ty_ok(a, ig(a.ntype, obj))
+        && (fc == ast.aop_eq() || lty != ast.ty_bool()) && !a64_has_loop_exit(a, fb)
+        && a64_node_ok(a, idx, true) && a64_node_ok(a, fb, true)
+    }
+    return false
   }
-  if k == ast.nk_return() || k == ast.nk_expr_stmt() || k == ast.nk_assert() { return a64_node_ok(a, fa) }
-  if k == ast.nk_unary() { return a64_node_ok(a, fb) }
+  if k == ast.nk_return() || k == ast.nk_expr_stmt() || k == ast.nk_assert() { return a64_node_ok(a, fa, is_elf) }
+  if k == ast.nk_unary() {
+    if is_elf && ((ty == ast.ty_f64() && fa != ast.uop_neg()) || ty == ast.ty_str() || ast.ty_is_ptr(a, ty) || a64_elf_struct1_fty(a, ty) >= 0) { return false }
+    return a64_node_ok(a, fb, is_elf)
+  }
   if k == ast.nk_binary() {
-    if rt.ibuf_get(a.ntype, fb) == ast.ty_str() { return false }
+    let lt = ig(a.ntype, fb); let rt_ = ig(a.ntype, fc)
+    if !is_elf {
+      if lt == ast.ty_str() || rt_ == ast.ty_str() { return false }
+    } else {
+      if a64_elf_struct1_fty(a, lt) >= 0 { return false }
+      if (lt == ast.ty_str() || rt_ == ast.ty_str()) && (lt != ast.ty_str() || rt_ != ast.ty_str() || (fa != ast.bop_eq() && fa != ast.bop_ne() && fa != ast.bop_add())) { return false }
+      if lt == ast.ty_f64() && fa != ast.bop_add() && fa != ast.bop_sub() && fa != ast.bop_mul() && fa != ast.bop_div()
+        && fa != ast.bop_eq() && fa != ast.bop_ne() && fa != ast.bop_lt() && fa != ast.bop_le() && fa != ast.bop_gt() && fa != ast.bop_ge() { return false }
+      if ast.ty_is_ptr(a, lt) && fa != ast.bop_eq() && fa != ast.bop_ne() && fa != ast.bop_lt() && fa != ast.bop_le() && fa != ast.bop_gt() && fa != ast.bop_ge() { return false }
+    }
     if fa != ast.bop_and() && fa != ast.bop_or() && a64_has_loop_exit(a, fc) { return false }
-    return a64_node_ok(a, fb) && a64_node_ok(a, fc)
+    return a64_node_ok(a, fb, is_elf) && a64_node_ok(a, fc, is_elf)
   }
   if k == ast.nk_cast() {
-    if !a64_ty_ok(fb) { return false }
-    if fb == ast.ty_bool() && rt.ibuf_get(a.ntype, fa) == ast.ty_str() { return false }
-    return a64_node_ok(a, fa)
+    let st = ig(a.ntype, fa)
+    if !is_elf { return a64_ty_ok(fb) && !(fb == ast.ty_bool() && st == ast.ty_str()) && a64_node_ok(a, fa, false) }
+    if a64_elf_struct1_fty(a, st) >= 0 || a64_elf_struct1_fty(a, fb) >= 0 || st == ast.ty_void() || fb == ast.ty_void() { return false }
+    if st == ast.ty_f64() && fb == ast.ty_f64() { return a64_node_ok(a, fa, true) }
+    if st == ast.ty_f64() { return ast.ty_is_int(fb) && a64_node_ok(a, fa, true) }
+    if fb == ast.ty_f64() { return ast.ty_is_int(st) && a64_node_ok(a, fa, true) }
+    if fb == ast.ty_bool() { return (ast.ty_is_int(st) || st == ast.ty_bool()) && a64_node_ok(a, fa, true) }
+    return a64_elf_ty_base_ok(a, st) && a64_elf_ty_base_ok(a, fb) && a64_node_ok(a, fa, true)
   }
   if k == ast.nk_block() {
     var i: i64 = 0
-    while i < fb {
-      if !a64_node_ok(a, rt.ibuf_get(a.list_items, fa + i)) { return false }
-      i = i + 1
-    }
-    return a64_node_ok(a, fc)
+    while i < fb { if !a64_node_ok(a, ig(a.list_items, fa + i), is_elf) { return false }; i = i + 1 }
+    return a64_node_ok(a, fc, is_elf)
   }
-  if k == ast.nk_if() { return a64_node_ok(a, fa) && a64_node_ok(a, fb) && a64_node_ok(a, fc) }
-  if k == ast.nk_while() { return a64_node_ok(a, fa) && a64_node_ok(a, fb) }
-  if k == ast.nk_for() { return !a64_has_loop_exit(a, fc) && a64_node_ok(a, fb) && a64_node_ok(a, fc) && a64_node_ok(a, fd) }
+  if k == ast.nk_if() { return a64_node_ok(a, fa, is_elf) && a64_node_ok(a, fb, is_elf) && a64_node_ok(a, fc, is_elf) }
+  if k == ast.nk_while() { return a64_node_ok(a, fa, is_elf) && a64_node_ok(a, fb, is_elf) }
+  if k == ast.nk_for() { return !a64_has_loop_exit(a, fc) && a64_node_ok(a, fb, is_elf) && a64_node_ok(a, fc, is_elf) && a64_node_ok(a, fd, is_elf) }
   if k == ast.nk_call() {
     if fc > 8 { return false }
+    let ps = if fd == ast.ck_extern() { ig(a.ex_pstart, fa) } else if fd == ast.ck_fn() { ig(a.fn_pstart, fa) } else { 0 }
     if fd == ast.ck_str_len() {
     } else if fd == ast.ck_fn() {
-      if fa < 0 || fa >= a.fn_name.len { return false }
-      if rt.ibuf_get(a.fn_tparam_len, fa) != 0 { return false }
-      if rt.ibuf_get(a.fn_mod, fa) != 0 && a64_is_builtin_cstr(a, rt.ibuf_get(a.fn_name, fa)) == 0 { return false }
+      if is_elf { if !a64_elf_fn_sig_ok(a, fa) { return false } }
+      else if fa < 0 || fa >= a.fn_name.len || ig(a.fn_tparam_len, fa) != 0 || (ig(a.fn_mod, fa) != 0 && a64_is_builtin_cstr(a, ig(a.fn_name, fa)) == 0) { return false }
+    } else if is_elf && fd == ast.ck_extern() {
+      if !a64_elf_ex_sig_ok(a, fa) { return false }
     } else { return false }
     var i: i64 = 0
     while i < fc {
-      let arg_n = rt.ibuf_get(a.list_items, fb + i * 2 + 1)
+      let arg_n = ig(a.list_items, fb + i * 2 + 1)
+      let pmut = if is_elf && fd == ast.ck_fn() { ig(a.param_items, ps + i * 3 + 2) } else { 0 }
+      if pmut != 0 {
+        if ig(a.nk, arg_n) != ast.nk_var() { return false }
+        if ast.ty_is_vec(a, ig(a.ntype, arg_n)) { if !a64_elf_vec_ty_ok(a, ig(a.ntype, arg_n)) { return false }; i = i + 1; continue }
+      } else if is_elf && fd != ast.ck_str_len() {
+        let pty = a64_elf_eff_ty(a, ig(a.param_items, ps + i * 3 + 1))
+        if pty == ast.ty_f64() && a64_elf_eff_ty(a, ig(a.ntype, arg_n)) != ast.ty_f64() { return false }
+      }
       if i > 0 && a64_has_loop_exit(a, arg_n) { return false }
-      if !a64_node_ok(a, arg_n) { return false }
+      if !a64_node_ok(a, arg_n, is_elf) { return false }
       i = i + 1
     }
     return true
+  }
+  if !is_elf { return false }
+  if k == ast.nk_float() { return ty == ast.ty_f64() }
+  if k == ast.nk_struct_lit() {
+    let fty = a64_elf_struct1_fty(a, ty)
+    if fty < 0 { return false }
+    if fc == 0 { return true }
+    let fv = ig(a.list_items, fb + 1)
+    return fc == 1 && !(fty == ast.ty_f64() && a64_elf_eff_ty(a, ig(a.ntype, fv)) != ast.ty_f64()) && a64_node_ok(a, fv, true)
+  }
+  if k == ast.nk_field() { return a64_elf_struct1_fty(a, ig(a.ntype, fa)) >= 0 && fc == 0 && a64_node_ok(a, fa, true) }
+  if k == ast.nk_index() { return fd == 0 && ig(a.nk, fa) == ast.nk_var() && a64_elf_vec_ty_ok(a, ig(a.ntype, fa)) && a64_node_ok(a, fb, true) }
+  if k == ast.nk_slice() {
+    return ig(a.ntype, fa) == ast.ty_str() && !a64_has_loop_exit(a, fc) && !a64_has_loop_exit(a, fa)
+      && a64_node_ok(a, fa, true) && a64_node_ok(a, fb, true) && a64_node_ok(a, fc, true)
+  }
+  if k == ast.nk_ptr_static() {
+    let ok_op = fb == ast.pso_null() || fb == ast.pso_from_addr() || fb == ast.pso_cast() || fb == ast.pso_size() || fb == ast.pso_align()
+    return ok_op && a64_elf_ty_ok(a, ty) && (fc < 0 || a64_node_ok(a, fc, true))
+  }
+  if k == ast.nk_method_call() {
+    let rty = ig(a.ntype, fa)
+    if rty == ast.ty_str() {
+      return fd == 0 && (tok.str_eq_cstr(a.pool, fb, "len".as_ptr()) || tok.str_eq_cstr(a.pool, fb, "is_empty".as_ptr()) || tok.str_eq_cstr(a.pool, fb, "as_ptr".as_ptr())) && a64_node_ok(a, fa, true)
+    }
+    if ast.ty_is_ptr(a, rty) {
+      if fd == 0 && (tok.str_eq_cstr(a.pool, fb, "is_null".as_ptr()) || tok.str_eq_cstr(a.pool, fb, "addr".as_ptr()) || tok.str_eq_cstr(a.pool, fb, "as_const".as_ptr())) { return a64_node_ok(a, fa, true) }
+      let ety = a64_elf_eff_ty(a, ig(a.ty_elem, rty)); let esz = ast.ty_byte_size(a, ety)
+      if fd == 1 && tok.str_eq_cstr(a.pool, fb, "offset".as_ptr()) {
+        let a0 = ig(a.list_items, fc + 1)
+        return esz > 0 && !a64_has_loop_exit(a, a0) && a64_node_ok(a, fa, true) && a64_node_ok(a, a0, true)
+      }
+      if fd == 1 && tok.str_eq_cstr(a.pool, fb, "read".as_ptr()) {
+        let a0 = ig(a.list_items, fc + 1)
+        return a64_elf_ty_ok(a, ety) && ety != ast.ty_void() && (esz == 1 || esz == 4 || esz == 8) && !a64_has_loop_exit(a, a0) && a64_node_ok(a, fa, true) && a64_node_ok(a, a0, true)
+      }
+      if fd == 2 && tok.str_eq_cstr(a.pool, fb, "write".as_ptr()) {
+        let a0 = ig(a.list_items, fc + 1); let a1 = ig(a.list_items, fc + 3)
+        return a64_elf_ty_ok(a, ety) && ety != ast.ty_void() && (esz == 1 || esz == 4 || esz == 8)
+          && !(ety == ast.ty_f64() && a64_elf_eff_ty(a, ig(a.ntype, a1)) != ast.ty_f64())
+          && !a64_has_loop_exit(a, a0) && !a64_has_loop_exit(a, a1) && a64_node_ok(a, fa, true) && a64_node_ok(a, a0, true) && a64_node_ok(a, a1, true)
+      }
+      return false
+    }
+    if a64_elf_vec_ty_ok(a, rty) && ig(a.nk, fa) == ast.nk_var() {
+      if fd == 0 {
+        return tok.str_eq_cstr(a.pool, fb, "len".as_ptr()) || tok.str_eq_cstr(a.pool, fb, "cap".as_ptr())
+          || tok.str_eq_cstr(a.pool, fb, "is_empty".as_ptr()) || tok.str_eq_cstr(a.pool, fb, "clear".as_ptr())
+          || tok.str_eq_cstr(a.pool, fb, "as_ptr".as_ptr()) || tok.str_eq_cstr(a.pool, fb, "as_mut_ptr".as_ptr())
+          || tok.str_eq_cstr(a.pool, fb, "pop".as_ptr())
+      }
+      if fd == 1 && tok.str_eq_cstr(a.pool, fb, "push".as_ptr()) {
+        let a0 = ig(a.list_items, fc + 1); let ety = ig(a.ty_elem, rty)
+        return !(ety == ast.ty_f64() && a64_elf_eff_ty(a, ig(a.ntype, a0)) != ast.ty_f64()) && a64_node_ok(a, a0, true)
+      }
+    }
   }
   false
 }
@@ -156,25 +289,32 @@ fn can_emit_arm64(a: ast.Ast, is_test_mode: bool) -> bool with ffi {
   if rt.host_arch() != 0 || a.fn_name.len <= 0 { return false }
   var fi: i64 = 0
   while fi < a.fn_name.len {
-    if rt.ibuf_get(a.fn_tparam_len, fi) != 0 || rt.ibuf_get(a.fn_mod, fi) != 0 { fi = fi + 1; continue }
-    let plen = rt.ibuf_get(a.fn_plen, fi)
-    let pstart = rt.ibuf_get(a.fn_pstart, fi)
+    if ig(a.fn_tparam_len, fi) != 0 || ig(a.fn_mod, fi) != 0 { fi = fi + 1; continue }
+    let plen = ig(a.fn_plen, fi)
+    let pstart = ig(a.fn_pstart, fi)
     if plen > 8 { return false }
     var pi: i64 = 0
     while pi < plen {
-      if rt.ibuf_get(a.param_items, pstart + pi * 3 + 2) != 0 { return false }
-      if !a64_ty_ok(rt.ibuf_get(a.param_items, pstart + pi * 3 + 1)) { return false }
+      if ig(a.param_items, pstart + pi * 3 + 2) != 0 { return false }
+      if !a64_ty_ok(ig(a.param_items, pstart + pi * 3 + 1)) { return false }
       pi = pi + 1
     }
-    if !a64_ty_ok(rt.ibuf_get(a.fn_ret, fi)) { return false }
-    let body = rt.ibuf_get(a.fn_body, fi)
-    if !a64_node_ok(a, body) { return false }
+    if !a64_ty_ok(ig(a.fn_ret, fi)) { return false }
+    let body = ig(a.fn_body, fi)
+    if !a64_node_ok(a, body, false) { return false }
     fi = fi + 1
   }
   let _ = is_test_mode
   true
 }
-fn a64_emit_u32(mut e: A64Emit, ins: i64) with ffi { rt.buf_push_u32_le(mut e.code, (ins & 4294967295) as u32) }
+fn eu(mut e: A64Emit, ins: i64) with ffi { rt.buf_push_u32_le(mut e.code, (ins & 4294967295) as u32) }
+fn a64_mov(mut e: A64Emit, rd: i64, rm: i64) with ffi { eu(mut e, 2852127712 | (rm << 16) | rd) }
+fn a64_ldr_x(mut e: A64Emit, rd: i64, rn: i64, off8: i64) with ffi { eu(mut e, 4181721088 | (off8 << 10) | (rn << 5) | rd) }
+fn a64_str_x(mut e: A64Emit, rs: i64, rn: i64, off8: i64) with ffi { eu(mut e, 4177526784 | (off8 << 10) | (rn << 5) | rs) }
+fn a64_fmov_x_d(mut e: A64Emit, rd: i64, dn: i64) with ffi { eu(mut e, 2657484800 | (dn << 5) | rd) }
+fn a64_fmov_d_x(mut e: A64Emit, dn: i64, rn: i64) with ffi { eu(mut e, 2657550336 | (rn << 5) | dn) }
+fn a64_cmp_imm(mut e: A64Emit, rn: i64, imm: i64) with ffi { eu(mut e, 4043309087 | (imm << 10) | (rn << 5)) }
+fn a64_b_cond(mut e: A64Emit, cond: i64, insns: i64) with ffi { eu(mut e, 1409286144 | ((insns & 524287) << 5) | cond) }
 fn a64_patch_u32(mut e: A64Emit, off: i64, ins: i64) with ffi {
   let v = ins & 4294967295
   e.code.data.write(off, (v & 255) as u8)
@@ -188,53 +328,53 @@ fn a64_emit_imm64(mut e: A64Emit, rd: i64, val: i64) with ffi {
   let w1 = ((uv >> (16 as u64)) & (65535 as u64)) as i64
   let w2 = ((uv >> (32 as u64)) & (65535 as u64)) as i64
   let w3 = ((uv >> (48 as u64)) & (65535 as u64)) as i64
-  a64_emit_u32(mut e, 3531603968 | (w0 << 5) | rd)
-  if w1 != 0 { a64_emit_u32(mut e, 4070572032 | (w1 << 5) | rd) }
-  if w2 != 0 { a64_emit_u32(mut e, 4072669184 | (w2 << 5) | rd) }
-  if w3 != 0 { a64_emit_u32(mut e, 4074766336 | (w3 << 5) | rd) }
+  eu(mut e, 3531603968 | (w0 << 5) | rd)
+  if w1 != 0 { eu(mut e, 4070572032 | (w1 << 5) | rd) }
+  if w2 != 0 { eu(mut e, 4072669184 | (w2 << 5) | rd) }
+  if w3 != 0 { eu(mut e, 4074766336 | (w3 << 5) | rd) }
 }
 fn a64_emit_push_x0(mut e: A64Emit) with ffi {
-  a64_emit_u32(mut e, 3506455551)
-  a64_emit_u32(mut e, 4177527776)
+  eu(mut e, 3506455551)
+  eu(mut e, 4177527776)
 }
 fn a64_emit_pop_reg(mut e: A64Emit, rd: i64) with ffi {
-  a64_emit_u32(mut e, 4181722080 | rd)
-  a64_emit_u32(mut e, 2432713727)
+  eu(mut e, 4181722080 | rd)
+  eu(mut e, 2432713727)
 }
 fn a64_emit_sub_sp(mut e: A64Emit, imm: i64) with ffi {
   if imm <= 0 { return }
   var rem = imm
   while rem > 4080 {
-    a64_emit_u32(mut e, 3506439167 | (4080 << 10))
+    eu(mut e, 3506439167 | (4080 << 10))
     rem = rem - 4080
   }
-  a64_emit_u32(mut e, 3506439167 | (rem << 10))
+  eu(mut e, 3506439167 | (rem << 10))
 }
-fn a64_emit_add_imm(mut e: A64Emit, rd: i64, rn: i64, imm: i64) with ffi { a64_emit_u32(mut e, 2432696320 | (imm << 10) | (rn << 5) | rd) }
-fn a64_emit_sub_imm(mut e: A64Emit, rd: i64, rn: i64, imm: i64) with ffi { a64_emit_u32(mut e, 3506438144 | (imm << 10) | (rn << 5) | rd) }
+fn a64_emit_add_imm(mut e: A64Emit, rd: i64, rn: i64, imm: i64) with ffi { eu(mut e, 2432696320 | (imm << 10) | (rn << 5) | rd) }
+fn a64_emit_sub_imm(mut e: A64Emit, rd: i64, rn: i64, imm: i64) with ffi { eu(mut e, 3506438144 | (imm << 10) | (rn << 5) | rd) }
 fn a64_emit_load_slot(mut e: A64Emit, rd: i64, off: i64) with ffi {
   if off <= 255 {
     let imm9 = (0 - off) & 511
-    a64_emit_u32(mut e, 4164944800 | (imm9 << 12) | rd)
+    eu(mut e, 4164944800 | (imm9 << 12) | rd)
   } else {
     a64_emit_imm64(mut e, 16, off)
-    a64_emit_u32(mut e, 3406824368)
-    a64_emit_u32(mut e, 4181721600 | rd)
+    eu(mut e, 3406824368)
+    eu(mut e, 4181721600 | rd)
   }
 }
 fn a64_emit_store_slot(mut e: A64Emit, rs: i64, off: i64) with ffi {
   if off <= 255 {
     let imm9 = (0 - off) & 511
-    a64_emit_u32(mut e, 4160750496 | (imm9 << 12) | rs)
+    eu(mut e, 4160750496 | (imm9 << 12) | rs)
   } else {
     a64_emit_imm64(mut e, 16, off)
-    a64_emit_u32(mut e, 3406824368)
-    a64_emit_u32(mut e, 4177527296 | rs)
+    eu(mut e, 3406824368)
+    eu(mut e, 4177527296 | rs)
   }
 }
 fn a64_emit_b_placeholder(mut e: A64Emit) -> i64 with ffi {
   let off = e.code.len
-  a64_emit_u32(mut e, 335544320)
+  eu(mut e, 335544320)
   off
 }
 fn a64_patch_b(mut e: A64Emit, at_off: i64, target_off: i64) with ffi {
@@ -243,7 +383,7 @@ fn a64_patch_b(mut e: A64Emit, at_off: i64, target_off: i64) with ffi {
 }
 fn a64_emit_cbz_x0_placeholder(mut e: A64Emit) -> i64 with ffi {
   let off = e.code.len
-  a64_emit_u32(mut e, 3019898880)
+  eu(mut e, 3019898880)
   off
 }
 fn a64_patch_cbz_x0(mut e: A64Emit, at_off: i64, target_off: i64) with ffi {
@@ -253,7 +393,7 @@ fn a64_patch_cbz_x0(mut e: A64Emit, at_off: i64, target_off: i64) with ffi {
 }
 fn a64_emit_cbnz_x0_placeholder(mut e: A64Emit) -> i64 with ffi {
   let off = e.code.len
-  a64_emit_u32(mut e, 3036676096)
+  eu(mut e, 3036676096)
   off
 }
 fn a64_patch_cbnz_x0(mut e: A64Emit, at_off: i64, target_off: i64) with ffi {
@@ -263,12 +403,12 @@ fn a64_patch_cbnz_x0(mut e: A64Emit, at_off: i64, target_off: i64) with ffi {
 }
 fn a64_emit_cset_x0(mut e: A64Emit, cond: i64) with ffi {
   let inv = cond ^ 1
-  a64_emit_u32(mut e, 2594113504 | (inv << 12))
+  eu(mut e, 2594113504 | (inv << 12))
 }
 fn a64_find_local(e: A64Emit, sid: i64) -> i64 with ffi {
   var i = e.loc_name.len - 1
   while i >= 0 {
-    if rt.ibuf_get(e.loc_name, i) == sid { return rt.ibuf_get(e.loc_off, i) }
+    if ig(e.loc_name, i) == sid { return ig(e.loc_off, i) }
     i = i - 1
   }
   -1
@@ -279,20 +419,51 @@ fn a64_add_local(mut e: A64Emit, sid: i64) -> i64 with ffi {
   rt.ibuf_push(mut e.loc_name, sid)
   rt.ibuf_push(mut e.loc_off, off)
   rt.ibuf_push(mut e.loc_depth, e.depth)
+  rt.ibuf_push(mut e.loc_vsz, 0)
   off
 }
+fn a64_scale_x10(mut e: A64Emit, esz: i64) with ffi {
+  if esz == 4 { eu(mut e, 3548312906) }
+  else if esz == 8 { eu(mut e, 3548246346) }
+}
+fn a64_elf_drop_vecs_above(mut e: A64Emit, min_depth: i64) with ffi {
+  var any = false
+  var i = e.loc_depth.len - 1
+  while i >= 0 && ig(e.loc_depth, i) > min_depth {
+    if ig(e.loc_vsz, i) > 0 { any = true; break }
+    i = i - 1
+  }
+  if !any { return }
+  a64_emit_push_x0(mut e)
+  i = e.loc_depth.len - 1
+  while i >= 0 && ig(e.loc_depth, i) > min_depth {
+    let vsz = ig(e.loc_vsz, i)
+    if vsz > 0 {
+      a64_emit_addr_slot(mut e, 9, ig(e.loc_off, i))
+      a64_ldr_x(mut e, 0, 9, 0)
+      a64_ldr_x(mut e, 10, 9, 2)
+      a64_scale_x10(mut e, vsz)
+      a64_mov(mut e, 1, 10)
+      a64_bl_rel(mut e, -9)
+    }
+    i = i - 1
+  }
+  a64_emit_pop_reg(mut e, 0)
+}
 fn a64_pop_scope(mut e: A64Emit) with ffi {
-  while e.loc_depth.len > 0 && rt.ibuf_get(e.loc_depth, e.loc_depth.len - 1) == e.depth {
+  if e.is_elf { a64_elf_drop_vecs_above(mut e, e.depth - 1) }
+  while e.loc_depth.len > 0 && ig(e.loc_depth, e.loc_depth.len - 1) == e.depth {
     e.loc_name.len = e.loc_name.len - 1
     e.loc_off.len = e.loc_off.len - 1
     e.loc_depth.len = e.loc_depth.len - 1
+    e.loc_vsz.len = e.loc_vsz.len - 1
   }
   e.depth = e.depth - 1
 }
 fn a64_intern_str(mut e: A64Emit, a: ast.Ast, sid: i64) -> i64 with ffi {
   var i: i64 = 0
   while i < e.str_sids.len {
-    if rt.ibuf_get(e.str_sids, i) == sid { return rt.ibuf_get(e.str_ptrs, i) }
+    if ig(e.str_sids, i) == sid { return ig(e.str_ptrs, i) }
     i = i + 1
   }
   let sl = tok.str_len(a.pool, sid)
@@ -315,31 +486,37 @@ fn a64_intern_str(mut e: A64Emit, a: ast.Ast, sid: i64) -> i64 with ffi {
 }
 fn a64_emit_call_abs(mut e: A64Emit, addr: u64) with ffi {
   a64_emit_imm64(mut e, 16, addr as i64)
-  a64_emit_u32(mut e, 3594453504)
+  eu(mut e, 3594453504)
 }
 fn a64_emit_norm_x0(mut e: A64Emit, ty: i64) with ffi {
-  if ty == ast.ty_u8() { a64_emit_u32(mut e, 2453675008) }
-  else if ty == ast.ty_u32() { a64_emit_u32(mut e, 704644064) }
-  else if ty == ast.ty_i32() { a64_emit_u32(mut e, 2470476800) }
+  if ty == ast.ty_bool() { eu(mut e, 2453667840) }
+  else if ty == ast.ty_u8() { eu(mut e, 2453675008) }
+  else if ty == ast.ty_u32() { eu(mut e, 704644064) }
+  else if ty == ast.ty_i32() { eu(mut e, 2470476800) }
+}
+fn a64_emit_zext_x0(mut e: A64Emit, ty: i64) with ffi {
+  if ty == ast.ty_bool() { eu(mut e, 2453667840) }
+  else if ty == ast.ty_u8() { eu(mut e, 2453675008) }
+  else if ty == ast.ty_i32() || ty == ast.ty_u32() { eu(mut e, 704644064) }
 }
 fn a64_emit_unary_op(mut e: A64Emit, op: i64, res_ty: i64) with ffi {
-  if op == ast.uop_neg() { a64_emit_u32(mut e, 3405775840); a64_emit_norm_x0(mut e, res_ty) }
-  else if op == ast.uop_not() { a64_emit_u32(mut e, 4043309087); a64_emit_cset_x0(mut e, 0) }
-  else if op == ast.uop_bitnot() { a64_emit_u32(mut e, 2854224864); a64_emit_norm_x0(mut e, res_ty) }
+  if op == ast.uop_neg() { eu(mut e, 3405775840); a64_emit_norm_x0(mut e, res_ty) }
+  else if op == ast.uop_not() { a64_cmp_imm(mut e, 0, 0); a64_emit_cset_x0(mut e, 0) }
+  else if op == ast.uop_bitnot() { eu(mut e, 2854224864); a64_emit_norm_x0(mut e, res_ty) }
 }
 fn a64_emit_alu_op(mut e: A64Emit, op: i64, is_uns: bool, res_ty: i64) with ffi {
-  if op == ast.bop_add() { a64_emit_u32(mut e, 2332164128); a64_emit_norm_x0(mut e, res_ty) }
-  else if op == ast.bop_sub() { a64_emit_u32(mut e, 3405905952); a64_emit_norm_x0(mut e, res_ty) }
-  else if op == ast.bop_mul() { a64_emit_u32(mut e, 2600631328); a64_emit_norm_x0(mut e, res_ty) }
-  else if op == ast.bop_div() { a64_emit_u32(mut e, if is_uns { 2596407328 } else { 2596408352 }); a64_emit_norm_x0(mut e, res_ty) }
-  else if op == ast.bop_mod() { a64_emit_u32(mut e, if is_uns { 2596407331 } else { 2596408355 }); a64_emit_u32(mut e, 2600633440); a64_emit_norm_x0(mut e, res_ty) }
-  else if op == ast.bop_bitand() { a64_emit_u32(mut e, 2315386912); a64_emit_norm_x0(mut e, res_ty) }
-  else if op == ast.bop_bitor() { a64_emit_u32(mut e, 2852257824); a64_emit_norm_x0(mut e, res_ty) }
-  else if op == ast.bop_bitxor() { a64_emit_u32(mut e, 3389128736); a64_emit_norm_x0(mut e, res_ty) }
-  else if op == ast.bop_shl() { a64_emit_u32(mut e, 2596413472); a64_emit_norm_x0(mut e, res_ty) }
-  else if op == ast.bop_shr() { a64_emit_u32(mut e, if is_uns { 2596414496 } else { 2596415520 }); a64_emit_norm_x0(mut e, res_ty) }
+  if op == ast.bop_add() { eu(mut e, 2332164128); a64_emit_norm_x0(mut e, res_ty) }
+  else if op == ast.bop_sub() { eu(mut e, 3405905952); a64_emit_norm_x0(mut e, res_ty) }
+  else if op == ast.bop_mul() { eu(mut e, 2600631328); a64_emit_norm_x0(mut e, res_ty) }
+  else if op == ast.bop_div() { eu(mut e, if is_uns { 2596407328 } else { 2596408352 }); a64_emit_norm_x0(mut e, res_ty) }
+  else if op == ast.bop_mod() { eu(mut e, if is_uns { 2596407331 } else { 2596408355 }); eu(mut e, 2600633440); a64_emit_norm_x0(mut e, res_ty) }
+  else if op == ast.bop_bitand() { eu(mut e, 2315386912); a64_emit_norm_x0(mut e, res_ty) }
+  else if op == ast.bop_bitor() { eu(mut e, 2852257824); a64_emit_norm_x0(mut e, res_ty) }
+  else if op == ast.bop_bitxor() { eu(mut e, 3389128736); a64_emit_norm_x0(mut e, res_ty) }
+  else if op == ast.bop_shl() { eu(mut e, 2596413472); a64_emit_norm_x0(mut e, res_ty) }
+  else if op == ast.bop_shr() { eu(mut e, if is_uns { 2596414496 } else { 2596415520 }); a64_emit_norm_x0(mut e, res_ty) }
   else {
-    a64_emit_u32(mut e, 3942776895)
+    eu(mut e, 3942776895)
     var cond: i64 = 0
     if op == ast.bop_eq() { cond = 0 }
     else if op == ast.bop_ne() { cond = 1 }
@@ -351,55 +528,285 @@ fn a64_emit_alu_op(mut e: A64Emit, op: i64, is_uns: bool, res_ty: i64) with ffi 
   }
 }
 fn a64_emit_compound_op(mut e: A64Emit, op: i64, is_uns: bool) with ffi {
-  if op == ast.aop_add_eq() { a64_emit_u32(mut e, 2332164128) }
-  else if op == ast.aop_sub_eq() { a64_emit_u32(mut e, 3405905952) }
-  else if op == ast.aop_mul_eq() { a64_emit_u32(mut e, 2600631328) }
-  else if op == ast.aop_div_eq() { a64_emit_u32(mut e, if is_uns { 2596407328 } else { 2596408352 }) }
+  if op == ast.aop_add_eq() { eu(mut e, 2332164128) }
+  else if op == ast.aop_sub_eq() { eu(mut e, 3405905952) }
+  else if op == ast.aop_mul_eq() { eu(mut e, 2600631328) }
+  else if op == ast.aop_div_eq() { eu(mut e, if is_uns { 2596407328 } else { 2596408352 }) }
+}
+fn a64_emit_f64_op(mut e: A64Emit, op: i64) with ffi {
+  a64_fmov_d_x(mut e, 1, 1)
+  a64_fmov_d_x(mut e, 2, 2)
+  if op == ast.bop_add() || op == ast.aop_add_eq() { eu(mut e, 509749280); a64_fmov_x_d(mut e, 0, 0) }
+  else if op == ast.bop_sub() || op == ast.aop_sub_eq() { eu(mut e, 509753376); a64_fmov_x_d(mut e, 0, 0) }
+  else if op == ast.bop_mul() || op == ast.aop_mul_eq() { eu(mut e, 509741088); a64_fmov_x_d(mut e, 0, 0) }
+  else if op == ast.bop_div() || op == ast.aop_div_eq() { eu(mut e, 509745184); a64_fmov_x_d(mut e, 0, 0) }
+  else {
+    eu(mut e, 509747232)
+    if op == ast.bop_ne() { eu(mut e, 2594166752); eu(mut e, 2592101376); return }
+    let cond = if op == ast.bop_eq() { 0 } else if op == ast.bop_lt() { 4 } else if op == ast.bop_le() { 9 } else if op == ast.bop_gt() { 12 } else { 10 }
+    a64_emit_cset_x0(mut e, cond)
+  }
+}
+fn a64_emit_load_mem(mut e: A64Emit, ty: i64) with ffi {
+  if ty == ast.ty_u8() || ty == ast.ty_bool() { eu(mut e, 960495904) }
+  else if ty == ast.ty_i32() || ty == ast.ty_u32() { eu(mut e, 3107979552) }
+  else { a64_ldr_x(mut e, 0, 9, 0) }
+  if ty == ast.ty_bool() { eu(mut e, 2453667840) }
+  else { a64_emit_norm_x0(mut e, ty) }
+}
+fn a64_emit_store_mem(mut e: A64Emit, ty: i64) with ffi {
+  if ty == ast.ty_u8() || ty == ast.ty_bool() { eu(mut e, 956301600) }
+  else if ty == ast.ty_i32() || ty == ast.ty_u32() { eu(mut e, 3103785248) }
+  else { a64_str_x(mut e, 0, 9, 0) }
+}
+fn a64_elf_vec_addr(mut e: A64Emit, voff: i64) with ffi {
+  if (voff & 1073741824) != 0 { a64_emit_load_slot(mut e, 9, voff & 1073741823) }
+  else { a64_emit_addr_slot(mut e, 9, voff) }
+}
+fn a64_elf_vec_elem_ptr(mut e: A64Emit, a: ast.Ast, voff: i64, idx_n: i64, esz: i64) with ffi {
+  a64_emit_expr(mut e, a, idx_n)
+  a64_emit_norm_x0(mut e, ig(a.ntype, idx_n))
+  a64_mov(mut e, 10, 0)
+  a64_elf_vec_addr(mut e, voff)
+  a64_ldr_x(mut e, 11, 9, 1)
+  eu(mut e, 3943367007)
+  a64_b_cond(mut e, 3, 2)
+  eu(mut e, 3558866976)
+  a64_ldr_x(mut e, 9, 9, 0)
+  a64_scale_x10(mut e, esz)
+  eu(mut e, 2332688681)
+}
+fn a64_push_rel(mut e: A64Emit, off: i64, sym: i64, ty: i64, add: i64) with ffi {
+  rt.ibuf_push(mut e.rel_off, off); rt.ibuf_push(mut e.rel_sym, sym)
+  rt.ibuf_push(mut e.rel_ty, ty); rt.ibuf_push(mut e.rel_add, add)
+}
+fn a64_bl_rel(mut e: A64Emit, sym: i64) with ffi { let p = e.code.len; eu(mut e, 2483027968); a64_push_rel(mut e, p, sym, 283, 0) }
+fn a64_intern_ro_str(mut e: A64Emit, a: ast.Ast, sid: i64) -> i64 with ffi {
+  var i: i64 = 0
+  while i < e.ro_sids.len {
+    if ig(e.ro_sids, i) == sid { return ig(e.ro_offs, i) }
+    i = i + 1
+  }
+  while (e.rodata.len & 31) != 0 { rt.buf_push_u8(mut e.rodata, 0 as u8) }
+  let base_off = e.rodata.len
+  let sl = tok.str_len(a.pool, sid)
+  let sp = tok.str_ptr(a.pool, sid)
+  var v: i64 = 6505509120415863329
+  var k: i64 = 0
+  while k < 8 { rt.buf_push_u8(mut e.rodata, ((v >> (k * 8)) & 255) as u8); k = k + 1 }
+  k = 0
+  while k < 8 { rt.buf_push_u8(mut e.rodata, ((sl >> (k * 8)) & 255) as u8); k = k + 1 }
+  var j: i64 = 0
+  while j < sl { rt.buf_push_u8(mut e.rodata, sp.read(j)); j = j + 1 }
+  rt.buf_push_u8(mut e.rodata, 0 as u8)
+  let data_off = base_off + 16
+  rt.ibuf_push(mut e.ro_sids, sid)
+  rt.ibuf_push(mut e.ro_offs, data_off)
+  data_off
 }
 fn a64_emit_expr(mut e: A64Emit, a: ast.Ast, nid: i64) with ffi {
   if nid < 0 || nid >= a.nk.len { a64_emit_imm64(mut e, 0, 0); return }
-  let k = rt.ibuf_get(a.nk, nid)
-  if k == ast.nk_int() { a64_emit_imm64(mut e, 0, rt.ibuf_get(a.na, nid)); return }
+  let k = ig(a.nk, nid)
+  if k == ast.nk_int() { a64_emit_imm64(mut e, 0, ig(a.na, nid)); return }
+  if k == ast.nk_float() {
+    var fb = rt.buf_new(16)
+    rt.parse_f64_le(tok.str_ptr(a.pool, ig(a.na, nid)), mut fb)
+    a64_emit_imm64(mut e, 0, Ptr<i64>::cast(fb.data.as_const()).read(0))
+    rt.buf_free(mut fb)
+    return
+  }
   if k == ast.nk_bool() {
-    a64_emit_imm64(mut e, 0, if rt.ibuf_get(a.na, nid) != 0 { 1 } else { 0 })
+    a64_emit_imm64(mut e, 0, if ig(a.na, nid) != 0 { 1 } else { 0 })
     return
   }
   if k == ast.nk_str() {
-    let p = a64_intern_str(mut e, a, rt.ibuf_get(a.na, nid))
-    a64_emit_imm64(mut e, 0, p)
+    if e.is_elf {
+      let doff = a64_intern_ro_str(mut e, a, ig(a.na, nid))
+      let p0 = e.code.len
+      eu(mut e, 2415919104)
+      a64_push_rel(mut e, p0, -10, 275, doff)
+      let p1 = e.code.len
+      eu(mut e, 2432696320)
+      a64_push_rel(mut e, p1, -10, 277, doff)
+    } else {
+      let p = a64_intern_str(mut e, a, ig(a.na, nid))
+      a64_emit_imm64(mut e, 0, p)
+    }
     return
   }
   if k == ast.nk_var() {
-    let off = a64_find_local(e, rt.ibuf_get(a.na, nid))
+    let off = a64_find_local(e, ig(a.na, nid))
     if off < 0 { e.ok = false; return }
-    a64_emit_load_slot(mut e, 0, off)
+    if e.is_elf { a64_elf_load_var(mut e, off, a64_elf_eff_ty(a, ig(a.ntype, nid))) }
+    else { a64_emit_load_slot(mut e, 0, off) }
+    return
+  }
+  if k == ast.nk_struct_lit() {
+    let fty = a64_elf_eff_ty(a, ig(a.ntype, nid))
+    if ig(a.nc, nid) == 1 { a64_emit_expr(mut e, a, ig(a.list_items, ig(a.nb, nid) + 1)); a64_emit_norm_x0(mut e, fty) }
+    else { a64_emit_imm64(mut e, 0, 0) }
+    return
+  }
+  if k == ast.nk_field() {
+    a64_emit_expr(mut e, a, ig(a.na, nid))
+    a64_emit_norm_x0(mut e, ig(a.ntype, nid))
+    return
+  }
+  if k == ast.nk_index() {
+    let obj = ig(a.na, nid)
+    let voff = a64_find_local(e, ig(a.na, obj))
+    let ety = ig(a.ntype, nid)
+    if voff < 0 { e.ok = false; return }
+    a64_elf_vec_elem_ptr(mut e, a, voff, ig(a.nb, nid), ast.ty_byte_size(a, ety))
+    a64_emit_load_mem(mut e, ety)
+    return
+  }
+  if k == ast.nk_ptr_static() {
+    let op = ig(a.nb, nid)
+    let pty = ig(a.na, nid)
+    let ety = ig(a.ty_elem, pty)
+    if op == ast.pso_null() { a64_emit_imm64(mut e, 0, 0) }
+    else if op == ast.pso_from_addr() { let arg = ig(a.nc, nid); a64_emit_expr(mut e, a, arg); a64_emit_zext_x0(mut e, ig(a.ntype, arg)) }
+    else if op == ast.pso_cast() { a64_emit_expr(mut e, a, ig(a.nc, nid)) }
+    else if op == ast.pso_size() { a64_emit_imm64(mut e, 0, ast.ty_byte_size(a, ety)) }
+    else if op == ast.pso_align() { a64_emit_imm64(mut e, 0, ast.ty_byte_align(a, ety)) }
+    else { e.ok = false }
+    return
+  }
+  if k == ast.nk_method_call() {
+    let recv = ig(a.na, nid)
+    let msid = ig(a.nb, nid)
+    let astart = ig(a.nc, nid)
+    let rty = ig(a.ntype, recv)
+    if ast.ty_is_vec(a, rty) {
+      let ety = ig(a.ty_elem, rty)
+      let esz = ast.ty_byte_size(a, ety)
+      let voff = a64_find_local(e, ig(a.na, recv))
+      if voff < 0 { e.ok = false; return }
+      if tok.str_eq_cstr(a.pool, msid, "len".as_ptr()) { a64_elf_vec_addr(mut e, voff); a64_ldr_x(mut e, 0, 9, 1); return }
+      if tok.str_eq_cstr(a.pool, msid, "cap".as_ptr()) { a64_elf_vec_addr(mut e, voff); a64_ldr_x(mut e, 0, 9, 2); return }
+      if tok.str_eq_cstr(a.pool, msid, "is_empty".as_ptr()) { a64_elf_vec_addr(mut e, voff); a64_ldr_x(mut e, 0, 9, 1); a64_cmp_imm(mut e, 0, 0); a64_emit_cset_x0(mut e, 0); return }
+      if tok.str_eq_cstr(a.pool, msid, "clear".as_ptr()) { a64_elf_vec_addr(mut e, voff); a64_emit_imm64(mut e, 0, 0); a64_str_x(mut e, 0, 9, 1); return }
+      if tok.str_eq_cstr(a.pool, msid, "as_ptr".as_ptr()) || tok.str_eq_cstr(a.pool, msid, "as_mut_ptr".as_ptr()) { a64_elf_vec_addr(mut e, voff); a64_ldr_x(mut e, 0, 9, 0); return }
+      if tok.str_eq_cstr(a.pool, msid, "pop".as_ptr()) {
+        a64_elf_vec_addr(mut e, voff)
+        a64_ldr_x(mut e, 10, 9, 1)
+        a64_emit_sub_imm(mut e, 10, 10, 1)
+        a64_str_x(mut e, 10, 9, 1)
+        a64_ldr_x(mut e, 9, 9, 0)
+        a64_scale_x10(mut e, esz)
+        eu(mut e, 2332688681)
+        a64_emit_load_mem(mut e, ety)
+        return
+      }
+      if tok.str_eq_cstr(a.pool, msid, "push".as_ptr()) {
+        a64_emit_expr(mut e, a, ig(a.list_items, astart + 1)); a64_emit_norm_x0(mut e, ety); a64_emit_push_x0(mut e)
+        a64_elf_vec_addr(mut e, voff); a64_ldr_x(mut e, 10, 9, 1); a64_ldr_x(mut e, 11, 9, 2); eu(mut e, 3943367007)
+        let p_skip = e.code.len; eu(mut e, 1409286147)
+        a64_cmp_imm(mut e, 11, 8); a64_b_cond(mut e, 11, 3); eu(mut e, 3548379499); eu(mut e, 335544322); eu(mut e, 3531604235)
+        a64_mov(mut e, 0, 11); a64_emit_push_x0(mut e)
+        a64_mov(mut e, 10, 0); a64_scale_x10(mut e, esz); a64_mov(mut e, 2, 10)
+        a64_ldr_x(mut e, 10, 9, 2); a64_scale_x10(mut e, esz); a64_mov(mut e, 1, 10)
+        a64_ldr_x(mut e, 0, 9, 0); a64_bl_rel(mut e, -8)
+        a64_emit_pop_reg(mut e, 1); a64_elf_vec_addr(mut e, voff); a64_str_x(mut e, 0, 9, 0); a64_str_x(mut e, 1, 9, 2)
+        let skip_tgt = e.code.len; a64_patch_u32(mut e, p_skip, 1409286147 | ((((skip_tgt - p_skip) >> 2) & 524287) << 5))
+        a64_elf_vec_addr(mut e, voff); a64_ldr_x(mut e, 10, 9, 1); a64_ldr_x(mut e, 9, 9, 0); a64_scale_x10(mut e, esz); eu(mut e, 2332688681)
+        a64_emit_pop_reg(mut e, 0); a64_emit_store_mem(mut e, ety)
+        a64_elf_vec_addr(mut e, voff); a64_ldr_x(mut e, 0, 9, 1); a64_emit_add_imm(mut e, 0, 0, 1); a64_str_x(mut e, 0, 9, 1)
+        return
+      }
+      e.ok = false; return
+    }
+    a64_emit_expr(mut e, a, recv)
+    if rty == ast.ty_str() {
+      if tok.str_eq_cstr(a.pool, msid, "as_ptr".as_ptr()) { return }
+      a64_bl_rel(mut e, -2)
+      if tok.str_eq_cstr(a.pool, msid, "is_empty".as_ptr()) { a64_cmp_imm(mut e, 0, 0); a64_emit_cset_x0(mut e, 0) }
+      return
+    }
+    if tok.str_eq_cstr(a.pool, msid, "is_null".as_ptr()) { a64_cmp_imm(mut e, 0, 0); a64_emit_cset_x0(mut e, 0); return }
+    if tok.str_eq_cstr(a.pool, msid, "addr".as_ptr()) || tok.str_eq_cstr(a.pool, msid, "as_const".as_ptr()) { return }
+    let ety = a64_elf_eff_ty(a, ig(a.ty_elem, rty))
+    let esz = ast.ty_byte_size(a, ety)
+    let ie = ig(a.list_items, astart + 1)
+    a64_emit_push_x0(mut e)
+    a64_emit_expr(mut e, a, ie)
+    a64_emit_norm_x0(mut e, ig(a.ntype, ie))
+    a64_mov(mut e, 1, 0)
+    a64_emit_imm64(mut e, 2, esz)
+    a64_emit_alu_op(mut e, ast.bop_mul(), false, ast.ty_i64())
+    a64_mov(mut e, 2, 0)
+    a64_emit_pop_reg(mut e, 1)
+    a64_emit_alu_op(mut e, ast.bop_add(), false, ast.ty_i64())
+    if tok.str_eq_cstr(a.pool, msid, "offset".as_ptr()) { return }
+    if tok.str_eq_cstr(a.pool, msid, "read".as_ptr()) {
+      a64_mov(mut e, 9, 0)
+      a64_emit_load_mem(mut e, ety)
+      return
+    }
+    a64_emit_push_x0(mut e)
+    a64_emit_expr(mut e, a, ig(a.list_items, astart + 3))
+    a64_emit_norm_x0(mut e, ety)
+    a64_emit_pop_reg(mut e, 9)
+    a64_emit_store_mem(mut e, ety)
+    return
+  }
+  if k == ast.nk_slice() {
+    if !e.is_elf { e.ok = false; return }
+    a64_emit_expr(mut e, a, ig(a.nb, nid))
+    a64_emit_push_x0(mut e)
+    a64_emit_expr(mut e, a, ig(a.nc, nid))
+    a64_emit_push_x0(mut e)
+    a64_emit_expr(mut e, a, ig(a.na, nid))
+    a64_emit_pop_reg(mut e, 2)
+    a64_emit_pop_reg(mut e, 1)
+    a64_bl_rel(mut e, -5)
     return
   }
   if k == ast.nk_cast() {
-    let src_n = rt.ibuf_get(a.na, nid)
+    let src_n = ig(a.na, nid)
+    let st = ig(a.ntype, src_n)
+    let tgt = ig(a.nb, nid)
     a64_emit_expr(mut e, a, src_n)
-    let tgt = rt.ibuf_get(a.nb, nid)
+    if st == ast.ty_f64() && tgt == ast.ty_f64() { return }
+    if st != ast.ty_f64() && tgt == ast.ty_f64() {
+      a64_emit_norm_x0(mut e, st)
+      eu(mut e, if ast.ty_is_unsigned(st) { 2657288192 } else { 2657222656 })
+      a64_fmov_x_d(mut e, 0, 0)
+      return
+    }
+    if st == ast.ty_f64() && tgt != ast.ty_f64() {
+      a64_fmov_d_x(mut e, 0, 0)
+      eu(mut e, if ast.ty_is_unsigned(tgt) { 2658729984 } else { 2658664448 })
+      a64_emit_norm_x0(mut e, tgt)
+      return
+    }
     if tgt == ast.ty_bool() {
-      a64_emit_norm_x0(mut e, rt.ibuf_get(a.ntype, src_n))
-      a64_emit_u32(mut e, 4043309087)
+      a64_emit_norm_x0(mut e, st)
+      a64_cmp_imm(mut e, 0, 0)
       a64_emit_cset_x0(mut e, 1)
-    } else { a64_emit_norm_x0(mut e, tgt) }
+    } else if ast.ty_is_ptr(a, tgt) { a64_emit_zext_x0(mut e, st) }
+    else { a64_emit_norm_x0(mut e, st); a64_emit_norm_x0(mut e, tgt) }
     return
   }
   if k == ast.nk_unary() {
-    a64_emit_expr(mut e, a, rt.ibuf_get(a.nb, nid))
-    a64_emit_unary_op(mut e, rt.ibuf_get(a.na, nid), rt.ibuf_get(a.ntype, nid))
+    a64_emit_expr(mut e, a, ig(a.nb, nid))
+    if ig(a.ntype, nid) == ast.ty_f64() {
+      a64_fmov_d_x(mut e, 0, 0); eu(mut e, 509689856); a64_fmov_x_d(mut e, 0, 0)
+      return
+    }
+    a64_emit_unary_op(mut e, ig(a.na, nid), ig(a.ntype, nid))
     return
   }
   if k == ast.nk_binary() {
-    let op = rt.ibuf_get(a.na, nid)
-    let lhs = rt.ibuf_get(a.nb, nid)
-    let rhs = rt.ibuf_get(a.nc, nid)
+    let op = ig(a.na, nid)
+    let lhs = ig(a.nb, nid)
+    let rhs = ig(a.nc, nid)
     if op == ast.bop_and() {
       a64_emit_expr(mut e, a, lhs)
       let p_false = a64_emit_cbz_x0_placeholder(mut e)
       a64_emit_expr(mut e, a, rhs)
-      a64_emit_u32(mut e, 4043309087)
+      a64_cmp_imm(mut e, 0, 0)
       a64_emit_cset_x0(mut e, 1)
       let p_end = a64_emit_b_placeholder(mut e)
       a64_patch_cbz_x0(mut e, p_false, e.code.len)
@@ -411,7 +818,7 @@ fn a64_emit_expr(mut e: A64Emit, a: ast.Ast, nid: i64) with ffi {
       a64_emit_expr(mut e, a, lhs)
       let p_true = a64_emit_cbnz_x0_placeholder(mut e)
       a64_emit_expr(mut e, a, rhs)
-      a64_emit_u32(mut e, 4043309087)
+      a64_cmp_imm(mut e, 0, 0)
       a64_emit_cset_x0(mut e, 1)
       let p_end = a64_emit_b_placeholder(mut e)
       a64_patch_cbnz_x0(mut e, p_true, e.code.len)
@@ -419,41 +826,61 @@ fn a64_emit_expr(mut e: A64Emit, a: ast.Ast, nid: i64) with ffi {
       a64_patch_b(mut e, p_end, e.code.len)
       return
     }
-    let nd_ty = rt.ibuf_get(a.nd, nid)
+    if e.is_elf && ig(a.ntype, lhs) == ast.ty_str() {
+      a64_emit_expr(mut e, a, lhs)
+      a64_emit_push_x0(mut e)
+      a64_emit_expr(mut e, a, rhs)
+      a64_mov(mut e, 1, 0)
+      a64_emit_pop_reg(mut e, 0)
+      let patch_off = e.code.len
+      eu(mut e, 2483027968)
+      if op == ast.bop_add() {
+        a64_push_rel(mut e, patch_off, -4, 283, 0)
+      } else {
+        a64_push_rel(mut e, patch_off, -3, 283, 0)
+        eu(mut e, 2453667840)
+        if op == ast.bop_ne() { eu(mut e, 3527409664) }
+      }
+      return
+    }
+    let nd_ty = ig(a.nd, nid)
     let is_shift = op == ast.bop_shl() || op == ast.bop_shr()
-    let op_ty = if is_shift || nd_ty <= 0 { rt.ibuf_get(a.ntype, lhs) } else { nd_ty }
-    let is_uns = ast.ty_is_unsigned(op_ty)
+    let lt = ig(a.ntype, lhs)
+    let op_ty = if is_shift || nd_ty <= 0 { lt } else { nd_ty }
+    let is_uns = ast.ty_is_unsigned(op_ty) || ast.ty_is_ptr(a, op_ty)
     a64_emit_expr(mut e, a, lhs)
     a64_emit_norm_x0(mut e, op_ty)
     a64_emit_push_x0(mut e)
     a64_emit_expr(mut e, a, rhs)
     if !is_shift { a64_emit_norm_x0(mut e, op_ty) }
-    a64_emit_u32(mut e, 2852127714)
+    a64_mov(mut e, 2, 0)
     a64_emit_pop_reg(mut e, 1)
-    a64_emit_alu_op(mut e, op, is_uns, rt.ibuf_get(a.ntype, nid))
+    if op_ty == ast.ty_f64() { a64_emit_f64_op(mut e, op) }
+    else { a64_emit_alu_op(mut e, op, is_uns, ig(a.ntype, nid)) }
     return
   }
   if k == ast.nk_if() {
-    a64_emit_expr(mut e, a, rt.ibuf_get(a.na, nid))
+    a64_emit_expr(mut e, a, ig(a.na, nid))
     let p_else = a64_emit_cbz_x0_placeholder(mut e)
-    a64_emit_expr(mut e, a, rt.ibuf_get(a.nb, nid))
-    let else_n = rt.ibuf_get(a.nc, nid)
+    a64_emit_expr(mut e, a, ig(a.nb, nid))
+    let else_n = ig(a.nc, nid)
     if else_n >= 0 {
       let p_end = a64_emit_b_placeholder(mut e)
       a64_patch_cbz_x0(mut e, p_else, e.code.len)
       a64_emit_expr(mut e, a, else_n)
       a64_patch_b(mut e, p_end, e.code.len)
     } else { a64_patch_cbz_x0(mut e, p_else, e.code.len) }
+    if ig(a.ntype, nid) != ast.ty_void() { a64_emit_norm_x0(mut e, a64_elf_eff_ty(a, ig(a.ntype, nid))) }
     return
   }
   if k == ast.nk_block() {
-    let start = rt.ibuf_get(a.na, nid)
-    let len = rt.ibuf_get(a.nb, nid)
-    let tail = rt.ibuf_get(a.nc, nid)
+    let start = ig(a.na, nid)
+    let len = ig(a.nb, nid)
+    let tail = ig(a.nc, nid)
     e.depth = e.depth + 1
     var i: i64 = 0
     while i < len {
-      a64_emit_stmt(mut e, a, rt.ibuf_get(a.list_items, start + i))
+      a64_emit_stmt(mut e, a, ig(a.list_items, start + i))
       i = i + 1
     }
     if tail >= 0 { a64_emit_expr(mut e, a, tail) }
@@ -461,12 +888,81 @@ fn a64_emit_expr(mut e: A64Emit, a: ast.Ast, nid: i64) with ffi {
     return
   }
   if k == ast.nk_call() {
-    let fi = rt.ibuf_get(a.na, nid)
-    let astart = rt.ibuf_get(a.nb, nid)
-    let alen = rt.ibuf_get(a.nc, nid)
+    let fi = ig(a.na, nid)
+    let astart = ig(a.nb, nid)
+    let alen = ig(a.nc, nid)
+    let ckind = ig(a.nd, nid)
+    if e.is_elf {
+      let pstart = if ckind == ast.ck_extern() { ig(a.ex_pstart, fi) } else if ckind == ast.ck_fn() { ig(a.fn_pstart, fi) } else { 0 }
+      var ng: i64 = 0
+      var nf: i64 = 0
+      var i: i64 = 0
+      while i < alen {
+        let arg_e = ig(a.list_items, astart + i * 2 + 1)
+        let pmut = if ckind == ast.ck_fn() { ig(a.param_items, pstart + i * 3 + 2) } else { 0 }
+        let pty = if ckind != ast.ck_str_len() { a64_elf_eff_ty(a, ig(a.param_items, pstart + i * 3 + 1)) } else { ast.ty_str() }
+        if pmut != 0 {
+          let voff = a64_find_local(e, ig(a.na, arg_e))
+          if voff < 0 { e.ok = false; return }
+          if (voff & 1073741824) != 0 { a64_emit_load_slot(mut e, 0, voff & 1073741823) }
+          else { a64_emit_addr_slot(mut e, 0, voff) }
+          ng = ng + 1
+        } else {
+          a64_emit_expr(mut e, a, arg_e)
+          if ckind != ast.ck_str_len() { a64_emit_norm_x0(mut e, pty) }
+          if ckind != ast.ck_str_len() && pty == ast.ty_f64() { nf = nf + 1 } else { ng = ng + 1 }
+        }
+        a64_emit_push_x0(mut e)
+        i = i + 1
+      }
+      i = alen - 1
+      while i >= 0 {
+        let pmut = if ckind == ast.ck_fn() { ig(a.param_items, pstart + i * 3 + 2) } else { 0 }
+        let pty = if ckind != ast.ck_str_len() { a64_elf_eff_ty(a, ig(a.param_items, pstart + i * 3 + 1)) } else { ast.ty_str() }
+        if ckind != ast.ck_str_len() && pmut == 0 && pty == ast.ty_f64() {
+          nf = nf - 1
+          a64_emit_pop_reg(mut e, 9)
+          a64_fmov_d_x(mut e, nf, 9)
+        } else {
+          ng = ng - 1
+          a64_emit_pop_reg(mut e, ng)
+        }
+        i = i - 1
+      }
+      if ckind == ast.ck_extern() {
+        let hwk = a64_elf_hw_bit_kind(a, fi)
+        if hwk == 1 { eu(mut e, 3670020096); return }
+        if hwk == 2 { eu(mut e, 3670016000); eu(mut e, 3670020096); return }
+        if hwk == 3 {
+          a64_fmov_d_x(mut e, 0, 0); eu(mut e, 237000704)
+          eu(mut e, 238139392); eu(mut e, 234961920)
+          return
+        }
+      }
+      let patch_off = e.code.len
+      eu(mut e, 2483027968)
+      if ckind == ast.ck_str_len() {
+        a64_push_rel(mut e, patch_off, -2, 283, 0)
+      } else if ckind == ast.ck_extern() {
+        a64_push_rel(mut e, patch_off, -1000 - fi, 283, 0)
+        let ex_r = a64_elf_eff_ty(a, ig(a.ex_ret, fi))
+        if ex_r == ast.ty_f64() { a64_fmov_x_d(mut e, 0, 0) }
+        else { a64_emit_norm_x0(mut e, ex_r) }
+      } else {
+        if ig(a.fn_mod, fi) == e.slice_mod {
+          rt.ibuf_push(mut e.bl_off, patch_off); rt.ibuf_push(mut e.bl_fn, fi)
+        } else {
+          a64_push_rel(mut e, patch_off, fi, 283, 0)
+        }
+        let fn_r = a64_elf_eff_ty(a, ig(a.fn_ret, fi))
+        if fn_r == ast.ty_f64() { a64_fmov_x_d(mut e, 0, 0) }
+        else { a64_emit_norm_x0(mut e, fn_r) }
+      }
+      return
+    }
     var i: i64 = 0
     while i < alen {
-      a64_emit_expr(mut e, a, rt.ibuf_get(a.list_items, astart + i * 2 + 1))
+      a64_emit_expr(mut e, a, ig(a.list_items, astart + i * 2 + 1))
       a64_emit_push_x0(mut e)
       i = i + 1
     }
@@ -475,73 +971,73 @@ fn a64_emit_expr(mut e: A64Emit, a: ast.Ast, nid: i64) with ffi {
       a64_emit_pop_reg(mut e, i)
       i = i - 1
     }
-    if rt.ibuf_get(a.nd, nid) == ast.ck_str_len() { a64_emit_u32(mut e, 4167008256); return }
-    let bi = a64_is_builtin_cstr(a, rt.ibuf_get(a.fn_name, fi))
+    if ckind == ast.ck_str_len() { eu(mut e, 4167008256); return }
+    let bi = a64_is_builtin_cstr(a, ig(a.fn_name, fi))
     if bi == 1 || bi == 2 {
-      a64_emit_u32(mut e, 2852127713)
-      a64_emit_u32(mut e, 3506471935)
-      a64_emit_u32(mut e, 2432730082)
+      a64_mov(mut e, 1, 0)
+      eu(mut e, 3506471935)
+      eu(mut e, 2432730082)
       if bi == 1 {
-        a64_emit_u32(mut e, 3531604291)
-        a64_emit_u32(mut e, 3506439234)
-        a64_emit_u32(mut e, 956301379)
+        eu(mut e, 3531604291)
+        eu(mut e, 3506439234)
+        eu(mut e, 956301379)
       }
       a64_emit_imm64(mut e, 4, 0)
-      a64_emit_u32(mut e, 4043309119)
+      eu(mut e, 4043309119)
       let p_pos = e.code.len
-      a64_emit_u32(mut e, 1409286154)
+      eu(mut e, 1409286154)
       a64_emit_imm64(mut e, 4, 1)
-      a64_emit_u32(mut e, 3405841377)
+      eu(mut e, 3405841377)
       let after_neg = e.code.len
       a64_patch_u32(mut e, p_pos, 1409286154 | (((after_neg - p_pos) >> 2) << 5))
       a64_emit_imm64(mut e, 5, 10)
       let loop_top = e.code.len
-      a64_emit_u32(mut e, 2596603942)
-      a64_emit_u32(mut e, 2600830151)
-      a64_emit_u32(mut e, 2432745703)
-      a64_emit_u32(mut e, 3506439234)
-      a64_emit_u32(mut e, 956301383)
-      a64_emit_u32(mut e, 2852520929)
-      a64_emit_u32(mut e, 4043309119)
+      eu(mut e, 2596603942)
+      eu(mut e, 2600830151)
+      eu(mut e, 2432745703)
+      eu(mut e, 3506439234)
+      eu(mut e, 956301383)
+      eu(mut e, 2852520929)
+      eu(mut e, 4043309119)
       let back_diff = ((loop_top - e.code.len) >> 2) & 524287
-      a64_emit_u32(mut e, 1409286145 | (back_diff << 5))
+      eu(mut e, 1409286145 | (back_diff << 5))
       let p_done_neg = e.code.len
-      a64_emit_u32(mut e, 3019898884)
+      eu(mut e, 3019898884)
       a64_emit_imm64(mut e, 7, 45)
-      a64_emit_u32(mut e, 3506439234)
-      a64_emit_u32(mut e, 956301383)
+      eu(mut e, 3506439234)
+      eu(mut e, 956301383)
       let after_minus = e.code.len
       a64_patch_u32(mut e, p_done_neg, 3019898884 | ((((after_minus - p_done_neg) >> 2) & 524287) << 5))
-      a64_emit_u32(mut e, 2432730083)
-      a64_emit_u32(mut e, 2852258785)
-      a64_emit_u32(mut e, 3405906018)
+      eu(mut e, 2432730083)
+      eu(mut e, 2852258785)
+      eu(mut e, 3405906018)
       a64_emit_imm64(mut e, 0, 1)
       a64_emit_call_abs(mut e, e.fn_write)
-      a64_emit_u32(mut e, 2432730111)
+      eu(mut e, 2432730111)
       return
     }
     if bi == 3 || bi == 4 {
-      a64_emit_u32(mut e, 4167008258)
-      a64_emit_u32(mut e, 2852127713)
+      eu(mut e, 4167008258)
+      a64_mov(mut e, 1, 0)
       a64_emit_imm64(mut e, 0, 1)
       a64_emit_call_abs(mut e, e.fn_write)
       if bi == 3 {
-        a64_emit_u32(mut e, 3506455551)
+        eu(mut e, 3506455551)
         a64_emit_imm64(mut e, 3, 10)
-        a64_emit_u32(mut e, 956302307)
-        a64_emit_u32(mut e, 2432697313)
+        eu(mut e, 956302307)
+        eu(mut e, 2432697313)
         a64_emit_imm64(mut e, 0, 1)
         a64_emit_imm64(mut e, 2, 1)
         a64_emit_call_abs(mut e, e.fn_write)
-        a64_emit_u32(mut e, 2432713727)
+        eu(mut e, 2432713727)
       }
       return
     }
     if bi == 5 { a64_emit_call_abs(mut e, e.fn_println_bool); return }
-    if bi == 6 { a64_emit_u32(mut e, 4167008256); return }
+    if bi == 6 { eu(mut e, 4167008256); return }
     if bi == 7 { a64_emit_call_abs(mut e, e.fn_clock_ns); return }
     let patch_off = e.code.len
-    a64_emit_u32(mut e, 2483027968)
+    eu(mut e, 2483027968)
     rt.ibuf_push(mut e.bl_off, patch_off)
     rt.ibuf_push(mut e.bl_fn, fi)
     return
@@ -550,175 +1046,215 @@ fn a64_emit_expr(mut e: A64Emit, a: ast.Ast, nid: i64) with ffi {
 }
 fn a64_emit_stmt(mut e: A64Emit, a: ast.Ast, nid: i64) with ffi {
   if nid < 0 || nid >= a.nk.len { return }
-  let k = rt.ibuf_get(a.nk, nid)
+  let k = ig(a.nk, nid)
   if k == ast.nk_let() {
-    a64_emit_expr(mut e, a, rt.ibuf_get(a.nc, nid))
-    let off = a64_add_local(mut e, rt.ibuf_get(a.na, nid))
+    let vty = ig(a.nb, nid)
+    if e.is_elf && ast.ty_is_vec(a, vty) {
+      let ety = ig(a.ty_elem, vty)
+      let esz = ast.ty_byte_size(a, ety)
+      let rhs = ig(a.nc, nid)
+      let op = ig(a.nb, rhs)
+      e.next_off = e.next_off + 24
+      let boff = e.next_off
+      if op == ast.pso_vec_new() {
+        a64_emit_addr_slot(mut e, 9, boff)
+        a64_emit_imm64(mut e, 0, 0)
+        a64_str_x(mut e, 0, 9, 0)
+        a64_str_x(mut e, 0, 9, 1)
+        a64_str_x(mut e, 0, 9, 2)
+      } else {
+        let arg = ig(a.nc, rhs)
+        a64_emit_expr(mut e, a, arg)
+        a64_emit_norm_x0(mut e, ig(a.ntype, arg))
+        a64_cmp_imm(mut e, 0, 0)
+        eu(mut e, 2594160640)
+        a64_emit_push_x0(mut e)
+        a64_mov(mut e, 10, 0)
+        a64_scale_x10(mut e, esz)
+        a64_mov(mut e, 0, 10)
+        a64_bl_rel(mut e, if op == ast.pso_vec_zeroed() { -7 } else { -6 })
+        a64_emit_pop_reg(mut e, 1)
+        a64_emit_addr_slot(mut e, 9, boff)
+        a64_str_x(mut e, 0, 9, 0)
+        a64_str_x(mut e, 1, 9, 2)
+        if op == ast.pso_vec_zeroed() { a64_str_x(mut e, 1, 9, 1) }
+        else { a64_emit_imm64(mut e, 0, 0); a64_str_x(mut e, 0, 9, 1) }
+      }
+      rt.ibuf_push(mut e.loc_name, ig(a.na, nid))
+      rt.ibuf_push(mut e.loc_off, boff)
+      rt.ibuf_push(mut e.loc_depth, e.depth)
+      rt.ibuf_push(mut e.loc_vsz, esz)
+      return
+    }
+    a64_emit_expr(mut e, a, ig(a.nc, nid))
+    a64_emit_norm_x0(mut e, a64_elf_eff_ty(a, vty))
+    let off = a64_add_local(mut e, ig(a.na, nid))
     a64_emit_store_slot(mut e, 0, off)
     return
   }
   if k == ast.nk_assign() {
-    let lhs = rt.ibuf_get(a.na, nid)
-    let op = rt.ibuf_get(a.nc, nid)
-    let lty = rt.ibuf_get(a.ntype, lhs)
+    let lhs = ig(a.na, nid)
+    let lk = ig(a.nk, lhs)
+    let op = ig(a.nc, nid)
+    let lty = a64_elf_eff_ty(a, ig(a.ntype, lhs))
     let is_uns = ast.ty_is_unsigned(lty)
-    let off = a64_find_local(e, rt.ibuf_get(a.na, lhs))
+    if lk == ast.nk_index() {
+      let obj = ig(a.na, lhs)
+      let voff = a64_find_local(e, ig(a.na, obj))
+      if voff < 0 { e.ok = false; return }
+      a64_elf_vec_elem_ptr(mut e, a, voff, ig(a.nb, lhs), ast.ty_byte_size(a, lty))
+      a64_mov(mut e, 0, 9); a64_emit_push_x0(mut e)
+      a64_emit_expr(mut e, a, ig(a.nb, nid)); a64_emit_norm_x0(mut e, lty)
+      if op == ast.aop_eq() { a64_emit_pop_reg(mut e, 9) }
+      else {
+        a64_mov(mut e, 2, 0); a64_emit_pop_reg(mut e, 9)
+        a64_emit_load_mem(mut e, lty); a64_mov(mut e, 1, 0)
+        if lty == ast.ty_f64() { a64_emit_f64_op(mut e, op) } else { a64_emit_compound_op(mut e, op, is_uns) }
+        a64_emit_norm_x0(mut e, lty)
+      }
+      a64_emit_store_mem(mut e, lty)
+      return
+    }
+    let var_n = if lk == ast.nk_field() { ig(a.na, lhs) } else { lhs }
+    let off = a64_find_local(e, ig(a.na, var_n))
     if off < 0 { e.ok = false; return }
     if op == ast.aop_eq() {
-      a64_emit_expr(mut e, a, rt.ibuf_get(a.nb, nid))
+      a64_emit_expr(mut e, a, ig(a.nb, nid))
     } else {
-      a64_emit_expr(mut e, a, rt.ibuf_get(a.nb, nid))
+      a64_emit_expr(mut e, a, ig(a.nb, nid))
       a64_emit_norm_x0(mut e, lty)
       a64_emit_push_x0(mut e)
-      a64_emit_load_slot(mut e, 0, off)
-      a64_emit_norm_x0(mut e, lty)
-      a64_emit_u32(mut e, 2852127713)
+      if e.is_elf { a64_elf_load_var(mut e, off, lty) }
+      else { a64_emit_load_slot(mut e, 0, off); a64_emit_norm_x0(mut e, lty) }
+      a64_mov(mut e, 1, 0)
       a64_emit_pop_reg(mut e, 2)
-      a64_emit_compound_op(mut e, op, is_uns)
+      if lty == ast.ty_f64() { a64_emit_f64_op(mut e, op) } else { a64_emit_compound_op(mut e, op, is_uns) }
     }
     a64_emit_norm_x0(mut e, lty)
-    a64_emit_store_slot(mut e, 0, off)
+    if e.is_elf { a64_elf_store_var(mut e, off, lty) }
+    else { a64_emit_store_slot(mut e, 0, off) }
     return
   }
   if k == ast.nk_return() {
-    let re = rt.ibuf_get(a.na, nid)
+    let re = ig(a.na, nid)
     if re >= 0 { a64_emit_expr(mut e, a, re) }
+    if e.is_elf { a64_elf_drop_vecs_above(mut e, -1) }
     let po = a64_emit_b_placeholder(mut e)
     rt.ibuf_push(mut e.ret_patches, po)
     return
   }
-  if k == ast.nk_expr_stmt() { a64_emit_expr(mut e, a, rt.ibuf_get(a.na, nid)); return }
+  if k == ast.nk_expr_stmt() { a64_emit_expr(mut e, a, ig(a.na, nid)); return }
   if k == ast.nk_assert() {
-    a64_emit_expr(mut e, a, rt.ibuf_get(a.na, nid))
+    a64_emit_expr(mut e, a, ig(a.na, nid))
     let p_ok = a64_emit_cbnz_x0_placeholder(mut e)
     a64_emit_imm64(mut e, 0, 1)
-    a64_emit_call_abs(mut e, e.fn_exit)
+    if e.is_elf {
+      a64_bl_rel(mut e, -1)
+    } else {
+      a64_emit_call_abs(mut e, e.fn_exit)
+    }
     a64_patch_cbnz_x0(mut e, p_ok, e.code.len)
     return
   }
-  if k == ast.nk_break() {
-    if e.loop_break.len <= 0 { e.ok = false; return }
-    let b_addr = rt.ibuf_get(e.loop_break, e.loop_break.len - 1)
-    let mut_b = Ptr<RtI64Buf>::from_addr(b_addr as u64).read(0)
-    var mb = mut_b
-    let po = a64_emit_b_placeholder(mut e)
-    rt.ibuf_push(mut mb, po)
-    MutPtr<RtI64Buf>::from_addr(b_addr as u64).write(0, mb)
-    return
-  }
-  if k == ast.nk_continue() {
-    if e.loop_cont.len <= 0 { e.ok = false; return }
-    let c_addr = rt.ibuf_get(e.loop_cont, e.loop_cont.len - 1)
-    let mut_c = Ptr<RtI64Buf>::from_addr(c_addr as u64).read(0)
-    var mc = mut_c
-    let po = a64_emit_b_placeholder(mut e)
-    rt.ibuf_push(mut mc, po)
-    MutPtr<RtI64Buf>::from_addr(c_addr as u64).write(0, mc)
-    return
-  }
+  if k == ast.nk_break() { a64_loop_jump(mut e, e.loop_break); return }
+  if k == ast.nk_continue() { a64_loop_jump(mut e, e.loop_cont); return }
   if k == ast.nk_while() {
     let cond_off = e.code.len
-    a64_emit_expr(mut e, a, rt.ibuf_get(a.na, nid))
+    a64_emit_expr(mut e, a, ig(a.na, nid))
     let p_exit = a64_emit_cbz_x0_placeholder(mut e)
-    let bp_box = MutPtr<RtI64Buf>::cast(rt.malloc_u8(24))
-    let cp_box = MutPtr<RtI64Buf>::cast(rt.malloc_u8(24))
-    bp_box.write(0, rt.ibuf_new(8))
-    cp_box.write(0, rt.ibuf_new(8))
-    rt.ibuf_push(mut e.loop_break, bp_box.addr() as i64)
-    rt.ibuf_push(mut e.loop_cont, cp_box.addr() as i64)
-    a64_emit_expr(mut e, a, rt.ibuf_get(a.nb, nid))
-    let p_back = a64_emit_b_placeholder(mut e)
-    a64_patch_b(mut e, p_back, cond_off)
+    a64_loop_begin(mut e)
+    a64_emit_expr(mut e, a, ig(a.nb, nid))
+    a64_patch_b(mut e, a64_emit_b_placeholder(mut e), cond_off)
     let end_off = e.code.len
     a64_patch_cbz_x0(mut e, p_exit, end_off)
-    var brk = bp_box.read(0)
-    var bi: i64 = 0
-    while bi < brk.len { a64_patch_b(mut e, rt.ibuf_get(brk, bi), end_off); bi = bi + 1 }
-    var cnt = cp_box.read(0)
-    var ci: i64 = 0
-    while ci < cnt.len { a64_patch_b(mut e, rt.ibuf_get(cnt, ci), cond_off); ci = ci + 1 }
-    rt.ibuf_free(mut brk)
-    rt.ibuf_free(mut cnt)
-    rt.free_u8(MutPtr<u8>::cast(bp_box))
-    rt.free_u8(MutPtr<u8>::cast(cp_box))
-    e.loop_break.len = e.loop_break.len - 1
-    e.loop_cont.len = e.loop_cont.len - 1
+    a64_loop_end(mut e, end_off, cond_off)
     return
   }
   if k == ast.nk_for() {
-    let vname = rt.ibuf_get(a.na, nid)
-    let start_e = rt.ibuf_get(a.nb, nid)
-    let end_e = rt.ibuf_get(a.nc, nid)
-    let body = rt.ibuf_get(a.nd, nid)
     e.depth = e.depth + 1
-    a64_emit_expr(mut e, a, start_e)
-    let iv_off = a64_add_local(mut e, vname)
-    a64_emit_store_slot(mut e, 0, iv_off)
-    a64_emit_expr(mut e, a, end_e)
+    a64_emit_expr(mut e, a, ig(a.nb, nid))
+    a64_emit_push_x0(mut e)
+    a64_emit_expr(mut e, a, ig(a.nc, nid))
     let ev_off = a64_add_local(mut e, -1)
     a64_emit_store_slot(mut e, 0, ev_off)
-    let cond_off = e.code.len
-    a64_emit_load_slot(mut e, 1, iv_off)
-    a64_emit_load_slot(mut e, 2, ev_off)
-    a64_emit_u32(mut e, 3942776895)
-    a64_emit_cset_x0(mut e, 11)
-    let p_exit = a64_emit_cbz_x0_placeholder(mut e)
-    let bp_box = MutPtr<RtI64Buf>::cast(rt.malloc_u8(24))
-    let cp_box = MutPtr<RtI64Buf>::cast(rt.malloc_u8(24))
-    bp_box.write(0, rt.ibuf_new(8))
-    cp_box.write(0, rt.ibuf_new(8))
-    rt.ibuf_push(mut e.loop_break, bp_box.addr() as i64)
-    rt.ibuf_push(mut e.loop_cont, cp_box.addr() as i64)
-    a64_emit_expr(mut e, a, body)
-    let step_off = e.code.len
-    a64_emit_load_slot(mut e, 0, iv_off)
-    a64_emit_add_imm(mut e, 0, 0, 1)
+    a64_emit_pop_reg(mut e, 0)
+    let iv_off = a64_add_local(mut e, ig(a.na, nid))
     a64_emit_store_slot(mut e, 0, iv_off)
-    let p_back = a64_emit_b_placeholder(mut e)
-    a64_patch_b(mut e, p_back, cond_off)
+    let cond_off = e.code.len
+    a64_emit_load_slot(mut e, 1, iv_off); a64_emit_load_slot(mut e, 2, ev_off); eu(mut e, 3942776895); a64_emit_cset_x0(mut e, 11)
+    let p_exit = a64_emit_cbz_x0_placeholder(mut e)
+    a64_loop_begin(mut e)
+    a64_emit_expr(mut e, a, ig(a.nd, nid))
+    let step_off = e.code.len
+    a64_emit_load_slot(mut e, 0, iv_off); a64_emit_add_imm(mut e, 0, 0, 1); a64_emit_store_slot(mut e, 0, iv_off)
+    a64_patch_b(mut e, a64_emit_b_placeholder(mut e), cond_off)
     let end_off = e.code.len
     a64_patch_cbz_x0(mut e, p_exit, end_off)
-    var brk = bp_box.read(0)
-    var bi: i64 = 0
-    while bi < brk.len { a64_patch_b(mut e, rt.ibuf_get(brk, bi), end_off); bi = bi + 1 }
-    var cnt = cp_box.read(0)
-    var ci: i64 = 0
-    while ci < cnt.len { a64_patch_b(mut e, rt.ibuf_get(cnt, ci), step_off); ci = ci + 1 }
-    rt.ibuf_free(mut brk)
-    rt.ibuf_free(mut cnt)
-    rt.free_u8(MutPtr<u8>::cast(bp_box))
-    rt.free_u8(MutPtr<u8>::cast(cp_box))
-    e.loop_break.len = e.loop_break.len - 1
-    e.loop_cont.len = e.loop_cont.len - 1
+    a64_loop_end(mut e, end_off, step_off)
     a64_pop_scope(mut e)
     return
   }
   a64_emit_expr(mut e, a, nid)
 }
+fn a64_loop_begin(mut e: A64Emit) with ffi {
+  let bp = MutPtr<RtI64Buf>::cast(rt.malloc_u8(24)); let cp = MutPtr<RtI64Buf>::cast(rt.malloc_u8(24))
+  bp.write(0, rt.ibuf_new(8)); cp.write(0, rt.ibuf_new(8))
+  rt.ibuf_push(mut e.loop_break, bp.addr() as i64); rt.ibuf_push(mut e.loop_cont, cp.addr() as i64); rt.ibuf_push(mut e.loop_depth, e.depth)
+}
+fn a64_loop_jump(mut e: A64Emit, stk: RtI64Buf) with ffi {
+  if stk.len <= 0 { e.ok = false; return }
+  if e.is_elf { a64_elf_drop_vecs_above(mut e, ig(e.loop_depth, e.loop_depth.len - 1)) }
+  let addr = ig(stk, stk.len - 1)
+  var mb = Ptr<RtI64Buf>::from_addr(addr as u64).read(0)
+  rt.ibuf_push(mut mb, a64_emit_b_placeholder(mut e))
+  MutPtr<RtI64Buf>::from_addr(addr as u64).write(0, mb)
+}
+fn a64_loop_end(mut e: A64Emit, end_off: i64, cont_off: i64) with ffi {
+  let bp = MutPtr<RtI64Buf>::from_addr(ig(e.loop_break, e.loop_break.len - 1) as u64)
+  let cp = MutPtr<RtI64Buf>::from_addr(ig(e.loop_cont, e.loop_cont.len - 1) as u64)
+  var brk = bp.read(0); var cnt = cp.read(0); var i: i64 = 0
+  while i < brk.len { a64_patch_b(mut e, ig(brk, i), end_off); i = i + 1 }
+  i = 0
+  while i < cnt.len { a64_patch_b(mut e, ig(cnt, i), cont_off); i = i + 1 }
+  rt.ibuf_free(mut brk); rt.ibuf_free(mut cnt); rt.free_u8(MutPtr<u8>::cast(bp)); rt.free_u8(MutPtr<u8>::cast(cp))
+  e.loop_break.len = e.loop_break.len - 1; e.loop_cont.len = e.loop_cont.len - 1; e.loop_depth.len = e.loop_depth.len - 1
+}
 fn a64_count_locals(a: ast.Ast, nid: i64) -> i64 with ffi {
   if nid < 0 || nid >= a.nk.len { return 0 }
-  let k = rt.ibuf_get(a.nk, nid)
-  let fa = rt.ibuf_get(a.na, nid)
-  let fb = rt.ibuf_get(a.nb, nid)
-  let fc = rt.ibuf_get(a.nc, nid)
-  let fd = rt.ibuf_get(a.nd, nid)
-  if k == ast.nk_let() { return 1 + a64_count_locals(a, fc) }
+  let k = ig(a.nk, nid)
+  let fa = ig(a.na, nid)
+  let fb = ig(a.nb, nid)
+  let fc = ig(a.nc, nid)
+  let fd = ig(a.nd, nid)
+  if k == ast.nk_let() { return (if ast.ty_is_vec(a, fb) { 3 } else { 1 }) + a64_count_locals(a, fc) }
   if k == ast.nk_for() { return 2 + a64_count_locals(a, fb) + a64_count_locals(a, fc) + a64_count_locals(a, fd) }
   if k == ast.nk_block() {
     var s: i64 = 0
     var i: i64 = 0
-    while i < fb { s = s + a64_count_locals(a, rt.ibuf_get(a.list_items, fa + i)); i = i + 1 }
+    while i < fb { s = s + a64_count_locals(a, ig(a.list_items, fa + i)); i = i + 1 }
     return s + a64_count_locals(a, fc)
   }
   if k == ast.nk_if() { return a64_count_locals(a, fa) + a64_count_locals(a, fb) + a64_count_locals(a, fc) }
-  if k == ast.nk_while() { return a64_count_locals(a, fa) + a64_count_locals(a, fb) }
+  if k == ast.nk_while() || k == ast.nk_assign() || k == ast.nk_index() { return a64_count_locals(a, fa) + a64_count_locals(a, fb) }
   if k == ast.nk_binary() { return a64_count_locals(a, fb) + a64_count_locals(a, fc) }
-  if k == ast.nk_unary() || k == ast.nk_assign() { return a64_count_locals(a, fb) }
-  if k == ast.nk_cast() || k == ast.nk_return() || k == ast.nk_expr_stmt() || k == ast.nk_assert() { return a64_count_locals(a, fa) }
+  if k == ast.nk_slice() { return a64_count_locals(a, fa) + a64_count_locals(a, fb) + a64_count_locals(a, fc) }
+  if k == ast.nk_unary() { return a64_count_locals(a, fb) }
+  if k == ast.nk_ptr_static() { return a64_count_locals(a, fc) }
+  if k == ast.nk_cast() || k == ast.nk_return() || k == ast.nk_expr_stmt() || k == ast.nk_assert() || k == ast.nk_field() { return a64_count_locals(a, fa) }
+  if k == ast.nk_struct_lit() {
+    var s: i64 = 0; var i: i64 = 0
+    while i < fc { s = s + a64_count_locals(a, ig(a.list_items, fb + i * 2 + 1)); i = i + 1 }
+    return s
+  }
+  if k == ast.nk_method_call() {
+    var s = a64_count_locals(a, fa); var i: i64 = 0
+    while i < fd { s = s + a64_count_locals(a, ig(a.list_items, fc + i * 2 + 1)); i = i + 1 }
+    return s
+  }
   if k == ast.nk_call() {
     var s: i64 = 0
     var i: i64 = 0
-    while i < fc { s = s + a64_count_locals(a, rt.ibuf_get(a.list_items, fb + i * 2 + 1)); i = i + 1 }
+    while i < fc { s = s + a64_count_locals(a, ig(a.list_items, fb + i * 2 + 1)); i = i + 1 }
     return s
   }
   0
@@ -731,48 +1267,49 @@ fn a64_compile_module(mut e: A64Emit, a: ast.Ast) -> bool with ffi {
   }
   fi = 0
   while fi < a.fn_name.len {
-    if rt.ibuf_get(a.fn_tparam_len, fi) != 0 || rt.ibuf_get(a.fn_mod, fi) != 0 { fi = fi + 1; continue }
+    if ig(a.fn_tparam_len, fi) != 0 || ig(a.fn_mod, fi) != 0 { fi = fi + 1; continue }
     rt.ibuf_set(mut e.fn_off, fi, e.code.len)
     e.loc_name.len = 0
     e.loc_off.len = 0
     e.loc_depth.len = 0
+    e.loc_vsz.len = 0
     e.ret_patches.len = 0
     e.next_off = 0
     e.depth = 0
-    let plen = rt.ibuf_get(a.fn_plen, fi)
-    let pstart = rt.ibuf_get(a.fn_pstart, fi)
-    let body = rt.ibuf_get(a.fn_body, fi)
+    let plen = ig(a.fn_plen, fi)
+    let pstart = ig(a.fn_pstart, fi)
+    let body = ig(a.fn_body, fi)
     let n_slots = plen + a64_count_locals(a, body) + 4
     let frame_bytes = ((n_slots * 8) + 15) & (-16)
-    a64_emit_u32(mut e, 2847898621)
-    a64_emit_u32(mut e, 2432697341)
+    eu(mut e, 2847898621)
+    eu(mut e, 2432697341)
     a64_emit_sub_sp(mut e, frame_bytes)
     var pi: i64 = 0
     while pi < plen {
-      let pname = rt.ibuf_get(a.param_items, pstart + pi * 3)
+      let pname = ig(a.param_items, pstart + pi * 3)
       let off = a64_add_local(mut e, pname)
       a64_emit_store_slot(mut e, pi, off)
       pi = pi + 1
     }
     a64_emit_expr(mut e, a, body)
-    if rt.ibuf_get(a.fn_ret, fi) == ast.ty_void() { a64_emit_imm64(mut e, 0, 0) }
+    if ig(a.fn_ret, fi) == ast.ty_void() { a64_emit_imm64(mut e, 0, 0) }
     let epi_off = e.code.len
     var ri: i64 = 0
     while ri < e.ret_patches.len {
-      a64_patch_b(mut e, rt.ibuf_get(e.ret_patches, ri), epi_off)
+      a64_patch_b(mut e, ig(e.ret_patches, ri), epi_off)
       ri = ri + 1
     }
-    a64_emit_u32(mut e, 2432697279)
-    a64_emit_u32(mut e, 2831252477)
-    a64_emit_u32(mut e, 3596551104)
+    eu(mut e, 2432697279)
+    eu(mut e, 2831252477)
+    eu(mut e, 3596551104)
     fi = fi + 1
   }
   if !e.ok { return false }
   var bi: i64 = 0
   while bi < e.bl_off.len {
-    let patch_at = rt.ibuf_get(e.bl_off, bi)
-    let tfi = rt.ibuf_get(e.bl_fn, bi)
-    let tgt = rt.ibuf_get(e.fn_off, tfi)
+    let patch_at = ig(e.bl_off, bi)
+    let tfi = ig(e.bl_fn, bi)
+    let tgt = ig(e.fn_off, tfi)
     if tgt < 0 { return false }
     let diff = (tgt - patch_at) >> 2
     a64_patch_u32(mut e, patch_at, 2483027968 | (diff & 67108863))
@@ -792,78 +1329,52 @@ fn a64_new_emitter() -> A64Emit with ffi {
     let _ = rt.jit_clock_ns()
   }
   A64Emit {
-    code: rt.buf_new(8192),
-    fn_off: rt.ibuf_new(32),
-    bl_off: rt.ibuf_new(64),
-    bl_fn: rt.ibuf_new(64),
-    loc_name: rt.ibuf_new(64),
-    loc_off: rt.ibuf_new(64),
-    loc_depth: rt.ibuf_new(64),
-    next_off: 0,
-    depth: 0,
-    loop_break: rt.ibuf_new(16),
-    loop_cont: rt.ibuf_new(16),
-    ret_patches: rt.ibuf_new(32),
-    str_ptrs: rt.ibuf_new(32),
-    str_sids: rt.ibuf_new(32),
-    fn_print_i64: rt.jit_dlsym("zl_std_rt__jit_print_i64".as_ptr()),
-    fn_println_i64: rt.jit_dlsym("zl_std_rt__jit_println_i64".as_ptr()),
-    fn_print_str: rt.jit_dlsym("zl_std_rt__jit_print_str".as_ptr()),
-    fn_println_str: rt.jit_dlsym("zl_std_rt__jit_println_str".as_ptr()),
-    fn_println_bool: rt.jit_dlsym("zl_std_rt__jit_println_bool".as_ptr()),
-    fn_str_len: rt.jit_dlsym("zl_std_rt__jit_str_len".as_ptr()),
-    fn_clock_ns: rt.jit_dlsym("zl_std_rt__jit_clock_ns".as_ptr()),
-    fn_exit: exit_addr,
-    fn_write: rt.jit_dlsym("write".as_ptr()),
-    ok: true,
+    code: rt.buf_new(8192), fn_off: rt.ibuf_new(32), bl_off: rt.ibuf_new(64), bl_fn: rt.ibuf_new(64),
+    loc_name: rt.ibuf_new(64), loc_off: rt.ibuf_new(64), loc_depth: rt.ibuf_new(64), loc_vsz: rt.ibuf_new(64),
+    next_off: 0, depth: 0, loop_break: rt.ibuf_new(16), loop_cont: rt.ibuf_new(16), loop_depth: rt.ibuf_new(16),
+    ret_patches: rt.ibuf_new(32), str_ptrs: rt.ibuf_new(32), str_sids: rt.ibuf_new(32),
+    is_elf: false, slice_mod: -1, rel_off: rt.ibuf_new(1), rel_sym: rt.ibuf_new(1), rel_ty: rt.ibuf_new(1), rel_add: rt.ibuf_new(1),
+    rodata: rt.buf_new(1), ro_sids: rt.ibuf_new(1), ro_offs: rt.ibuf_new(1),
+    fn_print_i64: rt.jit_dlsym("zl_std_rt__jit_print_i64".as_ptr()), fn_println_i64: rt.jit_dlsym("zl_std_rt__jit_println_i64".as_ptr()),
+    fn_print_str: rt.jit_dlsym("zl_std_rt__jit_print_str".as_ptr()), fn_println_str: rt.jit_dlsym("zl_std_rt__jit_println_str".as_ptr()),
+    fn_println_bool: rt.jit_dlsym("zl_std_rt__jit_println_bool".as_ptr()), fn_str_len: rt.jit_dlsym("zl_std_rt__jit_str_len".as_ptr()),
+    fn_clock_ns: rt.jit_dlsym("zl_std_rt__jit_clock_ns".as_ptr()), fn_exit: exit_addr, fn_write: rt.jit_dlsym("write".as_ptr()), ok: true,
   }
 }
 fn a64_free_emitter(mut e: A64Emit) with ffi {
   var i: i64 = 0
-  while i < e.str_ptrs.len {
-    let dp = MutPtr<u8>::from_addr(rt.ibuf_get(e.str_ptrs, i) as u64)
-    rt.free_u8(dp.offset(-16))
-    i = i + 1
-  }
-  rt.buf_free(mut e.code)
-  rt.ibuf_free(mut e.fn_off)
-  rt.ibuf_free(mut e.bl_off)
-  rt.ibuf_free(mut e.bl_fn)
-  rt.ibuf_free(mut e.loc_name)
-  rt.ibuf_free(mut e.loc_off)
-  rt.ibuf_free(mut e.loc_depth)
-  rt.ibuf_free(mut e.loop_break)
-  rt.ibuf_free(mut e.loop_cont)
-  rt.ibuf_free(mut e.ret_patches)
-  rt.ibuf_free(mut e.str_ptrs)
-  rt.ibuf_free(mut e.str_sids)
+  while i < e.str_ptrs.len { rt.free_u8(MutPtr<u8>::from_addr(ig(e.str_ptrs, i) as u64).offset(-16)); i = i + 1 }
+  rt.buf_free(mut e.code); rt.ibuf_free(mut e.fn_off); rt.ibuf_free(mut e.bl_off); rt.ibuf_free(mut e.bl_fn)
+  rt.ibuf_free(mut e.loc_name); rt.ibuf_free(mut e.loc_off); rt.ibuf_free(mut e.loc_depth); rt.ibuf_free(mut e.loc_vsz)
+  rt.ibuf_free(mut e.loop_break); rt.ibuf_free(mut e.loop_cont); rt.ibuf_free(mut e.loop_depth); rt.ibuf_free(mut e.ret_patches)
+  rt.ibuf_free(mut e.str_ptrs); rt.ibuf_free(mut e.str_sids)
+  rt.ibuf_free(mut e.rel_off); rt.ibuf_free(mut e.rel_sym); rt.ibuf_free(mut e.rel_ty); rt.ibuf_free(mut e.rel_add)
+  rt.buf_free(mut e.rodata); rt.ibuf_free(mut e.ro_sids); rt.ibuf_free(mut e.ro_offs)
+}
+fn a64_jit_load(e: A64Emit) -> MutPtr<u8> with ffi {
+  let rx = rt.jit_alloc(e.code.len)
+  if rx.is_null() { return rx }
+  rt.jit_write_enable(true)
+  var i: i64 = 0
+  while i < e.code.len { rx.write(i, e.code.data.read(i)); i = i + 1 }
+  rt.jit_write_enable(false)
+  rt.jit_icache_invalidate(rx.as_const(), e.code.len)
+  rx
 }
 fn arm64_jit_run_main(a: ast.Ast) -> i64 with ffi {
   if !can_emit_arm64(a, false) { return a64_fallback() }
   var main_fi: i64 = -1
   var fi: i64 = 0
   while fi < a.fn_name.len {
-    if rt.ibuf_get(a.fn_mod, fi) == 0 && tok.str_eq_cstr(a.pool, rt.ibuf_get(a.fn_name, fi), "main".as_ptr()) {
-      main_fi = fi
-      break
-    }
+    if ig(a.fn_mod, fi) == 0 && tok.str_eq_cstr(a.pool, ig(a.fn_name, fi), "main".as_ptr()) { main_fi = fi; break }
     fi = fi + 1
   }
   if main_fi < 0 { return a64_fallback() }
   var e = a64_new_emitter()
   if !a64_compile_module(mut e, a) { a64_free_emitter(mut e); return a64_fallback() }
-  let rx = rt.jit_alloc(e.code.len)
+  let rx = a64_jit_load(e)
   if rx.is_null() { a64_free_emitter(mut e); return a64_fallback() }
-  rt.jit_write_enable(true)
-  var i: i64 = 0
-  while i < e.code.len {
-    rx.write(i, e.code.data.read(i))
-    i = i + 1
-  }
-  rt.jit_write_enable(false)
-  rt.jit_icache_invalidate(rx.as_const(), e.code.len)
-  let entry_addr = rx.addr() + (rt.ibuf_get(e.fn_off, main_fi) as u64)
-  let rc = rt.jit_call_fn0_i64(entry_addr)
+  let rc = rt.jit_call_fn0_i64(rx.addr() + (ig(e.fn_off, main_fi) as u64))
   rt.jit_free(rx, e.code.len)
   a64_free_emitter(mut e)
   rc
@@ -873,37 +1384,19 @@ fn arm64_jit_run_tests(a: ast.Ast, file_label: Ptr<u8>) -> i64 with ffi {
   var test_fis = rt.ibuf_new(16)
   var fi: i64 = 0
   while fi < a.fn_name.len {
-    let fsid = rt.ibuf_get(a.fn_name, fi)
+    let fsid = ig(a.fn_name, fi)
     let fl = tok.str_len(a.pool, fsid)
     let fp = tok.str_ptr(a.pool, fsid)
-    if rt.ibuf_get(a.fn_mod, fi) == 0 && rt.ibuf_get(a.fn_plen, fi) == 0 && fl >= 5
-      && fp.read(0) == (116 as u8) && fp.read(1) == (101 as u8) && fp.read(2) == (115 as u8)
-      && fp.read(3) == (116 as u8) && fp.read(4) == (95 as u8) {
+    if ig(a.fn_mod, fi) == 0 && ig(a.fn_plen, fi) == 0 && fl >= 5 && tok.bytes_eq(fp, "test_".as_ptr(), 5) {
       rt.ibuf_push(mut test_fis, fi)
     }
     fi = fi + 1
   }
   if test_fis.len == 0 { rt.ibuf_free(mut test_fis); return a64_fallback() }
   var e = a64_new_emitter()
-  if !a64_compile_module(mut e, a) {
-    rt.ibuf_free(mut test_fis)
-    a64_free_emitter(mut e)
-    return a64_fallback()
-  }
-  let rx = rt.jit_alloc(e.code.len)
-  if rx.is_null() {
-    rt.ibuf_free(mut test_fis)
-    a64_free_emitter(mut e)
-    return a64_fallback()
-  }
-  rt.jit_write_enable(true)
-  var i: i64 = 0
-  while i < e.code.len {
-    rx.write(i, e.code.data.read(i))
-    i = i + 1
-  }
-  rt.jit_write_enable(false)
-  rt.jit_icache_invalidate(rx.as_const(), e.code.len)
+  if !a64_compile_module(mut e, a) { rt.ibuf_free(mut test_fis); a64_free_emitter(mut e); return a64_fallback() }
+  let rx = a64_jit_load(e)
+  if rx.is_null() { rt.ibuf_free(mut test_fis); a64_free_emitter(mut e); return a64_fallback() }
   var hdr = rt.buf_new(96)
   rt.buf_push_str(mut hdr, "discovered ")
   rt.buf_push_i64_dec(mut hdr, test_fis.len)
@@ -915,8 +1408,8 @@ fn arm64_jit_run_tests(a: ast.Ast, file_label: Ptr<u8>) -> i64 with ffi {
   var failed: i64 = 0
   var ti: i64 = 0
   while ti < test_fis.len {
-    let tfi = rt.ibuf_get(test_fis, ti)
-    let entry_addr = rx.addr() + (rt.ibuf_get(e.fn_off, tfi) as u64)
+    let tfi = ig(test_fis, ti)
+    let entry_addr = rx.addr() + (ig(e.fn_off, tfi) as u64)
     let rc = rt.jit_call_fn0_i64(entry_addr)
     var line = rt.buf_new(64)
     if rc == 0 {
@@ -925,7 +1418,7 @@ fn arm64_jit_run_tests(a: ast.Ast, file_label: Ptr<u8>) -> i64 with ffi {
       rt.buf_push_str(mut line, "FAIL ")
       failed = failed + 1
     }
-    tok.buf_push_sid(mut line, a.pool, rt.ibuf_get(a.fn_name, tfi))
+    tok.buf_push_sid(mut line, a.pool, ig(a.fn_name, tfi))
     rt.buf_push_u8(mut line, 10 as u8)
     rt.write_stdout(line.data.as_const(), line.len)
     rt.buf_free(mut line)
@@ -954,432 +1447,124 @@ fn elf_append_buf(mut dst: RtByteBuf, src: RtByteBuf) with ffi {
 fn elf_align8(mut b: RtByteBuf) with ffi {
   while (b.len & 7) != 0 { rt.buf_push_u8(mut b, 0 as u8) }
 }
-fn elf_align32(mut b: RtByteBuf) with ffi {
-  while (b.len & 31) != 0 { rt.buf_push_u8(mut b, 0 as u8) }
+fn elf_push_shdr(mut out: RtByteBuf, name: i64, ty: i64, flags: i64, off: i64, sz: i64, link: i64, info: i64, align: i64, entsz: i64) with ffi {
+  rt.buf_push_u32_le(mut out, name as u32); rt.buf_push_u32_le(mut out, ty as u32)
+  elf_push_u64_le(mut out, flags); elf_push_u64_le(mut out, 0); elf_push_u64_le(mut out, off)
+  elf_push_u64_le(mut out, sz); rt.buf_push_u32_le(mut out, link as u32); rt.buf_push_u32_le(mut out, info as u32)
+  elf_push_u64_le(mut out, align); elf_push_u64_le(mut out, entsz)
 }
-fn a64_elf_ty_ok(ty: i64) -> bool {
+fn a64_elf_ty_base_ok(a: ast.Ast, ty: i64) -> bool with ffi {
   ty == ast.ty_void() || ty == ast.ty_bool() || ty == ast.ty_u8()
     || ty == ast.ty_i32() || ty == ast.ty_u32() || ty == ast.ty_i64() || ty == ast.ty_u64()
-    || ty == ast.ty_str()
+    || ty == ast.ty_f64() || ty == ast.ty_str() || ast.ty_is_ptr(a, ty)
+}
+fn a64_elf_struct1_fty(a: ast.Ast, ty: i64) -> i64 with ffi {
+  if !ast.ty_is_struct(a, ty) { return -1 }
+  let st_id = ig(a.ty_elem, ty)
+  if st_id < 0 || st_id >= a.st_name.len || ig(a.st_tparam_len, st_id) != 0 || ig(a.st_flen, st_id) != 1 { return -1 }
+  let fty = ast.ast_struct_field_ty(a, st_id, 0)
+  if fty == ast.ty_void() || fty == ast.ty_str() || !a64_elf_ty_base_ok(a, fty) { return -1 }
+  fty
+}
+fn a64_elf_eff_ty(a: ast.Ast, ty: i64) -> i64 with ffi {
+  let f = a64_elf_struct1_fty(a, ty)
+  if f >= 0 { f } else { ty }
+}
+fn a64_elf_ty_ok(a: ast.Ast, ty: i64) -> bool with ffi { a64_elf_ty_base_ok(a, ty) || a64_elf_struct1_fty(a, ty) >= 0 }
+fn a64_elf_vec_ty_ok(a: ast.Ast, ty: i64) -> bool with ffi {
+  if !ast.ty_is_vec(a, ty) { return false }
+  let e = ig(a.ty_elem, ty)
+  e == ast.ty_bool() || e == ast.ty_u8() || e == ast.ty_i32() || e == ast.ty_u32() || e == ast.ty_i64() || e == ast.ty_u64() || e == ast.ty_f64()
 }
 fn a64_elf_fn_sig_ok(a: ast.Ast, fi: i64) -> bool with ffi {
-  if fi < 0 || fi >= a.fn_name.len { return false }
-  if rt.ibuf_get(a.fn_tparam_len, fi) != 0 { return false }
-  let plen = rt.ibuf_get(a.fn_plen, fi)
-  let pstart = rt.ibuf_get(a.fn_pstart, fi)
+  if fi < 0 || fi >= a.fn_name.len || ig(a.fn_tparam_len, fi) != 0 { return false }
+  let plen = ig(a.fn_plen, fi)
+  let pstart = ig(a.fn_pstart, fi)
   if plen > 8 { return false }
-  var pi: i64 = 0
+  var pi: i64 = 0; var ng: i64 = 0; var nf: i64 = 0
   while pi < plen {
-    if rt.ibuf_get(a.param_items, pstart + pi * 3 + 2) != 0 { return false }
-    if !a64_elf_ty_ok(rt.ibuf_get(a.param_items, pstart + pi * 3 + 1)) { return false }
+    let pty = ig(a.param_items, pstart + pi * 3 + 1)
+    let pmut = ig(a.param_items, pstart + pi * 3 + 2)
+    if pmut != 0 && a64_elf_vec_ty_ok(a, pty) { ng = ng + 1 }
+    else {
+      if !a64_elf_ty_ok(a, pty) || (pmut != 0 && pty == ast.ty_str()) { return false }
+      if pmut == 0 && a64_elf_eff_ty(a, pty) == ast.ty_f64() { nf = nf + 1 } else { ng = ng + 1 }
+    }
     pi = pi + 1
   }
-  a64_elf_ty_ok(rt.ibuf_get(a.fn_ret, fi))
+  ng <= 8 && nf <= 8 && a64_elf_ty_ok(a, ig(a.fn_ret, fi))
+}
+fn a64_elf_hw_bit_kind(a: ast.Ast, exi: i64) -> i64 with ffi {
+  let csid = ig(a.ex_csym, exi)
+  if tok.str_eq_cstr(a.pool, csid, "__zl_hw_clz64".as_ptr()) { return 1 }
+  if tok.str_eq_cstr(a.pool, csid, "__zl_hw_ctz64".as_ptr()) { return 2 }
+  if tok.str_eq_cstr(a.pool, csid, "__zl_hw_popcnt64".as_ptr()) { return 3 }
+  0
 }
 fn a64_elf_ex_sig_ok(a: ast.Ast, exi: i64) -> bool with ffi {
   if exi < 0 || exi >= a.ex_name.len { return false }
-  let csid = rt.ibuf_get(a.ex_csym, exi)
+  if a64_elf_hw_bit_kind(a, exi) != 0 {
+    let ps = ig(a.ex_pstart, exi)
+    let pt = ig(a.param_items, ps + 1)
+    let rt_ = ig(a.ex_ret, exi)
+    return ig(a.ex_plen, exi) == 1 && ig(a.param_items, ps + 2) == 0
+      && (pt == ast.ty_i64() || pt == ast.ty_u64()) && (rt_ == ast.ty_i64() || rt_ == ast.ty_u64())
+  }
+  let csid = ig(a.ex_csym, exi)
   let clen = tok.str_len(a.pool, csid)
   let cptr = tok.str_ptr(a.pool, csid)
   if clen >= 5 && (tok.bytes_eq(cptr, "__zl_".as_ptr(), 5) || tok.bytes_eq(cptr, "llvm.".as_ptr(), 5)) { return false }
-  let plen = rt.ibuf_get(a.ex_plen, exi)
-  let pstart = rt.ibuf_get(a.ex_pstart, exi)
+  let plen = ig(a.ex_plen, exi)
+  let pstart = ig(a.ex_pstart, exi)
   if plen > 8 { return false }
-  var pi: i64 = 0
+  var pi: i64 = 0; var ng: i64 = 0; var nf: i64 = 0
   while pi < plen {
-    if rt.ibuf_get(a.param_items, pstart + pi * 3 + 2) != 0 { return false }
-    if !a64_elf_ty_ok(rt.ibuf_get(a.param_items, pstart + pi * 3 + 1)) { return false }
+    let pty = ig(a.param_items, pstart + pi * 3 + 1)
+    if ig(a.param_items, pstart + pi * 3 + 2) != 0 || !a64_elf_ty_ok(a, pty) { return false }
+    if a64_elf_eff_ty(a, pty) == ast.ty_f64() { nf = nf + 1 } else { ng = ng + 1 }
     pi = pi + 1
   }
-  a64_elf_ty_ok(rt.ibuf_get(a.ex_ret, exi))
+  ng <= 8 && nf <= 8 && a64_elf_ty_ok(a, ig(a.ex_ret, exi))
 }
-fn a64_elf_node_ok(a: ast.Ast, nid: i64) -> bool with ffi {
-  if nid < 0 || nid >= a.nk.len { return true }
-  let k = rt.ibuf_get(a.nk, nid)
-  let ty = rt.ibuf_get(a.ntype, nid)
-  if k != ast.nk_block() && k != ast.nk_let() && k != ast.nk_assign() && k != ast.nk_return()
-    && k != ast.nk_break() && k != ast.nk_continue() && k != ast.nk_while() && k != ast.nk_for()
-    && k != ast.nk_expr_stmt() && k != ast.nk_assert() {
-    if !a64_elf_ty_ok(ty) { return false }
-  }
-  let fa = rt.ibuf_get(a.na, nid)
-  let fb = rt.ibuf_get(a.nb, nid)
-  let fc = rt.ibuf_get(a.nc, nid)
-  let fd = rt.ibuf_get(a.nd, nid)
-  if k == ast.nk_int() || k == ast.nk_bool() || k == ast.nk_str() || k == ast.nk_var()
-    || k == ast.nk_break() || k == ast.nk_continue() { return true }
-  if k == ast.nk_let() { return a64_elf_ty_ok(fb) && a64_elf_node_ok(a, fc) }
-  if k == ast.nk_assign() {
-    return rt.ibuf_get(a.nk, fa) == ast.nk_var()
-      && rt.ibuf_get(a.ntype, fa) != ast.ty_str()
-      && a64_aop_ok(fc)
-      && (fc == ast.aop_eq() || !a64_has_loop_exit(a, fb))
-      && a64_elf_node_ok(a, fb)
-  }
-  if k == ast.nk_return() || k == ast.nk_expr_stmt() || k == ast.nk_assert() { return a64_elf_node_ok(a, fa) }
-  if k == ast.nk_unary() { return a64_elf_node_ok(a, fb) }
-  if k == ast.nk_binary() {
-    let lt = rt.ibuf_get(a.ntype, fb)
-    if lt == ast.ty_str() && fa != ast.bop_eq() && fa != ast.bop_ne() && fa != ast.bop_add() { return false }
-    if fa != ast.bop_and() && fa != ast.bop_or() && a64_has_loop_exit(a, fc) { return false }
-    return a64_elf_node_ok(a, fb) && a64_elf_node_ok(a, fc)
-  }
-  if k == ast.nk_cast() {
-    return a64_elf_ty_ok(fb)
-      && !(fb == ast.ty_bool() && rt.ibuf_get(a.ntype, fa) == ast.ty_str())
-      && a64_elf_node_ok(a, fa)
-  }
-  if k == ast.nk_block() {
-    var i: i64 = 0
-    while i < fb {
-      if !a64_elf_node_ok(a, rt.ibuf_get(a.list_items, fa + i)) { return false }
-      i = i + 1
-    }
-    return a64_elf_node_ok(a, fc)
-  }
-  if k == ast.nk_if() { return a64_elf_node_ok(a, fa) && a64_elf_node_ok(a, fb) && a64_elf_node_ok(a, fc) }
-  if k == ast.nk_while() { return a64_elf_node_ok(a, fa) && a64_elf_node_ok(a, fb) }
-  if k == ast.nk_for() {
-    return !a64_has_loop_exit(a, fc) && a64_elf_node_ok(a, fb) && a64_elf_node_ok(a, fc) && a64_elf_node_ok(a, fd)
-  }
-  if k == ast.nk_call() {
-    if fc > 8 { return false }
-    if fd == ast.ck_str_len() {
-    } else if fd == ast.ck_fn() {
-      if !a64_elf_fn_sig_ok(a, fa) { return false }
-    } else if fd == ast.ck_extern() {
-      if !a64_elf_ex_sig_ok(a, fa) { return false }
-    } else { return false }
-    var i: i64 = 0
-    while i < fc {
-      let arg_n = rt.ibuf_get(a.list_items, fb + i * 2 + 1)
-      if i > 0 && a64_has_loop_exit(a, arg_n) { return false }
-      if !a64_elf_node_ok(a, arg_n) { return false }
-      i = i + 1
-    }
-    return true
-  }
-  false
+fn a64_emit_addr_slot(mut e: A64Emit, rd: i64, off: i64) with ffi {
+  if off <= 4095 { a64_emit_sub_imm(mut e, rd, 29, off) }
+  else { a64_emit_imm64(mut e, 9, off); eu(mut e, 3406365600 | rd) }
 }
-fn a64_elf_intern_ro_str(a: ast.Ast, sid: i64, mut rodata: RtByteBuf, mut ro_sids: RtI64Buf, mut ro_offs: RtI64Buf) -> i64 with ffi {
-  var i: i64 = 0
-  while i < ro_sids.len {
-    if rt.ibuf_get(ro_sids, i) == sid { return rt.ibuf_get(ro_offs, i) }
-    i = i + 1
-  }
-  elf_align32(mut rodata)
-  let base_off = rodata.len
-  let sl = tok.str_len(a.pool, sid)
-  let sp = tok.str_ptr(a.pool, sid)
-  elf_push_u64_le(mut rodata, 6505509120415863329)
-  elf_push_u64_le(mut rodata, sl)
-  var j: i64 = 0
-  while j < sl { rt.buf_push_u8(mut rodata, sp.read(j)); j = j + 1 }
-  rt.buf_push_u8(mut rodata, 0 as u8)
-  let data_off = base_off + 16
-  rt.ibuf_push(mut ro_sids, sid)
-  rt.ibuf_push(mut ro_offs, data_off)
-  data_off
+fn a64_elf_load_var(mut e: A64Emit, off: i64, ty: i64) with ffi {
+  if (off & 1073741824) != 0 { a64_emit_load_slot(mut e, 9, off & 1073741823); a64_emit_load_mem(mut e, ty) }
+  else { a64_emit_load_slot(mut e, 0, off); a64_emit_norm_x0(mut e, ty) }
+}
+fn a64_elf_store_var(mut e: A64Emit, off: i64, ty: i64) with ffi {
+  if (off & 1073741824) != 0 { a64_emit_load_slot(mut e, 9, off & 1073741823); a64_emit_store_mem(mut e, ty) }
+  else { a64_emit_store_slot(mut e, 0, off) }
 }
 fn can_emit_arm64_elf_slice(a: ast.Ast, slice_mod: i64) -> bool with ffi {
   if slice_mod <= 0 || a.target_os != 1 || a.target_arch != 0 { return false }
   var owned: i64 = 0
   var fi: i64 = 0
   while fi < a.fn_name.len {
-    if rt.ibuf_get(a.fn_tparam_len, fi) == 0 && rt.ibuf_get(a.fn_mod, fi) == slice_mod {
+    if ig(a.fn_tparam_len, fi) == 0 && ig(a.fn_mod, fi) == slice_mod {
       owned = owned + 1
       if !a64_elf_fn_sig_ok(a, fi) { return false }
-      if !a64_elf_node_ok(a, rt.ibuf_get(a.fn_body, fi)) { return false }
+      if !a64_node_ok(a, ig(a.fn_body, fi), true) { return false }
     }
     fi = fi + 1
   }
   owned > 0
-}
-fn a64_elf_push_rel(mut rel_off: RtI64Buf, mut rel_sym: RtI64Buf, mut rel_ty: RtI64Buf, mut rel_add: RtI64Buf, off: i64, sym: i64, ty: i64, add: i64) with ffi {
-  rt.ibuf_push(mut rel_off, off); rt.ibuf_push(mut rel_sym, sym)
-  rt.ibuf_push(mut rel_ty, ty); rt.ibuf_push(mut rel_add, add)
-}
-fn a64_elf_emit_expr(
-  mut e: A64Emit, a: ast.Ast, slice_mod: i64, nid: i64,
-  mut rel_off: RtI64Buf, mut rel_sym: RtI64Buf, mut rel_ty: RtI64Buf, mut rel_add: RtI64Buf,
-  mut rodata: RtByteBuf, mut ro_sids: RtI64Buf, mut ro_offs: RtI64Buf,
-) with ffi {
-  if nid < 0 || nid >= a.nk.len { a64_emit_imm64(mut e, 0, 0); return }
-  let k = rt.ibuf_get(a.nk, nid)
-  if k == ast.nk_str() {
-    let doff = a64_elf_intern_ro_str(a, rt.ibuf_get(a.na, nid), mut rodata, mut ro_sids, mut ro_offs)
-    let p0 = e.code.len
-    a64_emit_u32(mut e, 2415919104)
-    a64_elf_push_rel(mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, p0, -10, 275, doff)
-    let p1 = e.code.len
-    a64_emit_u32(mut e, 2432696320)
-    a64_elf_push_rel(mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, p1, -10, 277, doff)
-    return
-  }
-  if k == ast.nk_block() {
-    let start = rt.ibuf_get(a.na, nid)
-    let len = rt.ibuf_get(a.nb, nid)
-    let tail = rt.ibuf_get(a.nc, nid)
-    e.depth = e.depth + 1
-    var i: i64 = 0
-    while i < len {
-      a64_elf_emit_stmt(mut e, a, slice_mod, rt.ibuf_get(a.list_items, start + i), mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, mut rodata, mut ro_sids, mut ro_offs)
-      i = i + 1
-    }
-    if tail >= 0 { a64_elf_emit_expr(mut e, a, slice_mod, tail, mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, mut rodata, mut ro_sids, mut ro_offs) }
-    a64_pop_scope(mut e)
-    return
-  }
-  if k == ast.nk_if() {
-    a64_elf_emit_expr(mut e, a, slice_mod, rt.ibuf_get(a.na, nid), mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, mut rodata, mut ro_sids, mut ro_offs)
-    let p_else = a64_emit_cbz_x0_placeholder(mut e)
-    a64_elf_emit_expr(mut e, a, slice_mod, rt.ibuf_get(a.nb, nid), mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, mut rodata, mut ro_sids, mut ro_offs)
-    let else_n = rt.ibuf_get(a.nc, nid)
-    if else_n >= 0 {
-      let p_end = a64_emit_b_placeholder(mut e)
-      a64_patch_cbz_x0(mut e, p_else, e.code.len)
-      a64_elf_emit_expr(mut e, a, slice_mod, else_n, mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, mut rodata, mut ro_sids, mut ro_offs)
-      a64_patch_b(mut e, p_end, e.code.len)
-    } else { a64_patch_cbz_x0(mut e, p_else, e.code.len) }
-    return
-  }
-  if k == ast.nk_call() {
-    let fi = rt.ibuf_get(a.na, nid)
-    let astart = rt.ibuf_get(a.nb, nid)
-    let alen = rt.ibuf_get(a.nc, nid)
-    let ckind = rt.ibuf_get(a.nd, nid)
-    let pstart = if ckind == ast.ck_extern() { rt.ibuf_get(a.ex_pstart, fi) } else if ckind == ast.ck_fn() { rt.ibuf_get(a.fn_pstart, fi) } else { 0 }
-    var i: i64 = 0
-    while i < alen {
-      a64_elf_emit_expr(mut e, a, slice_mod, rt.ibuf_get(a.list_items, astart + i * 2 + 1), mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, mut rodata, mut ro_sids, mut ro_offs)
-      if ckind != ast.ck_str_len() {
-        let pty = rt.ibuf_get(a.param_items, pstart + i * 3 + 1)
-        a64_emit_norm_x0(mut e, pty)
-      }
-      a64_emit_push_x0(mut e)
-      i = i + 1
-    }
-    i = alen - 1
-    while i >= 0 { a64_emit_pop_reg(mut e, i); i = i - 1 }
-    let patch_off = e.code.len
-    a64_emit_u32(mut e, 2483027968)
-    if ckind == ast.ck_str_len() {
-      a64_elf_push_rel(mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, patch_off, -2, 283, 0)
-    } else if ckind == ast.ck_extern() {
-      a64_elf_push_rel(mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, patch_off, -1000 - fi, 283, 0)
-      let ex_r = rt.ibuf_get(a.ex_ret, fi)
-      if ex_r == ast.ty_bool() { a64_emit_u32(mut e, 2453667840) }
-      else { a64_emit_norm_x0(mut e, ex_r) }
-    } else {
-      if rt.ibuf_get(a.fn_mod, fi) == slice_mod {
-        rt.ibuf_push(mut e.bl_off, patch_off)
-        rt.ibuf_push(mut e.bl_fn, fi)
-      } else {
-        a64_elf_push_rel(mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, patch_off, fi, 283, 0)
-      }
-      a64_emit_norm_x0(mut e, rt.ibuf_get(a.fn_ret, fi))
-    }
-    return
-  }
-  if k == ast.nk_binary() {
-    let op = rt.ibuf_get(a.na, nid)
-    let lhs = rt.ibuf_get(a.nb, nid)
-    let rhs = rt.ibuf_get(a.nc, nid)
-    if op == ast.bop_and() {
-      a64_elf_emit_expr(mut e, a, slice_mod, lhs, mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, mut rodata, mut ro_sids, mut ro_offs)
-      let p_false = a64_emit_cbz_x0_placeholder(mut e)
-      a64_elf_emit_expr(mut e, a, slice_mod, rhs, mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, mut rodata, mut ro_sids, mut ro_offs)
-      a64_emit_u32(mut e, 4043309087)
-      a64_emit_cset_x0(mut e, 1)
-      let p_end = a64_emit_b_placeholder(mut e)
-      a64_patch_cbz_x0(mut e, p_false, e.code.len)
-      a64_emit_imm64(mut e, 0, 0)
-      a64_patch_b(mut e, p_end, e.code.len)
-      return
-    }
-    if op == ast.bop_or() {
-      a64_elf_emit_expr(mut e, a, slice_mod, lhs, mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, mut rodata, mut ro_sids, mut ro_offs)
-      let p_true = a64_emit_cbnz_x0_placeholder(mut e)
-      a64_elf_emit_expr(mut e, a, slice_mod, rhs, mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, mut rodata, mut ro_sids, mut ro_offs)
-      a64_emit_u32(mut e, 4043309087)
-      a64_emit_cset_x0(mut e, 1)
-      let p_end = a64_emit_b_placeholder(mut e)
-      a64_patch_cbnz_x0(mut e, p_true, e.code.len)
-      a64_emit_imm64(mut e, 0, 1)
-      a64_patch_b(mut e, p_end, e.code.len)
-      return
-    }
-    if rt.ibuf_get(a.ntype, lhs) == ast.ty_str() {
-      a64_elf_emit_expr(mut e, a, slice_mod, lhs, mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, mut rodata, mut ro_sids, mut ro_offs)
-      a64_emit_push_x0(mut e)
-      a64_elf_emit_expr(mut e, a, slice_mod, rhs, mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, mut rodata, mut ro_sids, mut ro_offs)
-      a64_emit_u32(mut e, 2852127713)
-      a64_emit_pop_reg(mut e, 0)
-      let patch_off = e.code.len
-      a64_emit_u32(mut e, 2483027968)
-      if op == ast.bop_add() {
-        a64_elf_push_rel(mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, patch_off, -4, 283, 0)
-      } else {
-        a64_elf_push_rel(mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, patch_off, -3, 283, 0)
-        a64_emit_u32(mut e, 2453667840)
-        if op == ast.bop_ne() { a64_emit_u32(mut e, 3527409664) }
-      }
-      return
-    }
-    let nd_ty = rt.ibuf_get(a.nd, nid)
-    let is_shift = op == ast.bop_shl() || op == ast.bop_shr()
-    let op_ty = if is_shift || nd_ty <= 0 { rt.ibuf_get(a.ntype, lhs) } else { nd_ty }
-    let is_uns = ast.ty_is_unsigned(op_ty)
-    a64_elf_emit_expr(mut e, a, slice_mod, lhs, mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, mut rodata, mut ro_sids, mut ro_offs)
-    a64_emit_norm_x0(mut e, op_ty)
-    a64_emit_push_x0(mut e)
-    a64_elf_emit_expr(mut e, a, slice_mod, rhs, mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, mut rodata, mut ro_sids, mut ro_offs)
-    if !is_shift { a64_emit_norm_x0(mut e, op_ty) }
-    a64_emit_u32(mut e, 2852127714)
-    a64_emit_pop_reg(mut e, 1)
-    a64_emit_alu_op(mut e, op, is_uns, rt.ibuf_get(a.ntype, nid))
-    return
-  }
-  if k == ast.nk_cast() {
-    let src_n = rt.ibuf_get(a.na, nid)
-    a64_elf_emit_expr(mut e, a, slice_mod, src_n, mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, mut rodata, mut ro_sids, mut ro_offs)
-    let tgt = rt.ibuf_get(a.nb, nid)
-    if tgt == ast.ty_bool() {
-      a64_emit_norm_x0(mut e, rt.ibuf_get(a.ntype, src_n))
-      a64_emit_u32(mut e, 4043309087); a64_emit_cset_x0(mut e, 1)
-    } else { a64_emit_norm_x0(mut e, tgt) }
-    return
-  }
-  if k == ast.nk_unary() {
-    a64_elf_emit_expr(mut e, a, slice_mod, rt.ibuf_get(a.nb, nid), mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, mut rodata, mut ro_sids, mut ro_offs)
-    a64_emit_unary_op(mut e, rt.ibuf_get(a.na, nid), rt.ibuf_get(a.ntype, nid))
-    return
-  }
-  a64_emit_expr(mut e, a, nid)
-}
-fn a64_elf_emit_stmt(
-  mut e: A64Emit, a: ast.Ast, slice_mod: i64, nid: i64,
-  mut rel_off: RtI64Buf, mut rel_sym: RtI64Buf, mut rel_ty: RtI64Buf, mut rel_add: RtI64Buf,
-  mut rodata: RtByteBuf, mut ro_sids: RtI64Buf, mut ro_offs: RtI64Buf,
-) with ffi {
-  if nid < 0 || nid >= a.nk.len { return }
-  let k = rt.ibuf_get(a.nk, nid)
-  if k == ast.nk_let() {
-    a64_elf_emit_expr(mut e, a, slice_mod, rt.ibuf_get(a.nc, nid), mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, mut rodata, mut ro_sids, mut ro_offs)
-    let off = a64_add_local(mut e, rt.ibuf_get(a.na, nid))
-    a64_emit_store_slot(mut e, 0, off)
-    return
-  }
-  if k == ast.nk_assign() {
-    let lhs = rt.ibuf_get(a.na, nid)
-    let op = rt.ibuf_get(a.nc, nid)
-    let lty = rt.ibuf_get(a.ntype, lhs)
-    let is_uns = ast.ty_is_unsigned(lty)
-    let off = a64_find_local(e, rt.ibuf_get(a.na, lhs))
-    if off < 0 { e.ok = false; return }
-    if op == ast.aop_eq() {
-      a64_elf_emit_expr(mut e, a, slice_mod, rt.ibuf_get(a.nb, nid), mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, mut rodata, mut ro_sids, mut ro_offs)
-    } else {
-      a64_elf_emit_expr(mut e, a, slice_mod, rt.ibuf_get(a.nb, nid), mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, mut rodata, mut ro_sids, mut ro_offs)
-      a64_emit_norm_x0(mut e, lty)
-      a64_emit_push_x0(mut e)
-      a64_emit_load_slot(mut e, 0, off)
-      a64_emit_norm_x0(mut e, lty)
-      a64_emit_u32(mut e, 2852127713)
-      a64_emit_pop_reg(mut e, 2)
-      a64_emit_compound_op(mut e, op, is_uns)
-    }
-    a64_emit_norm_x0(mut e, lty)
-    a64_emit_store_slot(mut e, 0, off)
-    return
-  }
-  if k == ast.nk_return() {
-    let re = rt.ibuf_get(a.na, nid)
-    if re >= 0 { a64_elf_emit_expr(mut e, a, slice_mod, re, mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, mut rodata, mut ro_sids, mut ro_offs) }
-    let po = a64_emit_b_placeholder(mut e)
-    rt.ibuf_push(mut e.ret_patches, po)
-    return
-  }
-  if k == ast.nk_expr_stmt() { a64_elf_emit_expr(mut e, a, slice_mod, rt.ibuf_get(a.na, nid), mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, mut rodata, mut ro_sids, mut ro_offs); return }
-  if k == ast.nk_assert() {
-    a64_elf_emit_expr(mut e, a, slice_mod, rt.ibuf_get(a.na, nid), mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, mut rodata, mut ro_sids, mut ro_offs)
-    let p_ok = a64_emit_cbnz_x0_placeholder(mut e)
-    a64_emit_imm64(mut e, 0, 1)
-    let patch_off = e.code.len
-    a64_emit_u32(mut e, 2483027968)
-    a64_elf_push_rel(mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, patch_off, -1, 283, 0)
-    a64_patch_cbnz_x0(mut e, p_ok, e.code.len)
-    return
-  }
-  if k == ast.nk_while() {
-    let cond_off = e.code.len
-    a64_elf_emit_expr(mut e, a, slice_mod, rt.ibuf_get(a.na, nid), mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, mut rodata, mut ro_sids, mut ro_offs)
-    let p_exit = a64_emit_cbz_x0_placeholder(mut e)
-    let bp_box = MutPtr<RtI64Buf>::cast(rt.malloc_u8(24))
-    let cp_box = MutPtr<RtI64Buf>::cast(rt.malloc_u8(24))
-    bp_box.write(0, rt.ibuf_new(8)); cp_box.write(0, rt.ibuf_new(8))
-    rt.ibuf_push(mut e.loop_break, bp_box.addr() as i64)
-    rt.ibuf_push(mut e.loop_cont, cp_box.addr() as i64)
-    a64_elf_emit_expr(mut e, a, slice_mod, rt.ibuf_get(a.nb, nid), mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, mut rodata, mut ro_sids, mut ro_offs)
-    a64_patch_b(mut e, a64_emit_b_placeholder(mut e), cond_off)
-    let end_off = e.code.len
-    a64_patch_cbz_x0(mut e, p_exit, end_off)
-    var brk = bp_box.read(0); var bi: i64 = 0
-    while bi < brk.len { a64_patch_b(mut e, rt.ibuf_get(brk, bi), end_off); bi = bi + 1 }
-    var cnt = cp_box.read(0); var ci: i64 = 0
-    while ci < cnt.len { a64_patch_b(mut e, rt.ibuf_get(cnt, ci), cond_off); ci = ci + 1 }
-    rt.ibuf_free(mut brk); rt.ibuf_free(mut cnt)
-    rt.free_u8(MutPtr<u8>::cast(bp_box)); rt.free_u8(MutPtr<u8>::cast(cp_box))
-    e.loop_break.len = e.loop_break.len - 1; e.loop_cont.len = e.loop_cont.len - 1
-    return
-  }
-  if k == ast.nk_for() {
-    let vname = rt.ibuf_get(a.na, nid)
-    e.depth = e.depth + 1
-    a64_elf_emit_expr(mut e, a, slice_mod, rt.ibuf_get(a.nb, nid), mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, mut rodata, mut ro_sids, mut ro_offs)
-    a64_emit_push_x0(mut e)
-    a64_elf_emit_expr(mut e, a, slice_mod, rt.ibuf_get(a.nc, nid), mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, mut rodata, mut ro_sids, mut ro_offs)
-    let ev_off = a64_add_local(mut e, -1)
-    a64_emit_store_slot(mut e, 0, ev_off)
-    a64_emit_pop_reg(mut e, 0)
-    let iv_off = a64_add_local(mut e, vname)
-    a64_emit_store_slot(mut e, 0, iv_off)
-    let cond_off = e.code.len
-    a64_emit_load_slot(mut e, 1, iv_off); a64_emit_load_slot(mut e, 2, ev_off)
-    a64_emit_u32(mut e, 3942776895); a64_emit_cset_x0(mut e, 11)
-    let p_exit = a64_emit_cbz_x0_placeholder(mut e)
-    let bp_box = MutPtr<RtI64Buf>::cast(rt.malloc_u8(24))
-    let cp_box = MutPtr<RtI64Buf>::cast(rt.malloc_u8(24))
-    bp_box.write(0, rt.ibuf_new(8)); cp_box.write(0, rt.ibuf_new(8))
-    rt.ibuf_push(mut e.loop_break, bp_box.addr() as i64)
-    rt.ibuf_push(mut e.loop_cont, cp_box.addr() as i64)
-    a64_elf_emit_expr(mut e, a, slice_mod, rt.ibuf_get(a.nd, nid), mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, mut rodata, mut ro_sids, mut ro_offs)
-    let step_off = e.code.len
-    a64_emit_load_slot(mut e, 0, iv_off); a64_emit_add_imm(mut e, 0, 0, 1); a64_emit_store_slot(mut e, 0, iv_off)
-    a64_patch_b(mut e, a64_emit_b_placeholder(mut e), cond_off)
-    let end_off = e.code.len
-    a64_patch_cbz_x0(mut e, p_exit, end_off)
-    var brk = bp_box.read(0); var bi: i64 = 0
-    while bi < brk.len { a64_patch_b(mut e, rt.ibuf_get(brk, bi), end_off); bi = bi + 1 }
-    var cnt = cp_box.read(0); var ci: i64 = 0
-    while ci < cnt.len { a64_patch_b(mut e, rt.ibuf_get(cnt, ci), step_off); ci = ci + 1 }
-    rt.ibuf_free(mut brk); rt.ibuf_free(mut cnt)
-    rt.free_u8(MutPtr<u8>::cast(bp_box)); rt.free_u8(MutPtr<u8>::cast(cp_box))
-    e.loop_break.len = e.loop_break.len - 1; e.loop_cont.len = e.loop_cont.len - 1
-    a64_pop_scope(mut e)
-    return
-  }
-  a64_emit_stmt(mut e, a, nid)
 }
 fn arm64_emit_linux_elf_slice_obj(a: ast.Ast, slice_mod: i64, mut out_obj: RtByteBuf) -> bool with ffi {
   if !can_emit_arm64_elf_slice(a, slice_mod) { return false }
   var e = A64Emit {
     code: rt.buf_new(2048), fn_off: rt.ibuf_new(a.fn_name.len + 1),
     bl_off: rt.ibuf_new(16), bl_fn: rt.ibuf_new(16),
-    loc_name: rt.ibuf_new(32), loc_off: rt.ibuf_new(32), loc_depth: rt.ibuf_new(32),
+    loc_name: rt.ibuf_new(32), loc_off: rt.ibuf_new(32), loc_depth: rt.ibuf_new(32), loc_vsz: rt.ibuf_new(32),
     next_off: 0, depth: 0,
-    loop_break: rt.ibuf_new(8), loop_cont: rt.ibuf_new(8), ret_patches: rt.ibuf_new(16),
+    loop_break: rt.ibuf_new(8), loop_cont: rt.ibuf_new(8), loop_depth: rt.ibuf_new(8), ret_patches: rt.ibuf_new(16),
     str_ptrs: rt.ibuf_new(1), str_sids: rt.ibuf_new(1),
+    is_elf: true, slice_mod: slice_mod,
+    rel_off: rt.ibuf_new(16), rel_sym: rt.ibuf_new(16),
+    rel_ty: rt.ibuf_new(16), rel_add: rt.ibuf_new(16),
+    rodata: rt.buf_new(256), ro_sids: rt.ibuf_new(16), ro_offs: rt.ibuf_new(16),
     fn_print_i64: 0 as u64, fn_println_i64: 0 as u64, fn_print_str: 0 as u64,
     fn_println_str: 0 as u64, fn_println_bool: 0 as u64, fn_str_len: 0 as u64,
     fn_clock_ns: 0 as u64, fn_exit: 0 as u64, fn_write: 0 as u64, ok: true,
@@ -1388,59 +1573,65 @@ fn arm64_emit_linux_elf_slice_obj(a: ast.Ast, slice_mod: i64, mut out_obj: RtByt
   while fi < a.fn_name.len { rt.ibuf_push(mut e.fn_off, -1); fi = fi + 1 }
   var def_fis = rt.ibuf_new(8)
   var def_sizes = rt.ibuf_new(8)
-  var rel_off = rt.ibuf_new(16); var rel_sym = rt.ibuf_new(16)
-  var rel_ty = rt.ibuf_new(16); var rel_add = rt.ibuf_new(16)
-  var rodata = rt.buf_new(256); var ro_sids = rt.ibuf_new(16); var ro_offs = rt.ibuf_new(16)
   fi = 0
   while fi < a.fn_name.len {
-    if rt.ibuf_get(a.fn_tparam_len, fi) != 0 || rt.ibuf_get(a.fn_mod, fi) != slice_mod { fi = fi + 1; continue }
+    if ig(a.fn_tparam_len, fi) != 0 || ig(a.fn_mod, fi) != slice_mod { fi = fi + 1; continue }
     let fn_start = e.code.len
     rt.ibuf_set(mut e.fn_off, fi, fn_start)
     rt.ibuf_push(mut def_fis, fi)
-    e.loc_name.len = 0; e.loc_off.len = 0; e.loc_depth.len = 0; e.ret_patches.len = 0
+    e.loc_name.len = 0; e.loc_off.len = 0; e.loc_depth.len = 0; e.loc_vsz.len = 0; e.ret_patches.len = 0
     e.next_off = 0; e.depth = 0
-    let plen = rt.ibuf_get(a.fn_plen, fi)
-    let pstart = rt.ibuf_get(a.fn_pstart, fi)
-    let body = rt.ibuf_get(a.fn_body, fi)
+    let plen = ig(a.fn_plen, fi)
+    let pstart = ig(a.fn_pstart, fi)
+    let body = ig(a.fn_body, fi)
     let n_slots = plen + a64_count_locals(a, body) + 4
     let frame_bytes = ((n_slots * 8) + 15) & (-16)
-    a64_emit_u32(mut e, 2847898621)
-    a64_emit_u32(mut e, 2432697341)
+    eu(mut e, 2847898621)
+    eu(mut e, 2432697341)
     a64_emit_sub_sp(mut e, frame_bytes)
-    var pi: i64 = 0
+    var pi: i64 = 0; var gi: i64 = 0; var dfi: i64 = 0
     while pi < plen {
-      let off = a64_add_local(mut e, rt.ibuf_get(a.param_items, pstart + pi * 3))
-      let pty = rt.ibuf_get(a.param_items, pstart + pi * 3 + 1)
-      if pty == ast.ty_bool() || pty == ast.ty_u8() || pty == ast.ty_i32() || pty == ast.ty_u32() {
-        a64_emit_u32(mut e, 2852127712 | (pi << 16))
+      let off = a64_add_local(mut e, ig(a.param_items, pstart + pi * 3))
+      let pty = a64_elf_eff_ty(a, ig(a.param_items, pstart + pi * 3 + 1))
+      let pmut = ig(a.param_items, pstart + pi * 3 + 2)
+      if pmut != 0 {
+        a64_emit_store_slot(mut e, gi, off)
+        rt.ibuf_set(mut e.loc_off, e.loc_off.len - 1, off | 1073741824)
+        gi = gi + 1
+      } else if pty == ast.ty_f64() {
+        a64_fmov_x_d(mut e, 9, dfi)
+        a64_emit_store_slot(mut e, 9, off)
+        dfi = dfi + 1
+      } else if pty == ast.ty_bool() || pty == ast.ty_u8() || pty == ast.ty_i32() || pty == ast.ty_u32() {
+        a64_mov(mut e, 0, gi)
         a64_emit_norm_x0(mut e, pty)
         a64_emit_store_slot(mut e, 0, off)
-      } else { a64_emit_store_slot(mut e, pi, off) }
+        gi = gi + 1
+      } else { a64_emit_store_slot(mut e, gi, off); gi = gi + 1 }
       pi = pi + 1
     }
-    a64_elf_emit_expr(mut e, a, slice_mod, body, mut rel_off, mut rel_sym, mut rel_ty, mut rel_add, mut rodata, mut ro_sids, mut ro_offs)
-    if rt.ibuf_get(a.fn_ret, fi) == ast.ty_void() { a64_emit_imm64(mut e, 0, 0) }
+    a64_emit_expr(mut e, a, body)
+    if ig(a.fn_ret, fi) == ast.ty_void() { a64_emit_imm64(mut e, 0, 0) }
     let epi_off = e.code.len
     var ri: i64 = 0
-    while ri < e.ret_patches.len { a64_patch_b(mut e, rt.ibuf_get(e.ret_patches, ri), epi_off); ri = ri + 1 }
-    a64_emit_u32(mut e, 2432697279)
-    a64_emit_u32(mut e, 2831252477)
-    a64_emit_u32(mut e, 3596551104)
+    while ri < e.ret_patches.len { a64_patch_b(mut e, ig(e.ret_patches, ri), epi_off); ri = ri + 1 }
+    if a64_elf_eff_ty(a, ig(a.fn_ret, fi)) == ast.ty_f64() { a64_fmov_d_x(mut e, 0, 0) }
+    eu(mut e, 2432697279)
+    eu(mut e, 2831252477)
+    eu(mut e, 3596551104)
     rt.ibuf_push(mut def_sizes, e.code.len - fn_start)
     fi = fi + 1
   }
   var bi: i64 = 0
   while e.ok && bi < e.bl_off.len {
-    let patch_at = rt.ibuf_get(e.bl_off, bi)
-    let tgt = rt.ibuf_get(e.fn_off, rt.ibuf_get(e.bl_fn, bi))
+    let patch_at = ig(e.bl_off, bi)
+    let tgt = ig(e.fn_off, ig(e.bl_fn, bi))
     if tgt < 0 { e.ok = false; break }
     a64_patch_u32(mut e, patch_at, 2483027968 | (((tgt - patch_at) >> 2) & 67108863))
     bi = bi + 1
   }
   if !e.ok {
-    rt.buf_free(mut rodata); rt.ibuf_free(mut ro_sids); rt.ibuf_free(mut ro_offs)
     rt.ibuf_free(mut def_fis); rt.ibuf_free(mut def_sizes)
-    rt.ibuf_free(mut rel_off); rt.ibuf_free(mut rel_sym); rt.ibuf_free(mut rel_ty); rt.ibuf_free(mut rel_add)
     a64_free_emitter(mut e)
     return false
   }
@@ -1455,30 +1646,30 @@ fn arm64_emit_linux_elf_slice_obj(a: ast.Ast, slice_mod: i64, mut out_obj: RtByt
   elf_push_u16_le(mut symtab, 2); elf_push_u64_le(mut symtab, 0); elf_push_u64_le(mut symtab, 0)
   var di: i64 = 0
   while di < def_fis.len {
-    let dfi = rt.ibuf_get(def_fis, di)
+    let dfi = ig(def_fis, di)
     let soff = strtab.len
     rt.buf_push_str(mut strtab, "zl_")
-    tok.buf_push_sid(mut strtab, a.pool, rt.ibuf_get(a.fn_name, dfi))
+    tok.buf_push_sid(mut strtab, a.pool, ig(a.fn_name, dfi))
     rt.buf_push_u8(mut strtab, 0 as u8)
     rt.buf_push_u32_le(mut symtab, soff as u32)
     rt.buf_push_u8(mut symtab, 18 as u8)
     rt.buf_push_u8(mut symtab, 0 as u8)
     elf_push_u16_le(mut symtab, 1)
-    elf_push_u64_le(mut symtab, rt.ibuf_get(e.fn_off, dfi))
-    elf_push_u64_le(mut symtab, rt.ibuf_get(def_sizes, di))
+    elf_push_u64_le(mut symtab, ig(e.fn_off, dfi))
+    elf_push_u64_le(mut symtab, ig(def_sizes, di))
     di = di + 1
   }
   var rela = rt.buf_new(128)
   var rxi: i64 = 0
-  while rxi < rel_off.len {
-    let rsym = rt.ibuf_get(rel_sym, rxi)
-    let rtype = rt.ibuf_get(rel_ty, rxi)
-    let radd = rt.ibuf_get(rel_add, rxi)
+  while rxi < e.rel_off.len {
+    let rsym = ig(e.rel_sym, rxi)
+    let rtype = ig(e.rel_ty, rxi)
+    let radd = ig(e.rel_add, rxi)
     var sym_idx: i64 = 1
     if rsym != -10 {
       var uidx: i64 = -1; var ui: i64 = 0
       while ui < undef_fis.len {
-        if rt.ibuf_get(undef_fis, ui) == rsym { uidx = ui; break }
+        if ig(undef_fis, ui) == rsym { uidx = ui; break }
         ui = ui + 1
       }
       if uidx < 0 {
@@ -1489,8 +1680,13 @@ fn arm64_emit_linux_elf_slice_obj(a: ast.Ast, slice_mod: i64, mut out_obj: RtByt
         else if rsym == -2 { rt.buf_push_str(mut strtab, "zl_str_len") }
         else if rsym == -3 { rt.buf_push_str(mut strtab, "zl_str_eq") }
         else if rsym == -4 { rt.buf_push_str(mut strtab, "zl_str_concat") }
-        else if rsym <= -1000 { tok.buf_push_sid(mut strtab, a.pool, rt.ibuf_get(a.ex_csym, -1000 - rsym)) }
-        else { rt.buf_push_str(mut strtab, "zl_"); tok.buf_push_sid(mut strtab, a.pool, rt.ibuf_get(a.fn_name, rsym)) }
+        else if rsym == -5 { rt.buf_push_str(mut strtab, "zl___zl_str_slice") }
+        else if rsym == -6 { rt.buf_push_str(mut strtab, "zl___zl_vec_alloc") }
+        else if rsym == -7 { rt.buf_push_str(mut strtab, "zl___zl_vec_alloc_zeroed") }
+        else if rsym == -8 { rt.buf_push_str(mut strtab, "zl___zl_vec_grow") }
+        else if rsym == -9 { rt.buf_push_str(mut strtab, "zl___zl_vec_drop_cap") }
+        else if rsym <= -1000 { tok.buf_push_sid(mut strtab, a.pool, ig(a.ex_csym, -1000 - rsym)) }
+        else { rt.buf_push_str(mut strtab, "zl_"); tok.buf_push_sid(mut strtab, a.pool, ig(a.fn_name, rsym)) }
         rt.buf_push_u8(mut strtab, 0 as u8)
         rt.buf_push_u32_le(mut symtab, soff as u32)
         rt.buf_push_u8(mut symtab, 16 as u8)
@@ -1499,7 +1695,7 @@ fn arm64_emit_linux_elf_slice_obj(a: ast.Ast, slice_mod: i64, mut out_obj: RtByt
       }
       sym_idx = 2 + def_fis.len + uidx
     }
-    elf_push_u64_le(mut rela, rt.ibuf_get(rel_off, rxi))
+    elf_push_u64_le(mut rela, ig(e.rel_off, rxi))
     elf_push_u64_le(mut rela, (sym_idx << 32) | rtype)
     elf_push_u64_le(mut rela, radd)
     rxi = rxi + 1
@@ -1525,564 +1721,22 @@ fn arm64_emit_linux_elf_slice_obj(a: ast.Ast, slice_mod: i64, mut out_obj: RtByt
   elf_push_u16_le(mut out_obj, 0); elf_push_u16_le(mut out_obj, 0)
   elf_push_u16_le(mut out_obj, 64); elf_push_u16_le(mut out_obj, 7); elf_push_u16_le(mut out_obj, 6)
   let text_off = out_obj.len; elf_append_buf(mut out_obj, e.code); elf_align8(mut out_obj)
-  let ro_off = out_obj.len; elf_append_buf(mut out_obj, rodata); elf_align8(mut out_obj)
+  let ro_off = out_obj.len; elf_append_buf(mut out_obj, e.rodata); elf_align8(mut out_obj)
   let sym_off = out_obj.len; elf_append_buf(mut out_obj, symtab)
   let str_off = out_obj.len; elf_append_buf(mut out_obj, strtab); elf_align8(mut out_obj)
   let rela_off = out_obj.len; elf_append_buf(mut out_obj, rela)
   let shstr_off = out_obj.len; elf_append_buf(mut out_obj, shstr); elf_align8(mut out_obj)
   let shoff = out_obj.len
   z = 0; while z < 64 { rt.buf_push_u8(mut out_obj, 0 as u8); z = z + 1 }
-  // 1: .text
-  rt.buf_push_u32_le(mut out_obj, sh_text_n as u32); rt.buf_push_u32_le(mut out_obj, 1 as u32)
-  elf_push_u64_le(mut out_obj, 6); elf_push_u64_le(mut out_obj, 0); elf_push_u64_le(mut out_obj, text_off)
-  elf_push_u64_le(mut out_obj, e.code.len); rt.buf_push_u32_le(mut out_obj, 0 as u32); rt.buf_push_u32_le(mut out_obj, 0 as u32)
-  elf_push_u64_le(mut out_obj, 4); elf_push_u64_le(mut out_obj, 0)
-  // 2: .rodata
-  rt.buf_push_u32_le(mut out_obj, sh_ro_n as u32); rt.buf_push_u32_le(mut out_obj, 1 as u32)
-  elf_push_u64_le(mut out_obj, 2); elf_push_u64_le(mut out_obj, 0); elf_push_u64_le(mut out_obj, ro_off)
-  elf_push_u64_le(mut out_obj, rodata.len); rt.buf_push_u32_le(mut out_obj, 0 as u32); rt.buf_push_u32_le(mut out_obj, 0 as u32)
-  elf_push_u64_le(mut out_obj, 32); elf_push_u64_le(mut out_obj, 0)
-  // 3: .symtab (sh_link=4 .strtab, sh_info=2 first global sym)
-  rt.buf_push_u32_le(mut out_obj, sh_sym_n as u32); rt.buf_push_u32_le(mut out_obj, 2 as u32)
-  elf_push_u64_le(mut out_obj, 0); elf_push_u64_le(mut out_obj, 0); elf_push_u64_le(mut out_obj, sym_off)
-  elf_push_u64_le(mut out_obj, symtab.len); rt.buf_push_u32_le(mut out_obj, 4 as u32); rt.buf_push_u32_le(mut out_obj, 2 as u32)
-  elf_push_u64_le(mut out_obj, 8); elf_push_u64_le(mut out_obj, 24)
-  // 4: .strtab
-  rt.buf_push_u32_le(mut out_obj, sh_str_n as u32); rt.buf_push_u32_le(mut out_obj, 3 as u32)
-  elf_push_u64_le(mut out_obj, 0); elf_push_u64_le(mut out_obj, 0); elf_push_u64_le(mut out_obj, str_off)
-  elf_push_u64_le(mut out_obj, strtab.len); rt.buf_push_u32_le(mut out_obj, 0 as u32); rt.buf_push_u32_le(mut out_obj, 0 as u32)
-  elf_push_u64_le(mut out_obj, 1); elf_push_u64_le(mut out_obj, 0)
-  // 5: .rela.text (sh_link=3 .symtab, sh_info=1 .text)
-  rt.buf_push_u32_le(mut out_obj, sh_rela_n as u32); rt.buf_push_u32_le(mut out_obj, 4 as u32)
-  elf_push_u64_le(mut out_obj, 64); elf_push_u64_le(mut out_obj, 0); elf_push_u64_le(mut out_obj, rela_off)
-  elf_push_u64_le(mut out_obj, rela.len); rt.buf_push_u32_le(mut out_obj, 3 as u32); rt.buf_push_u32_le(mut out_obj, 1 as u32)
-  elf_push_u64_le(mut out_obj, 8); elf_push_u64_le(mut out_obj, 24)
-  // 6: .shstrtab
-  rt.buf_push_u32_le(mut out_obj, sh_shstr_n as u32); rt.buf_push_u32_le(mut out_obj, 3 as u32)
-  elf_push_u64_le(mut out_obj, 0); elf_push_u64_le(mut out_obj, 0); elf_push_u64_le(mut out_obj, shstr_off)
-  elf_push_u64_le(mut out_obj, shstr.len); rt.buf_push_u32_le(mut out_obj, 0 as u32); rt.buf_push_u32_le(mut out_obj, 0 as u32)
-  elf_push_u64_le(mut out_obj, 1); elf_push_u64_le(mut out_obj, 0)
+  elf_push_shdr(mut out_obj, sh_text_n, 1, 6, text_off, e.code.len, 0, 0, 4, 0)
+  elf_push_shdr(mut out_obj, sh_ro_n, 1, 2, ro_off, e.rodata.len, 0, 0, 32, 0)
+  elf_push_shdr(mut out_obj, sh_sym_n, 2, 0, sym_off, symtab.len, 4, 2, 8, 24)
+  elf_push_shdr(mut out_obj, sh_str_n, 3, 0, str_off, strtab.len, 0, 0, 1, 0)
+  elf_push_shdr(mut out_obj, sh_rela_n, 4, 64, rela_off, rela.len, 3, 1, 8, 24)
+  elf_push_shdr(mut out_obj, sh_shstr_n, 3, 0, shstr_off, shstr.len, 0, 0, 1, 0)
   z = 0; while z < 8 { out_obj.data.write(40 + z, ((shoff >> (z * 8)) & 255) as u8); z = z + 1 }
   rt.buf_free(mut shstr); rt.buf_free(mut rela); rt.buf_free(mut symtab); rt.buf_free(mut strtab)
-  rt.buf_free(mut rodata); rt.ibuf_free(mut ro_sids); rt.ibuf_free(mut ro_offs)
   rt.ibuf_free(mut undef_fis); rt.ibuf_free(mut def_fis); rt.ibuf_free(mut def_sizes)
-  rt.ibuf_free(mut rel_off); rt.ibuf_free(mut rel_sym); rt.ibuf_free(mut rel_ty); rt.ibuf_free(mut rel_add)
   a64_free_emitter(mut e)
   true
-}
-fn lk_u16(b: Ptr<u8>, off: i64) -> i64 with ffi { ((b.read(off) as i64) & 255) | (((b.read(off + 1) as i64) & 255) << 8) }
-fn lk_u32(b: Ptr<u8>, off: i64) -> i64 with ffi {
-  ((b.read(off) as i64) & 255)
-    | (((b.read(off + 1) as i64) & 255) << 8)
-    | (((b.read(off + 2) as i64) & 255) << 16)
-    | (((b.read(off + 3) as i64) & 255) << 24)
-}
-fn lk_i32(b: Ptr<u8>, off: i64) -> i64 with ffi {
-  let u = lk_u32(b, off)
-  if u >= 2147483648 { u - 4294967296 } else { u }
-}
-fn lk_u64(b: Ptr<u8>, off: i64) -> i64 with ffi { Ptr<i64>::cast(b.offset(off)).read(0) }
-fn lk_put_u32(mut out: RtByteBuf, off: i64, v: i64) with ffi {
-  out.data.write(off, (v & 255) as u8)
-  out.data.write(off + 1, ((v >> 8) & 255) as u8)
-  out.data.write(off + 2, ((v >> 16) & 255) as u8)
-  out.data.write(off + 3, ((v >> 24) & 255) as u8)
-}
-fn lk_put_u64(mut out: RtByteBuf, off: i64, v: i64) with ffi { MutPtr<i64>::cast(out.data.offset(off)).write(0, v) }
-fn lk_pad_to(mut out: RtByteBuf, target_len: i64) with ffi {
-  if target_len <= out.len { return }
-  let add = target_len - out.len
-  rt.buf_reserve(mut out, add)
-  var i: i64 = 0
-  while i < add { out.data.write(out.len + i, 0 as u8); i = i + 1 }
-  out.len = target_len
-}
-fn lk_align_up(v: i64, a: i64) -> i64 {
-  let al = if a > 1 { a } else { 1 }
-  (v + al - 1) & (0 - al)
-}
-fn lk_cstr_eq(a: Ptr<u8>, b: Ptr<u8>) -> bool with ffi {
-  var i: i64 = 0
-  while true {
-    let ca = (a.read(i) as i64) & 255
-    let cb = (b.read(i) as i64) & 255
-    if ca != cb { return false }
-    if ca == 0 { return true }
-    i = i + 1
-  }
-  false
-}
-fn lk_hash_cstr(p: Ptr<u8>) -> i64 with ffi {
-  var h: u64 = 14695981039346656037
-  var i: i64 = 0
-  while true {
-    let c = (p.read(i) as u64) & 255
-    if c == 0 { break }
-    h = (h ^ c) * 1099511628211
-    i = i + 1
-  }
-  h as i64
-}
-fn lk_sym_find(keys: RtI64Buf, mask: i64, name: Ptr<u8>) -> i64 with ffi {
-  var p = lk_hash_cstr(name) & mask
-  while true {
-    let k = rt.ibuf_get(keys, p)
-    if k == 0 { return -1 }
-    if lk_cstr_eq(Ptr<u8>::from_addr(k as u64), name) { return p }
-    p = (p + 1) & mask
-  }
-  -1
-}
-fn lk_sym_insert(mut keys: RtI64Buf, mut vals: RtI64Buf, mut binds: RtI64Buf, mask: i64, name: Ptr<u8>, vaddr: i64, bind: i64) -> bool with ffi {
-  var p = lk_hash_cstr(name) & mask
-  while true {
-    let k = rt.ibuf_get(keys, p)
-    if k == 0 {
-      rt.ibuf_set(mut keys, p, name.addr() as i64)
-      rt.ibuf_set(mut vals, p, vaddr)
-      rt.ibuf_set(mut binds, p, bind)
-      return true
-    }
-    if lk_cstr_eq(Ptr<u8>::from_addr(k as u64), name) {
-      let ob = rt.ibuf_get(binds, p)
-      if ob == 1 && bind == 1 { return false }
-      if ob == 2 && bind == 1 {
-        rt.ibuf_set(mut vals, p, vaddr)
-        rt.ibuf_set(mut binds, p, bind)
-      }
-      return true
-    }
-    p = (p + 1) & mask
-  }
-  false
-}
-fn lk_got_slot(mut gkeys: RtI64Buf, mut gadds: RtI64Buf, mut gidx: RtI64Buf, mask: i64, sym_p: i64, addend: i64, mut gcnt: RtI64Buf) -> i64 with ffi {
-  var h = ((sym_p as u64) * 11400714819323198485) ^ ((addend as u64) * 14029467366897019727)
-  var p = (h as i64) & mask
-  while true {
-    let k = rt.ibuf_get(gkeys, p)
-    if k == 0 {
-      let idx = rt.ibuf_get(gcnt, 0)
-      rt.ibuf_set(mut gcnt, 0, idx + 1)
-      rt.ibuf_set(mut gkeys, p, sym_p)
-      rt.ibuf_set(mut gadds, p, addend)
-      rt.ibuf_set(mut gidx, p, idx)
-      return idx
-    }
-    if k == sym_p && rt.ibuf_get(gadds, p) == addend { return rt.ibuf_get(gidx, p) }
-    p = (p + 1) & mask
-  }
-  -1
-}
-fn lk_is_eh_frame(name: Ptr<u8>) -> bool with ffi { lk_cstr_eq(name, ".eh_frame".as_ptr()) }
-fn lk_sec_kind(base: Ptr<u8>, shoff: i64, shent: i64, shstr_off: i64, si: i64) -> i64 with ffi {
-  let sh = base.offset(shoff + si * shent)
-  let stype = lk_u32(sh, 4)
-  let flags = lk_u64(sh, 8)
-  if (flags & 2) == 0 { return 0 }
-  let sname = base.offset(shstr_off + lk_u32(sh, 0))
-  if stype == 1 && lk_is_eh_frame(sname) { return 0 }
-  if stype == 8 { return 4 }
-  if stype != 1 { return 0 }
-  if (flags & 4) != 0 { return 1 }
-  if (flags & 1) == 0 { return 2 }
-  3
-}
-fn lk_sh_vaddr(obj_sh_off: RtI64Buf, si: i64, vaddrs: RtI64Buf) -> i64 with ffi {
-  let base_i = rt.ibuf_get(obj_sh_off, si)
-  if base_i < 0 { return 0 }
-  rt.ibuf_get(vaddrs, base_i)
-}
-fn arm64_link_elf64_static(obj_ptrs: RtI64Buf, obj_lens: RtI64Buf, mut out_bin: RtByteBuf) -> bool with ffi {
-  let n_objs = obj_ptrs.len
-  if n_objs <= 0 || obj_lens.len != n_objs { return false }
-  var sh_bases = rt.ibuf_new(n_objs + 1)
-  var sh_counts = rt.ibuf_new(n_objs + 1)
-  var total_sh: i64 = 0
-  var total_syms: i64 = 0
-  var total_got_est: i64 = 0
-  var oi: i64 = 0
-  while oi < n_objs {
-    let bp = Ptr<u8>::from_addr(rt.ibuf_get(obj_ptrs, oi) as u64)
-    let bl = rt.ibuf_get(obj_lens, oi)
-    if bl < 64 { rt.ibuf_free(mut sh_bases); rt.ibuf_free(mut sh_counts); return false }
-    if ((bp.read(0) as i64) & 255) != 127 || ((bp.read(1) as i64) & 255) != 69
-      || ((bp.read(2) as i64) & 255) != 76 || ((bp.read(3) as i64) & 255) != 70
-      || ((bp.read(4) as i64) & 255) != 2 || ((bp.read(5) as i64) & 255) != 1
-      || ((bp.read(6) as i64) & 255) != 1
-      || lk_u16(bp, 16) != 1 || lk_u16(bp, 18) != 183 {
-      rt.ibuf_free(mut sh_bases); rt.ibuf_free(mut sh_counts); return false
-    }
-    let shoff = lk_u64(bp, 40)
-    let shent = lk_u16(bp, 58)
-    let shnum = lk_u16(bp, 60)
-    let shstrx = lk_u16(bp, 62)
-    if shent != 64 || shnum <= 0 || shstrx >= shnum || shoff <= 0 || shoff + shnum * 64 > bl {
-      rt.ibuf_free(mut sh_bases); rt.ibuf_free(mut sh_counts); return false
-    }
-    rt.ibuf_push(mut sh_bases, total_sh)
-    rt.ibuf_push(mut sh_counts, shnum)
-    total_sh = total_sh + shnum
-    var si: i64 = 0
-    while si < shnum {
-      let sh = bp.offset(shoff + si * 64)
-      let st = lk_u32(sh, 4)
-      let ssz = lk_u64(sh, 32)
-      if st == 2 { total_syms = total_syms + (ssz / 24) }
-      else if st == 4 { total_got_est = total_got_est + (ssz / 24) }
-      si = si + 1
-    }
-    oi = oi + 1
-  }
-  var sec_vaddr = rt.ibuf_new(total_sh + 1)
-  var sec_foff = rt.ibuf_new(total_sh + 1)
-  var sec_kind = rt.ibuf_new(total_sh + 1)
-  var z: i64 = 0
-  while z < total_sh {
-    rt.ibuf_push(mut sec_vaddr, 0)
-    rt.ibuf_push(mut sec_foff, 0)
-    rt.ibuf_push(mut sec_kind, 0)
-    z = z + 1
-  }
-  var sym_cap: i64 = 256
-  while sym_cap < total_syms * 2 + 16 { sym_cap = sym_cap * 2 }
-  let sym_mask = sym_cap - 1
-  var gsym_k = rt.ibuf_new(sym_cap)
-  var gsym_v = rt.ibuf_new(sym_cap)
-  var gsym_b = rt.ibuf_new(sym_cap)
-  z = 0
-  while z < sym_cap {
-    rt.ibuf_push(mut gsym_k, 0); rt.ibuf_push(mut gsym_v, 0); rt.ibuf_push(mut gsym_b, 0)
-    z = z + 1
-  }
-  var got_cap: i64 = 128
-  while got_cap < total_got_est + 32 { got_cap = got_cap * 2 }
-  let got_mask = got_cap - 1
-  var got_k = rt.ibuf_new(got_cap)
-  var got_a = rt.ibuf_new(got_cap)
-  var got_idx = rt.ibuf_new(got_cap)
-  z = 0
-  while z < got_cap {
-    rt.ibuf_push(mut got_k, 0); rt.ibuf_push(mut got_a, 0); rt.ibuf_push(mut got_idx, 0)
-    z = z + 1
-  }
-  var got_cnt_b = rt.ibuf_new(1); rt.ibuf_push(mut got_cnt_b, 0)
-  out_bin.len = 0
-  lk_pad_to(mut out_bin, 176)
-  let base_vaddr: i64 = 4194304
-  var pass: i64 = 1
-  while pass <= 2 {
-    oi = 0
-    while oi < n_objs {
-      let bp = Ptr<u8>::from_addr(rt.ibuf_get(obj_ptrs, oi) as u64)
-      let shoff = lk_u64(bp, 40)
-      let shnum = rt.ibuf_get(sh_counts, oi)
-      let shstrx = lk_u16(bp, 62)
-      let shstr_off = lk_u64(bp, shoff + shstrx * 64 + 24)
-      let sbase = rt.ibuf_get(sh_bases, oi)
-      var si: i64 = 0
-      while si < shnum {
-        let kd = lk_sec_kind(bp, shoff, 64, shstr_off, si)
-        if kd == pass {
-          let sh = bp.offset(shoff + si * 64)
-          let soff = lk_u64(sh, 24)
-          let ssz = lk_u64(sh, 32)
-          let align = lk_u64(sh, 48)
-          let p_off = lk_align_up(out_bin.len, align)
-          lk_pad_to(mut out_bin, p_off)
-          rt.ibuf_set(mut sec_foff, sbase + si, p_off)
-          rt.ibuf_set(mut sec_vaddr, sbase + si, base_vaddr + p_off)
-          rt.ibuf_set(mut sec_kind, sbase + si, kd)
-          rt.buf_reserve(mut out_bin, ssz)
-          var ci: i64 = 0
-          while ci < ssz { out_bin.data.write(p_off + ci, bp.read(soff + ci)); ci = ci + 1 }
-          out_bin.len = p_off + ssz
-        }
-        si = si + 1
-      }
-      oi = oi + 1
-    }
-    pass = pass + 1
-  }
-  var got_est: i64 = 0
-  oi = 0
-  while oi < n_objs {
-    let bp = Ptr<u8>::from_addr(rt.ibuf_get(obj_ptrs, oi) as u64)
-    let shoff = lk_u64(bp, 40)
-    let shnum = rt.ibuf_get(sh_counts, oi)
-    let shstrx = lk_u16(bp, 62)
-    let shstr_off = lk_u64(bp, shoff + shstrx * 64 + 24)
-    var si: i64 = 0
-    while si < shnum {
-      let sh = bp.offset(shoff + si * 64)
-      if lk_u32(sh, 4) == 4 {
-        let target_si = lk_u32(sh, 44)
-        if target_si < shnum && lk_sec_kind(bp, shoff, 64, shstr_off, target_si) != 0 {
-          let roff = lk_u64(sh, 24)
-          let rsz = lk_u64(sh, 32)
-          var ri: i64 = 0
-          while ri < rsz {
-            let rtype = lk_u64(bp, roff + ri + 8) & 4294967295
-            if rtype == 311 || rtype == 312 { got_est = got_est + 1 }
-            ri = ri + 24
-          }
-        }
-      }
-      si = si + 1
-    }
-    oi = oi + 1
-  }
-  let got_off = lk_align_up(out_bin.len, 8)
-  let got_vaddr = base_vaddr + got_off
-  let got_bytes = (got_est + 4) * 8
-  lk_pad_to(mut out_bin, got_off + got_bytes)
-  let rx_size = out_bin.len
-  let rw_foff = lk_align_up(out_bin.len, 16)
-  lk_pad_to(mut out_bin, rw_foff)
-  let rw_vaddr = ((base_vaddr + rx_size + 65535) & (-65536)) + (rw_foff & 65535)
-  oi = 0
-  while oi < n_objs {
-    let bp = Ptr<u8>::from_addr(rt.ibuf_get(obj_ptrs, oi) as u64)
-    let shoff = lk_u64(bp, 40)
-    let shnum = rt.ibuf_get(sh_counts, oi)
-    let shstrx = lk_u16(bp, 62)
-    let shstr_off = lk_u64(bp, shoff + shstrx * 64 + 24)
-    let sbase = rt.ibuf_get(sh_bases, oi)
-    var si: i64 = 0
-    while si < shnum {
-      if lk_sec_kind(bp, shoff, 64, shstr_off, si) == 3 {
-        let sh = bp.offset(shoff + si * 64)
-        let soff = lk_u64(sh, 24)
-        let ssz = lk_u64(sh, 32)
-        let align = lk_u64(sh, 48)
-        let p_off = out_bin.len + (lk_align_up(rw_vaddr + (out_bin.len - rw_foff), align) - (rw_vaddr + (out_bin.len - rw_foff)))
-        lk_pad_to(mut out_bin, p_off)
-        rt.ibuf_set(mut sec_foff, sbase + si, p_off)
-        rt.ibuf_set(mut sec_vaddr, sbase + si, rw_vaddr + (p_off - rw_foff))
-        rt.ibuf_set(mut sec_kind, sbase + si, 3)
-        rt.buf_reserve(mut out_bin, ssz)
-        var ci: i64 = 0
-        while ci < ssz { out_bin.data.write(p_off + ci, bp.read(soff + ci)); ci = ci + 1 }
-        out_bin.len = p_off + ssz
-      }
-      si = si + 1
-    }
-    oi = oi + 1
-  }
-  let rw_filesz = out_bin.len - rw_foff
-  var bss_cur = rw_vaddr + rw_filesz
-  oi = 0
-  while oi < n_objs {
-    let bp = Ptr<u8>::from_addr(rt.ibuf_get(obj_ptrs, oi) as u64)
-    let shoff = lk_u64(bp, 40)
-    let shnum = rt.ibuf_get(sh_counts, oi)
-    let shstrx = lk_u16(bp, 62)
-    let shstr_off = lk_u64(bp, shoff + shstrx * 64 + 24)
-    let sbase = rt.ibuf_get(sh_bases, oi)
-    var si: i64 = 0
-    while si < shnum {
-      if lk_sec_kind(bp, shoff, 64, shstr_off, si) == 4 {
-        let sh = bp.offset(shoff + si * 64)
-        let ssz = lk_u64(sh, 32)
-        let align = lk_u64(sh, 48)
-        bss_cur = lk_align_up(bss_cur, align)
-        rt.ibuf_set(mut sec_vaddr, sbase + si, bss_cur)
-        rt.ibuf_set(mut sec_kind, sbase + si, 4)
-        bss_cur = bss_cur + ssz
-      }
-      si = si + 1
-    }
-    oi = oi + 1
-  }
-  var link_ok = true
-  var com_k = rt.ibuf_new(64)
-  var com_sz = rt.ibuf_new(64)
-  var com_al = rt.ibuf_new(64)
-  oi = 0
-  while link_ok && oi < n_objs {
-    let bp = Ptr<u8>::from_addr(rt.ibuf_get(obj_ptrs, oi) as u64)
-    let shoff = lk_u64(bp, 40)
-    let shnum = rt.ibuf_get(sh_counts, oi)
-    let sbase = rt.ibuf_get(sh_bases, oi)
-    var si: i64 = 0
-    while link_ok && si < shnum {
-      let sh = bp.offset(shoff + si * 64)
-      if lk_u32(sh, 4) == 2 {
-        let sym_off = lk_u64(sh, 24)
-        let sym_sz = lk_u64(sh, 32)
-        let str_si = lk_u32(sh, 40)
-        let str_off = lk_u64(bp, shoff + str_si * 64 + 24)
-        var syi: i64 = 0
-        while link_ok && syi < sym_sz {
-          let sy = bp.offset(sym_off + syi)
-          let st_name = lk_u32(sy, 0)
-          let st_bind = ((sy.read(4) as i64) & 255) >> 4
-          let st_shndx = lk_u16(sy, 6)
-          let st_val = lk_u64(sy, 8)
-          let st_sz = lk_u64(sy, 16)
-          if (st_bind == 1 || st_bind == 2) && st_name != 0 && st_shndx != 0 {
-            let sname = bp.offset(str_off + st_name)
-            if st_shndx == 65522 {
-              var ci: i64 = 0; var found_c = false
-              while ci < com_k.len {
-                if lk_cstr_eq(Ptr<u8>::from_addr(rt.ibuf_get(com_k, ci) as u64), sname) {
-                  if st_sz > rt.ibuf_get(com_sz, ci) { rt.ibuf_set(mut com_sz, ci, st_sz) }
-                  if st_val > rt.ibuf_get(com_al, ci) { rt.ibuf_set(mut com_al, ci, st_val) }
-                  found_c = true; break
-                }
-                ci = ci + 1
-              }
-              if !found_c {
-                rt.ibuf_push(mut com_k, sname.addr() as i64)
-                rt.ibuf_push(mut com_sz, st_sz)
-                rt.ibuf_push(mut com_al, st_val)
-              }
-            } else if st_shndx < shnum && rt.ibuf_get(sec_kind, sbase + st_shndx) != 0 {
-              let vaddr = rt.ibuf_get(sec_vaddr, sbase + st_shndx) + st_val
-              if !lk_sym_insert(mut gsym_k, mut gsym_v, mut gsym_b, sym_mask, sname, vaddr, st_bind) { link_ok = false }
-            }
-          }
-          syi = syi + 24
-        }
-      }
-      si = si + 1
-    }
-    oi = oi + 1
-  }
-  var coi: i64 = 0
-  while link_ok && coi < com_k.len {
-    let cname = Ptr<u8>::from_addr(rt.ibuf_get(com_k, coi) as u64)
-    if lk_sym_find(gsym_k, sym_mask, cname) < 0 {
-      bss_cur = lk_align_up(bss_cur, rt.ibuf_get(com_al, coi))
-      let _ = lk_sym_insert(mut gsym_k, mut gsym_v, mut gsym_b, sym_mask, cname, bss_cur, 1)
-      bss_cur = bss_cur + rt.ibuf_get(com_sz, coi)
-    }
-    coi = coi + 1
-  }
-  rt.ibuf_free(mut com_al); rt.ibuf_free(mut com_sz); rt.ibuf_free(mut com_k)
-  let rw_memsz = bss_cur - rw_vaddr
-  let start_slot = lk_sym_find(gsym_k, sym_mask, "_start".as_ptr())
-  if start_slot < 0 { link_ok = false }
-  let entry_vaddr = if link_ok { rt.ibuf_get(gsym_v, start_slot) } else { 0 }
-  oi = 0
-  while link_ok && oi < n_objs {
-    let bp = Ptr<u8>::from_addr(rt.ibuf_get(obj_ptrs, oi) as u64)
-    let shoff = lk_u64(bp, 40)
-    let shnum = rt.ibuf_get(sh_counts, oi)
-    let sbase = rt.ibuf_get(sh_bases, oi)
-    var si: i64 = 0
-    while link_ok && si < shnum {
-      let sh = bp.offset(shoff + si * 64)
-      if lk_u32(sh, 4) == 4 {
-        let sym_si = lk_u32(sh, 40)
-        let tgt_si = lk_u32(sh, 44)
-        if tgt_si < shnum && rt.ibuf_get(sec_kind, sbase + tgt_si) != 0 && rt.ibuf_get(sec_kind, sbase + tgt_si) != 4 {
-          let tgt_vaddr = rt.ibuf_get(sec_vaddr, sbase + tgt_si)
-          let tgt_foff = rt.ibuf_get(sec_foff, sbase + tgt_si)
-          let sym_sh = bp.offset(shoff + sym_si * 64)
-          let sym_off = lk_u64(sym_sh, 24)
-          let str_si = lk_u32(sym_sh, 40)
-          let str_off = lk_u64(bp, shoff + str_si * 64 + 24)
-          let roff = lk_u64(sh, 24)
-          let rsz = lk_u64(sh, 32)
-          var ri: i64 = 0
-          while link_ok && ri < rsz {
-            let r_offset = lk_u64(bp, roff + ri)
-            let r_info = lk_u64(bp, roff + ri + 8)
-            let r_addend = lk_u64(bp, roff + ri + 16)
-            let r_type = r_info & 4294967295
-            let r_sym = (r_info >> 32) & 4294967295
-            let sy = bp.offset(sym_off + r_sym * 24)
-            let st_name = lk_u32(sy, 0)
-            let st_bind = ((sy.read(4) as i64) & 255) >> 4
-            let st_shndx = lk_u16(sy, 6)
-            let st_val = lk_u64(sy, 8)
-            var s_addr: i64 = 0
-            var gkey_p: i64 = 0
-            if st_bind == 0 {
-              if st_shndx == 0 || st_shndx >= shnum || rt.ibuf_get(sec_kind, sbase + st_shndx) == 0 { link_ok = false; break }
-              s_addr = rt.ibuf_get(sec_vaddr, sbase + st_shndx) + st_val
-              gkey_p = s_addr
-            } else {
-              let sname = bp.offset(str_off + st_name)
-              let gs = lk_sym_find(gsym_k, sym_mask, sname)
-              if gs < 0 {
-                if st_bind == 2 { s_addr = 0; gkey_p = sname.addr() as i64 }
-                else { link_ok = false; break }
-              } else {
-                s_addr = rt.ibuf_get(gsym_v, gs)
-                gkey_p = rt.ibuf_get(gsym_k, gs)
-              }
-            }
-            let p_va = tgt_vaddr + r_offset
-            let p_fo = tgt_foff + r_offset
-            let sa = s_addr + r_addend
-            if r_type == 257 {
-              lk_put_u64(mut out_bin, p_fo, sa)
-            } else if r_type == 261 {
-              let d = sa - p_va
-              if d < -2147483648 || d > 2147483647 { link_ok = false; break }
-              lk_put_u32(mut out_bin, p_fo, d)
-            } else if r_type == 282 || r_type == 283 {
-              if ((sa - p_va) & 3) != 0 { link_ok = false; break }
-              let d = (sa - p_va) >> 2
-              if d < -33554432 || d > 33554431 { link_ok = false; break }
-              let ins = lk_u32(out_bin.data.as_const(), p_fo)
-              lk_put_u32(mut out_bin, p_fo, (ins & 4227858432) | (d & 67108863))
-            } else if r_type == 275 {
-              let pg = ((sa & (-4096)) - (p_va & (-4096))) >> 12
-              if pg < -1048576 || pg > 1048575 { link_ok = false; break }
-              let ins = lk_u32(out_bin.data.as_const(), p_fo)
-              lk_put_u32(mut out_bin, p_fo, (ins & 2667577375) | ((pg & 3) << 29) | (((pg >> 2) & 524287) << 5))
-            } else if r_type == 277 {
-              let ins = lk_u32(out_bin.data.as_const(), p_fo)
-              lk_put_u32(mut out_bin, p_fo, (ins & 4290774015) | ((sa & 4095) << 10))
-            } else if r_type == 278 || r_type == 284 || r_type == 285 || r_type == 286 || r_type == 299 {
-              let shb = if r_type == 278 { 0 } else if r_type == 284 { 1 } else if r_type == 285 { 2 } else if r_type == 286 { 3 } else { 4 }
-              if (sa & ((1 << shb) - 1)) != 0 { link_ok = false; break }
-              let ins = lk_u32(out_bin.data.as_const(), p_fo)
-              lk_put_u32(mut out_bin, p_fo, (ins & 4290774015) | (((sa & 4095) >> shb) << 10))
-            } else if r_type == 311 || r_type == 312 {
-              let gi = lk_got_slot(mut got_k, mut got_a, mut got_idx, got_mask, gkey_p, r_addend, mut got_cnt_b)
-              if gi < 0 || gi * 8 >= got_bytes { link_ok = false; break }
-              let g_fo = got_off + gi * 8
-              let g_va = got_vaddr + gi * 8
-              lk_put_u64(mut out_bin, g_fo, sa)
-              let ins = lk_u32(out_bin.data.as_const(), p_fo)
-              if r_type == 311 {
-                let pg = ((g_va & (-4096)) - (p_va & (-4096))) >> 12
-                if pg < -1048576 || pg > 1048575 { link_ok = false; break }
-                lk_put_u32(mut out_bin, p_fo, (ins & 2667577375) | ((pg & 3) << 29) | (((pg >> 2) & 524287) << 5))
-              } else { lk_put_u32(mut out_bin, p_fo, (ins & 4290774015) | (((g_va & 4095) >> 3) << 10)) }
-            } else { link_ok = false; break }
-            ri = ri + 24
-          }
-        }
-      }
-      si = si + 1
-    }
-    oi = oi + 1
-  }
-  if link_ok {
-    out_bin.data.write(0, 127 as u8); out_bin.data.write(1, 69 as u8)
-    out_bin.data.write(2, 76 as u8); out_bin.data.write(3, 70 as u8)
-    out_bin.data.write(4, 2 as u8); out_bin.data.write(5, 1 as u8); out_bin.data.write(6, 1 as u8)
-    lk_put_u32(mut out_bin, 16, 2 | (183 << 16))
-    lk_put_u32(mut out_bin, 20, 1)
-    lk_put_u64(mut out_bin, 24, entry_vaddr)
-    lk_put_u64(mut out_bin, 32, 64)
-    lk_put_u32(mut out_bin, 52, 64 | (56 << 16))
-    lk_put_u32(mut out_bin, 56, 2)
-    lk_put_u32(mut out_bin, 64, 1); lk_put_u32(mut out_bin, 68, 5)
-    lk_put_u64(mut out_bin, 72, 0); lk_put_u64(mut out_bin, 80, base_vaddr); lk_put_u64(mut out_bin, 88, base_vaddr)
-    lk_put_u64(mut out_bin, 96, rx_size); lk_put_u64(mut out_bin, 104, rx_size); lk_put_u64(mut out_bin, 112, 65536)
-    lk_put_u32(mut out_bin, 120, 1); lk_put_u32(mut out_bin, 124, 6)
-    lk_put_u64(mut out_bin, 128, rw_foff); lk_put_u64(mut out_bin, 136, rw_vaddr); lk_put_u64(mut out_bin, 144, rw_vaddr)
-    lk_put_u64(mut out_bin, 152, rw_filesz); lk_put_u64(mut out_bin, 160, rw_memsz); lk_put_u64(mut out_bin, 168, 65536)
-  }
-  rt.ibuf_free(mut got_cnt_b); rt.ibuf_free(mut got_idx); rt.ibuf_free(mut got_a); rt.ibuf_free(mut got_k)
-  rt.ibuf_free(mut gsym_b); rt.ibuf_free(mut gsym_v); rt.ibuf_free(mut gsym_k)
-  rt.ibuf_free(mut sec_kind); rt.ibuf_free(mut sec_foff); rt.ibuf_free(mut sec_vaddr)
-  rt.ibuf_free(mut sh_counts); rt.ibuf_free(mut sh_bases)
-  link_ok
 }
